@@ -1,5 +1,6 @@
 //! Local execution lifecycle. This module is not an authentication authority.
 //! An authenticated adapter must provide current scope, resource caps and time.
+pub mod admission;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scope {
     pub mission: String,
