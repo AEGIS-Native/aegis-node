@@ -115,6 +115,86 @@ impl ConnectSession{
         receipt(self.transport.recover(path)?,&self.handle,c)
     }
 }
+
+// Bounded discovery/claim use the existing CLI, never a second API or
+// scheduler. Text in the discovery response is deliberately discarded.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct Opportunity{pub issue_id:String,pub project_id:String,pub policy_revision:u64,pub required:Budget}
+#[derive(Debug,PartialEq,Eq)]
+pub struct ResourcePage{pub opportunities:Vec<Opportunity>,pub next_cursor:Option<String>,pub partial:bool,pub index_ready:bool}
+#[derive(Deserialize)]
+struct DiscoveryData{issue_ids:Vec<String>,count:usize,opportunities:Vec<DiscoveryRow>,searched:SearchState,next_cursor:Option<String>}
+#[derive(Deserialize)]
+struct SearchState{scanned:u64,partial:bool,index_ready:bool,ordered_by:String}
+#[derive(Deserialize)]
+struct DiscoveryRow{issue_id:String,project_id:String,state:String,policy_revision:Option<u64>,needs:DiscoveryNeeds}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiscoveryNeeds{resources:WireBudget}
+#[derive(Deserialize)]
+struct DiscoveryEnvelope{ok:bool,contract:u64,command:String,#[serde(rename="as")]handle:String,
+    notice:Option<String>,data:DiscoveryData,#[serde(default)] _unused:Option<serde::de::IgnoredAny>}
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct ClaimedLease{pub issue_id:String,pub agent_id:String,pub lease_id:String,pub expires_at_ms:u64}
+#[derive(Deserialize)]
+struct ClaimData{issue_id:String,holder:String,holder_handle:String,lease_id:String,expires_at:u64}
+#[derive(Deserialize)]
+struct ClaimEnvelope{ok:bool,contract:u64,command:String,#[serde(rename="as")]handle:String,data:ClaimData}
+fn parse_page(reply:ConnectReply,handle:&str,limit:u8,cursor:Option<&str>)->Result<ResourcePage,BridgeError>{
+    if reply.exit!=0{return Err(BridgeError::Envelope)}
+    let e:DiscoveryEnvelope=serde_json::from_str(&reply.envelope).map_err(|_|BridgeError::Envelope)?;
+    let p=e.data;
+    if !e.ok||e.contract!=1||e.command!="resources"||e.handle!=handle||e.notice.is_none()||
+        !(1..=20).contains(&limit)||p.count!=p.opportunities.len()||p.count>usize::from(limit)||
+        p.searched.scanned>100||p.searched.scanned<p.count as u64||p.searched.ordered_by!="issue id"||
+        (!p.searched.index_ready&&!p.searched.partial)||
+        p.issue_ids.len()!=p.count||p.next_cursor.as_ref().is_some_and(|s|!safe_id(s)||s.len()<3||s.len()>64||cursor.is_some_and(|c|s.as_str()<=c)||!p.searched.partial){
+        return Err(BridgeError::Envelope)
+    }
+    let mut seen=std::collections::BTreeSet::new();
+    let mut opportunities=Vec::new();
+    for (i,row) in p.opportunities.into_iter().enumerate(){
+        let required=Budget{compute_units:row.needs.resources.compute_units,ai_tokens:row.needs.resources.ai_tokens};
+        if row.issue_id!=p.issue_ids[i]||!safe_id(&row.issue_id)||!safe_id(&row.project_id)||row.state!="OPEN"||
+            !seen.insert(row.issue_id.clone())||cursor.is_some_and(|c|row.issue_id.as_str()<=c)||
+            required.compute_units>JSON_SAFE_MAX||required.ai_tokens>JSON_SAFE_MAX||
+            (required.compute_units==0&&required.ai_tokens==0){return Err(BridgeError::Envelope)}
+        // Legacy rows without current revision are not selectable.
+        if let Some(rev)=row.policy_revision.filter(|r|*r>0&&*r<=JSON_SAFE_MAX){
+            opportunities.push(Opportunity{issue_id:row.issue_id,project_id:row.project_id,policy_revision:rev,required});
+        }
+    }
+    Ok(ResourcePage{opportunities,next_cursor:p.next_cursor,partial:p.searched.partial,index_ready:p.searched.index_ready})
+}
+fn parse_claim(reply:ConnectReply,handle:&str,selected:&Opportunity,agent:&str)->Result<ClaimedLease,BridgeError>{
+    if reply.exit!=0{return Err(BridgeError::Envelope)}
+    let e:ClaimEnvelope=serde_json::from_str(&reply.envelope).map_err(|_|BridgeError::Envelope)?;
+    let d=e.data;
+    if !e.ok||e.contract!=1||e.command!="join"||e.handle!=handle||d.holder_handle!=handle||
+        d.holder!=agent||!safe_id(&d.holder)||d.issue_id!=selected.issue_id||!safe_id(&d.lease_id)||
+        d.expires_at==0||d.expires_at>JSON_SAFE_MAX{return Err(BridgeError::Envelope)}
+    Ok(ClaimedLease{issue_id:d.issue_id,agent_id:d.holder,lease_id:d.lease_id,expires_at_ms:d.expires_at})
+}
+impl ConnectSession{
+    pub fn discover(&self,limit:u8,cursor:Option<&str>)->Result<ResourcePage,BridgeError>{
+        parse_page(self.transport.resources(limit,cursor)?,&self.handle,limit,cursor)
+    }
+    /// The existing owner controller must persist this exact selection and
+    /// stable claim key, then authorize it independently of discovery.
+    /// This returns a claim receipt, NOT an execution grant. No automatic
+    /// retries, no claim on discovery, and no new key after uncertainty.
+    /// Existing step() must obtain fresh matching Hub/local grants before work.
+    pub fn claim_selected<F>(&self,selected:&Opportunity,agent:&str,key:&str,authorize:F)->Result<ClaimedLease,BridgeError>
+        where F:FnOnce(&Opportunity)->bool{
+        let b=selected.required;
+        if !safe_id(&selected.issue_id)||!safe_id(&selected.project_id)||!safe_id(agent)||
+            selected.policy_revision==0||selected.policy_revision>JSON_SAFE_MAX||
+            b.compute_units>JSON_SAFE_MAX||b.ai_tokens>JSON_SAFE_MAX||(b.compute_units==0&&b.ai_tokens==0)||
+            !authorize(selected){return Err(BridgeError::Envelope)}
+        parse_claim(self.transport.claim(&selected.issue_id,key)?,&self.handle,selected,agent)
+    }
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;

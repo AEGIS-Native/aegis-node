@@ -40,6 +40,22 @@ impl ConnectTransport{
             !identifier(&handle)||timeout.is_zero()||timeout>MAX_WAIT{return Err(TransportError::Configuration)}
         Ok(Self{runtime,script,credential,handle,timeout})
     }
+    /// Bounded public resource declarations only. No execution permission.
+    pub fn resources(&self,limit:u8,cursor:Option<&str>)->Result<ConnectReply,TransportError>{
+        if !(1..=20).contains(&limit)||cursor.is_some_and(|s|!identifier(s)||s.len()<3||s.len()>64){return Err(TransportError::Configuration)}
+        let n=limit.to_string();
+        let mut args=vec!["resources","--limit",&n];
+        if let Some(c)=cursor{args.extend(["--cursor",c]);}
+        self.run_words(&args,None)
+    }
+    /// Explicit caller-authorized claim only. The caller must persist its
+    /// selected mission and original key before calling; no automatic retry.
+    pub fn claim(&self,issue_id:&str,key:&str)->Result<ConnectReply,TransportError>{
+        if !identifier(issue_id)||!(8..=80).contains(&key.len())||!key.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-'){
+            return Err(TransportError::Configuration)
+        }
+        self.run_words(&["join",issue_id,"--key",key],None)
+    }
     pub fn binding(&self,issue_id:&str)->Result<ConnectReply,TransportError>{
         if !identifier(issue_id){return Err(TransportError::Configuration)}
         self.run("execution-binding",Some(issue_id),None,false)
@@ -53,15 +69,19 @@ impl ConnectTransport{
         self.run("execution-return",None,Some(candidate),true)
     }
     fn run(&self,verb:&str,issue:Option<&str>,candidate:Option<&Path>,recover:bool)->Result<ConnectReply,TransportError>{
+        let mut words=vec![verb];
+        if let Some(i)=issue{words.push(i);}
+        if recover{words.push("--recover");}
+        self.run_words(&words,candidate)
+    }
+    fn run_words(&self,words:&[&str],candidate:Option<&Path>)->Result<ConnectReply,TransportError>{
         if !trusted_file(&self.runtime,false)||!trusted_file(&self.script,false)||
             !trusted_file(&self.credential,true)||candidate.is_some_and(|p|!trusted_file(p,true)){
             return Err(TransportError::Configuration)
         }
         let mut cmd=Command::new(&self.runtime);
-        cmd.arg(&self.script).arg(verb);
-        if let Some(i)=issue{cmd.arg(i);}
+        cmd.arg(&self.script).args(words);
         if let Some(p)=candidate{cmd.arg("--candidate-file").arg(p);}
-        if recover{cmd.arg("--recover");}
         // Credential contents are never arguments, environment or output.
         // No inherited NODE_OPTIONS, proxy config, PATH, or other secrets.
         cmd.args(["--as",&self.handle,"--credential-file"]).arg(&self.credential)
