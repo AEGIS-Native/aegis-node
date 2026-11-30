@@ -9,7 +9,7 @@ const MAX_BYTES:usize=16*1024*1024;
 
 #[derive(Debug)]
 pub enum StoreError { Io(std::io::Error), Corrupt, Locked, Exists, Missing,
-    UntrustedDirectory, Poisoned, RecoveryRequired, Device(DeviceDeny) }
+    UntrustedDirectory, Poisoned, RecoveryRequired, ReturnDenied, Device(DeviceDeny) }
 impl From<std::io::Error> for StoreError{fn from(e:std::io::Error)->Self{Self::Io(e)}}
 type Result<T>=std::result::Result<T,StoreError>;
 fn corrupt<T>()->Result<T>{Err(StoreError::Corrupt)}
@@ -202,6 +202,66 @@ impl DurableDevice {
         self.ready()?;
         Ok(self.window.leases.get(lease).and_then(|c|c.candidate.clone()))
     }
+
+    /// Publish a single private, immutable Connect candidate for this persisted
+    /// attempt. The trusted adapter verifies SHA256 over the normalized bytes
+    /// before calling; Connect hashes again before any network mutation.
+    /// The same device lock serializes publication; never use a second path
+    /// or fresh retry key to recover an uncertain submission.
+    pub fn spool_return(&self,binding:&crate::hub_binding::HubBinding,grant:&AdmissionGrant,
+        origin:&str,handle:&str,retry_key:&str,content:&str,verified_digest:[u8;32],
+        now:u64,max_age_ms:u64)->Result<PathBuf>{
+        self.ready()?;
+        let c=self.candidate(&binding.lease_id)?.ok_or(StoreError::Missing)?;
+        binding.prepare_return(&c,grant,verified_digest,now,max_age_ms)
+            .map_err(|_|StoreError::ReturnDenied)?;
+        let safe=|s:&str,min:usize,max:usize|s.len()>=min&&s.len()<=max&&
+            s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-');
+        if !safe(&binding.lease_id,1,128)||!safe(retry_key,8,80)||
+            origin.is_empty()||origin.len()>512||handle.is_empty()||handle.len()>256||
+            origin.chars().any(char::is_control)||handle.chars().any(char::is_control)||
+            content.trim().is_empty()||content.len()>32768||
+            content.chars().any(|ch|ch.is_ascii_control()&&ch!='\n'&&ch!='\t'){
+            return Err(StoreError::ReturnDenied)
+        }
+        // These strings come from the authenticated runtime, not mission text.
+        // Connect binds origin/handle to its existing credential before sending.
+        fn quote(s:&str)->String{
+            let mut out=String::from("\"");
+            for ch in s.chars(){match ch{
+                '"'=>out.push_str("\\\""),'\\'=>out.push_str("\\\\"),
+                '\n'=>out.push_str("\\n"),'\t'=>out.push_str("\\t"),
+                ch if ch.is_control()=>out.push_str(&format!("\\u{:04x}",ch as u32)),
+                _=>out.push(ch)
+            }}
+            out.push('"');out
+        }
+        let digest=verified_digest.iter().map(|b|format!("{b:02x}")).collect::<String>();
+        let bytes=format!(concat!(
+            "{{\"version\":1,\"hub_origin\":{},\"agent_handle\":{},\"candidate\":{{",
+            "\"issue_id\":{},\"agent_id\":{},\"lease_id\":{},\"policy_revision\":{},",
+            "\"required\":{{\"compute_units\":{},\"ai_tokens\":{}}},",
+            "\"content\":{},\"artifact_sha256\":\"{}\",\"retry_key\":{},\"local_allowed\":true}}}}\n"),
+            quote(origin),quote(handle),quote(&binding.issue_id),quote(&binding.agent_id),
+            quote(&binding.lease_id),binding.policy_revision,binding.required.compute_units,
+            binding.required.ai_tokens,quote(content),digest,quote(retry_key));
+        let path=self.dir.join(format!("return-{}-{}-{}.json",binding.lease_id,c.attempt.scope.epoch,c.attempt.id));
+        let next=path.with_extension("next");
+        // Existing canonical bytes are immutable, including original key.
+        if private_regular(&path)?{
+            let mut old=Vec::new();File::open(&path)?.take(262145).read_to_end(&mut old)?;
+            if old!=bytes.as_bytes(){return Err(StoreError::ReturnDenied)}
+            return Ok(path)
+        }
+        // A previous abandoned next file is not proof of a submitted result.
+        // Refuse rather than silently overwrite or manufacture a new candidate.
+        let mut f=OpenOptions::new().write(true).create_new(true).mode(0o600).open(&next)?;
+        f.write_all(bytes.as_bytes())?;f.sync_all()?;drop(f);
+        // The only writer is this device's exclusive store lock. Connect
+        // never writes the candidate itself, only its intent and receipt.
+        fs::rename(&next,&path)?;File::open(&self.dir)?.sync_all()?;Ok(path)
+    }
+
     pub fn unresolved(&self)->Vec<Attempt>{
         self.window.leases.values().filter_map(|c|c.active.clone()).collect()
     }
@@ -300,6 +360,33 @@ mod tests{
         s.confirm_stopped(&a).unwrap();assert_eq!(s.remaining(),b(80,70));
         assert!(matches!(s.begin(a,&o,&g,r,102),Err(StoreError::Device(DeviceDeny::Admission(AdmissionDeny::Core(Deny::Replay))))));
     }
+
+    #[test] fn exact_persisted_return_is_immutable(){
+        let t=Temp::new();let(a,o,mut g,r)=fixture();
+        let mut s=DurableDevice::create(&t.0,w()).unwrap();
+        s.register(a.scope.clone(),b(100,100),100).unwrap();s.begin(a.clone(),&o,&g,r,101).unwrap();
+        let binding=crate::hub_binding::HubBinding{issue_id:"m".into(),agent_id:"a".into(),lease_id:"l".into(),
+            policy_revision:1,required:b(20,30),checked_at_ms:102,expires_at_ms:1000};
+        let d=[1;32];
+        assert!(s.spool_return(&binding,&g,"https://example.invalid","agent","retry_key","abc",d,103,30).is_err());
+        s.finish(&a,d,102).unwrap();
+        assert!(s.spool_return(&binding,&g,"https://example.invalid","agent","retry_key","abc",[2;32],103,30).is_err());
+        g.allowed=false;
+        assert!(s.spool_return(&binding,&g,"https://example.invalid","agent","retry_key","abc",d,103,30).is_err());
+        g.allowed=true;
+        let p=s.spool_return(&binding,&g,"https://example.invalid","agent","retry_key","abc",d,103,30).unwrap();
+        let bytes=fs::read_to_string(&p).unwrap();
+        assert!(bytes.contains("\"retry_key\":\"retry_key\""));
+        assert!(bytes.contains("\"required\":{\"compute_units\":20,\"ai_tokens\":30}"));
+        assert_eq!(fs::metadata(&p).unwrap().permissions().mode()&0o777,0o600);
+        drop(s);let mut s=DurableDevice::open(&t.0).unwrap();
+        assert_eq!(s.spool_return(&binding,&g,"https://example.invalid","agent","retry_key","abc",d,104,30).unwrap(),p);
+        assert!(s.spool_return(&binding,&g,"https://example.invalid","agent","changed_key","abc",d,104,30).is_err());
+        assert_eq!(fs::read_to_string(&p).unwrap(),bytes);
+        s.revoke("l").unwrap();
+        assert!(s.spool_return(&binding,&g,"https://example.invalid","agent","retry_key","abc",d,104,30).is_err());
+    }
+
     #[test] fn exclusive_lock_and_no_reset(){
         let t=Temp::new();let s=DurableDevice::create(&t.0,w()).unwrap();
         assert!(matches!(DurableDevice::open(&t.0),Err(StoreError::Locked)));
