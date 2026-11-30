@@ -2,7 +2,34 @@
 //! It is not a distributed budget authority or a durable supervisor.
 use std::collections::BTreeMap;
 use crate::{Attempt, Budget, Candidate, Core, Deny, Phase, Scope};
-use crate::admission::{AdmissionDeny, AdmissionGrant, MissionOffer, Resources, Dimension, JSON_SAFE_MAX};
+use crate::admission::{AdmissionDeny, AdmissionGrant, MissionOffer, Resources, Dimension, Observation, Availability, JSON_SAFE_MAX};
+
+/// Retain the last trusted sample and its unspent ceiling. A newer sample
+/// can narrow this window but cannot refill capacity without reconciliation.
+#[derive(Default)]
+struct Sample { last: Option<Observation>, remaining: Option<u64> }
+impl Sample {
+    fn observe(&mut self, offered: Option<Observation>, need: u64, now:u64,
+        dim:Dimension) -> Result<Option<Observation>,DeviceDeny> {
+        if need==0{return Ok(None)}
+        let unknown=DeviceDeny::Admission(AdmissionDeny::Unknown(dim));
+        let o=offered.ok_or(unknown)?;
+        if o.observed_at_ms>now||o.expires_at_ms<=now||o.expires_at_ms<=o.observed_at_ms{return Err(unknown)}
+        if let Some(last)=self.last {
+            if o.observed_at_ms<last.observed_at_ms || (o.observed_at_ms==last.observed_at_ms && o!=last){return Err(unknown)}
+        }
+        self.last=Some(o);
+        match o.availability {
+            Availability::Available(n)=>{
+                let cap=self.remaining.map_or(n,|old|old.min(n));
+                self.remaining=Some(cap);
+                Ok(Some(Observation{availability:Availability::Available(cap),..o}))
+            },
+            _=>Ok(Some(o)),
+        }
+    }
+    fn charge(&mut self,n:u64){if n!=0{self.remaining=self.remaining.map(|v|v-n);}}
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceDeny {
@@ -21,6 +48,8 @@ pub struct DeviceWindow {
     remaining: Budget,
     max_leases: usize,
     leases: BTreeMap<String, Core>,
+    compute_sample: Sample,
+    ai_sample: Sample,
 }
 impl DeviceWindow {
     pub fn new(node: String, allocation: Budget, starts_at_ms: u64,
@@ -32,7 +61,8 @@ impl DeviceWindow {
             return Err(DeviceDeny::InvalidAllocation);
         }
         Ok(Self{node,starts_at_ms,expires_at_ms,last_now_ms:starts_at_ms,
-            remaining:allocation,max_leases,leases:BTreeMap::new()})
+            remaining:allocation,max_leases,leases:BTreeMap::new(),
+            compute_sample:Sample::default(),ai_sample:Sample::default()})
     }
     pub fn remaining(&self)->Budget {self.remaining}
     pub fn lease_count(&self)->usize {self.leases.len()}
@@ -69,7 +99,14 @@ impl DeviceWindow {
         let b=attempt.reservation;
         if b.compute_units>self.remaining.compute_units{return Err(DeviceDeny::Capacity(Dimension::Compute))}
         if b.ai_tokens>self.remaining.ai_tokens{return Err(DeviceDeny::Capacity(Dimension::Ai))}
+        // Even a valid shared allocation is not proof of present availability.
+        // Repeated or refreshed samples cannot resurrect prior reservations.
+        let observed=Resources{
+            compute:self.compute_sample.observe(observed.compute,b.compute_units,now,Dimension::Compute)?,
+            ai:self.ai_sample.observe(observed.ai,b.ai_tokens,now,Dimension::Ai)?,
+        };
         core.begin_discovered(attempt,offer,grant,observed,now).map_err(DeviceDeny::Admission)?;
+        self.compute_sample.charge(b.compute_units);self.ai_sample.charge(b.ai_tokens);
         self.remaining.compute_units-=b.compute_units;
         self.remaining.ai_tokens-=b.ai_tokens;
         Ok(())
@@ -94,7 +131,6 @@ impl DeviceWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::admission::{Observation,Availability};
     fn b(c:u64,a:u64)->Budget{Budget{compute_units:c,ai_tokens:a}}
     fn window(cap:Budget,max:usize)->DeviceWindow {
         DeviceWindow::new("node".into(),cap,100,1000,max).unwrap()
@@ -145,6 +181,32 @@ mod tests {
         assert_eq!(w.begin(a.clone(),&o,&g,r,109),Err(DeviceDeny::ClockRegression));
         assert_eq!(w.begin(a,&o,&g,r,1000),Err(DeviceDeny::WindowExpired));
         assert_eq!(w.remaining(),b(100,100));
+    }
+    #[test] fn identical_observation_cannot_be_spent_twice(){
+        let mut w=window(b(100,100),3);
+        let (a,o,g,mut r)=fixture(1,b(8,8));let (a2,o2,g2,_)=fixture(2,b(8,8));
+        r.ai.as_mut().unwrap().availability=Availability::Available(10);
+        w.register(a.scope.clone(),b(100,100),100).unwrap();
+        w.register(a2.scope.clone(),b(100,100),100).unwrap();
+        w.begin(a,&o,&g,r,101).unwrap();
+        assert_eq!(w.begin(a2.clone(),&o2,&g2,r,102),Err(DeviceDeny::Admission(AdmissionDeny::Insufficient(Dimension::Ai))));
+        r.ai.as_mut().unwrap().observed_at_ms=102;
+        r.ai.as_mut().unwrap().availability=Availability::Available(100);
+        assert_eq!(w.begin(a2,&o2,&g2,r,103),Err(DeviceDeny::Admission(AdmissionDeny::Insufficient(Dimension::Ai))));
+        assert_eq!(w.remaining(),b(92,92));
+    }
+    #[test] fn conflicting_and_regressing_samples_fail_closed(){
+        let mut w=window(b(100,100),3);
+        let (a,o,g,mut r)=fixture(1,b(1,1));let (a2,o2,g2,_)=fixture(2,b(1,1));
+        w.register(a.scope.clone(),b(100,100),100).unwrap();
+        w.register(a2.scope.clone(),b(100,100),100).unwrap();
+        r.ai.as_mut().unwrap().observed_at_ms=101;
+        w.begin(a,&o,&g,r,101).unwrap();
+        r.ai.as_mut().unwrap().availability=Availability::Available(99);
+        assert_eq!(w.begin(a2.clone(),&o2,&g2,r,102),Err(DeviceDeny::Admission(AdmissionDeny::Unknown(Dimension::Ai))));
+        r.ai.as_mut().unwrap().observed_at_ms=100;
+        assert_eq!(w.begin(a2,&o2,&g2,r,103),Err(DeviceDeny::Admission(AdmissionDeny::Unknown(Dimension::Ai))));
+        assert_eq!(w.remaining(),b(99,99));
     }
     #[test] fn thousand_leases_share_bounded_budget(){
         let mut w=window(b(700,1100),1000);let mut admitted=0;
