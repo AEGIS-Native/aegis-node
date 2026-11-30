@@ -4,6 +4,7 @@
 use crate::{Attempt,Candidate};
 use crate::admission::{AdmissionGrant,MissionOffer,Resources};
 use crate::device::store::{DurableDevice,StoreError};
+use crate::hub_binding::{HubBinding,BindingDeny};
 
 /// Provider must distinguish a proven absence of execution from ambiguity.
 /// A transport timeout, lost acknowledgement or unknown process is Uncertain.
@@ -19,11 +20,11 @@ pub trait WorkerProvider{
     fn stop(&mut self,handle:&mut Self::Handle)->bool;
 }
 #[derive(Debug)]
-pub enum RunError{Store(StoreError),Busy,RecoveryRequired,NotStarted,Uncertain}
+pub enum RunError{Store(StoreError),Binding(BindingDeny),Busy,RecoveryRequired,NotStarted,Uncertain}
 impl From<StoreError> for RunError{fn from(e:StoreError)->Self{Self::Store(e)}}
 #[derive(Debug,PartialEq,Eq)]
 pub enum Progress{Idle,Running,Interrupted,Candidate(Candidate)}
-struct Active<H>{attempt:Attempt,revision:u64,deadline:u64,last_now:u64,handle:H}
+struct Active<H>{attempt:Attempt,revision:u64,deadline:u64,last_now:u64,handle:H,bound:bool}
 /// One provider slot per supervisor. The device store remains the only
 /// reservation authority. For parallel workers use a bounded owner-reviewed
 /// provider, not independent stores or duplicated allocation windows.
@@ -36,7 +37,18 @@ impl<P:WorkerProvider> Supervisor<P>{
         Self{store,provider,active:None,blocked}
     }
     pub fn store(&self)->&DurableDevice{&self.store}
+    /// Production adapter path: exact authenticated current Hub binding and
+    /// independently supplied current local grant are both mandatory. The
+    /// caller must obtain the binding from the authenticated Connect client.
+    pub fn start_bound(&mut self,a:Attempt,binding:&HubBinding,local:&AdmissionGrant,r:Resources,now:u64,max_age_ms:u64)->Result<(),RunError>{
+        let (offer,grant)=binding.admission(local,now,max_age_ms).map_err(RunError::Binding)?;
+        self.start_inner(a,&offer,&grant,r,now,true)
+    }
+    /// Legacy local-only path. A Hub-bound worker must use tick_bound.
     pub fn start(&mut self,a:Attempt,o:&MissionOffer,g:&AdmissionGrant,r:Resources,now:u64)->Result<(),RunError>{
+        self.start_inner(a,o,g,r,now,false)
+    }
+    fn start_inner(&mut self,a:Attempt,o:&MissionOffer,g:&AdmissionGrant,r:Resources,now:u64,bound:bool)->Result<(),RunError>{
         if self.blocked{return Err(RunError::RecoveryRequired)}
         if self.active.is_some(){return Err(RunError::Busy)}
         // This is the sole launch boundary: success means durable reservation.
@@ -44,7 +56,7 @@ impl<P:WorkerProvider> Supervisor<P>{
         let deadline=g.expires_at_ms.min(a.scope.expires_at_ms).min(self.store.expires_at_ms());
         match self.provider.start(&a){
             Started::Running(handle)=>{
-                self.active=Some(Active{attempt:a,revision:o.policy_revision,deadline,last_now:now,handle});Ok(())
+                self.active=Some(Active{attempt:a,revision:o.policy_revision,deadline,last_now:now,handle,bound});Ok(())
             }
             Started::NotStarted=>{
                 if let Err(e)=self.store.confirm_stopped(&a){self.blocked=true;return Err(e.into())}
@@ -61,6 +73,18 @@ impl<P:WorkerProvider> Supervisor<P>{
     /// None covers unavailable/revoked/changed policy. No renewal of the
     /// original deadline or resource reservation by a later grant.
     pub fn tick(&mut self,now:u64,current:Option<&AdmissionGrant>)->Result<Progress,RunError>{
+        // Do not let a caller bypass the authenticated binding requirement by
+        // accidentally using the legacy tick entry point.
+        let current=if self.active.as_ref().is_some_and(|a|a.bound){None}else{current};
+        self.tick_inner(now,current)
+    }
+    /// Every poll requires a fresh exact Hub binding and local grant.
+    /// Missing, stale or changed inputs cancel the old worker; no relabeling.
+    pub fn tick_bound(&mut self,now:u64,binding:Option<&HubBinding>,local:Option<&AdmissionGrant>,max_age_ms:u64)->Result<Progress,RunError>{
+        let validated=binding.zip(local).and_then(|(b,g)|b.admission(g,now,max_age_ms).ok()).map(|(_,g)|g);
+        self.tick_inner(now,validated.as_ref())
+    }
+    fn tick_inner(&mut self,now:u64,current:Option<&AdmissionGrant>)->Result<Progress,RunError>{
         if self.blocked{return Err(RunError::RecoveryRequired)}
         let Some(mut a)=self.active.take() else{return Ok(Progress::Idle)};
         let b=a.attempt.reservation;
@@ -221,7 +245,6 @@ mod tests{
             node:"fixture-node".into(),lease:binding.lease_id.clone(),epoch:1,expires_at_ms:expires};
         let grant=AdmissionGrant{scope:scope.clone(),policy_revision:binding.policy_revision,
             required,owner_limit:b(100,100),allowed:true,expires_at_ms:expires};
-        let (offer,grant)=binding.admission(&grant,now,30_000).unwrap();
         let a=Attempt{scope:scope.clone(),id:1,reservation:required};
         let sample=Some(Observation{availability:Availability::Available(100),observed_at_ms:now,expires_at_ms:expires});
         let resources=Resources{compute:sample,ai:sample};
@@ -229,9 +252,9 @@ mod tests{
         let mut store=DurableDevice::create(&dir,w).unwrap();store.register(scope,b(100,100),now).unwrap();
         let artifact=dir.join("fixture.out");
         let mut s=Supervisor::new(store,RealFixture{artifact:artifact.clone(),wait:false});
-        s.start(a,&offer,&grant,resources,now).unwrap();
+        s.start_bound(a,&binding,&grant,resources,now,30_000).unwrap();
         let until=Instant::now()+Duration::from_secs(10);
-        loop{match s.tick(now+1,Some(&grant)).unwrap(){
+        loop{match s.tick_bound(now+1,Some(&binding),Some(&grant),30_000).unwrap(){
             Progress::Running=>{assert!(Instant::now()<until);std::thread::sleep(Duration::from_millis(10));}
             Progress::Candidate(c)=>{assert_eq!(c.artifact_sha256,ABC_SHA256);break}
             other=>panic!("unexpected integration fixture progress: {:?}",other),
@@ -248,6 +271,34 @@ mod tests{
         println!("NI11_NATIVE_CANDIDATE={}",path.display());
     }
 
+    #[test]fn bound_worker_checks_exact_fresh_hub_on_every_poll(){
+        for case in 0..6 {
+            let t=Temp::new();let(a,o,g,r)=fixture();
+            let binding=HubBinding{issue_id:a.scope.mission.clone(),agent_id:a.scope.agent.clone(),
+                lease_id:a.scope.lease.clone(),policy_revision:o.policy_revision,required:o.required,
+                checked_at_ms:100,expires_at_ms:1000};
+            let mut provider=fake();provider.poll=0;
+            let mut s=Supervisor::new(store(&t,&a),provider);
+            let mut bad=binding.clone();bad.agent_id.push('x');
+            assert!(matches!(s.start_bound(a.clone(),&bad,&g,r,101,30),Err(RunError::Binding(_))));
+            assert_eq!(s.provider.starts,0);
+            s.start_bound(a.clone(),&binding,&g,r,101,30).unwrap();
+            assert_eq!(s.tick_bound(102,Some(&binding),Some(&g),30).unwrap(),Progress::Running);
+            let mut changed=binding.clone();let mut local=g.clone();
+            let (now,bound)=match case{
+                0=>(130,Some(&changed)),
+                1=>{changed.lease_id.push('x');(103,Some(&changed))},
+                2=>{changed.policy_revision+=1;(103,Some(&changed))},
+                3=>{local.allowed=false;(103,Some(&changed))},
+                4=>(103,None),
+                _=>(103,Some(&changed)),
+            };
+            let got=if case==5{s.tick(now,Some(&local))}else{s.tick_bound(now,bound,Some(&local),30)};
+            assert_eq!(got.unwrap(),Progress::Interrupted);
+            assert_eq!(s.provider.starts,1);assert_eq!(s.provider.stops,1);
+            assert!(s.store.unresolved().is_empty());assert_eq!(s.store.remaining(),b(80,70));
+        }
+    }
     #[test]fn disk_failure_never_calls_provider(){
         let t=Temp::new();let(a,o,g,r)=fixture();let mut s=Supervisor::new(store(&t,&a),fake());
         std::fs::OpenOptions::new().write(true).create_new(true).open(t.0.join("device.next")).unwrap();
