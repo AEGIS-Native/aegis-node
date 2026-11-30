@@ -199,6 +199,55 @@ mod tests{
         assert!(!artifact.exists());assert!(s.store.unresolved().is_empty());
         assert_eq!(s.store.remaining(),b(80,70));
     }
+
+    // Cross-language build-lab fixture: use the same real child provider, the
+    // existing durable reservation, and the exact binding returned by Hub.
+    // No caller-provided command is executed. Explicit opt-in; never a live
+    // worker provider or a substitute for actual device measurements.
+    #[test]
+    #[ignore = "explicit isolated Hub/Connect integration fixture"]
+    fn export_connect_candidate(){
+        use crate::hub_binding::HubBinding;
+        use std::time::{Instant,Duration};
+        let e=|name:&str|std::env::var(name).expect("integration fixture input");
+        let dir=PathBuf::from(e("NI11_TEST_SPOOL"));
+        let now=e("NI11_TEST_CHECKED").parse::<u64>().unwrap();
+        let expires=e("NI11_TEST_EXPIRES").parse::<u64>().unwrap();
+        let required=b(30,10);
+        let binding=HubBinding{issue_id:e("NI11_TEST_ISSUE"),agent_id:e("NI11_TEST_AGENT"),
+            lease_id:e("NI11_TEST_LEASE"),policy_revision:e("NI11_TEST_REVISION").parse().unwrap(),
+            required,checked_at_ms:now,expires_at_ms:expires};
+        let scope=Scope{mission:binding.issue_id.clone(),agent:binding.agent_id.clone(),
+            node:"fixture-node".into(),lease:binding.lease_id.clone(),epoch:1,expires_at_ms:expires};
+        let grant=AdmissionGrant{scope:scope.clone(),policy_revision:binding.policy_revision,
+            required,owner_limit:b(100,100),allowed:true,expires_at_ms:expires};
+        let (offer,grant)=binding.admission(&grant,now,30_000).unwrap();
+        let a=Attempt{scope:scope.clone(),id:1,reservation:required};
+        let sample=Some(Observation{availability:Availability::Available(100),observed_at_ms:now,expires_at_ms:expires});
+        let resources=Resources{compute:sample,ai:sample};
+        let w=DeviceWindow::new(scope.node.clone(),b(100,100),now,expires,10).unwrap();
+        let mut store=DurableDevice::create(&dir,w).unwrap();store.register(scope,b(100,100),now).unwrap();
+        let artifact=dir.join("fixture.out");
+        let mut s=Supervisor::new(store,RealFixture{artifact:artifact.clone(),wait:false});
+        s.start(a,&offer,&grant,resources,now).unwrap();
+        let until=Instant::now()+Duration::from_secs(10);
+        loop{match s.tick(now+1,Some(&grant)).unwrap(){
+            Progress::Running=>{assert!(Instant::now()<until);std::thread::sleep(Duration::from_millis(10));}
+            Progress::Candidate(c)=>{assert_eq!(c.artifact_sha256,ABC_SHA256);break}
+            other=>panic!("unexpected integration fixture progress: {:?}",other),
+        }}
+        assert_eq!(s.store().remaining(),b(70,90));drop(s);
+        // Re-open committed state before exporting. Connect sees only the
+        // actual worker's verified bytes and the durable candidate's digest.
+        let store=DurableDevice::open(&dir).unwrap();
+        let content=fs::read_to_string(&artifact).unwrap();
+        assert_eq!(content,"abc");
+        let path=store.spool_return(&binding,&grant,&e("NI11_TEST_ORIGIN"),&e("NI11_TEST_HANDLE"),
+            "ni11-cross-language-001",&content,ABC_SHA256,now+2,30_000).unwrap();
+        assert!(path.is_file());
+        println!("NI11_NATIVE_CANDIDATE={}",path.display());
+    }
+
     #[test]fn disk_failure_never_calls_provider(){
         let t=Temp::new();let(a,o,g,r)=fixture();let mut s=Supervisor::new(store(&t,&a),fake());
         std::fs::OpenOptions::new().write(true).create_new(true).open(t.0.join("device.next")).unwrap();
