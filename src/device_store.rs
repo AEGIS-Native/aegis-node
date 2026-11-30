@@ -292,6 +292,43 @@ impl DurableDevice {
         fs::rename(&next,&path)?;File::open(&self.dir)?.sync_all()?;Ok(path)
     }
 
+    /// Trusted runtime composition for a FIRST submission. The adapter must
+    /// obtain the current authenticated Hub binding and independent owner
+    /// grant from their existing authorities, not from the candidate file.
+    /// The device lock remains held through the bounded transport call.
+    /// Its return value is transport evidence only, never contribution credit.
+    /// Existing intent/receipt requires read-only Connect reconciliation.
+    pub fn dispatch_return<T,F,S>(&self,lease_id:&str,origin:&str,handle:&str,retry_key:&str,
+        content:&str,verified_digest:[u8;32],max_age_ms:u64,mut refresh:F,send:S)->Result<T>
+        where F:FnMut(&Candidate)->Option<(crate::hub_binding::HubBinding,AdmissionGrant,u64)>,
+              S:FnOnce(&Path)->T {
+        self.ready()?;
+        let candidate=self.candidate(lease_id)?.ok_or(StoreError::Missing)?;
+        let (binding,grant,now)=refresh(&candidate).ok_or(StoreError::ReturnDenied)?;
+        if binding.lease_id!=lease_id{return Err(StoreError::ReturnDenied)}
+        let path=self.spool_return(&binding,&grant,origin,handle,retry_key,content,verified_digest,now,max_age_ms)?;
+        // Storage may have blocked. Re-read both authorizations after fsync;
+        // never let the persisted local_allowed flag stand in for consent.
+        let (latest,current,at)=refresh(&candidate).ok_or(StoreError::ReturnDenied)?;
+        if latest.lease_id!=lease_id||at<now||at<self.window.last_now_ms||at>=self.window.expires_at_ms{
+            return Err(StoreError::ReturnDenied)
+        }
+        latest.prepare_return(&candidate,&current,verified_digest,at,max_age_ms)
+            .map_err(|_|StoreError::ReturnDenied)?;
+        for suffix in [".intent",".receipt"]{
+            let mut marker=path.as_os_str().to_os_string();marker.push(suffix);
+            match fs::symlink_metadata(PathBuf::from(marker)){
+                Ok(_)=>return Err(StoreError::RecoveryRequired),
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+                Err(e)=>return Err(e.into()),
+            }
+        }
+        // This callback is the trusted, bounded Connect transport. It may
+        // return uncertainty; never automatically call it again. Connect's
+        // exclusive journal remains the final concurrent-send fence.
+        Ok(send(&path))
+    }
+
     pub fn unresolved(&self)->Vec<Attempt>{
         self.window.leases.values().filter_map(|c|c.active.clone()).collect()
     }
@@ -459,6 +496,43 @@ mod tests{
             assert!(matches!(s.spool_return(&binding,&g,"https://example.invalid","agent","retry_key","abc",digest,now,30),Err(StoreError::ReturnDenied)));
         }
         assert!(s.spool_return(&binding,&g,"https://example.invalid","agent","retry_key","abc",digest,106,30).is_ok());
+    }
+    #[test] fn dispatch_requires_fresh_local_and_hub_authority_after_spooling(){
+        let t=Temp::new();let(a,o,g,r)=fixture();
+        let mut s=DurableDevice::create(&t.0,w()).unwrap();
+        s.register(a.scope.clone(),b(100,100),100).unwrap();
+        s.begin(a.clone(),&o,&g,r,101).unwrap();
+        let d=[1;32];s.finish(&a,d,102).unwrap();
+        let binding=crate::hub_binding::HubBinding{issue_id:"m".into(),agent_id:"a".into(),lease_id:"l".into(),
+            policy_revision:1,required:b(20,30),checked_at_ms:102,expires_at_ms:1000};
+        for case in 0..5{
+            let mut n=0;
+            let result=s.dispatch_return("l","https://example.invalid","agent","retry_key","abc",d,30,|_|{
+                n+=1;
+                let(mut b,mut grant,mut now)=(binding.clone(),g.clone(),103);
+                if n==2{match case{
+                    0=>return None,
+                    1=>grant.allowed=false,
+                    2=>b.policy_revision+=1,
+                    3=>now=132,
+                    _=>now=102,
+                }}
+                Some((b,grant,now))
+            },|_|panic!("denied authorization must not invoke transport"));
+            assert!(matches!(result,Err(StoreError::ReturnDenied)));assert_eq!(n,2);
+        }
+        let mut calls=0;
+        let result=s.dispatch_return("l","https://example.invalid","agent","retry_key","abc",d,30,
+            |_|Some((binding.clone(),g.clone(),104)),|path|{
+                calls+=1;
+                let mut marker=path.as_os_str().to_os_string();marker.push(".intent");
+                OpenOptions::new().write(true).create_new(true).mode(0o600).open(PathBuf::from(marker)).unwrap();
+                "uncertain"
+            }).unwrap();
+        assert_eq!(calls,1);assert_eq!(result,"uncertain");
+        assert!(matches!(s.dispatch_return("l","https://example.invalid","agent","retry_key","abc",d,30,
+            |_|Some((binding.clone(),g.clone(),105)),|_|panic!("uncertain must reconcile")),
+            Err(StoreError::RecoveryRequired)));
     }
     #[test] fn exclusive_lock_and_no_reset(){
         let t=Temp::new();let s=DurableDevice::create(&t.0,w()).unwrap();
