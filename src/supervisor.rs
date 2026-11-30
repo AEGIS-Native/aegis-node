@@ -141,6 +141,69 @@ mod tests{
         fn stop(&mut self,_:&mut ())->bool{self.stops+=1;self.stop_ok}
     }
     fn fake()->Fake{Fake{starts:0,stops:0,mode:0,poll:1,stop_ok:true}}
+    // Actual isolated child process fixture, not a production worker adapter.
+    // The known digest is accepted only for the exact synthetic bytes "abc".
+    const ABC_SHA256:[u8;32]=[0xba,0x78,0x16,0xbf,0x8f,0x01,0xcf,0xea,0x41,0x41,0x40,0xde,0x5d,0xae,0x22,0x23,0xb0,0x03,0x61,0xa3,0x96,0x17,0x7a,0x9c,0xb4,0x10,0xff,0x61,0xf2,0x00,0x15,0xad];
+    #[test]fn worker_fixture(){
+        let Some(path)=std::env::var_os("AEGIS_NODE_CYCLE_TEST_ARTIFACT")else{return};
+        if std::env::var_os("AEGIS_NODE_CYCLE_TEST_WAIT").is_some(){loop{std::thread::park()}}
+        fs::write(path,b"abc").unwrap();
+    }
+    struct ChildGuard(std::process::Child);
+    impl Drop for ChildGuard{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
+    struct RealFixture{artifact:PathBuf,wait:bool}
+    impl WorkerProvider for RealFixture{
+        type Handle=ChildGuard;
+        fn start(&mut self,_:&Attempt)->Started<ChildGuard>{
+            use std::process::{Command,Stdio};
+            let mut cmd=Command::new(std::env::current_exe().unwrap());
+            cmd.args(["--exact","supervisor::tests::worker_fixture"])
+                .env_clear().env("AEGIS_NODE_CYCLE_TEST_ARTIFACT",&self.artifact)
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            if self.wait{cmd.env("AEGIS_NODE_CYCLE_TEST_WAIT","1");}
+            match cmd.spawn(){Ok(c)=>Started::Running(ChildGuard(c)),Err(_)=>Started::NotStarted}
+        }
+        fn poll(&mut self,h:&mut ChildGuard)->Polled{
+            match h.0.try_wait(){
+                Ok(None)=>Polled::Running,
+                Ok(Some(status))=>Polled::Stopped(
+                    (status.success()&&fs::read(&self.artifact).ok().as_deref()==Some(b"abc")).then_some(ABC_SHA256)),
+                Err(_)=>Polled::Uncertain,
+            }
+        }
+        fn stop(&mut self,h:&mut ChildGuard)->bool{
+            if h.0.try_wait().ok().flatten().is_some(){return true}
+            h.0.kill().is_ok()&&h.0.wait().is_ok()
+        }
+    }
+    #[test]fn real_child_execution_and_revocation_cycle(){
+        use std::time::{Instant,Duration};
+        let t=Temp::new();let(a,o,g,r)=fixture();
+        let artifact=t.0.join("fixture.out");let mut s=Supervisor::new(store(&t,&a),RealFixture{artifact:artifact.clone(),wait:false});
+        s.start(a.clone(),&o,&g,r,101).unwrap();
+        let until=Instant::now()+Duration::from_secs(10);
+        let c=loop{
+            match s.tick(102,Some(&g)).unwrap(){
+                Progress::Running=>{assert!(Instant::now()<until);std::thread::sleep(Duration::from_millis(10))}
+                Progress::Candidate(c)=>break c,
+                x=>panic!("unexpected progress: {:?}",x),
+            }
+        };
+        assert_eq!(fs::read(artifact).unwrap(),b"abc");assert_eq!(c.artifact_sha256,ABC_SHA256);
+        assert_eq!(s.store.remaining(),b(80,70));drop(s);
+        assert_eq!(DurableDevice::open(&t.0).unwrap().candidate("l").unwrap(),Some(c));
+        let t=Temp::new();let(a,o,g,r)=fixture();let artifact=t.0.join("fixture.out");
+        let mut s=Supervisor::new(store(&t,&a),RealFixture{artifact:artifact.clone(),wait:true});
+        s.start(a,&o,&g,r,101).unwrap();
+        assert_eq!(s.tick(102,None).unwrap(),Progress::Interrupted);
+        assert!(!artifact.exists());assert!(s.store.unresolved().is_empty());
+        assert_eq!(s.store.remaining(),b(80,70));
+    }
+    #[test]fn disk_failure_never_calls_provider(){
+        let t=Temp::new();let(a,o,g,r)=fixture();let mut s=Supervisor::new(store(&t,&a),fake());
+        std::fs::OpenOptions::new().write(true).create_new(true).open(t.0.join("device.next")).unwrap();
+        assert!(s.start(a,&o,&g,r,101).is_err());assert_eq!(s.provider.starts,0);
+    }
     #[test]fn no_worker_on_denied_reservation(){
         let t=Temp::new();let(a,o,mut g,r)=fixture();let mut s=Supervisor::new(store(&t,&a),fake());
         g.allowed=false;assert!(s.start(a,&o,&g,r,101).is_err());assert_eq!(s.provider.starts,0);assert_eq!(s.store.remaining(),b(100,100));
