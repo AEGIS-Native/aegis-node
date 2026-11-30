@@ -261,6 +261,40 @@ mod tests{
         s.revoke("l").unwrap();drop(s);
         assert_eq!(DurableDevice::open(&t.0).unwrap().candidate("l").unwrap(),None);
     }
+    // Real OS process kill, not just drop/re-open in the same process.
+    #[test] fn subprocess_fixture(){
+        let Some(dir)=std::env::var_os("AEGIS_NODE_TEST_CHILD_DIR") else{return};
+        let dir=PathBuf::from(dir);let(a,o,g,r)=fixture();
+        let mut s=DurableDevice::create(&dir,w()).unwrap();
+        s.register(a.scope.clone(),b(100,100),100).unwrap();
+        s.begin(a,&o,&g,r,101).unwrap();
+        fs::write(dir.join("child.ready"),b"persisted").unwrap();
+        loop {std::thread::park()}
+    }
+    #[test] fn killed_supervisor_releases_lock_but_never_restores_reservation(){
+        use std::process::{Child,Command,Stdio};
+        use std::time::{Duration,Instant};
+        struct Guard(Child);
+        impl Drop for Guard{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
+        let t=Temp::new();let(a,o,g,r)=fixture();
+        let mut child=Guard(Command::new(std::env::current_exe().unwrap())
+            .args(["--exact","device::store::tests::subprocess_fixture","--nocapture"])
+            .env("AEGIS_NODE_TEST_CHILD_DIR",&t.0).stdin(Stdio::null())
+            .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+        let until=Instant::now()+Duration::from_secs(10);
+        while !t.0.join("child.ready").exists(){
+            assert!(child.0.try_wait().unwrap().is_none(),"fixture exited before commit");
+            assert!(Instant::now()<until,"fixture did not commit");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(matches!(DurableDevice::open(&t.0),Err(StoreError::Locked)));
+        child.0.kill().unwrap();assert!(!child.0.wait().unwrap().success());drop(child);
+        let mut s=DurableDevice::open(&t.0).unwrap();
+        assert_eq!(s.remaining(),b(80,70));assert_eq!(s.unresolved(),vec![a.clone()]);
+        assert!(matches!(s.begin(a.clone(),&o,&g,r,102),Err(StoreError::RecoveryRequired)));
+        s.confirm_stopped(&a).unwrap();assert_eq!(s.remaining(),b(80,70));
+        assert!(matches!(s.begin(a,&o,&g,r,102),Err(StoreError::Device(DeviceDeny::Admission(AdmissionDeny::Core(Deny::Replay))))));
+    }
     #[test] fn exclusive_lock_and_no_reset(){
         let t=Temp::new();let s=DurableDevice::create(&t.0,w()).unwrap();
         assert!(matches!(DurableDevice::open(&t.0),Err(StoreError::Locked)));
