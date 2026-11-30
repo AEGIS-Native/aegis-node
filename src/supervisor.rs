@@ -303,14 +303,21 @@ mod tests{
             let (path,exit)=store.dispatch_return(&binding.lease_id,&origin,&handle,key,&content,ABC_SHA256,30_000,|_|{
                 checks+=1;Some((binding.clone(),grant.clone(),now+3))
             },|path|{
-                let runtime=fs::canonicalize(e("NI11_TEST_NODE_BIN")).unwrap();
+                let installed=fs::canonicalize(e("NI11_TEST_NODE_BIN")).unwrap();
                 let script=PathBuf::from(e("NI11_TEST_CONNECT_FILE"));
                 let credential=PathBuf::from(e("NI11_TEST_CREDENTIAL_FILE"));
-                use std::os::unix::fs::MetadataExt;
-                for (kind,p) in [("runtime",&runtime),("script",&script),("credential",&credential)]{
-                    let m=fs::symlink_metadata(p).unwrap();
-                    println!("NI11_FIXTURE_FILE {kind} regular={} mode={:o} links={}",m.is_file(),m.mode()&0o777,m.nlink());
-                }
+                use std::os::unix::fs::{MetadataExt,PermissionsExt};
+                let m=fs::symlink_metadata(&installed).unwrap();
+                // Hosted test image supplied mode 0777. Do not alter the
+                // installation or weaken the production transport check.
+                let runtime=if m.mode()&0o022!=0||m.nlink()!=1{
+                    let p=dir.join("fixture-node-runtime");
+                    assert!(!p.exists());
+                    fs::copy(&installed,&p).unwrap();
+                    fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();
+                    println!("NI11_FIXTURE_RUNTIME_PRIVATE_COPY");
+                    p
+                }else{installed};
                 let transport=crate::connect_transport::ConnectTransport::new(runtime,script,credential,handle.clone(),Duration::from_secs(30)).unwrap();
                 let answer=transport.submit(path).unwrap();
                 assert!(!answer.envelope.is_empty());
