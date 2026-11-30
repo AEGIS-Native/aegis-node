@@ -1,6 +1,7 @@
 //! Local execution lifecycle. This module is not an authentication authority.
 //! An authenticated adapter must provide current scope, resource caps and time.
 pub mod admission;
+pub mod hub_binding;
 pub mod device;
 #[cfg(unix)]
 pub mod supervisor;
@@ -24,6 +25,8 @@ pub struct Attempt { pub scope: Scope, pub id: u64, pub reservation: Budget }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
     pub attempt: Attempt,
+    /// Original admitted Hub revision; None for legacy local-only execution.
+    pub policy_revision: Option<u64>,
     /// Executor-supplied digest, not proof of correctness or accepted contribution.
     pub artifact_sha256: [u8; 32],
 }
@@ -35,6 +38,7 @@ pub struct Core {
     remaining: Budget,
     last_id: u64,
     active: Option<Attempt>,
+    active_revision: Option<u64>,
     candidate: Option<Candidate>,
     phase: Phase,
 }
@@ -45,7 +49,7 @@ impl Core {
             || scope.epoch == 0 || scope.expires_at_ms == 0 {
             return Err(Deny::InvalidScope);
         }
-        Ok(Self { scope, remaining: budget, last_id: 0, active: None, candidate: None, phase: Phase::Ready })
+        Ok(Self { scope, remaining: budget, last_id: 0, active: None, active_revision: None, candidate: None, phase: Phase::Ready })
     }
     pub fn phase(&self) -> Phase { self.phase }
     pub fn remaining(&self) -> Budget { self.remaining }
@@ -67,6 +71,7 @@ impl Core {
         self.remaining.ai_tokens -= b.ai_tokens;
         self.last_id = req.id;
         self.active = Some(req);
+        self.active_revision = None;
         self.phase = Phase::Running;
         Ok(())
     }
@@ -81,7 +86,7 @@ impl Core {
         if artifact_sha256 == [0; 32] { return Err(Deny::InvalidResult); }
         self.active = None;
         self.phase = Phase::Candidate;
-        let candidate=Candidate { attempt: attempt.clone(), artifact_sha256 };
+        let candidate=Candidate { attempt: attempt.clone(), policy_revision:self.active_revision.take(), artifact_sha256 };
         self.candidate=Some(candidate.clone());
         Ok(candidate)
     }
@@ -90,6 +95,7 @@ impl Core {
         if self.phase == Phase::Revoked { return Err(Deny::Revoked); }
         if self.active.as_ref() != Some(attempt) { return Err(Deny::Stale); }
         self.active = None;
+        self.active_revision = None;
         self.phase = Phase::Ready;
         Ok(())
     }
@@ -97,6 +103,7 @@ impl Core {
     /// enforces revocation at submission, including already returned candidates.
     pub fn revoke(&mut self) {
         self.active = None;
+        self.active_revision = None;
         self.candidate = None;
         self.phase = Phase::Revoked;
     }

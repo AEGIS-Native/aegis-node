@@ -212,7 +212,7 @@ mod tests{
         let t=Temp::new();let(a,o,g,r)=fixture();let mut s=Supervisor::new(store(&t,&a),fake());
         s.start(a.clone(),&o,&g,r,101).unwrap();
         assert!(matches!(s.start(a.clone(),&o,&g,r,101),Err(RunError::Busy)));
-        let expected=Candidate{attempt:a,artifact_sha256:[1;32]};
+        let expected=Candidate{attempt:a,policy_revision:Some(1),artifact_sha256:[1;32]};
         assert_eq!(s.tick(102,Some(&g)).unwrap(),Progress::Candidate(expected.clone()));
         drop(s);assert_eq!(DurableDevice::open(&t.0).unwrap().candidate("l").unwrap(),Some(expected));
     }

@@ -89,7 +89,9 @@ impl Core {
             grant.owner_limit.compute_units, resources.compute, now_ms)?;
         check(Dimension::Ai, offer.required.ai_tokens,
             grant.owner_limit.ai_tokens, resources.ai, now_ms)?;
-        self.begin(attempt, now_ms).map_err(AdmissionDeny::Core)
+        self.begin(attempt, now_ms).map_err(AdmissionDeny::Core)?;
+        self.active_revision=Some(offer.policy_revision);
+        Ok(())
     }
 }
 #[cfg(test)]

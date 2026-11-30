@@ -4,7 +4,7 @@
 use super::*;
 use std::{fs::{self,File,OpenOptions},io::{Read,Write},path::{Path,PathBuf}};
 use std::os::unix::fs::{OpenOptionsExt,PermissionsExt};
-const MAGIC:&[u8]=b"AEGISNODE2";
+const MAGIC:&[u8]=b"AEGISNODE3";
 const MAX_BYTES:usize=16*1024*1024;
 
 #[derive(Debug)]
@@ -43,9 +43,10 @@ fn encode(w:&DeviceWindow)->Result<Vec<u8>>{
     for c in w.leases.values(){
         scope(&mut out,&c.scope);budget(&mut out,c.remaining);num(&mut out,c.last_id);
         out.push(match c.phase{Phase::Ready=>0,Phase::Running=>1,Phase::Candidate=>2,Phase::Revoked=>3});
-        if let Some(a)=&c.active{num(&mut out,a.id);budget(&mut out,a.reservation)}
+        if let Some(a)=&c.active{num(&mut out,a.id);budget(&mut out,a.reservation);num(&mut out,c.active_revision.ok_or(StoreError::Corrupt)?)}
         if let Some(candidate)=&c.candidate{
             num(&mut out,candidate.attempt.id);budget(&mut out,candidate.attempt.reservation);
+            num(&mut out,candidate.policy_revision.ok_or(StoreError::Corrupt)?);
             out.extend(candidate.artifact_sha256);
         }
         if out.len()>MAX_BYTES-8{return corrupt()}
@@ -110,13 +111,16 @@ fn decode(bytes:&[u8])->Result<DeviceWindow>{
         if c.phase==Phase::Running{
             let id=r.num()?;let reservation=r.budget()?;
             if id==0||id!=last_id||(reservation.compute_units==0&&reservation.ai_tokens==0){return corrupt()}
+            let revision=r.num()?;if revision==0||revision>JSON_SAFE_MAX{return corrupt()}
+            c.active_revision=Some(revision);
             c.active=Some(Attempt{scope:c.scope.clone(),id,reservation});
         }
         if c.phase==Phase::Candidate{
             let id=r.num()?;let reservation=r.budget()?;
+            let revision=r.num()?;if revision==0||revision>JSON_SAFE_MAX{return corrupt()}
             let artifact_sha256:[u8;32]=r.take(32)?.try_into().map_err(|_|StoreError::Corrupt)?;
             if id==0||id!=last_id||artifact_sha256==[0;32]||(reservation.compute_units==0&&reservation.ai_tokens==0){return corrupt()}
-            c.candidate=Some(Candidate{attempt:Attempt{scope:c.scope.clone(),id,reservation},artifact_sha256});
+            c.candidate=Some(Candidate{attempt:Attempt{scope:c.scope.clone(),id,reservation},policy_revision:Some(revision),artifact_sha256});
         }
         if leases.insert(id,c).is_some(){return corrupt()}
     }
@@ -258,7 +262,7 @@ mod tests{
         assert!(matches!(s.begin(a.clone(),&o,&g,r,102),Err(StoreError::Device(DeviceDeny::Admission(AdmissionDeny::Core(Deny::Replay))))));
         a.id=2;s.begin(a.clone(),&o,&g,r,103).unwrap();s.finish(&a,[1;32],104).unwrap();
         drop(s);let mut s=DurableDevice::open(&t.0).unwrap();assert_eq!(s.remaining(),b(60,40));assert_eq!(s.phase("l"),Some(Phase::Candidate));
-        assert_eq!(s.candidate("l").unwrap(),Some(Candidate{attempt:a,artifact_sha256:[1;32]}));
+        assert_eq!(s.candidate("l").unwrap(),Some(Candidate{attempt:a,policy_revision:Some(1),artifact_sha256:[1;32]}));
         s.revoke("l").unwrap();drop(s);
         assert_eq!(DurableDevice::open(&t.0).unwrap().candidate("l").unwrap(),None);
     }
