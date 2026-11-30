@@ -265,8 +265,35 @@ mod tests{
         let store=DurableDevice::open(&dir).unwrap();
         let content=fs::read_to_string(&artifact).unwrap();
         assert_eq!(content,"abc");
-        let path=store.spool_return(&binding,&grant,&e("NI11_TEST_ORIGIN"),&e("NI11_TEST_HANDLE"),
-            "ni11-cross-language-001",&content,ABC_SHA256,now+2,30_000).unwrap();
+        let origin=e("NI11_TEST_ORIGIN");let handle=e("NI11_TEST_HANDLE");
+        let key="ni11-cross-language-001";
+        let path=if std::env::var_os("NI11_TEST_DISPATCH").is_some(){
+            // This fixture's local grant is synthetic. The real trusted OS
+            // controller must source live local permission independently.
+            let mut reads=0;
+            let denied=store.dispatch_return(&binding.lease_id,&origin,&handle,key,&content,ABC_SHA256,30_000,|_|{
+                reads+=1;let mut current=grant.clone();if reads==2{current.allowed=false;}
+                Some((binding.clone(),current,now+2))
+            },|_|panic!("revoked fixture permission reached Connect"));
+            assert!(matches!(denied,Err(StoreError::ReturnDenied)));assert_eq!(reads,2);
+            let mut checks=0;
+            let (path,exit)=store.dispatch_return(&binding.lease_id,&origin,&handle,key,&content,ABC_SHA256,30_000,|_|{
+                checks+=1;Some((binding.clone(),grant.clone(),now+3))
+            },|path|{
+                use std::process::{Command,Stdio};
+                let status=Command::new(e("NI11_TEST_NODE_BIN"))
+                    .arg(e("NI11_TEST_CONNECT_FILE"))
+                    .args(["execution-return","--candidate-file"]).arg(path)
+                    .args(["--as",&handle,"--credential-file"]).arg(e("NI11_TEST_CREDENTIAL_FILE"))
+                    .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap();
+                (path.to_owned(),status.code())
+            }).unwrap();
+            assert_eq!(checks,2);assert_eq!(exit,Some(3)); // intentional lost HTTP reply
+            println!("NI11_GUARDED_DISPATCH_PASS");
+            path
+        }else{
+            store.spool_return(&binding,&grant,&origin,&handle,key,&content,ABC_SHA256,now+2,30_000).unwrap()
+        };
         assert!(path.is_file());
         println!("NI11_NATIVE_CANDIDATE={}",path.display());
     }
