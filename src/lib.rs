@@ -2,6 +2,8 @@
 //! An authenticated adapter must provide current scope, resource caps and time.
 pub mod admission;
 pub mod device;
+#[cfg(unix)]
+pub mod supervisor;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scope {
     pub mission: String,

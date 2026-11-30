@@ -1,0 +1,192 @@
+//! Local execution cycle over the existing durable device reservation.
+//! OS/Connect supplies the authenticated grant and trusted worker provider.
+//! Never execute an arbitrary command supplied by a mission or a feed.
+use crate::{Attempt,Candidate};
+use crate::admission::{AdmissionGrant,MissionOffer,Resources};
+use crate::device::store::{DurableDevice,StoreError};
+
+/// Provider must distinguish a proven absence of execution from ambiguity.
+/// A transport timeout, lost acknowledgement or unknown process is Uncertain.
+pub enum Started<H>{Running(H),NotStarted,Uncertain}
+pub enum Polled{Running,Stopped(Option<[u8;32]>),Uncertain}
+/// Trusted, bounded, non-blocking adapter. Stopped means exact worker AND
+/// any descendants are reaped; result digest is verified by the provider,
+/// not an arbitrary worker-supplied string. Unknown must remain unknown.
+pub trait WorkerProvider{
+    type Handle;
+    fn start(&mut self,attempt:&Attempt)->Started<Self::Handle>;
+    fn poll(&mut self,handle:&mut Self::Handle)->Polled;
+    fn stop(&mut self,handle:&mut Self::Handle)->bool;
+}
+#[derive(Debug)]
+pub enum RunError{Store(StoreError),Busy,RecoveryRequired,NotStarted,Uncertain}
+impl From<StoreError> for RunError{fn from(e:StoreError)->Self{Self::Store(e)}}
+#[derive(Debug,PartialEq,Eq)]
+pub enum Progress{Idle,Running,Interrupted,Candidate(Candidate)}
+struct Active<H>{attempt:Attempt,revision:u64,deadline:u64,last_now:u64,handle:H}
+/// One provider slot per supervisor. The device store remains the only
+/// reservation authority. For parallel workers use a bounded owner-reviewed
+/// provider, not independent stores or duplicated allocation windows.
+pub struct Supervisor<P:WorkerProvider>{
+    store:DurableDevice,provider:P,active:Option<Active<P::Handle>>,blocked:bool,
+}
+impl<P:WorkerProvider> Supervisor<P>{
+    pub fn new(store:DurableDevice,provider:P)->Self{
+        let blocked=!store.unresolved().is_empty();
+        Self{store,provider,active:None,blocked}
+    }
+    pub fn store(&self)->&DurableDevice{&self.store}
+    pub fn start(&mut self,a:Attempt,o:&MissionOffer,g:&AdmissionGrant,r:Resources,now:u64)->Result<(),RunError>{
+        if self.blocked{return Err(RunError::RecoveryRequired)}
+        if self.active.is_some(){return Err(RunError::Busy)}
+        // This is the sole launch boundary: success means durable reservation.
+        self.store.begin(a.clone(),o,g,r,now)?;
+        let deadline=g.expires_at_ms.min(a.scope.expires_at_ms).min(self.store.expires_at_ms());
+        match self.provider.start(&a){
+            Started::Running(handle)=>{
+                self.active=Some(Active{attempt:a,revision:o.policy_revision,deadline,last_now:now,handle});Ok(())
+            }
+            Started::NotStarted=>{
+                if let Err(e)=self.store.confirm_stopped(&a){self.blocked=true;return Err(e.into())}
+                Err(RunError::NotStarted)
+            }
+            Started::Uncertain=>{self.blocked=true;Err(RunError::Uncertain)}
+        }
+    }
+    fn stopped(&mut self,a:&Attempt)->Result<Progress,RunError>{
+        if let Err(e)=self.store.confirm_stopped(a){self.blocked=true;return Err(e.into())}
+        Ok(Progress::Interrupted)
+    }
+    /// Current grant comes from the authenticated adapter on every tick.
+    /// None covers unavailable/revoked/changed policy. No renewal of the
+    /// original deadline or resource reservation by a later grant.
+    pub fn tick(&mut self,now:u64,current:Option<&AdmissionGrant>)->Result<Progress,RunError>{
+        if self.blocked{return Err(RunError::RecoveryRequired)}
+        let Some(mut a)=self.active.take() else{return Ok(Progress::Idle)};
+        let b=a.attempt.reservation;
+        let valid=now>=a.last_now&&now<a.deadline&&current.is_some_and(|g|
+            g.allowed&&g.scope==a.attempt.scope&&g.policy_revision==a.revision&&
+            g.required==b&&g.owner_limit.compute_units>=b.compute_units&&
+            g.owner_limit.ai_tokens>=b.ai_tokens&&now<g.expires_at_ms&&
+            g.expires_at_ms<=g.scope.expires_at_ms);
+        if !valid{
+            if self.provider.stop(&mut a.handle){return self.stopped(&a.attempt)}
+            self.active=Some(a);self.blocked=true;return Err(RunError::Uncertain)
+        }
+        a.last_now=now;
+        match self.provider.poll(&mut a.handle){
+            Polled::Running=>{self.active=Some(a);Ok(Progress::Running)}
+            Polled::Uncertain=>{self.active=Some(a);self.blocked=true;Err(RunError::Uncertain)}
+            Polled::Stopped(None)=>self.stopped(&a.attempt),
+            Polled::Stopped(Some(digest))=>{
+                match self.store.finish(&a.attempt,digest,now){
+                    Ok(c)=>Ok(Progress::Candidate(c)),
+                    Err(e)=>{self.blocked=true;Err(e.into())}
+                }
+            }
+        }
+    }
+    /// Retry stopping only the same live handle. Never create a replacement
+    /// worker to recover an uncertain launch. Charged budget is not refunded.
+    pub fn cancel(&mut self)->Result<Progress,RunError>{
+        let Some(mut a)=self.active.take() else{
+            return if self.blocked{Err(RunError::RecoveryRequired)}else{Ok(Progress::Idle)}
+        };
+        if !self.provider.stop(&mut a.handle){
+            self.active=Some(a);self.blocked=true;return Err(RunError::Uncertain)
+        }
+        let r=self.stopped(&a.attempt)?;
+        self.blocked=!self.store.unresolved().is_empty();Ok(r)
+    }
+    /// On restart or ambiguous launch, a trusted supervisor/OS reconciliation
+    /// must prove exact old worker stop/reap before this method is called.
+    /// Do not use a bare PID or a network assertion as that proof.
+    pub fn confirm_recovered_stop(&mut self,a:&Attempt)->Result<(),RunError>{
+        if self.active.is_some(){return Err(RunError::Busy)}
+        self.store.confirm_stopped(a)?;
+        self.blocked=!self.store.unresolved().is_empty();Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use crate::{Budget,Scope,Phase};
+    use crate::admission::{Observation,Availability};
+    use crate::device::DeviceWindow;
+    use std::{fs,path::PathBuf,os::unix::fs::DirBuilderExt,sync::atomic::{AtomicU64,Ordering}};
+    static SEQ:AtomicU64=AtomicU64::new(0);
+    struct Temp(PathBuf);
+    impl Temp{fn new()->Self{let p=std::env::temp_dir().join(format!("aegis-cycle-{}-{}",std::process::id(),SEQ.fetch_add(1,Ordering::Relaxed)));
+        fs::DirBuilder::new().mode(0o700).create(&p).unwrap();Self(p)}}
+    impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    fn b(c:u64,a:u64)->Budget{Budget{compute_units:c,ai_tokens:a}}
+    fn fixture()->(Attempt,MissionOffer,AdmissionGrant,Resources){
+        let scope=Scope{mission:"m".into(),agent:"a".into(),node:"node".into(),lease:"l".into(),epoch:1,expires_at_ms:1000};
+        let required=b(20,30);let obs=Some(Observation{availability:Availability::Available(100),observed_at_ms:100,expires_at_ms:999});
+        (Attempt{scope:scope.clone(),id:1,reservation:required},MissionOffer{mission:"m".into(),policy_revision:1,open:true,required},
+        AdmissionGrant{scope,policy_revision:1,required,owner_limit:b(100,100),allowed:true,expires_at_ms:900},Resources{compute:obs,ai:obs})
+    }
+    fn store(t:&Temp,a:&Attempt)->DurableDevice{
+        let w=DeviceWindow::new("node".into(),b(100,100),100,1000,10).unwrap();
+        let mut s=DurableDevice::create(&t.0,w).unwrap();s.register(a.scope.clone(),b(100,100),100).unwrap();s
+    }
+    struct Fake{starts:u32,stops:u32,mode:u8,poll:u8,stop_ok:bool}
+    impl WorkerProvider for Fake{
+        type Handle=();
+        fn start(&mut self,_:&Attempt)->Started<()>{
+            self.starts+=1;match self.mode{0=>Started::Running(()),1=>Started::NotStarted,_=>Started::Uncertain}
+        }
+        fn poll(&mut self,_:&mut ())->Polled{match self.poll{0=>Polled::Running,1=>Polled::Stopped(Some([1;32])),2=>Polled::Stopped(None),_=>Polled::Uncertain}}
+        fn stop(&mut self,_:&mut ())->bool{self.stops+=1;self.stop_ok}
+    }
+    fn fake()->Fake{Fake{starts:0,stops:0,mode:0,poll:1,stop_ok:true}}
+    #[test]fn no_worker_on_denied_reservation(){
+        let t=Temp::new();let(a,o,mut g,r)=fixture();let mut s=Supervisor::new(store(&t,&a),fake());
+        g.allowed=false;assert!(s.start(a,&o,&g,r,101).is_err());assert_eq!(s.provider.starts,0);assert_eq!(s.store.remaining(),b(100,100));
+    }
+    #[test]fn exact_candidate_persisted_without_credit(){
+        let t=Temp::new();let(a,o,g,r)=fixture();let mut s=Supervisor::new(store(&t,&a),fake());
+        s.start(a.clone(),&o,&g,r,101).unwrap();
+        assert!(matches!(s.start(a.clone(),&o,&g,r,101),Err(RunError::Busy)));
+        let expected=Candidate{attempt:a,artifact_sha256:[1;32]};
+        assert_eq!(s.tick(102,Some(&g)).unwrap(),Progress::Candidate(expected.clone()));
+        drop(s);assert_eq!(DurableDevice::open(&t.0).unwrap().candidate("l").unwrap(),Some(expected));
+    }
+    #[test]fn lost_grant_and_expiry_stop_not_publish(){
+        for reason in 0..4{
+            let t=Temp::new();let(a,o,mut g,r)=fixture();let mut s=Supervisor::new(store(&t,&a),fake());
+            s.start(a,&o,&g,r,101).unwrap();
+            let result=match reason{0=>s.tick(102,None),1=>{g.policy_revision+=1;s.tick(102,Some(&g))},
+                2=>s.tick(900,Some(&g)),_=>s.tick(100,Some(&g))};
+            assert_eq!(result.unwrap(),Progress::Interrupted);assert_eq!(s.provider.stops,1);
+            assert_eq!(s.store.phase("l"),Some(Phase::Ready));assert_eq!(s.store.remaining(),b(80,70));
+        }
+    }
+    #[test]fn ambiguous_launch_requires_exact_recovery(){
+        let t=Temp::new();let(a,o,g,r)=fixture();let mut p=fake();p.mode=2;
+        let mut s=Supervisor::new(store(&t,&a),p);
+        assert!(matches!(s.start(a.clone(),&o,&g,r,101),Err(RunError::Uncertain)));
+        assert!(matches!(s.start(a.clone(),&o,&g,r,102),Err(RunError::RecoveryRequired)));
+        drop(s);let mut s=Supervisor::new(DurableDevice::open(&t.0).unwrap(),fake());
+        let mut wrong=a.clone();wrong.id=2;assert!(s.confirm_recovered_stop(&wrong).is_err());
+        s.confirm_recovered_stop(&a).unwrap();assert_eq!(s.store.remaining(),b(80,70));
+        assert!(s.start(a,&o,&g,r,102).is_err());assert_eq!(s.provider.starts,0);
+    }
+    #[test]fn uncertain_stop_blocks_until_same_handle_reaped(){
+        let t=Temp::new();let(a,o,g,r)=fixture();let mut p=fake();p.stop_ok=false;
+        let mut s=Supervisor::new(store(&t,&a),p);
+        s.start(a.clone(),&o,&g,r,101).unwrap();
+        assert!(matches!(s.tick(102,None),Err(RunError::Uncertain)));
+        assert!(matches!(s.start(a.clone(),&o,&g,r,103),Err(RunError::RecoveryRequired)));
+        assert!(matches!(s.confirm_recovered_stop(&a),Err(RunError::Busy)));
+        s.provider.stop_ok=true;assert_eq!(s.cancel().unwrap(),Progress::Interrupted);
+        assert_eq!(s.store.remaining(),b(80,70));assert!(s.store.unresolved().is_empty());
+    }
+    #[test]fn proven_no_launch_still_charges_reservation(){
+        let t=Temp::new();let(a,o,g,r)=fixture();let mut p=fake();p.mode=1;
+        let mut s=Supervisor::new(store(&t,&a),p);
+        assert!(matches!(s.start(a,&o,&g,r,101),Err(RunError::NotStarted)));
+        assert!(s.store.unresolved().is_empty());assert_eq!(s.store.remaining(),b(80,70));
+    }
+}

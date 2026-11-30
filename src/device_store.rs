@@ -189,6 +189,7 @@ impl DurableDevice {
         self.persist()?;r.map_err(StoreError::Device)
     }
     pub fn remaining(&self)->Budget{self.window.remaining()}
+    pub fn expires_at_ms(&self)->u64{self.window.expires_at_ms}
     pub fn phase(&self,lease:&str)->Option<Phase>{self.window.phase(lease)}
     /// Read the exact persisted result after a crash before publication.
     /// Never invent a fresh outcome or allow an expired/revoked grant here;
