@@ -21,7 +21,7 @@ fn trusted_file(p:&Path,private:bool)->bool{
     // Owner runtime is responsible for ancestor/installation trust.
     if !p.is_absolute(){return false}
     let Ok(m)=fs::symlink_metadata(p)else{return false};
-    m.is_file()&&m.nlink()==1&&m.mode()&0o022==0&&(!private||m.mode()&0o077==0)
+    m.is_file()&&m.mode()&0o022==0&&(!private||(m.nlink()==1&&m.mode()&0o077==0))
 }
 fn identifier(s:&str)->bool{
     !s.is_empty()&&s.len()<=256&&s.as_bytes()[0].is_ascii_alphanumeric()&&

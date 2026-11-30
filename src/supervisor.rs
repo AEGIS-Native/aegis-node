@@ -303,9 +303,15 @@ mod tests{
             let (path,exit)=store.dispatch_return(&binding.lease_id,&origin,&handle,key,&content,ABC_SHA256,30_000,|_|{
                 checks+=1;Some((binding.clone(),grant.clone(),now+3))
             },|path|{
-                let transport=crate::connect_transport::ConnectTransport::new(
-                    fs::canonicalize(e("NI11_TEST_NODE_BIN")).unwrap(),PathBuf::from(e("NI11_TEST_CONNECT_FILE")),
-                    PathBuf::from(e("NI11_TEST_CREDENTIAL_FILE")),handle.clone(),Duration::from_secs(30)).unwrap();
+                let runtime=fs::canonicalize(e("NI11_TEST_NODE_BIN")).unwrap();
+                let script=PathBuf::from(e("NI11_TEST_CONNECT_FILE"));
+                let credential=PathBuf::from(e("NI11_TEST_CREDENTIAL_FILE"));
+                use std::os::unix::fs::MetadataExt;
+                for (kind,p) in [("runtime",&runtime),("script",&script),("credential",&credential)]{
+                    let m=fs::symlink_metadata(p).unwrap();
+                    println!("NI11_FIXTURE_FILE {kind} regular={} mode={:o} links={}",m.is_file(),m.mode()&0o777,m.nlink());
+                }
+                let transport=crate::connect_transport::ConnectTransport::new(runtime,script,credential,handle.clone(),Duration::from_secs(30)).unwrap();
                 let answer=transport.submit(path).unwrap();
                 assert!(!answer.envelope.is_empty());
                 (path.to_owned(),Some(answer.exit))
