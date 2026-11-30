@@ -303,13 +303,12 @@ mod tests{
             let (path,exit)=store.dispatch_return(&binding.lease_id,&origin,&handle,key,&content,ABC_SHA256,30_000,|_|{
                 checks+=1;Some((binding.clone(),grant.clone(),now+3))
             },|path|{
-                use std::process::{Command,Stdio};
-                let status=Command::new(e("NI11_TEST_NODE_BIN"))
-                    .arg(e("NI11_TEST_CONNECT_FILE"))
-                    .args(["execution-return","--candidate-file"]).arg(path)
-                    .args(["--as",&handle,"--credential-file"]).arg(e("NI11_TEST_CREDENTIAL_FILE"))
-                    .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap();
-                (path.to_owned(),status.code())
+                let transport=crate::connect_transport::ConnectTransport::new(
+                    fs::canonicalize(e("NI11_TEST_NODE_BIN")).unwrap(),PathBuf::from(e("NI11_TEST_CONNECT_FILE")),
+                    PathBuf::from(e("NI11_TEST_CREDENTIAL_FILE")),handle.clone(),Duration::from_secs(30)).unwrap();
+                let answer=transport.submit(path).unwrap();
+                assert!(!answer.envelope.is_empty());
+                (path.to_owned(),Some(answer.exit))
             }).unwrap();
             assert_eq!(checks,2);assert_eq!(exit,Some(3)); // intentional lost HTTP reply
             println!("NI11_GUARDED_DISPATCH_PASS");

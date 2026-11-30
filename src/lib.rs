@@ -5,6 +5,8 @@ pub mod hub_binding;
 pub mod device;
 #[cfg(unix)]
 pub mod supervisor;
+#[cfg(unix)]
+pub mod connect_transport;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scope {
     pub mission: String,
