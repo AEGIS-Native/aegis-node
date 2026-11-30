@@ -212,6 +212,9 @@ impl DurableDevice {
         origin:&str,handle:&str,retry_key:&str,content:&str,verified_digest:[u8;32],
         now:u64,max_age_ms:u64)->Result<PathBuf>{
         self.ready()?;
+        // A completed candidate is not a new device authorization. Check the
+        // device window and monotonic persisted clock as well as the lease.
+        if now<self.window.last_now_ms||now>=self.window.expires_at_ms{return Err(StoreError::ReturnDenied)}
         let c=self.candidate(&binding.lease_id)?.ok_or(StoreError::Missing)?;
         binding.prepare_return(&c,grant,verified_digest,now,max_age_ms)
             .map_err(|_|StoreError::ReturnDenied)?;
@@ -247,16 +250,43 @@ impl DurableDevice {
             binding.required.ai_tokens,quote(content),digest,quote(retry_key));
         let path=self.dir.join(format!("return-{}-{}-{}.json",binding.lease_id,c.attempt.scope.epoch,c.attempt.id));
         let next=path.with_extension("next");
-        // Existing canonical bytes are immutable, including original key.
-        if private_regular(&path)?{
-            let mut old=Vec::new();File::open(&path)?.take(262145).read_to_end(&mut old)?;
+        // Same-UID owner runtime is trusted, not a hostile-code sandbox.
+        // Refuse hardlinks, other owners, symlinks and non-private files.
+        use std::os::unix::fs::MetadataExt;
+        let dir_uid=fs::metadata(&self.dir)?.uid();
+        let exact_private=|p:&Path|->Result<Option<File>>{
+            if !private_regular(p)?{return Ok(None)}
+            let f=File::open(p)?;
+            let m=f.metadata()?;
+            if !m.is_file()||m.uid()!=dir_uid||m.nlink()!=1||m.permissions().mode()&0o077!=0{
+                return Err(StoreError::ReturnDenied)
+            }
+            let mut old=Vec::new();(&f).take(262145).read_to_end(&mut old)?;
             if old!=bytes.as_bytes(){return Err(StoreError::ReturnDenied)}
-            return Ok(path)
+            Ok(Some(f))
+        };
+        // Existing canonical bytes are immutable, including original key.
+        if exact_private(&path)?.is_some(){
+            File::open(&self.dir)?.sync_all()?;return Ok(path)
         }
-        // A previous abandoned next file is not proof of a submitted result.
-        // Refuse rather than silently overwrite or manufacture a new candidate.
-        let mut f=OpenOptions::new().write(true).create_new(true).mode(0o600).open(&next)?;
-        f.write_all(bytes.as_bytes())?;f.sync_all()?;drop(f);
+        // A missing candidate alongside an existing journal is uncertain.
+        // Never recreate it or create a new retry identity in that case.
+        for suffix in [".intent",".receipt"]{
+            let mut marker=path.as_os_str().to_os_string();marker.push(suffix);
+            match fs::symlink_metadata(PathBuf::from(marker)){
+                Ok(_)=>return Err(StoreError::ReturnDenied),
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+                Err(e)=>return Err(e.into()),
+            }
+        }
+        // A crash before publication may leave the complete temp file.
+        // Recover only the exact same bytes, after fresh authorization.
+        // Partial/different files are held for explicit recovery, not reset.
+        if let Some(f)=exact_private(&next)?{f.sync_all()?;drop(f);}
+        else{
+            let mut f=OpenOptions::new().write(true).create_new(true).mode(0o600).open(&next)?;
+            f.write_all(bytes.as_bytes())?;f.sync_all()?;drop(f);
+        }
         // The only writer is this device's exclusive store lock. Connect
         // never writes the candidate itself, only its intent and receipt.
         fs::rename(&next,&path)?;File::open(&self.dir)?.sync_all()?;Ok(path)
@@ -387,6 +417,49 @@ mod tests{
         assert!(s.spool_return(&binding,&g,"https://example.invalid","agent","retry_key","abc",d,104,30).is_err());
     }
 
+    #[test] fn exact_return_recovers_complete_unpublished_temp_without_relabeling(){
+        let t=Temp::new();let(a,o,g,r)=fixture();
+        let mut s=DurableDevice::create(&t.0,w()).unwrap();
+        s.register(a.scope.clone(),b(100,100),100).unwrap();
+        s.begin(a.clone(),&o,&g,r,101).unwrap();
+        let digest=[1;32];s.finish(&a,digest,102).unwrap();
+        let binding=crate::hub_binding::HubBinding{issue_id:"m".into(),agent_id:"a".into(),lease_id:"l".into(),
+            policy_revision:1,required:b(20,30),checked_at_ms:102,expires_at_ms:1000};
+        let publish=|store:&DurableDevice,key:&str,now:u64|store.spool_return(&binding,&g,
+            "https://example.invalid","agent",key,"abc",digest,now,30);
+        let p=publish(&s,"retry_key",103).unwrap();
+        let bytes=fs::read(&p).unwrap();
+        let next=p.with_extension("next");
+        // Model a crash before the canonical rename.
+        fs::rename(&p,&next).unwrap();drop(s);
+        let s=DurableDevice::open(&t.0).unwrap();
+        assert!(publish(&s,"other_key",104).is_err());assert!(!p.exists());
+        assert_eq!(publish(&s,"retry_key",104).unwrap(),p);
+        assert_eq!(fs::read(&p).unwrap(),bytes);assert!(!next.exists());
+        // No reconstruction when the candidate is missing but a journal exists.
+        fs::rename(&p,&next).unwrap();
+        let mut marker=p.as_os_str().to_os_string();marker.push(".intent");
+        let marker=PathBuf::from(marker);
+        OpenOptions::new().write(true).create_new(true).mode(0o600).open(&marker).unwrap();
+        assert!(publish(&s,"retry_key",105).is_err());assert!(!p.exists());
+        fs::remove_file(marker).unwrap();
+        // A partial temp is not an authorization to overwrite.
+        fs::write(&next,b"partial").unwrap();
+        assert!(publish(&s,"retry_key",105).is_err());
+        assert_eq!(fs::read(&next).unwrap(),b"partial");assert!(!p.exists());
+    }
+    #[test] fn return_is_fenced_by_device_window_and_persisted_clock(){
+        let t=Temp::new();let(a,o,g,r)=fixture();
+        let mut s=DurableDevice::create(&t.0,DeviceWindow::new("node".into(),b(100,100),100,110,10).unwrap()).unwrap();
+        s.register(a.scope.clone(),b(100,100),100).unwrap();s.begin(a.clone(),&o,&g,r,101).unwrap();
+        let digest=[1;32];s.finish(&a,digest,105).unwrap();
+        let binding=crate::hub_binding::HubBinding{issue_id:"m".into(),agent_id:"a".into(),lease_id:"l".into(),
+            policy_revision:1,required:b(20,30),checked_at_ms:102,expires_at_ms:1000};
+        for now in [104,110]{
+            assert!(matches!(s.spool_return(&binding,&g,"https://example.invalid","agent","retry_key","abc",digest,now,30),Err(StoreError::ReturnDenied)));
+        }
+        assert!(s.spool_return(&binding,&g,"https://example.invalid","agent","retry_key","abc",digest,106,30).is_ok());
+    }
     #[test] fn exclusive_lock_and_no_reset(){
         let t=Temp::new();let s=DurableDevice::create(&t.0,w()).unwrap();
         assert!(matches!(DurableDevice::open(&t.0),Err(StoreError::Locked)));
