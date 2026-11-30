@@ -44,6 +44,29 @@ impl<P:WorkerProvider> Supervisor<P>{
         let (offer,grant)=binding.admission(local,now,max_age_ms).map_err(RunError::Binding)?;
         self.start_inner(a,&offer,&grant,r,now,true)
     }
+    /// Drive exactly one already authorized assignment trigger. The existing
+    /// OS event loop calls this on arrival and on its normal ticks; this is
+    /// NOT another scheduler, queue, lease claimant or permission authority.
+    /// A duplicate trigger cannot launch a second worker or replace an exact
+    /// persisted candidate. A candidate is only a result for guarded return.
+    pub fn drive_bound(&mut self,a:&Attempt,r:Resources,now:u64,binding:Option<&HubBinding>,
+        local:Option<&AdmissionGrant>,max_age_ms:u64)->Result<Progress,RunError>{
+        if self.blocked{return Err(RunError::RecoveryRequired)}
+        if let Some(active)=&self.active{
+            // An unrelated event must not cancel the currently held worker.
+            if !active.bound||&active.attempt!=a{return Err(RunError::Busy)}
+            return self.tick_bound(now,binding,local,max_age_ms)
+        }
+        if let Some(candidate)=self.store.candidate(&a.scope.lease)?{
+            if candidate.attempt!=*a||candidate.policy_revision.is_none(){
+                return Err(RunError::RecoveryRequired)
+            }
+            return Ok(Progress::Candidate(candidate))
+        }
+        let (binding,local)=binding.zip(local).ok_or(RunError::Binding(BindingDeny::LocalPermission))?;
+        self.start_bound(a.clone(),binding,local,r,now,max_age_ms)?;
+        Ok(Progress::Running)
+    }
     /// Legacy local-only path. A Hub-bound worker must use tick_bound.
     pub fn start(&mut self,a:Attempt,o:&MissionOffer,g:&AdmissionGrant,r:Resources,now:u64)->Result<(),RunError>{
         self.start_inner(a,o,g,r,now,false)
@@ -252,9 +275,9 @@ mod tests{
         let mut store=DurableDevice::create(&dir,w).unwrap();store.register(scope,b(100,100),now).unwrap();
         let artifact=dir.join("fixture.out");
         let mut s=Supervisor::new(store,RealFixture{artifact:artifact.clone(),wait:false});
-        s.start_bound(a,&binding,&grant,resources,now,30_000).unwrap();
+        assert_eq!(s.drive_bound(&a,resources,now,Some(&binding),Some(&grant),30_000).unwrap(),Progress::Running);
         let until=Instant::now()+Duration::from_secs(10);
-        loop{match s.tick_bound(now+1,Some(&binding),Some(&grant),30_000).unwrap(){
+        loop{match s.drive_bound(&a,resources,now+1,Some(&binding),Some(&grant),30_000).unwrap(){
             Progress::Running=>{assert!(Instant::now()<until);std::thread::sleep(Duration::from_millis(10));}
             Progress::Candidate(c)=>{assert_eq!(c.artifact_sha256,ABC_SHA256);break}
             other=>panic!("unexpected integration fixture progress: {:?}",other),
@@ -298,6 +321,31 @@ mod tests{
         println!("NI11_NATIVE_CANDIDATE={}",path.display());
     }
 
+    #[test]fn repeated_assignment_trigger_drives_exact_worker_and_recovers_candidate_without_relaunch(){
+        let t=Temp::new();let(a,o,g,r)=fixture();
+        let binding=HubBinding{issue_id:a.scope.mission.clone(),agent_id:a.scope.agent.clone(),
+            lease_id:a.scope.lease.clone(),policy_revision:o.policy_revision,required:o.required,
+            checked_at_ms:100,expires_at_ms:1000};
+        let mut provider=fake();provider.poll=0;
+        let mut s=Supervisor::new(store(&t,&a),provider);
+        assert!(matches!(s.drive_bound(&a,r,101,None,Some(&g),30),Err(RunError::Binding(_))));
+        assert_eq!(s.provider.starts,0);
+        assert_eq!(s.drive_bound(&a,r,101,Some(&binding),Some(&g),30).unwrap(),Progress::Running);
+        let mut other=a.clone();other.id+=1;
+        assert!(matches!(s.drive_bound(&other,r,102,None,None,30),Err(RunError::Busy)));
+        assert_eq!(s.provider.stops,0);
+        assert_eq!(s.drive_bound(&a,r,102,Some(&binding),Some(&g),30).unwrap(),Progress::Running);
+        assert_eq!(s.provider.starts,1);
+        s.provider.poll=1;
+        let candidate=match s.drive_bound(&a,r,103,Some(&binding),Some(&g),30).unwrap(){
+            Progress::Candidate(c)=>c,x=>panic!("unexpected {:?}",x)
+        };
+        assert_eq!(s.store.remaining(),b(80,70));drop(s);
+        let mut s=Supervisor::new(DurableDevice::open(&t.0).unwrap(),fake());
+        assert_eq!(s.drive_bound(&a,r,104,None,None,30).unwrap(),Progress::Candidate(candidate));
+        assert!(matches!(s.drive_bound(&other,r,104,Some(&binding),Some(&g),30),Err(RunError::RecoveryRequired)));
+        assert_eq!(s.provider.starts,0);assert_eq!(s.store.remaining(),b(80,70));
+    }
     #[test]fn bound_worker_checks_exact_fresh_hub_on_every_poll(){
         for case in 0..6 {
             let t=Temp::new();let(a,o,g,r)=fixture();
