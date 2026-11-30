@@ -62,6 +62,24 @@ fn session(dir:&PathBuf)->ConnectSession{
         PathBuf::from(e("NI11_TEST_CREDENTIAL_FILE")),handle.clone(),Duration::from_secs(30)).unwrap();
     ConnectSession::new(transport,handle,30_000).unwrap()
 }
+
+#[test]
+#[ignore="explicit isolated loopback discovery/claim"]
+fn discover_claim(){
+    let dir=PathBuf::from(e("NI11_TEST_SPOOL"));
+    let connect=session(&dir);
+    let issue=e("NI11_TEST_ISSUE");let agent=e("NI11_TEST_AGENT");
+    let page=connect.discover(20,None).unwrap();
+    let selected=page.opportunities.iter().find(|r|r.issue_id==issue).unwrap();
+    assert_eq!(selected.required,b(30,10));assert_eq!(selected.policy_revision,1);
+    let key="ni11-claim-fixture-001";
+    assert!(connect.claim_selected(selected,&agent,key,|_|false).is_err());
+    let receipt=connect.claim_selected(selected,&agent,key,|o|o==selected).unwrap();
+    assert_eq!(receipt.agent_id,agent);assert_eq!(receipt.issue_id,issue);
+    assert!(receipt.expires_at_ms>now());
+    println!("NI11_CLAIM_LEASE={}",receipt.lease_id);
+}
+
 #[test]
 #[ignore="explicit isolated loopback test; no real agent or workload"]
 fn adapter_cycle(){
