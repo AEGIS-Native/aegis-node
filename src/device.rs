@@ -1,5 +1,8 @@
 //! Single-process device allocation window for multiple authenticated leases.
 //! It is not a distributed budget authority or a durable supervisor.
+#[cfg(unix)]
+#[path = "device_store.rs"]
+pub mod store;
 use std::collections::BTreeMap;
 use crate::{Attempt, Budget, Candidate, Core, Deny, Phase, Scope};
 use crate::admission::{AdmissionDeny, AdmissionGrant, MissionOffer, Resources, Dimension, Observation, Availability, JSON_SAFE_MAX};

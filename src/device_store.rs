@@ -1,0 +1,274 @@
+//! Durable, exclusive local state for the existing DeviceWindow.
+//! Trusted private Unix directory; no credentials or executable data stored.
+//! Atomic snapshot, not a distributed authority or tamper-proof ledger.
+use super::*;
+use std::{fs::{self,File,OpenOptions},io::{Read,Write},path::{Path,PathBuf}};
+use std::os::unix::fs::{OpenOptionsExt,PermissionsExt};
+const MAGIC:&[u8]=b"AEGISNODE1";
+const MAX_BYTES:usize=16*1024*1024;
+
+#[derive(Debug)]
+pub enum StoreError { Io(std::io::Error), Corrupt, Locked, Exists, Missing,
+    UntrustedDirectory, Poisoned, RecoveryRequired, Device(DeviceDeny) }
+impl From<std::io::Error> for StoreError{fn from(e:std::io::Error)->Self{Self::Io(e)}}
+type Result<T>=std::result::Result<T,StoreError>;
+fn corrupt<T>()->Result<T>{Err(StoreError::Corrupt)}
+// Non-cryptographic accidental corruption detector; OS permissions are the trust
+// boundary. This does NOT protect against malicious modification or rollback.
+fn check(bytes:&[u8])->u64{bytes.iter().fold(0xcbf29ce484222325u64,|h,b|(h^(*b as u64)).wrapping_mul(0x100000001b3))}
+fn num(out:&mut Vec<u8>,n:u64){out.extend(n.to_le_bytes())}
+fn string(out:&mut Vec<u8>,s:&str){num(out,s.len() as u64);out.extend(s.as_bytes())}
+fn budget(out:&mut Vec<u8>,b:Budget){num(out,b.compute_units);num(out,b.ai_tokens)}
+fn scope(out:&mut Vec<u8>,s:&Scope){
+    for v in [&s.mission,&s.agent,&s.node,&s.lease]{string(out,v)}
+    num(out,s.epoch);num(out,s.expires_at_ms);
+}
+fn sample(out:&mut Vec<u8>,s:&Sample){
+    match s.last {
+        None=>out.push(0),
+        Some(o)=>{
+            match o.availability{Availability::Unknown=>out.push(1),
+                Availability::Unavailable=>out.push(2),Availability::Available(n)=>{out.push(3);num(out,n)}}
+            num(out,o.observed_at_ms);num(out,o.expires_at_ms);
+        }
+    }
+    match s.remaining{None=>out.push(0),Some(n)=>{out.push(1);num(out,n)}}
+}
+fn encode(w:&DeviceWindow)->Result<Vec<u8>>{
+    let mut out=MAGIC.to_vec();string(&mut out,&w.node);
+    num(&mut out,w.starts_at_ms);num(&mut out,w.expires_at_ms);num(&mut out,w.last_now_ms);
+    budget(&mut out,w.remaining);num(&mut out,w.max_leases as u64);
+    sample(&mut out,&w.compute_sample);sample(&mut out,&w.ai_sample);
+    num(&mut out,w.leases.len() as u64);
+    for c in w.leases.values(){
+        scope(&mut out,&c.scope);budget(&mut out,c.remaining);num(&mut out,c.last_id);
+        out.push(match c.phase{Phase::Ready=>0,Phase::Running=>1,Phase::Candidate=>2,Phase::Revoked=>3});
+        if let Some(a)=&c.active{num(&mut out,a.id);budget(&mut out,a.reservation)}
+        if out.len()>MAX_BYTES-8{return corrupt()}
+    }
+    let sum=check(&out);num(&mut out,sum);Ok(out)
+}
+struct Reader<'a>{b:&'a [u8],p:usize}
+impl<'a> Reader<'a>{
+    fn take(&mut self,n:usize)->Result<&'a [u8]>{
+        let end=self.p.checked_add(n).ok_or(StoreError::Corrupt)?;
+        let s=self.b.get(self.p..end).ok_or(StoreError::Corrupt)?;self.p=end;Ok(s)
+    }
+    fn byte(&mut self)->Result<u8>{Ok(self.take(1)?[0])}
+    fn num(&mut self)->Result<u64>{Ok(u64::from_le_bytes(self.take(8)?.try_into().map_err(|_|StoreError::Corrupt)?))}
+    fn string(&mut self)->Result<String>{
+        let n=usize::try_from(self.num()?).map_err(|_|StoreError::Corrupt)?;
+        if n==0||n>256{return corrupt()}
+        Ok(std::str::from_utf8(self.take(n)?).map_err(|_|StoreError::Corrupt)?.to_owned())
+    }
+    fn budget(&mut self)->Result<Budget>{
+        let b=Budget{compute_units:self.num()?,ai_tokens:self.num()?};
+        if b.compute_units>JSON_SAFE_MAX||b.ai_tokens>JSON_SAFE_MAX{return corrupt()}Ok(b)
+    }
+    fn scope(&mut self)->Result<Scope>{Ok(Scope{mission:self.string()?,agent:self.string()?,
+        node:self.string()?,lease:self.string()?,epoch:self.num()?,expires_at_ms:self.num()?})}
+    fn sample(&mut self,now:u64)->Result<Sample>{
+        let status=self.byte()?;
+        let last=if status==0{None}else{
+            let availability=match status{1=>Availability::Unknown,2=>Availability::Unavailable,
+                3=>Availability::Available(self.num()?),_=>return corrupt()};
+            let o=Observation{availability,observed_at_ms:self.num()?,expires_at_ms:self.num()?};
+            if o.observed_at_ms>now||o.expires_at_ms<=o.observed_at_ms{return corrupt()}Some(o)
+        };
+        let remaining=match self.byte()?{0=>None,1=>Some(self.num()?),_=>return corrupt()};
+        match (last,remaining){
+            (None,Some(_))=>return corrupt(),
+            (Some(Observation{availability:Availability::Available(n),..}),Some(r)) if r>n=>return corrupt(),
+            (Some(Observation{availability:Availability::Available(_),..}),None)=>return corrupt(),
+            _=>{}
+        }Ok(Sample{last,remaining})
+    }
+}
+fn decode(bytes:&[u8])->Result<DeviceWindow>{
+    if bytes.len()<MAGIC.len()+8||bytes.len()>MAX_BYTES{return corrupt()}
+    let (body,sum)=bytes.split_at(bytes.len()-8);
+    if check(body)!=u64::from_le_bytes(sum.try_into().map_err(|_|StoreError::Corrupt)?){return corrupt()}
+    let mut r=Reader{b:body,p:0};if r.take(MAGIC.len())?!=MAGIC{return corrupt()}
+    let node=r.string()?;let starts_at_ms=r.num()?;let expires_at_ms=r.num()?;let last_now_ms=r.num()?;
+    if starts_at_ms>=expires_at_ms||last_now_ms<starts_at_ms{return corrupt()}
+    let remaining=r.budget()?;let max_leases=usize::try_from(r.num()?).map_err(|_|StoreError::Corrupt)?;
+    if max_leases==0{return corrupt()}
+    let compute_sample=r.sample(last_now_ms)?;let ai_sample=r.sample(last_now_ms)?;
+    let count=usize::try_from(r.num()?).map_err(|_|StoreError::Corrupt)?;
+    if count>max_leases||count>body.len()/32{return corrupt()}
+    let mut leases=BTreeMap::new();
+    for _ in 0..count{
+        let s=r.scope()?;let id=s.lease.clone();let b=r.budget()?;let last_id=r.num()?;
+        if s.node!=node{return corrupt()}
+        let mut c=Core::new(s,b).map_err(|_|StoreError::Corrupt)?;
+        c.last_id=last_id;
+        c.phase=match r.byte()?{0=>Phase::Ready,1=>Phase::Running,2=>Phase::Candidate,3=>Phase::Revoked,_=>return corrupt()};
+        if c.phase==Phase::Running{
+            let id=r.num()?;let reservation=r.budget()?;
+            if id==0||id!=last_id||(reservation.compute_units==0&&reservation.ai_tokens==0){return corrupt()}
+            c.active=Some(Attempt{scope:c.scope.clone(),id,reservation});
+        }
+        if c.phase==Phase::Candidate&&last_id==0{return corrupt()}
+        if leases.insert(id,c).is_some(){return corrupt()}
+    }
+    if r.p!=body.len(){return corrupt()}
+    Ok(DeviceWindow{node,starts_at_ms,expires_at_ms,last_now_ms,remaining,max_leases,leases,compute_sample,ai_sample})
+}
+fn private_regular(path:&Path)->Result<bool>{
+    match fs::symlink_metadata(path){
+        Ok(m) if m.file_type().is_file()&&m.permissions().mode()&0o077==0=>Ok(true),
+        Ok(_)=>Err(StoreError::UntrustedDirectory),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(false),
+        Err(e)=>Err(e.into())
+    }
+}
+/// Store directory must already exist, be private and be controlled exclusively
+/// by the trusted local supervisor. A lock is held until this value drops.
+pub struct DurableDevice {
+    dir:PathBuf,_lock:File,window:DeviceWindow,poisoned:bool,recovering:bool,
+}
+impl DurableDevice {
+    fn lock(dir:&Path)->Result<File>{
+        let m=fs::symlink_metadata(dir)?;
+        if !m.file_type().is_dir()||m.permissions().mode()&0o077!=0{return Err(StoreError::UntrustedDirectory)}
+        let path=dir.join("device.lock");private_regular(&path)?;
+        let f=OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(path)?;
+        f.try_lock().map_err(|_|StoreError::Locked)?;Ok(f)
+    }
+    pub fn create(dir:&Path,window:DeviceWindow)->Result<Self>{
+        let lock=Self::lock(dir)?;
+        if private_regular(&dir.join("device.state"))?||private_regular(&dir.join("device.next"))?{return Err(StoreError::Exists)}
+        // A fresh allocation may only be created by the authenticated adapter,
+        // never as recovery or after a denied/uncertain previous allocation.
+        if !window.leases.is_empty()||window.last_now_ms!=window.starts_at_ms{return corrupt()}
+        let mut s=Self{dir:dir.into(),_lock:lock,window,poisoned:false,recovering:false};s.persist()?;Ok(s)
+    }
+    pub fn open(dir:&Path)->Result<Self>{
+        let lock=Self::lock(dir)?;let path=dir.join("device.state");
+        if !private_regular(&path)?{return Err(StoreError::Missing)}
+        let mut bytes=Vec::new();File::open(path)?.take((MAX_BYTES+1) as u64).read_to_end(&mut bytes)?;
+        let window=decode(&bytes)?;
+        // An abandoned next file was never the published snapshot. Never
+        // use it as a fallback for missing/corrupt committed state.
+        let next=dir.join("device.next");
+        if private_regular(&next)?{fs::remove_file(next)?;File::open(dir)?.sync_all()?}
+        let recovering=window.leases.values().any(|c|c.active.is_some());
+        Ok(Self{dir:dir.into(),_lock:lock,window,poisoned:false,recovering})
+    }
+    fn persist(&mut self)->Result<()>{
+        let result=(||{
+            let bytes=encode(&self.window)?;let next=self.dir.join("device.next");
+            let mut f=OpenOptions::new().write(true).create_new(true).mode(0o600).open(&next)?;
+            f.write_all(&bytes)?;f.sync_all()?;
+            fs::rename(next,self.dir.join("device.state"))?;
+            File::open(&self.dir)?.sync_all()?;Ok(())
+        })();
+        if result.is_err(){self.poisoned=true}result
+    }
+    fn ready(&self)->Result<()>{
+        if self.poisoned{return Err(StoreError::Poisoned)}
+        if self.recovering{return Err(StoreError::RecoveryRequired)}Ok(())
+    }
+    fn commit<T>(&mut self,r:std::result::Result<T,DeviceDeny>)->Result<T>{
+        // Persist even denied transitions: clock and conservative samples can
+        // narrow on denial. Failed persistence never returns launch permission.
+        self.persist()?;r.map_err(StoreError::Device)
+    }
+    pub fn remaining(&self)->Budget{self.window.remaining()}
+    pub fn phase(&self,lease:&str)->Option<Phase>{self.window.phase(lease)}
+    pub fn unresolved(&self)->Vec<Attempt>{
+        self.window.leases.values().filter_map(|c|c.active.clone()).collect()
+    }
+    pub fn register(&mut self,scope:Scope,cap:Budget,now:u64)->Result<()>{
+        self.ready()?;let r=self.window.register(scope,cap,now);self.commit(r)
+    }
+    pub fn begin(&mut self,a:Attempt,o:&MissionOffer,g:&AdmissionGrant,r:Resources,now:u64)->Result<()>{
+        self.ready()?;let result=self.window.begin(a,o,g,r,now);self.commit(result)
+    }
+    pub fn finish(&mut self,a:&Attempt,digest:[u8;32],now:u64)->Result<Candidate>{
+        self.ready()?;let r=self.window.finish(a,digest,now);self.commit(r)
+    }
+    /// Trusted supervisor calls only AFTER proving the exact old worker is
+    /// stopped/reaped. No automatic re-execution, refund or candidate creation.
+    pub fn confirm_stopped(&mut self,a:&Attempt)->Result<()>{
+        if self.poisoned{return Err(StoreError::Poisoned)}
+        let r=self.window.interrupted(a);self.commit(r)?;
+        self.recovering=self.window.leases.values().any(|c|c.active.is_some())&&self.recovering;
+        Ok(())
+    }
+    /// Caller must stop/reap any active worker before revocation. During
+    /// recovery, use confirm_stopped first to keep unresolved attempts visible.
+    pub fn revoke(&mut self,lease:&str)->Result<()>{
+        self.ready()?;
+        if self.window.leases.get(lease).is_some_and(|c|c.active.is_some()){return Err(StoreError::RecoveryRequired)}
+        let r=self.window.revoke(lease);self.commit(r)
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use std::os::unix::fs::DirBuilderExt;
+    use std::sync::atomic::{AtomicU64,Ordering};
+    static SEQ:AtomicU64=AtomicU64::new(0);
+    struct Temp(PathBuf);
+    impl Temp{fn new()->Self{
+        let p=std::env::temp_dir().join(format!("aegis-node-store-{}-{}",std::process::id(),SEQ.fetch_add(1,Ordering::Relaxed)));
+        fs::DirBuilder::new().mode(0o700).create(&p).unwrap();Self(p)
+    }}
+    impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    fn b(c:u64,a:u64)->Budget{Budget{compute_units:c,ai_tokens:a}}
+    fn w()->DeviceWindow{DeviceWindow::new("node".into(),b(100,100),100,1000,10).unwrap()}
+    fn fixture()->(Attempt,MissionOffer,AdmissionGrant,Resources){
+        let scope=Scope{mission:"m".into(),agent:"a".into(),node:"node".into(),lease:"l".into(),epoch:1,expires_at_ms:1000};
+        let required=b(20,30);let obs=Some(Observation{availability:Availability::Available(100),observed_at_ms:100,expires_at_ms:999});
+        (Attempt{scope:scope.clone(),id:1,reservation:required},MissionOffer{mission:"m".into(),policy_revision:1,open:true,required},
+        AdmissionGrant{scope,policy_revision:1,required,owner_limit:b(100,100),allowed:true,expires_at_ms:999},Resources{compute:obs,ai:obs})
+    }
+    #[test] fn restart_preserves_charge_and_fences_uncertain_worker(){
+        let t=Temp::new();let(mut a,o,g,r)=fixture();
+        {let mut s=DurableDevice::create(&t.0,w()).unwrap();s.register(a.scope.clone(),b(100,100),100).unwrap();s.begin(a.clone(),&o,&g,r,101).unwrap();}
+        let mut s=DurableDevice::open(&t.0).unwrap();
+        assert_eq!(s.remaining(),b(80,70));assert_eq!(s.unresolved(),vec![a.clone()]);
+        assert!(matches!(s.finish(&a,[1;32],102),Err(StoreError::RecoveryRequired)));
+        assert!(matches!(s.begin(a.clone(),&o,&g,r,102),Err(StoreError::RecoveryRequired)));
+        let mut wrong=a.clone();wrong.id=2;assert!(s.confirm_stopped(&wrong).is_err());
+        s.confirm_stopped(&a).unwrap();
+        assert!(matches!(s.begin(a.clone(),&o,&g,r,102),Err(StoreError::Device(DeviceDeny::Admission(AdmissionDeny::Core(Deny::Replay))))));
+        a.id=2;s.begin(a.clone(),&o,&g,r,103).unwrap();s.finish(&a,[1;32],104).unwrap();
+        drop(s);let s=DurableDevice::open(&t.0).unwrap();assert_eq!(s.remaining(),b(60,40));assert_eq!(s.phase("l"),Some(Phase::Candidate));
+    }
+    #[test] fn exclusive_lock_and_no_reset(){
+        let t=Temp::new();let s=DurableDevice::create(&t.0,w()).unwrap();
+        assert!(matches!(DurableDevice::open(&t.0),Err(StoreError::Locked)));
+        drop(s);assert!(matches!(DurableDevice::create(&t.0,w()),Err(StoreError::Exists)));
+        assert!(DurableDevice::open(&t.0).is_ok());
+    }
+    #[test] fn corrupted_or_missing_snapshot_never_resets(){
+        let t=Temp::new();let s=DurableDevice::create(&t.0,w()).unwrap();drop(s);
+        let path=t.0.join("device.state");let mut bytes=fs::read(&path).unwrap();bytes[10]^=1;fs::write(&path,bytes).unwrap();
+        assert!(matches!(DurableDevice::open(&t.0),Err(StoreError::Corrupt)));
+        assert!(matches!(DurableDevice::create(&t.0,w()),Err(StoreError::Exists)));
+        fs::remove_file(path).unwrap();
+        OpenOptions::new().write(true).create_new(true).mode(0o600).open(t.0.join("device.next")).unwrap();
+        assert!(matches!(DurableDevice::open(&t.0),Err(StoreError::Missing)));
+        assert!(matches!(DurableDevice::create(&t.0,w()),Err(StoreError::Exists)));
+    }
+    #[test] fn persistence_failure_poisoned_and_no_launch_permission(){
+        let t=Temp::new();let(a,o,g,r)=fixture();let mut s=DurableDevice::create(&t.0,w()).unwrap();
+        s.register(a.scope.clone(),b(100,100),100).unwrap();
+        OpenOptions::new().write(true).create_new(true).mode(0o600).open(t.0.join("device.next")).unwrap();
+        assert!(matches!(s.begin(a.clone(),&o,&g,r,101),Err(StoreError::Io(_))));
+        assert!(matches!(s.begin(a,&o,&g,r,102),Err(StoreError::Poisoned)));
+        drop(s);let s=DurableDevice::open(&t.0).unwrap();assert_eq!(s.remaining(),b(100,100));assert!(s.unresolved().is_empty());
+    }
+    #[test] fn denied_sample_narrowing_is_durable(){
+        let t=Temp::new();let(a,o,mut g,mut r)=fixture();
+        let mut s=DurableDevice::create(&t.0,w()).unwrap();s.register(a.scope.clone(),b(100,100),100).unwrap();
+        r.ai.as_mut().unwrap().availability=Availability::Available(10);g.allowed=false;
+        assert!(s.begin(a.clone(),&o,&g,r,101).is_err());drop(s);
+        let mut s=DurableDevice::open(&t.0).unwrap();g.allowed=true;r.ai.as_mut().unwrap().observed_at_ms=102;
+        r.ai.as_mut().unwrap().availability=Availability::Available(100);
+        assert!(matches!(s.begin(a,&o,&g,r,102),Err(StoreError::Device(DeviceDeny::Admission(AdmissionDeny::Insufficient(Dimension::Ai))))));
+        assert_eq!(s.remaining(),b(100,100));
+    }
+}
