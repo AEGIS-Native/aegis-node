@@ -33,6 +33,7 @@ pub struct Core {
     remaining: Budget,
     last_id: u64,
     active: Option<Attempt>,
+    candidate: Option<Candidate>,
     phase: Phase,
 }
 impl Core {
@@ -42,7 +43,7 @@ impl Core {
             || scope.epoch == 0 || scope.expires_at_ms == 0 {
             return Err(Deny::InvalidScope);
         }
-        Ok(Self { scope, remaining: budget, last_id: 0, active: None, phase: Phase::Ready })
+        Ok(Self { scope, remaining: budget, last_id: 0, active: None, candidate: None, phase: Phase::Ready })
     }
     pub fn phase(&self) -> Phase { self.phase }
     pub fn remaining(&self) -> Budget { self.remaining }
@@ -78,7 +79,9 @@ impl Core {
         if artifact_sha256 == [0; 32] { return Err(Deny::InvalidResult); }
         self.active = None;
         self.phase = Phase::Candidate;
-        Ok(Candidate { attempt: attempt.clone(), artifact_sha256 })
+        let candidate=Candidate { attempt: attempt.clone(), artifact_sha256 };
+        self.candidate=Some(candidate.clone());
+        Ok(candidate)
     }
     /// Call only after the supervisor has stopped/reaped the worker.
     pub fn interrupted(&mut self, attempt: &Attempt) -> Result<(), Deny> {
@@ -92,6 +95,7 @@ impl Core {
     /// enforces revocation at submission, including already returned candidates.
     pub fn revoke(&mut self) {
         self.active = None;
+        self.candidate = None;
         self.phase = Phase::Revoked;
     }
 }

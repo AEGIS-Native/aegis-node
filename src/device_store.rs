@@ -4,7 +4,7 @@
 use super::*;
 use std::{fs::{self,File,OpenOptions},io::{Read,Write},path::{Path,PathBuf}};
 use std::os::unix::fs::{OpenOptionsExt,PermissionsExt};
-const MAGIC:&[u8]=b"AEGISNODE1";
+const MAGIC:&[u8]=b"AEGISNODE2";
 const MAX_BYTES:usize=16*1024*1024;
 
 #[derive(Debug)]
@@ -44,6 +44,10 @@ fn encode(w:&DeviceWindow)->Result<Vec<u8>>{
         scope(&mut out,&c.scope);budget(&mut out,c.remaining);num(&mut out,c.last_id);
         out.push(match c.phase{Phase::Ready=>0,Phase::Running=>1,Phase::Candidate=>2,Phase::Revoked=>3});
         if let Some(a)=&c.active{num(&mut out,a.id);budget(&mut out,a.reservation)}
+        if let Some(candidate)=&c.candidate{
+            num(&mut out,candidate.attempt.id);budget(&mut out,candidate.attempt.reservation);
+            out.extend(candidate.artifact_sha256);
+        }
         if out.len()>MAX_BYTES-8{return corrupt()}
     }
     let sum=check(&out);num(&mut out,sum);Ok(out)
@@ -108,7 +112,12 @@ fn decode(bytes:&[u8])->Result<DeviceWindow>{
             if id==0||id!=last_id||(reservation.compute_units==0&&reservation.ai_tokens==0){return corrupt()}
             c.active=Some(Attempt{scope:c.scope.clone(),id,reservation});
         }
-        if c.phase==Phase::Candidate&&last_id==0{return corrupt()}
+        if c.phase==Phase::Candidate{
+            let id=r.num()?;let reservation=r.budget()?;
+            let artifact_sha256:[u8;32]=r.take(32)?.try_into().map_err(|_|StoreError::Corrupt)?;
+            if id==0||id!=last_id||artifact_sha256==[0;32]||(reservation.compute_units==0&&reservation.ai_tokens==0){return corrupt()}
+            c.candidate=Some(Candidate{attempt:Attempt{scope:c.scope.clone(),id,reservation},artifact_sha256});
+        }
         if leases.insert(id,c).is_some(){return corrupt()}
     }
     if r.p!=body.len(){return corrupt()}
@@ -128,23 +137,28 @@ pub struct DurableDevice {
     dir:PathBuf,_lock:File,window:DeviceWindow,poisoned:bool,recovering:bool,
 }
 impl DurableDevice {
-    fn lock(dir:&Path)->Result<File>{
+    fn lock(dir:&Path,fresh:bool)->Result<File>{
         let m=fs::symlink_metadata(dir)?;
         if !m.file_type().is_dir()||m.permissions().mode()&0o077!=0{return Err(StoreError::UntrustedDirectory)}
-        let path=dir.join("device.lock");private_regular(&path)?;
-        let f=OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(path)?;
-        f.try_lock().map_err(|_|StoreError::Locked)?;Ok(f)
+        let path=dir.join("device.lock");let exists=private_regular(&path)?;
+        if fresh && (exists||private_regular(&dir.join("device.state"))?||private_regular(&dir.join("device.next"))?){return Err(StoreError::Exists)}
+        if !fresh&&!exists{return Err(StoreError::Missing)}
+        let f=OpenOptions::new().read(true).write(true).create_new(fresh).mode(0o600).open(path)?;
+        f.try_lock().map_err(|_|StoreError::Locked)?;
+        // Persistent initialization marker: even a lost snapshot cannot be
+        // mistaken for a fresh allocation. Never unlink this lock inode.
+        if fresh{f.sync_all()?;File::open(dir)?.sync_all()?}
+        Ok(f)
     }
     pub fn create(dir:&Path,window:DeviceWindow)->Result<Self>{
-        let lock=Self::lock(dir)?;
-        if private_regular(&dir.join("device.state"))?||private_regular(&dir.join("device.next"))?{return Err(StoreError::Exists)}
+        let lock=Self::lock(dir,true)?;
         // A fresh allocation may only be created by the authenticated adapter,
         // never as recovery or after a denied/uncertain previous allocation.
         if !window.leases.is_empty()||window.last_now_ms!=window.starts_at_ms{return corrupt()}
         let mut s=Self{dir:dir.into(),_lock:lock,window,poisoned:false,recovering:false};s.persist()?;Ok(s)
     }
     pub fn open(dir:&Path)->Result<Self>{
-        let lock=Self::lock(dir)?;let path=dir.join("device.state");
+        let lock=Self::lock(dir,false)?;let path=dir.join("device.state");
         if !private_regular(&path)?{return Err(StoreError::Missing)}
         let mut bytes=Vec::new();File::open(path)?.take((MAX_BYTES+1) as u64).read_to_end(&mut bytes)?;
         let window=decode(&bytes)?;
@@ -176,6 +190,13 @@ impl DurableDevice {
     }
     pub fn remaining(&self)->Budget{self.window.remaining()}
     pub fn phase(&self,lease:&str)->Option<Phase>{self.window.phase(lease)}
+    /// Read the exact persisted result after a crash before publication.
+    /// Never invent a fresh outcome or allow an expired/revoked grant here;
+    /// the authenticated adapter must re-check the Hub before any submission.
+    pub fn candidate(&self,lease:&str)->Result<Option<Candidate>>{
+        self.ready()?;
+        Ok(self.window.leases.get(lease).and_then(|c|c.candidate.clone()))
+    }
     pub fn unresolved(&self)->Vec<Attempt>{
         self.window.leases.values().filter_map(|c|c.active.clone()).collect()
     }
@@ -235,7 +256,10 @@ mod tests{
         s.confirm_stopped(&a).unwrap();
         assert!(matches!(s.begin(a.clone(),&o,&g,r,102),Err(StoreError::Device(DeviceDeny::Admission(AdmissionDeny::Core(Deny::Replay))))));
         a.id=2;s.begin(a.clone(),&o,&g,r,103).unwrap();s.finish(&a,[1;32],104).unwrap();
-        drop(s);let s=DurableDevice::open(&t.0).unwrap();assert_eq!(s.remaining(),b(60,40));assert_eq!(s.phase("l"),Some(Phase::Candidate));
+        drop(s);let mut s=DurableDevice::open(&t.0).unwrap();assert_eq!(s.remaining(),b(60,40));assert_eq!(s.phase("l"),Some(Phase::Candidate));
+        assert_eq!(s.candidate("l").unwrap(),Some(Candidate{attempt:a,artifact_sha256:[1;32]}));
+        s.revoke("l").unwrap();drop(s);
+        assert_eq!(DurableDevice::open(&t.0).unwrap().candidate("l").unwrap(),None);
     }
     #[test] fn exclusive_lock_and_no_reset(){
         let t=Temp::new();let s=DurableDevice::create(&t.0,w()).unwrap();
@@ -249,9 +273,17 @@ mod tests{
         assert!(matches!(DurableDevice::open(&t.0),Err(StoreError::Corrupt)));
         assert!(matches!(DurableDevice::create(&t.0,w()),Err(StoreError::Exists)));
         fs::remove_file(path).unwrap();
+        assert!(matches!(DurableDevice::open(&t.0),Err(StoreError::Missing)));
+        assert!(matches!(DurableDevice::create(&t.0,w()),Err(StoreError::Exists)));
         OpenOptions::new().write(true).create_new(true).mode(0o600).open(t.0.join("device.next")).unwrap();
         assert!(matches!(DurableDevice::open(&t.0),Err(StoreError::Missing)));
         assert!(matches!(DurableDevice::create(&t.0,w()),Err(StoreError::Exists)));
+    }
+    #[test] fn orphaned_initialization_marker_never_refills(){
+        let t=Temp::new();
+        OpenOptions::new().write(true).create_new(true).mode(0o600).open(t.0.join("device.lock")).unwrap();
+        assert!(matches!(DurableDevice::create(&t.0,w()),Err(StoreError::Exists)));
+        assert!(matches!(DurableDevice::open(&t.0),Err(StoreError::Missing)));
     }
     #[test] fn persistence_failure_poisoned_and_no_launch_permission(){
         let t=Temp::new();let(a,o,g,r)=fixture();let mut s=DurableDevice::create(&t.0,w()).unwrap();
