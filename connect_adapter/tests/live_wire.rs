@@ -10,6 +10,17 @@ use std::{fs,path::PathBuf,process::{Child,Command,Stdio},time::{SystemTime,UNIX
 use std::os::unix::fs::{MetadataExt,PermissionsExt};
 
 const DIGEST:[u8;32]=[0xba,0x78,0x16,0xbf,0x8f,0x01,0xcf,0xea,0x41,0x41,0x40,0xde,0x5d,0xae,0x22,0x23,0xb0,0x03,0x61,0xa3,0x96,0x17,0x7a,0x9c,0xb4,0x10,0xff,0x61,0xf2,0x00,0x15,0xad];
+/// Optional model-written artifact for a staged real-agent run: the owner
+/// supplies the exact file and its SHA-256; the fixed worker only carries it.
+fn artifact()->Option<(PathBuf,[u8;32],Vec<u8>)>{
+    let p=PathBuf::from(std::env::var_os("NI11_TEST_ARTIFACT_FILE")?);
+    let hex=std::env::var("NI11_TEST_ARTIFACT_SHA").expect("artifact file needs its sha256");
+    assert!(hex.len()==64,"sha256 hex");
+    let mut d=[0u8;32];for i in 0..32{d[i]=u8::from_str_radix(&hex[2*i..2*i+2],16).expect("hex");}
+    let bytes=fs::read(&p).expect("artifact file");
+    Some((p,d,bytes))
+}
+fn expected()->(Vec<u8>,[u8;32]){artifact().map(|(_,d,b)|(b,d)).unwrap_or((b"abc".to_vec(),DIGEST))}
 fn e(s:&str)->String{std::env::var(s).expect("explicit isolated fixture input")}
 fn now()->u64{SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis().try_into().unwrap()}
 fn b(c:u64,a:u64)->Budget{Budget{compute_units:c,ai_tokens:a}}
@@ -24,7 +35,9 @@ impl LocalAuthority for Local{
     }
 }
 #[test]fn fixed_worker(){
-    if let Some(p)=std::env::var_os("NI11_ADAPTER_WORKER_OUT"){fs::write(p,b"abc").unwrap();}
+    if let Some(p)=std::env::var_os("NI11_ADAPTER_WORKER_OUT"){
+        match std::env::var_os("NI11_TEST_ARTIFACT_FILE"){Some(a)=>{fs::write(p,fs::read(a).unwrap()).unwrap();}None=>{fs::write(p,b"abc").unwrap();}}
+    }
 }
 struct Handle(Child);
 impl Drop for Handle{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
@@ -33,15 +46,17 @@ impl WorkerProvider for Worker{
     type Handle=Handle;
     fn start(&mut self,_:&Attempt)->Started<Handle>{
         self.starts+=1;
-        match Command::new(std::env::current_exe().unwrap()).args(["--exact","fixed_worker"])
-            .env_clear().env("NI11_ADAPTER_WORKER_OUT",&self.path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn(){
+        let mut cmd=Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact","fixed_worker"]).env_clear().env("NI11_ADAPTER_WORKER_OUT",&self.path);
+        if let Some((p,_,_))=artifact(){cmd.env("NI11_TEST_ARTIFACT_FILE",p);}
+        match cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn(){
             Ok(child)=>Started::Running(Handle(child)),Err(_)=>Started::NotStarted
         }
     }
     fn poll(&mut self,h:&mut Handle)->Polled{
         match h.0.try_wait(){
             Ok(None)=>Polled::Running,
-            Ok(Some(s))=>Polled::Stopped((s.success()&&fs::read(&self.path).ok().as_deref()==Some(b"abc")).then_some(DIGEST)),
+            Ok(Some(s))=>{let (want,digest)=expected();Polled::Stopped((s.success()&&fs::read(&self.path).ok().as_deref()==Some(want.as_slice())).then_some(digest))},
             Err(_)=>Polled::Uncertain,
         }
     }
@@ -187,9 +202,9 @@ fn adapter_cycle(){
             p=>panic!("unexpected fixture progress {:?}",p)
         }
     };
-    assert_eq!(s.store().remaining(),b(70,90));assert_eq!(c.artifact_sha256,DIGEST);drop(s);
+    assert_eq!(s.store().remaining(),b(70,90));assert_eq!(c.artifact_sha256,expected().1);drop(s);
     let store=DurableDevice::open(&dir).unwrap();
-    let content=fs::read_to_string(artifact).unwrap();assert_eq!(content,"abc");
+    let content=fs::read_to_string(artifact).unwrap();assert_eq!(content.as_bytes(),expected().0.as_slice());
     let origin=e("NI11_TEST_ORIGIN");
     let retry_owned=std::env::var("NI11_TEST_RETRY_KEY").unwrap_or_else(|_|"ni11-cross-language-001".into());let retry=retry_owned.as_str();
     local.allow_reads=Some(1);
