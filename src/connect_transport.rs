@@ -9,7 +9,7 @@ const MAX_OUTPUT:usize=64*1024;
 const MAX_WAIT:Duration=Duration::from_secs(45);
 
 #[derive(Debug,PartialEq,Eq)]
-pub enum TransportError{Configuration,Unavailable,Uncertain,OutputLimit}
+pub enum TransportError{Configuration,Unavailable,Uncertain,OutputLimit,InvalidEnvelope}
 /// Raw bounded CLI envelope; even exit 0 is NOT proof of a current grant or
 /// accepted contribution. The trusted caller must decode and validate it.
 pub struct ConnectReply{pub exit:i32,pub envelope:String}
@@ -133,9 +133,12 @@ impl ConnectTransport{
             thread::sleep(Duration::from_millis(5).min(deadline.saturating_duration_since(Instant::now())));
         }
         let exit=status.and_then(|s|s.code()).ok_or(TransportError::Uncertain)?;
+        // A completed process with unusable output is a protocol failure,
+        // not evidence of a transient read outage. Actual I/O and deadline
+        // uncertainty above retain their distinct classification.
         let envelope=String::from_utf8(result.unwrap().map_err(|_|TransportError::Uncertain)?)
-            .map_err(|_|TransportError::Uncertain)?;
-        if envelope.trim().is_empty()||!(0..=3).contains(&exit){return Err(TransportError::Uncertain)}
+            .map_err(|_|TransportError::InvalidEnvelope)?;
+        if envelope.trim().is_empty()||!(0..=3).contains(&exit){return Err(TransportError::InvalidEnvelope)}
         Ok(ConnectReply{exit,envelope})
     }
 }
@@ -164,6 +167,12 @@ mod tests{
         assert!(matches!(c.binding("--as"),Err(TransportError::Configuration)));
         fs::set_permissions(&c.credential,fs::Permissions::from_mode(0o644)).unwrap();
         assert!(matches!(c.binding("issue-1"),Err(TransportError::Configuration)));
+    }
+    #[test]fn completed_invalid_output_is_not_uncertain(){
+        for body in ["exit 0","printf '  \\n'","printf '\\377'","printf '{}'; exit 9"]{
+            let t=Temp::new();let c=fixture(&t,body,Duration::from_secs(2));
+            assert!(matches!(c.binding("issue-1"),Err(TransportError::InvalidEnvelope)));
+        }
     }
     #[test]fn bounded_timeout_and_output(){
         let t=Temp::new();

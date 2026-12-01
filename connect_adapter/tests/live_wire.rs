@@ -63,6 +63,43 @@ fn session(dir:&PathBuf)->ConnectSession{
     ConnectSession::new(transport,handle,30_000).unwrap()
 }
 
+// Local process fixture: no network, no real credentials and no mission-selected command.
+#[test]
+fn completed_invalid_binding_stops_active_worker(){
+    use std::os::unix::fs::DirBuilderExt;
+    use std::sync::atomic::{AtomicU64,Ordering};
+    static SEQ:AtomicU64=AtomicU64::new(0);
+    struct Temp(PathBuf);
+    impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    for bad in ["exit 0","printf '\\377'","printf '{}'","printf '{}'; exit 9"]{
+        let dir=std::env::temp_dir().join(format!("aegis-invalid-binding-{}-{}",std::process::id(),SEQ.fetch_add(1,Ordering::Relaxed)));
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();let _guard=Temp(dir.clone());
+        let spool=dir.join("spool");fs::DirBuilder::new().mode(0o700).create(&spool).unwrap();
+        let script=dir.join("connect.sh");let credential=dir.join("fixture.json");
+        fs::write(&credential,b"fixture-only").unwrap();fs::set_permissions(&credential,fs::Permissions::from_mode(0o600)).unwrap();
+        let t=now();let expires=t+60_000;let required=b(30,10);
+        let scope=Scope{mission:"issue-1".into(),agent:"agt_a".into(),node:"fixture-node".into(),lease:"lease_a".into(),epoch:1,expires_at_ms:expires};
+        let a=Attempt{scope:scope.clone(),id:1,reservation:required};
+        let good=serde_json::json!({"ok":true,"contract":1,"command":"execution-binding","as":"fixture-agent","data":{
+            "issue_id":"issue-1","agent_id":"agt_a","lease_id":"lease_a","policy_revision":1,
+            "required":{"compute_units":30,"ai_tokens":10},"checked_at":t,"expires_at":expires}});
+        fs::write(&script,format!("printf '%s\\n' '{}'",good)).unwrap();
+        let transport=ConnectTransport::new(fs::canonicalize("/bin/sh").unwrap(),script.clone(),credential,"fixture-agent".into(),Duration::from_secs(2)).unwrap();
+        let connect=ConnectSession::new(transport,"fixture-agent".into(),30_000).unwrap();
+        let mut local=Local{grant:AdmissionGrant{scope:scope.clone(),policy_revision:1,required,owner_limit:b(100,100),allowed:true,expires_at_ms:expires},allow_reads:None,reads:0};
+        let sample=Some(Observation{availability:Availability::Available(100),observed_at_ms:t,expires_at_ms:expires});
+        let resources=Resources{compute:sample,ai:sample};
+        let w=DeviceWindow::new(scope.node.clone(),b(100,100),t,expires,10).unwrap();
+        let mut store=DurableDevice::create(&spool,w).unwrap();store.register(scope,b(100,100),t).unwrap();
+        let mut s=Supervisor::new(store,Worker{path:dir.join("result"),starts:0});
+        assert_eq!(connect.step(&mut s,&a,1,resources,&mut local).unwrap(),Progress::Running);
+        fs::write(&script,bad).unwrap();
+        assert_eq!(connect.step(&mut s,&a,1,resources,&mut local).unwrap(),Progress::Interrupted);
+        assert!(s.store().candidate(&a.scope.lease).unwrap().is_none());
+        assert!(s.store().unresolved().is_empty());assert_eq!(s.store().remaining(),b(70,90));
+    }
+}
+
 #[test]
 #[ignore="explicit isolated loopback discovery/claim"]
 fn discover_claim(){
