@@ -108,6 +108,12 @@ fn adapter_cycle(){
     let artifact=dir.join("adapter-worker.out");
     let mut s=Supervisor::new(store,Worker{path:artifact.clone(),starts:0});
     assert_eq!(connect.step(&mut s,&a,revision,resources,&mut local).unwrap(),Progress::Running);
+    if std::env::var_os("NI11_TEST_TRANSIENT_POLL").is_some(){
+        assert_eq!(connect.step(&mut s,&a,revision,resources,&mut local).unwrap(),Progress::Running);
+        assert!(s.store().candidate(&a.scope.lease).unwrap().is_none());
+        assert_eq!(s.store().remaining(),b(70,90));
+        println!("NI11_TRANSIENT_POLL_PASS");
+    }
     let until=Instant::now()+Duration::from_secs(10);
     let c=loop{
         match connect.step(&mut s,&a,revision,resources,&mut local).unwrap(){
