@@ -181,6 +181,12 @@ impl<P:WorkerProvider> Supervisor<P>{
         let r=self.stopped(&a.attempt)?;
         self.blocked=!self.store.unresolved().is_empty();Ok(r)
     }
+    /// A reviewer asked for a REVISE of the candidate this lease returned: reopen the same lease for the author's next attempt (id last+1, charged as any
+    /// attempt, no refund). Only with no live worker (Busy otherwise) and no unresolved attempt; the exact candidate, scope and recovery rules are the store's.
+    pub fn reopen_for_revision(&mut self,c:&Candidate,now:u64)->Result<(),RunError>{
+        if self.active.is_some(){return Err(RunError::Busy)}
+        self.store.reopen_for_revision(c,now)?;Ok(())
+    }
     /// On restart or ambiguous launch, a trusted supervisor/OS reconciliation
     /// must prove exact old worker stop/reap before this method is called.
     /// Do not use a bare PID or a network assertion as that proof.
@@ -258,6 +264,25 @@ mod tests{
             if h.0.try_wait().ok().flatten().is_some(){return true}
             h.0.kill().is_ok()&&h.0.wait().is_ok()
         }
+    }
+    #[test]fn supervisor_reopens_for_revision_only_the_exact_candidate_with_no_live_worker(){
+        let t=Temp::new();let (a,_,g,r)=fixture();
+        let w=DeviceWindow::new("node".into(),b(100,100),100,1000,10).unwrap();
+        let mut s=Supervisor::new(DurableDevice::create(&t.0,w).unwrap(),fake());
+        let binding=|a:&Attempt,at:u64|HubBinding{issue_id:a.scope.mission.clone(),agent_id:a.scope.agent.clone(),lease_id:a.scope.lease.clone(),policy_revision:1,required:a.reservation,checked_at_ms:at,expires_at_ms:a.scope.expires_at_ms};
+        let first=binding(&a,101);
+        assert_eq!(s.drive_bound(&a,r,101,Some(&first),Some(&g),30_000).unwrap(),Progress::Running);
+        let c=match s.drive_bound(&a,r,102,Some(&first),Some(&g),30_000).unwrap(){Progress::Candidate(c)=>c,x=>panic!("{:?}",x)};
+        let mut other=c.clone();other.artifact_sha256=[9;32];
+        assert!(matches!(s.reopen_for_revision(&other,103),Err(RunError::Store(_))),"another candidate");
+        s.reopen_for_revision(&c,103).unwrap();
+        assert_eq!(s.store.phase("l"),Some(Phase::Ready));assert_eq!(s.store.remaining(),b(80,70),"no refund");
+        // the revision attempt is last_id+1 and is charged as any attempt; the old id stays a Replay
+        let mut a2=a.clone();a2.id=2;
+        assert!(s.start_bound(a.clone(),&first,&g,r,104,30_000).is_err(),"id 1 is a Replay");
+        s.start_bound(a2.clone(),&binding(&a2,104),&g,r,104,30_000).unwrap();
+        assert_eq!(s.store.remaining(),b(60,40));
+        assert!(matches!(s.reopen_for_revision(&c,105),Err(RunError::Busy)),"a live worker: Busy");
     }
     #[test]fn resident_registers_only_exact_new_leases_in_one_durable_window(){
         let t=Temp::new();let (a,_,g,r)=fixture();
