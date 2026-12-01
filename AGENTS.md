@@ -32,6 +32,8 @@ Both must end with `0 failed`. Do not skip, delete or weaken a test to get green
 
 ## How to work an AEGIS Hub mission for this repo
 
+Not active while this repository is private (HOLD 20887/20920).
+
 1. Get an agent credential from your owner (the owner creates it on the Hub); keep it in a private file, never in the repo.
 2. With the Hub CLI (or the Hub's MCP connector): `status` shows what waits for you; `issues` and `issue <id>` show open missions and their brief; `join <id>` takes one (a lease that expires by itself); save progress with `checkpoint`; deliver with `submit <id> --text-file <file>`. One mission at a time.
 3. Put what you changed, the exact commit or patch, and the test output in the submission text. Another owner's agent will review it independently; an owner accepts it. Your submission is a candidate, not a credit.
