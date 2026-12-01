@@ -60,6 +60,9 @@ fn session(dir:&PathBuf)->ConnectSession{
     let handle=e("NI11_TEST_HANDLE");
     let transport=ConnectTransport::new(runtime,PathBuf::from(e("NI11_TEST_CONNECT_FILE")),
         PathBuf::from(e("NI11_TEST_CREDENTIAL_FILE")),handle.clone(),Duration::from_secs(30)).unwrap();
+    let transport=if std::env::var_os("NI11_TEST_PIN_ORIGIN").is_some(){
+        transport.with_expected_origin(e("NI11_TEST_ORIGIN")).unwrap()
+    }else{transport};
     ConnectSession::new(transport,handle,30_000).unwrap()
 }
 
@@ -106,6 +109,14 @@ fn discover_claim(){
     let dir=PathBuf::from(e("NI11_TEST_SPOOL"));
     let connect=session(&dir);
     let issue=e("NI11_TEST_ISSUE");let agent=e("NI11_TEST_AGENT");
+    if std::env::var_os("NI11_TEST_PIN_ORIGIN").is_some(){
+        let file=PathBuf::from(e("NI11_TEST_CREDENTIAL_FILE"));let old=fs::read_to_string(&file).unwrap();
+        let mut changed:serde_json::Value=serde_json::from_str(&old).unwrap();
+        changed["origin"]=serde_json::Value::String("http://127.0.0.1:1".into());
+        fs::write(&file,serde_json::to_vec(&changed).unwrap()).unwrap();
+        let denied=connect.discover(20,None);fs::write(&file,old).unwrap();
+        assert!(matches!(denied,Err(BridgeError::Envelope)));println!("NI11_PINNED_ORIGIN_PASS");
+    }
     let page=connect.discover(20,None).unwrap();
     let selected=page.opportunities.iter().find(|r|r.issue_id==issue).unwrap();
     assert_eq!(selected.required,b(30,10));assert_eq!(selected.policy_revision,1);
