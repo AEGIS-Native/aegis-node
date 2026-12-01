@@ -382,6 +382,11 @@ impl DurableDevice {
     pub fn finish(&mut self,a:&Attempt,digest:[u8;32],now:u64)->Result<Candidate>{
         self.ready()?;let r=self.window.finish(a,digest,now);self.commit(r)
     }
+    /// A REVISE verdict returned for the candidate this lease submitted: the same lease may run one more attempt (id last+1, charged as any attempt).
+    /// Persisted like finish; refused while any attempt is unresolved (RecoveryRequired).
+    pub fn reopen_for_revision(&mut self,c:&Candidate,now:u64)->Result<()>{
+        self.ready()?;let r=self.window.reopen_for_revision(c,now);self.commit(r)
+    }
     /// Trusted supervisor calls only AFTER proving the exact old worker is
     /// stopped/reaped. No automatic re-execution, refund or candidate creation.
     pub fn confirm_stopped(&mut self,a:&Attempt)->Result<()>{
@@ -495,6 +500,23 @@ mod tests{
         assert!(s.spool_return(&binding,&g,"https://example.invalid","agent","retry_key","abc",d,104,30).is_err());
     }
 
+    #[test] fn reopen_for_revision_survives_restart_and_keeps_charge_and_ids(){
+        let t=Temp::new();let(mut a,o,g,r)=fixture();
+        let mut s=DurableDevice::create(&t.0,w()).unwrap();
+        s.register(a.scope.clone(),b(100,100),100).unwrap();s.begin(a.clone(),&o,&g,r,101).unwrap();
+        let c=s.finish(&a,[1;32],102).unwrap();assert_eq!(s.remaining(),b(80,70));
+        let mut other=c.clone();other.artifact_sha256=[9;32];
+        assert!(s.reopen_for_revision(&other,103).is_err(),"another candidate");
+        s.reopen_for_revision(&c,103).unwrap();
+        assert_eq!(s.phase("l"),Some(Phase::Ready));assert_eq!(s.candidate("l").unwrap(),None);assert_eq!(s.remaining(),b(80,70),"no refund");
+        drop(s);let mut s=DurableDevice::open(&t.0).unwrap();
+        assert_eq!(s.phase("l"),Some(Phase::Ready));assert_eq!(s.remaining(),b(80,70));assert_eq!(s.candidate("l").unwrap(),None);
+        assert!(matches!(s.begin(a.clone(),&o,&g,r,104),Err(StoreError::Device(DeviceDeny::Admission(AdmissionDeny::Core(Deny::Replay))))),"id == last_id");
+        a.id=2;s.begin(a.clone(),&o,&g,r,105).unwrap();assert_eq!(s.remaining(),b(60,40),"the revision attempt is charged");
+        assert!(s.reopen_for_revision(&c,106).is_err(),"Running is refused");
+        s.finish(&a,[2;32],106).unwrap();drop(s);
+        let s=DurableDevice::open(&t.0).unwrap();assert_eq!(s.phase("l"),Some(Phase::Candidate));
+    }
     #[test] fn recovery_path_is_derived_from_persisted_attempt_and_requires_original_intent(){
         let t=Temp::new();let(a,o,g,r)=fixture();
         let mut s=DurableDevice::create(&t.0,w()).unwrap();

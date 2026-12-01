@@ -121,6 +121,12 @@ impl DeviceWindow {
         self.leases.get_mut(&attempt.scope.lease).ok_or(DeviceDeny::UnknownLease)?
             .finish(attempt,digest,now).map_err(DeviceDeny::Core)
     }
+    /// A REVISE came back: reopen the lease for the author's next attempt (exact returned candidate; see Core::reopen_for_revision). No refund.
+    pub fn reopen_for_revision(&mut self,c:&Candidate,now:u64)->Result<(),DeviceDeny>{
+        self.time(now)?;
+        self.leases.get_mut(&c.attempt.scope.lease).ok_or(DeviceDeny::UnknownLease)?
+            .reopen_for_revision(c,now).map_err(DeviceDeny::Core)
+    }
     /// Call after confirmed worker exit only; no refund or new budget.
     pub fn interrupted(&mut self,attempt:&Attempt)->Result<(),DeviceDeny>{
         self.leases.get_mut(&attempt.scope.lease).ok_or(DeviceDeny::UnknownLease)?

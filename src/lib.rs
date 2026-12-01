@@ -92,6 +92,20 @@ impl Core {
         self.candidate=Some(candidate.clone());
         Ok(candidate)
     }
+    /// A reviewer asked for a REVISE: the author fixes its own submission on the SAME held lease. Only the exact candidate this lease
+    /// returned, while the scope is unexpired, reopens it: phase Ready, candidate and active cleared. The last id is kept (the next attempt
+    /// must be last_id+1; the old id stays a Replay) and the remaining budget is kept (the next begin() charges like any attempt; no refund).
+    /// Never from Running, Ready or Revoked, and never for another or stale candidate.
+    pub fn reopen_for_revision(&mut self, returned: &Candidate, now_ms: u64) -> Result<(), Deny> {
+        if self.phase == Phase::Revoked { return Err(Deny::Revoked); }
+        if now_ms >= self.scope.expires_at_ms { return Err(Deny::Expired); }
+        if self.phase != Phase::Candidate || self.candidate.as_ref() != Some(returned) { return Err(Deny::Stale); }
+        self.candidate = None;
+        self.active = None;
+        self.active_revision = None;
+        self.phase = Phase::Ready;
+        Ok(())
+    }
     /// True only for the exact attempt this lease already began and then
     /// provably stopped: same full scope, the retained last id, phase Ready
     /// (begin() is the only way last_id advances; interrupted() the only way
@@ -149,6 +163,34 @@ mod tests {
         assert_eq!(c.begin(req(1), 100), Err(Deny::Expired));
         assert_eq!(c.begin(req(0), 1), Err(Deny::Replay));
         assert_eq!(c.remaining(), budget());
+    }
+    #[test] fn reopen_for_revision_exact_candidate_only() {
+        let mut c = core(); let r = req(1); c.begin(r.clone(), 1).unwrap();
+        let cand = c.finish(&r, [1; 32], 2).unwrap();
+        let rem = c.remaining();
+        let mut other = cand.clone(); other.artifact_sha256 = [2; 32];
+        assert_eq!(c.reopen_for_revision(&other, 3), Err(Deny::Stale), "another candidate");
+        let mut stale = cand.clone(); stale.attempt.id = 7;
+        assert_eq!(c.reopen_for_revision(&stale, 3), Err(Deny::Stale));
+        assert_eq!(c.phase(), Phase::Candidate);
+        assert_eq!(c.reopen_for_revision(&cand, 100), Err(Deny::Expired), "expired scope");
+        assert_eq!(c.phase(), Phase::Candidate);
+        c.reopen_for_revision(&cand, 3).unwrap();
+        assert_eq!(c.phase(), Phase::Ready);
+        assert_eq!(c.remaining(), rem, "no refund and no extra charge");
+        assert_eq!(c.reopen_for_revision(&cand, 4), Err(Deny::Stale), "a second reopen of the same candidate: Ready is refused");
+        assert_eq!(c.begin(req(1), 4), Err(Deny::Replay), "id == last_id stays a Replay");
+        c.begin(req(2), 4).unwrap();
+        assert_eq!(c.phase(), Phase::Running);
+        assert_eq!(c.reopen_for_revision(&cand, 5), Err(Deny::Stale), "Running is refused");
+        assert!(c.remaining().compute_units < rem.compute_units, "the revision attempt is charged like any attempt");
+    }
+    #[test] fn reopen_for_revision_refused_when_revoked() {
+        let mut c = core(); let r = req(1); c.begin(r.clone(), 1).unwrap();
+        let cand = c.finish(&r, [1; 32], 2).unwrap();
+        c.revoke();
+        assert_eq!(c.reopen_for_revision(&cand, 3), Err(Deny::Revoked));
+        assert_eq!(c.phase(), Phase::Revoked);
     }
     #[test] fn separate_budget_caps() {
         let mut c = core();
