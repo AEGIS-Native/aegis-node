@@ -150,6 +150,13 @@ impl ConnectSession{
     pub fn recover(&self,c:&Candidate,path:&Path)->Result<ReturnState,BridgeError>{
         receipt(self.transport.recover(path)?,&self.handle,c)
     }
+    /// Resident recovery from its existing locked device store. No caller
+    /// path, fresh grant, result text or replacement retry key is needed.
+    /// An unpublished send intent remains UNKNOWN without a network call.
+    pub fn recover_persisted(&self,store:&DurableDevice,c:&Candidate)->Result<ReturnState,BridgeError>{
+        let Some(path)=store.recovery_path(c)? else{return Ok(ReturnState::Unknown)};
+        self.recover(c,&path)
+    }
 }
 
 // Bounded discovery/claim use the existing CLI, never a second API or

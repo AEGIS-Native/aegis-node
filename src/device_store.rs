@@ -203,6 +203,45 @@ impl DurableDevice {
         Ok(self.window.leases.get(lease).and_then(|c|c.candidate.clone()))
     }
 
+    /// Recover only the canonical private spool of the exact persisted
+    /// candidate. No path from an event, worker or remote response is used.
+    fn return_path(&self,c:&Candidate)->Result<PathBuf>{
+        let a=&c.attempt;let lease=&a.scope.lease;
+        if lease.is_empty()||lease.len()>128||!lease.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-'){
+            return Err(StoreError::ReturnDenied)
+        }
+        Ok(self.dir.join(format!("return-{}-{}-{}.json",lease,a.scope.epoch,a.id)))
+    }
+    /// Read-only lookup of the already published send intent. No grant is
+    /// created or renewed, no files are created, and no network is used.
+    /// Missing intent means UNKNOWN; missing spool beside a journal fails
+    /// closed. Connect independently verifies the journal and content hash.
+    pub fn recovery_path(&self,c:&Candidate)->Result<Option<PathBuf>>{
+        self.ready()?;
+        if self.candidate(&c.attempt.scope.lease)?.as_ref()!=Some(c){return Err(StoreError::ReturnDenied)}
+        let path=self.return_path(c)?;
+        use std::os::unix::fs::MetadataExt;
+        let uid=fs::metadata(&self.dir)?.uid();
+        let present=|p:&Path,linked:bool|->Result<bool>{
+            match fs::symlink_metadata(p){
+                Ok(m) if m.is_file()&&m.uid()==uid&&m.mode()&0o077==0&&(linked||m.nlink()==1)=>Ok(true),
+                Ok(_)=>Err(StoreError::ReturnDenied),
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(false),
+                Err(e)=>Err(e.into()),
+            }
+        };
+        let mut i=path.as_os_str().to_os_string();i.push(".intent");
+        let mut r=path.as_os_str().to_os_string();r.push(".receipt");
+        let spool=present(&path,false)?;
+        let intent=present(Path::new(&i),true)?;
+        let receipt=present(Path::new(&r),true)?;
+        match (spool,intent,receipt){
+            (true,true,_)=>Ok(Some(path)),
+            (_,false,false)=>Ok(None),
+            _=>Err(StoreError::RecoveryRequired),
+        }
+    }
+
     /// Publish a single private, immutable Connect candidate for this persisted
     /// attempt. The trusted adapter verifies SHA256 over the normalized bytes
     /// before calling; Connect hashes again before any network mutation.
@@ -248,7 +287,7 @@ impl DurableDevice {
             quote(origin),quote(handle),quote(&binding.issue_id),quote(&binding.agent_id),
             quote(&binding.lease_id),binding.policy_revision,binding.required.compute_units,
             binding.required.ai_tokens,quote(content),digest,quote(retry_key));
-        let path=self.dir.join(format!("return-{}-{}-{}.json",binding.lease_id,c.attempt.scope.epoch,c.attempt.id));
+        let path=self.return_path(&c)?;
         let next=path.with_extension("next");
         // Same-UID owner runtime is trusted, not a hostile-code sandbox.
         // Refuse hardlinks, other owners, symlinks and non-private files.
@@ -454,6 +493,31 @@ mod tests{
         assert!(s.spool_return(&binding,&g,"https://example.invalid","agent","retry_key","abc",d,104,30).is_err());
     }
 
+    #[test] fn recovery_path_is_derived_from_persisted_attempt_and_requires_original_intent(){
+        let t=Temp::new();let(a,o,g,r)=fixture();
+        let mut s=DurableDevice::create(&t.0,w()).unwrap();
+        s.register(a.scope.clone(),b(100,100),100).unwrap();s.begin(a.clone(),&o,&g,r,101).unwrap();
+        let digest=[1;32];let c=s.finish(&a,digest,102).unwrap();
+        assert!(s.recovery_path(&c).unwrap().is_none());
+        let binding=crate::hub_binding::HubBinding{issue_id:"m".into(),agent_id:"a".into(),lease_id:"l".into(),
+            policy_revision:1,required:b(20,30),checked_at_ms:102,expires_at_ms:1000};
+        let p=s.spool_return(&binding,&g,"https://example.invalid","agent","retry_key","abc",digest,103,30).unwrap();
+        assert!(s.recovery_path(&c).unwrap().is_none());
+        let mut i=p.as_os_str().to_os_string();i.push(".intent");let i=PathBuf::from(i);
+        let mut receipt=p.as_os_str().to_os_string();receipt.push(".receipt");let receipt=PathBuf::from(receipt);
+        let marker=|path:&Path|{OpenOptions::new().write(true).create_new(true).mode(0o600).open(path).unwrap();};
+        marker(&receipt);assert!(matches!(s.recovery_path(&c),Err(StoreError::RecoveryRequired)));
+        fs::remove_file(&receipt).unwrap();marker(&i);drop(s);
+        let s=DurableDevice::open(&t.0).unwrap();assert_eq!(s.recovery_path(&c).unwrap(),Some(p.clone()));
+        let mut wrong=c.clone();wrong.attempt.id+=1;assert!(s.recovery_path(&wrong).is_err());
+        let mut wrong=c.clone();wrong.artifact_sha256=[2;32];assert!(s.recovery_path(&wrong).is_err());
+        let moved=p.with_extension("saved");fs::rename(&p,&moved).unwrap();
+        assert!(matches!(s.recovery_path(&c),Err(StoreError::RecoveryRequired)));
+        std::os::unix::fs::symlink(&moved,&p).unwrap();assert!(s.recovery_path(&c).is_err());fs::remove_file(&p).unwrap();
+        fs::hard_link(&moved,&p).unwrap();assert!(s.recovery_path(&c).is_err());fs::remove_file(&p).unwrap();
+        fs::rename(&moved,&p).unwrap();assert_eq!(s.recovery_path(&c).unwrap(),Some(p));
+        assert_eq!(s.remaining(),b(80,70));
+    }
     #[test] fn exact_return_recovers_complete_unpublished_temp_without_relabeling(){
         let t=Temp::new();let(a,o,g,r)=fixture();
         let mut s=DurableDevice::create(&t.0,w()).unwrap();

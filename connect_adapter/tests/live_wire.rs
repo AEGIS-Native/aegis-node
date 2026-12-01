@@ -138,7 +138,9 @@ fn adapter_cycle(){
     if let Some(p)=std::env::var_os("NI11_TEST_RECOVER_PATH"){
         let store=DurableDevice::open(&dir).unwrap();
         let c=store.candidate(&lease).unwrap().unwrap();
-        assert_eq!(connect.recover(&c,&PathBuf::from(p)).unwrap(),ReturnState::SubmittedForReview);
+        assert_eq!(store.recovery_path(&c).unwrap(),Some(PathBuf::from(p)));
+        assert_eq!(connect.recover_persisted(&store,&c).unwrap(),ReturnState::SubmittedForReview);
+        println!("NI11_PERSISTED_RECOVERY_PASS");
         println!("NI11_TYPED_RECOVERY_PASS");
         return
     }
@@ -183,6 +185,7 @@ fn adapter_cycle(){
     let mut intent=path.as_os_str().to_os_string();intent.push(".intent");
     let intent=PathBuf::from(intent);
     assert!(path.is_file()&&!intent.exists());
+    assert_eq!(connect.recover_persisted(&store,&c).unwrap(),ReturnState::Unknown);
     // Peer intentionally drops the HTTP response after the one mutation.
     let failed=connect.dispatch(&store,&c,&origin,retry,&content,&mut local);
     assert!(failed.is_err());assert!(intent.is_file());
