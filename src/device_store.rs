@@ -195,6 +195,8 @@ impl DurableDevice {
     pub fn remaining(&self)->Budget{self.window.remaining()}
     pub fn expires_at_ms(&self)->u64{self.window.expires_at_ms}
     pub fn phase(&self,lease:&str)->Option<Phase>{self.window.phase(lease)}
+    /// True for the exact attempt this device already began and provably stopped; survives restart.
+    pub fn interrupted_attempt(&self,a:&Attempt)->bool{self.window.interrupted_attempt(a)}
     /// Read the exact persisted result after a crash before publication.
     /// Never invent a fresh outcome or allow an expired/revoked grant here;
     /// the authenticated adapter must re-check the Hub before any submission.

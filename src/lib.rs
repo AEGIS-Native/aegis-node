@@ -92,6 +92,13 @@ impl Core {
         self.candidate=Some(candidate.clone());
         Ok(candidate)
     }
+    /// True only for the exact attempt this lease already began and then
+    /// provably stopped: same full scope, the retained last id, phase Ready
+    /// (begin() is the only way last_id advances; interrupted() the only way
+    /// back to Ready; a candidate or revocation never matches). No debit, no launch.
+    pub fn interrupted_attempt(&self, attempt: &Attempt) -> bool {
+        self.phase == Phase::Ready && attempt.scope == self.scope && attempt.id != 0 && attempt.id == self.last_id
+    }
     /// Call only after the supervisor has stopped/reaped the worker.
     pub fn interrupted(&mut self, attempt: &Attempt) -> Result<(), Deny> {
         if self.phase == Phase::Revoked { return Err(Deny::Revoked); }

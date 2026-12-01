@@ -70,6 +70,8 @@ impl DeviceWindow {
     pub fn remaining(&self)->Budget {self.remaining}
     pub fn lease_count(&self)->usize {self.leases.len()}
     pub fn phase(&self,lease:&str)->Option<Phase>{self.leases.get(lease).map(Core::phase)}
+    /// Exact already-stopped attempt of a registered lease (see Core::interrupted_attempt).
+    pub fn interrupted_attempt(&self,a:&Attempt)->bool{self.leases.get(&a.scope.lease).is_some_and(|c|c.interrupted_attempt(a))}
     fn time(&mut self,now:u64)->Result<(),DeviceDeny>{
         if now<self.starts_at_ms || now<self.last_now_ms{return Err(DeviceDeny::ClockRegression)}
         self.last_now_ms=now;

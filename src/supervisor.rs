@@ -66,6 +66,9 @@ impl<P:WorkerProvider> Supervisor<P>{
             }
             return Ok(Progress::Candidate(candidate))
         }
+        // A repeated START of an attempt this device already stopped (for example after a
+        // host restart reset the caller's cursor) is terminal, never a second debit or launch.
+        if self.store.interrupted_attempt(a){return Ok(Progress::Interrupted)}
         let (binding,local)=binding.zip(local).ok_or(RunError::Binding(BindingDeny::LocalPermission))?;
         // Only a provider-proven NotStarted whose durable stop succeeded is a
         // closed lease, not a fault: the resident loop must be able to move on.
@@ -525,8 +528,8 @@ mod tests{
         assert_eq!(s.drive_bound(&a,r,101,Some(&binding(&a)),Some(&g),30).unwrap(),Progress::Interrupted);
         assert!(s.active.is_none()&&!s.blocked&&s.store.unresolved().is_empty());
         let starts=s.provider.starts;let left=s.store.remaining();
-        // The same closed lease can never debit or launch again.
-        assert!(s.drive_bound(&a,r,102,Some(&binding(&a)),Some(&g),30).is_err());
+        // The same closed attempt can never debit or launch again: a repeat is terminal Interrupted.
+        assert_eq!(s.drive_bound(&a,r,102,Some(&binding(&a)),Some(&g),30).unwrap(),Progress::Interrupted);
         assert_eq!(s.provider.starts,starts);assert_eq!(s.store.remaining(),left);
         // A later distinct lease on the same device still runs.
         s.provider.mode=0;
@@ -534,6 +537,40 @@ mod tests{
         let mut g2=g.clone();g2.scope=a2.scope.clone();
         assert_eq!(s.drive_bound(&a2,r,103,Some(&binding(&a2)),Some(&g2),30).unwrap(),Progress::Running);
         assert_eq!(s.provider.starts,starts+1);
+    }
+    #[test]fn restarted_host_repeating_an_old_start_gets_terminal_interrupted_not_replay(){
+        let t=Temp::new();let(a,o,g,r)=fixture();let mut p=fake();p.mode=1;
+        let binding=|a:&Attempt|HubBinding{issue_id:a.scope.mission.clone(),agent_id:a.scope.agent.clone(),
+            lease_id:a.scope.lease.clone(),policy_revision:o.policy_revision,required:o.required,
+            checked_at_ms:100,expires_at_ms:1000};
+        let mut s=Supervisor::new(store(&t,&a),p);
+        assert_eq!(s.drive_bound(&a,r,101,Some(&binding(&a)),Some(&g),30).unwrap(),Progress::Interrupted);
+        let left=s.store.remaining();drop(s);
+        // host restart: new supervisor over the reopened durable store, provider that WOULD launch
+        let mut s=Supervisor::new(DurableDevice::open(&t.0).unwrap(),fake());
+        assert!(s.store.interrupted_attempt(&a)&&s.store.phase("l")==Some(Phase::Ready));
+        assert_eq!(s.drive_bound(&a,r,102,Some(&binding(&a)),Some(&g),30).unwrap(),Progress::Interrupted);
+        // identity is exact and checked without any live binding or grant
+        assert_eq!(s.drive_bound(&a,r,103,None,None,30).unwrap(),Progress::Interrupted);
+        assert_eq!(s.provider.starts,0);assert_eq!(s.store.remaining(),left);
+        // changed scope, older/zero id and a different lease are NOT this attempt
+        let mut moved=a.clone();moved.scope.epoch=2;
+        let mut zero=a.clone();zero.id=0;
+        let mut other=a.clone();other.scope.lease="l-2".into();
+        assert!(!s.store.interrupted_attempt(&moved)&&!s.store.interrupted_attempt(&zero)&&!s.store.interrupted_attempt(&other));
+        assert!(s.drive_bound(&moved,r,104,Some(&binding(&moved)),Some(&g),30).is_err());
+        assert!(s.drive_bound(&zero,r,104,Some(&binding(&zero)),Some(&g),30).is_err());
+        assert_eq!(s.provider.starts,0);assert_eq!(s.store.remaining(),left);
+        // a later distinct lease on the same device still runs
+        let mut a2=a.clone();a2.scope.lease="l-2".into();a2.scope.mission="m-2".into();
+        let mut g2=g.clone();g2.scope=a2.scope.clone();
+        assert_eq!(s.drive_bound(&a2,r,105,Some(&binding(&a2)),Some(&g2),30).unwrap(),Progress::Running);
+    }
+    #[test]fn never_started_ready_lease_is_not_a_stopped_attempt(){
+        let t=Temp::new();let(a,_o,_g,_r)=fixture();let s=Supervisor::new(store(&t,&a),fake());
+        assert_eq!(s.store.phase("l"),Some(Phase::Ready));
+        assert!(!s.store.interrupted_attempt(&a));
+        let mut next=a.clone();next.id=2;assert!(!s.store.interrupted_attempt(&next));
     }
     #[test]fn bound_drive_uncertain_start_stays_an_error_and_blocks(){
         let t=Temp::new();let(a,o,g,r)=fixture();let mut p=fake();p.mode=2;
