@@ -74,7 +74,14 @@ fn discover_claim(){
     assert_eq!(selected.required,b(30,10));assert_eq!(selected.policy_revision,1);
     let key_owned=std::env::var("NI11_TEST_CLAIM_KEY").unwrap_or_else(|_|"ni11-claim-fixture-001".into());let key=key_owned.as_str();
     assert!(connect.claim_selected(selected,&agent,key,|_|false).is_err());
-    let receipt=connect.claim_selected(selected,&agent,key,|o|o==selected).unwrap();
+    let receipt=if std::env::var_os("NI11_TEST_LOST_CLAIM").is_some(){
+        use aegis_node_connect_adapter::ClaimReceipt;
+        assert_eq!(connect.recover_claim(selected,&agent,key).unwrap(),ClaimReceipt::Unknown);
+        assert!(connect.claim_selected(selected,&agent,key,|o|o==selected).is_err());
+        let recovered=match connect.recover_claim(selected,&agent,key).unwrap(){ClaimReceipt::Claimed(r)=>r,ClaimReceipt::Unknown=>panic!("committed receipt missing")};
+        assert_eq!(connect.recover_claim(selected,&agent,key).unwrap(),ClaimReceipt::Claimed(recovered.clone()));
+        println!("NI11_CLAIM_RECOVERY_PASS");recovered
+    }else{connect.claim_selected(selected,&agent,key,|o|o==selected).unwrap()};
     assert_eq!(receipt.agent_id,agent);assert_eq!(receipt.issue_id,issue);
     assert!(receipt.expires_at_ms>now());
     println!("NI11_CLAIM_LEASE={}",receipt.lease_id);

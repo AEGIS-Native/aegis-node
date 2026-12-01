@@ -56,6 +56,13 @@ impl ConnectTransport{
         }
         self.run_words(&["join",issue_id,"--key",key],None)
     }
+    /// Read the original claim receipt; never invoke join again.
+    pub fn claim_receipt(&self,issue_id:&str,key:&str)->Result<ConnectReply,TransportError>{
+        if !identifier(issue_id)||!(8..=80).contains(&key.len())||!key.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-'){
+            return Err(TransportError::Configuration)
+        }
+        self.run_words(&["claim-receipt",issue_id,"--key",key],None)
+    }
     pub fn binding(&self,issue_id:&str)->Result<ConnectReply,TransportError>{
         if !identifier(issue_id){return Err(TransportError::Configuration)}
         self.run("execution-binding",Some(issue_id),None,false)
