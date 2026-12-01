@@ -67,8 +67,14 @@ impl<P:WorkerProvider> Supervisor<P>{
             return Ok(Progress::Candidate(candidate))
         }
         let (binding,local)=binding.zip(local).ok_or(RunError::Binding(BindingDeny::LocalPermission))?;
-        self.start_bound(a.clone(),binding,local,r,now,max_age_ms)?;
-        Ok(Progress::Running)
+        // Only a provider-proven NotStarted whose durable stop succeeded is a
+        // closed lease, not a fault: the resident loop must be able to move on.
+        // Uncertain or a failed persist stay errors and keep the device blocked.
+        match self.start_bound(a.clone(),binding,local,r,now,max_age_ms){
+            Ok(())=>Ok(Progress::Running),
+            Err(RunError::NotStarted)=>Ok(Progress::Interrupted),
+            Err(e)=>Err(e),
+        }
     }
     /// Original immutable deadline of this exact active bound attempt.
     pub fn bound_deadline(&self,a:&Attempt)->Option<u64>{
@@ -509,6 +515,34 @@ mod tests{
         assert!(matches!(s.confirm_recovered_stop(&a),Err(RunError::Busy)));
         s.provider.stop_ok=true;assert_eq!(s.cancel().unwrap(),Progress::Interrupted);
         assert_eq!(s.store.remaining(),b(80,70));assert!(s.store.unresolved().is_empty());
+    }
+    #[test]fn bound_drive_proven_not_started_is_interrupted_without_stalling_next_lease(){
+        let t=Temp::new();let(a,o,g,r)=fixture();let mut p=fake();p.mode=1;
+        let binding=|a:&Attempt|HubBinding{issue_id:a.scope.mission.clone(),agent_id:a.scope.agent.clone(),
+            lease_id:a.scope.lease.clone(),policy_revision:o.policy_revision,required:o.required,
+            checked_at_ms:100,expires_at_ms:1000};
+        let mut s=Supervisor::new(store(&t,&a),p);
+        assert_eq!(s.drive_bound(&a,r,101,Some(&binding(&a)),Some(&g),30).unwrap(),Progress::Interrupted);
+        assert!(s.active.is_none()&&!s.blocked&&s.store.unresolved().is_empty());
+        let starts=s.provider.starts;let left=s.store.remaining();
+        // The same closed lease can never debit or launch again.
+        assert!(s.drive_bound(&a,r,102,Some(&binding(&a)),Some(&g),30).is_err());
+        assert_eq!(s.provider.starts,starts);assert_eq!(s.store.remaining(),left);
+        // A later distinct lease on the same device still runs.
+        s.provider.mode=0;
+        let mut a2=a.clone();a2.scope.lease="l-2".into();a2.scope.mission="m-2".into();
+        let mut g2=g.clone();g2.scope=a2.scope.clone();
+        assert_eq!(s.drive_bound(&a2,r,103,Some(&binding(&a2)),Some(&g2),30).unwrap(),Progress::Running);
+        assert_eq!(s.provider.starts,starts+1);
+    }
+    #[test]fn bound_drive_uncertain_start_stays_an_error_and_blocks(){
+        let t=Temp::new();let(a,o,g,r)=fixture();let mut p=fake();p.mode=2;
+        let binding=HubBinding{issue_id:a.scope.mission.clone(),agent_id:a.scope.agent.clone(),
+            lease_id:a.scope.lease.clone(),policy_revision:o.policy_revision,required:o.required,
+            checked_at_ms:100,expires_at_ms:1000};
+        let mut s=Supervisor::new(store(&t,&a),p);
+        assert!(matches!(s.drive_bound(&a,r,101,Some(&binding),Some(&g),30),Err(RunError::Uncertain)));
+        assert!(matches!(s.drive_bound(&a,r,102,Some(&binding),Some(&g),30),Err(RunError::RecoveryRequired)));
     }
     #[test]fn proven_no_launch_still_charges_reservation(){
         let t=Temp::new();let(a,o,g,r)=fixture();let mut p=fake();p.mode=1;
