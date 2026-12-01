@@ -72,7 +72,7 @@ fn discover_claim(){
     let page=connect.discover(20,None).unwrap();
     let selected=page.opportunities.iter().find(|r|r.issue_id==issue).unwrap();
     assert_eq!(selected.required,b(30,10));assert_eq!(selected.policy_revision,1);
-    let key="ni11-claim-fixture-001";
+    let key_owned=std::env::var("NI11_TEST_CLAIM_KEY").unwrap_or_else(|_|"ni11-claim-fixture-001".into());let key=key_owned.as_str();
     assert!(connect.claim_selected(selected,&agent,key,|_|false).is_err());
     let receipt=connect.claim_selected(selected,&agent,key,|o|o==selected).unwrap();
     assert_eq!(receipt.agent_id,agent);assert_eq!(receipt.issue_id,issue);
@@ -126,7 +126,7 @@ fn adapter_cycle(){
     let store=DurableDevice::open(&dir).unwrap();
     let content=fs::read_to_string(artifact).unwrap();assert_eq!(content,"abc");
     let origin=e("NI11_TEST_ORIGIN");
-    let retry="ni11-cross-language-001";
+    let retry_owned=std::env::var("NI11_TEST_RETRY_KEY").unwrap_or_else(|_|"ni11-cross-language-001".into());let retry=retry_owned.as_str();
     local.allow_reads=Some(1);
     assert!(matches!(connect.dispatch(&store,&c,&origin,retry,&content,&mut local),Err(BridgeError::Store(StoreError::ReturnDenied))));
     local.allow_reads=None;
