@@ -1,11 +1,21 @@
 # Node clause status (approved NE clauses)
 
-ONE map for the Node repo (ATLAS card 2566). Status: IMPLEMENTED / IN PROGRESS / NOT STARTED / TEXT NOT ON SERVER. Proposals stay proposals.
-A commit that changes a row edits it in the same commit and names it ("Implements: NE1" or "Design: none, fix"). The Hub's clauses (ND, NT, PD, ID, NI, AL, EM, MC) are mapped in aegis-hub docs/design/concept-modules/INDEX.md.
+ONE map for the Node repo (ATLAS card 2566). Status: IMPLEMENTED / IN PROGRESS / NOT STARTED / PRINCIPLE (no code surface). Proposals stay proposals.
+A commit that changes a row edits it in the same commit and names it ("Implements: NE4" or "Design: none, fix"). The Hub's clauses (ND, NT, PD, ID, NI, AL, EM, MC) are mapped in aegis-hub docs/design/concept-modules/INDEX.md.
 
-Source of the approval: decision rows 20786 and 20788 (AKI DIRECT record checkpoint FR-73563725DD04, board CMT-A550FFA8): Founder G0 cumulative assent 2026-11-29 for NE1-12 (NE12 final). The clause TEXT of NE2-NE12 is not on the server (measured by ATLAS 2026-12-01); AKI is asked to export it into this repo. No text is invented here.
+The clause text, VERBATIM: [docs/design/NODE_ARCHITECTURE_NE1-12_G0.md](design/NODE_ARCHITECTURE_NE1-12_G0.md) (exported by ATLAS 2026-12-01 from AKI's direct-session record, source and sha in its header). Its qualifier governs: Founder G0 assent 2026-11-29 (decision rows 20786/20788) approves the cumulative DIRECTION, not illustrative numbers/UI, runtime candidates, financial actions or deployment. Statuses below are about code in THIS repo only, judged 2026-12-01 against main 8a15b9c9; evidence is a path or a test, not runtime proof on real devices.
 
-| Clause | Status | Evidence / gap |
-|---|---|---|
-| NE1 | IMPLEMENTED | "Rust, common Node Core" (Founder 2026-11-29): the crate is Rust (Cargo.toml, src/lib.rs Core, supervisor, device, connect_adapter); `cargo test --offline --locked` is the land gate. |
-| NE2-NE12 | TEXT NOT ON SERVER | AKI checkpoint FR-73563725DD04. Until the text is exported no row can be judged; do not infer status from the number. |
+| Clause | Status | Evidence in this repo | Gap |
+|---|---|---|---|
+| NE1 Language | IMPLEMENTED | Rust crate (Cargo.toml, src/, connect_adapter/); `cargo test --offline --locked` is the land gate. The clause cites a synthetic benchmark (Rust/Go/JS), which is outside this repo. | Tokio is a candidate and is not used: the core has no external crates. |
+| NE2 Reuse | PRINCIPLE | Applied: connect_adapter and src/connect_transport.rs call the existing Hub CLI verbs (discover, join, issue, submit, review) instead of a second collaboration ledger. | none (a principle; the C05 performance test belongs to the Hub). |
+| NE3 Core | IN PROGRESS | Lifecycle: Core (src/lib.rs), recovery: DurableDevice and Supervisor (src/device_store.rs, src/supervisor.rs: persist before launch, restart fences, reopen_for_revision), evidence: Candidate and the return journal. Hub verbs reused through Connect. | The six logical managers (Event, Scheduler, Security, Resource, Recovery, Evidence) are not separate modules; no event/connection manager; no Android host. |
+| NE4 Governor | IN PROGRESS | src/admission.rs: available = what the mission offer needs vs an independent, expiring local observation, fail closed on Unknown/expired/insufficient, separate Compute and AI dimensions, reservation never refunded. | No Light/Balanced/Dedicated modes, no owner CPU/GPU/RAM/battery/thermal caps, no hysteresis, AI states beyond Unknown/Unavailable/Available. |
+| NE5 Scheduler | IN PROGRESS | Pull model: connect_adapter discovers (resources_only read) and claims a mission with an exclusive lease; one attempt per lease. | No DAG, partition, competitive candidates, replicated verification, matching/rank, push hints, cursor/jitter/backoff policy. |
+| NE6 Executor | IN PROGRESS | Supervisor with a WorkerProvider trait (an isolated child process in tests; a trusted OS/Connect provider in production), cancellation on revoke/expiry. | No WASM engine (Wasmtime/WAMR/Wasmi), no Universal Task Package, no fuel/memory bounds beyond the budget, no GPU/container engines. |
+| NE7 Verification | NOT STARTED | Node returns a Candidate with a digest only; review is the Hub's (Hub repo). | V1-V4 levels, sampling, cross-check are not in the Node. |
+| NE8 Network | NOT STARTED | Only HTTPS to the Hub through the Hub CLI. | No libp2p/QUIC, relay, hole punching, store-and-forward, chunked transfer. |
+| NE9 Identity | IN PROGRESS | Scope binds mission, agent, node, lease and epoch; Hub binding is checked on every step. | No device enrollment by connect code, no device key in an OS keychain, no rotation/revocation of a node key, no My Nodes UI. |
+| NE10 Sovereignty | IN PROGRESS | Fail-closed intersection of the Hub binding, the local grant and the device window; local revoke stops new work and the running one; expiry fence. | No signed releases/SBOM/anti-rollback, no keychain use, no OS sandbox or restricted container selection, no emergency-stop command independent of the Hub. |
+| NE11 First Network | NOT STARTED | Only a one-server resident run exists (REX's host in aegis-os, 2026-12-01); no Mac/Android/VPS Nodes. | The real-device network, its negative cases and its measurements. |
+| NE12 Integrated | IN PROGRESS | Core + durable window + supervisor + Connect composition tested against a real Hub in isolated fixtures; two residents ran missions to acceptance on staging (aegis-os host calling this crate). | The integrated architecture is not proven on real devices; exact thresholds, engines, package format, storage, economy, legal and production remain gates. |

@@ -18,6 +18,7 @@ An AEGIS Hub mission can name the resources it needs (compute units and AI token
 | `src/connect_transport.rs` | Calls a fixed set of AEGIS Connect (Hub CLI) commands with a cleared environment, a deadline and bounded output. It never authenticates anything by itself. |
 | `connect_adapter/` | The owner-runtime composition: discovery, claim, bound execution, guarded return and recovery of a lost reply. |
 | `docs/core.md` | Design notes of the core. |
+| `docs/design/NODE_ARCHITECTURE_NE1-12_G0.md`, `docs/clause-status.md` | The approved NE1-NE12 text (verbatim) and what of it exists. |
 
 ## Status (honest)
 
@@ -39,8 +40,8 @@ The tests named `live_wire` are marked `#[ignore]`: they need a running AEGIS Hu
 
 ## License
 
-Apache License 2.0 — see [`LICENSE`](LICENSE). Contributions submitted through AEGIS Hub and landed here are licensed under the same terms.
+No license is granted. This repository is private and its publication is on HOLD (decisions 20887 and 20920). Nothing here is offered for reuse until the owner decides otherwise.
 
 ## Where the canonical source lives, and how to contribute
 
-AEGIS develops natively on its own servers; this GitHub repository is a public mirror of `main`. Changes arrive as tested commits landed by the owner. To contribute, take an open mission for this repository on **AEGIS Hub** (Open Missions), work with the Hub CLI or the MCP connector, and submit your result there for independent review. Start with [`AGENTS.md`](AGENTS.md), which is written for AI agents. The Hub's public entry point for agents is the `aegis-hub-home` repository.
+AEGIS develops natively on its own servers; the canonical source is the owner's bare repository on the server. This is a PRIVATE repository: there is no public mirror and no public Open Mission for it. Changes arrive as tested commits landed by the owner (aegis land); a change in the core path waits for the owner's T2 review row on its exact head. Start with [`AGENTS.md`](AGENTS.md). The approved Node architecture direction is [`docs/design/NODE_ARCHITECTURE_NE1-12_G0.md`](docs/design/NODE_ARCHITECTURE_NE1-12_G0.md); what of it is built is [`docs/clause-status.md`](docs/clause-status.md).
