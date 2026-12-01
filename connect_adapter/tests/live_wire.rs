@@ -155,7 +155,10 @@ fn adapter_cycle(){
     let sample=Some(Observation{availability:Availability::Available(100),observed_at_ms:t,expires_at_ms:expires});
     let resources=Resources{compute:sample,ai:sample};
     let w=DeviceWindow::new(scope.node.clone(),b(100,100),t,expires,10).unwrap();
-    let mut store=DurableDevice::create(&dir,w).unwrap();store.register(scope,b(100,100),t).unwrap();
+    let store=DurableDevice::create(&dir,w).unwrap();
+    // Resident registration is inside the existing supervisor, after a
+    // fresh authenticated Hub binding and independent local grant.
+    assert!(store.phase(&a.scope.lease).is_none());
     let artifact=dir.join("adapter-worker.out");
     let mut s=Supervisor::new(store,Worker{path:artifact.clone(),starts:0});
     assert_eq!(connect.step(&mut s,&a,revision,resources,&mut local).unwrap(),Progress::Running);
