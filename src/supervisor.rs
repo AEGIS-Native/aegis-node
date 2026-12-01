@@ -67,6 +67,20 @@ impl<P:WorkerProvider> Supervisor<P>{
         self.start_bound(a.clone(),binding,local,r,now,max_age_ms)?;
         Ok(Progress::Running)
     }
+    /// Original immutable deadline of this exact active bound attempt.
+    pub fn bound_deadline(&self,a:&Attempt)->Option<u64>{
+        self.active.as_ref().filter(|x|x.bound&&&x.attempt==a).map(|x|x.deadline)
+    }
+    /// A confirmed transient Hub read failure is not revocation. Retain only
+    /// the existing handle, with independently current local permission and
+    /// the original deadline. Never poll, finish, launch or extend on this path.
+    pub fn hold_bound_unavailable(&mut self,a:&Attempt,now:u64,local:Option<&AdmissionGrant>)->Result<Progress,RunError>{
+        if self.blocked{return Err(RunError::RecoveryRequired)}
+        let Some(active)=self.active.as_mut() else{return Err(RunError::Binding(BindingDeny::LocalPermission))};
+        if !active.bound||&active.attempt!=a{return Err(RunError::Busy)}
+        if Self::valid_local(active,now,local){active.last_now=now;return Ok(Progress::Running)}
+        self.tick_inner(now,None)
+    }
     /// Legacy local-only path. A Hub-bound worker must use tick_bound.
     pub fn start(&mut self,a:Attempt,o:&MissionOffer,g:&AdmissionGrant,r:Resources,now:u64)->Result<(),RunError>{
         self.start_inner(a,o,g,r,now,false)
@@ -107,16 +121,18 @@ impl<P:WorkerProvider> Supervisor<P>{
         let validated=binding.zip(local).and_then(|(b,g)|b.admission(g,now,max_age_ms).ok()).map(|(_,g)|g);
         self.tick_inner(now,validated.as_ref())
     }
-    fn tick_inner(&mut self,now:u64,current:Option<&AdmissionGrant>)->Result<Progress,RunError>{
-        if self.blocked{return Err(RunError::RecoveryRequired)}
-        let Some(mut a)=self.active.take() else{return Ok(Progress::Idle)};
+    fn valid_local(a:&Active<P::Handle>,now:u64,current:Option<&AdmissionGrant>)->bool{
         let b=a.attempt.reservation;
-        let valid=now>=a.last_now&&now<a.deadline&&current.is_some_and(|g|
+        now>=a.last_now&&now<a.deadline&&current.is_some_and(|g|
             g.allowed&&g.scope==a.attempt.scope&&g.policy_revision==a.revision&&
             g.required==b&&g.owner_limit.compute_units>=b.compute_units&&
             g.owner_limit.ai_tokens>=b.ai_tokens&&now<g.expires_at_ms&&
-            g.expires_at_ms<=g.scope.expires_at_ms);
-        if !valid{
+            g.expires_at_ms<=g.scope.expires_at_ms)
+    }
+    fn tick_inner(&mut self,now:u64,current:Option<&AdmissionGrant>)->Result<Progress,RunError>{
+        if self.blocked{return Err(RunError::RecoveryRequired)}
+        let Some(mut a)=self.active.take() else{return Ok(Progress::Idle)};
+        if !Self::valid_local(&a,now,current){
             if self.provider.stop(&mut a.handle){return self.stopped(&a.attempt)}
             self.active=Some(a);self.blocked=true;return Err(RunError::Uncertain)
         }
@@ -357,6 +373,27 @@ mod tests{
         assert_eq!(s.drive_bound(&a,r,104,None,None,30).unwrap(),Progress::Candidate(candidate));
         assert!(matches!(s.drive_bound(&other,r,104,Some(&binding),Some(&g),30),Err(RunError::RecoveryRequired)));
         assert_eq!(s.provider.starts,0);assert_eq!(s.store.remaining(),b(80,70));
+    }
+    #[test]fn transient_hold_never_polls_or_extends_and_revocation_stops(){
+        for revoke in [true,false]{
+            let t=Temp::new();let(a,o,g,r)=fixture();
+            let binding=HubBinding{issue_id:a.scope.mission.clone(),agent_id:a.scope.agent.clone(),lease_id:a.scope.lease.clone(),
+                policy_revision:o.policy_revision,required:o.required,checked_at_ms:100,expires_at_ms:1000};
+            let mut s=Supervisor::new(store(&t,&a),fake()); // poll would finish immediately
+            assert!(s.hold_bound_unavailable(&a,101,Some(&g)).is_err());
+            s.start_bound(a.clone(),&binding,&g,r,101,30).unwrap();
+            assert_eq!(s.bound_deadline(&a),Some(900));
+            assert_eq!(s.hold_bound_unavailable(&a,102,Some(&g)).unwrap(),Progress::Running);
+            assert!(s.store.candidate(&a.scope.lease).unwrap().is_none());
+            let mut extended=g.clone();extended.expires_at_ms=999;
+            assert_eq!(s.hold_bound_unavailable(&a,899,Some(&extended)).unwrap(),Progress::Running);
+            assert_eq!(s.bound_deadline(&a),Some(900));
+            if revoke{extended.allowed=false;}
+            assert_eq!(s.hold_bound_unavailable(&a,if revoke{899}else{900},Some(&extended)).unwrap(),Progress::Interrupted);
+            assert_eq!(s.provider.starts,1);assert_eq!(s.provider.stops,1);
+            assert!(s.store.candidate(&a.scope.lease).unwrap().is_none());
+            assert!(s.store.unresolved().is_empty());assert_eq!(s.store.remaining(),b(80,70));
+        }
     }
     #[test]fn bound_worker_checks_exact_fresh_hub_on_every_poll(){
         for case in 0..6 {

@@ -60,6 +60,11 @@ impl ConnectTransport{
         if !identifier(issue_id){return Err(TransportError::Configuration)}
         self.run("execution-binding",Some(issue_id),None,false)
     }
+    /// Cap a read-only poll by the caller's original active-worker deadline.
+    pub fn binding_within(&self,issue_id:&str,remaining:Duration)->Result<ConnectReply,TransportError>{
+        if !identifier(issue_id)||remaining.is_zero(){return Err(TransportError::Configuration)}
+        self.run_words_within(&["execution-binding",issue_id],None,remaining.min(self.timeout))
+    }
     /// Invoke only from DurableDevice::dispatch_return with live local grant.
     pub fn submit(&self,candidate:&Path)->Result<ConnectReply,TransportError>{
         self.run("execution-return",None,Some(candidate),false)
@@ -75,6 +80,9 @@ impl ConnectTransport{
         self.run_words(&words,candidate)
     }
     fn run_words(&self,words:&[&str],candidate:Option<&Path>)->Result<ConnectReply,TransportError>{
+        self.run_words_within(words,candidate,self.timeout)
+    }
+    fn run_words_within(&self,words:&[&str],candidate:Option<&Path>,timeout:Duration)->Result<ConnectReply,TransportError>{
         if !trusted_file(&self.runtime,false)||!trusted_file(&self.script,false)||
             !trusted_file(&self.credential,true)||candidate.is_some_and(|p|!trusted_file(p,true)){
             return Err(TransportError::Configuration)
@@ -86,7 +94,7 @@ impl ConnectTransport{
         // No inherited NODE_OPTIONS, proxy config, PATH, or other secrets.
         cmd.args(["--as",&self.handle,"--credential-file"]).arg(&self.credential)
             .env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-        let deadline=Instant::now()+self.timeout;
+        let deadline=Instant::now()+timeout;
         let mut child=cmd.spawn().map_err(|_|TransportError::Unavailable)?;
         let Some(stdout)=child.stdout.take()else{stop(&mut child);return Err(TransportError::Uncertain)};
         let (tx,rx)=mpsc::sync_channel(1);

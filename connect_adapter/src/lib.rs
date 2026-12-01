@@ -41,6 +41,21 @@ fn decode<T:serde::de::DeserializeOwned>(reply:ConnectReply,command:&str,handle:
     if !e.ok||e.contract!=1||e.command!=command||e.handle!=handle{return Err(BridgeError::Envelope)}
     Ok(e.data)
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FailureEnvelope{ok:bool,contract:u64,command:String,#[serde(rename="as")]handle:String,error:FailureCode}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FailureCode{code:String,message:String,retryable:bool}
+fn transient_binding(reply:&Result<ConnectReply,TransportError>,handle:&str)->bool{
+    match reply{
+        Err(TransportError::Unavailable|TransportError::Uncertain)=>true,
+        Ok(r) if r.exit==3=>serde_json::from_str::<FailureEnvelope>(&r.envelope).ok().is_some_and(|e|
+            !e.ok&&e.contract==1&&e.command=="execution-binding"&&e.handle==handle&&
+            e.error.code=="UNAVAILABLE"&&e.error.retryable&&!e.error.message.is_empty()),
+        _=>false,
+    }
+}
 fn safe_id(s:&str)->bool{!s.is_empty()&&s.len()<=256&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'|b':'))}
 fn binding(reply:ConnectReply,handle:&str,a:&Attempt,revision:u64)->Result<HubBinding,BridgeError>{
     let b:WireBinding=decode(reply,"execution-binding",handle)?;
@@ -88,11 +103,30 @@ impl ConnectSession{
         b.admission(&g,now,self.max_age_ms).ok()?;
         Some((b,g,now))
     }
-    /// One existing OS trigger/tick, not a scheduling loop. A failed refresh
-    /// drives the active worker's existing cancellation path rather than
-    /// returning early and leaving the worker running.
+    /// One existing OS trigger/tick, not a scheduling loop. Only a transient
+    /// read failure can hold an existing exact worker until its original
+    /// deadline, with current local permission. No poll/result on that path.
     pub fn step<P:WorkerProvider,A:LocalAuthority>(&self,supervisor:&mut Supervisor<P>,attempt:&Attempt,
         revision:u64,resources:Resources,local:&mut A)->Result<Progress,BridgeError>{
+        if let Some(deadline)=supervisor.bound_deadline(attempt){
+            let before=local.now_ms();
+            if before>=deadline{return Ok(supervisor.drive_bound(attempt,resources,before,None,None,self.max_age_ms)?)}
+            // Check local revocation before a possibly slow network read.
+            let first=local.current(attempt);
+            let checked=local.now_ms();
+            if supervisor.hold_bound_unavailable(attempt,checked,first.as_ref())?!=Progress::Running{
+                return Ok(Progress::Interrupted)
+            }
+            let reply=self.transport.binding_within(&attempt.scope.mission,
+                std::time::Duration::from_millis(deadline.saturating_sub(checked)));
+            let current=local.current(attempt);
+            let now=local.now_ms();
+            if transient_binding(&reply,&self.handle){
+                return Ok(supervisor.hold_bound_unavailable(attempt,now,current.as_ref())?)
+            }
+            let bound=reply.ok().and_then(|r|binding(r,&self.handle,attempt,revision).ok());
+            return Ok(supervisor.drive_bound(attempt,resources,now,bound.as_ref(),current.as_ref(),self.max_age_ms)?)
+        }
         let fresh=self.refresh(attempt,revision,local);
         let now=local.now_ms();
         let (b,g)=fresh.as_ref().map(|(b,g,_)|(Some(b),Some(g))).unwrap_or((None,None));
@@ -212,6 +246,17 @@ mod tests{
         assert!(parse_page(make(data),"agent",20,Some("issue-1")).is_err());
         let legacy=data.replace("\"policy_revision\":1,","");
         assert!(parse_page(make(&legacy),"agent",20,None).unwrap().opportunities.is_empty());
+    }
+    #[test]fn transient_binding_is_not_an_explicit_refusal(){
+        let raw=r#"{"ok":false,"contract":1,"command":"execution-binding","as":"agent","error":{"code":"UNAVAILABLE","message":"unreachable","retryable":true}}"#;
+        assert!(transient_binding(&Ok(ConnectReply{exit:3,envelope:raw.into()}),"agent"));
+        assert!(transient_binding(&Err(TransportError::Uncertain),"agent"));
+        for (exit,body) in [(1,raw.to_string()),(3,raw.replace("UNAVAILABLE","FORBIDDEN")),
+            (3,raw.replace("agent","other")),(3,raw.replace("true","false")),(3,"{}".into())]{
+            assert!(!transient_binding(&Ok(ConnectReply{exit,envelope:body}),"agent"));
+        }
+        assert!(!transient_binding(&Err(TransportError::Configuration),"agent"));
+        assert!(!transient_binding(&Err(TransportError::OutputLimit),"agent"));
     }
     #[test]fn exact_binding_rejects_duplicate_wrong_scope_and_bad_numbers(){
         let a=attempt();
