@@ -13,7 +13,7 @@ pub enum TransportError{Configuration,Unavailable,Uncertain,OutputLimit,InvalidE
 /// Raw bounded CLI envelope; even exit 0 is NOT proof of a current grant or
 /// accepted contribution. The trusted caller must decode and validate it.
 pub struct ConnectReply{pub exit:i32,pub envelope:String}
-pub struct ConnectTransport{runtime:PathBuf,script:PathBuf,credential:PathBuf,handle:String,timeout:Duration}
+pub struct ConnectTransport{runtime:PathBuf,script:PathBuf,credential:PathBuf,handle:String,timeout:Duration,expected_origin:Option<String>}
 
 fn trusted_file(p:&Path,private:bool)->bool{
     // These paths come from the owner runtime's trusted installation config.
@@ -38,7 +38,15 @@ impl ConnectTransport{
         ->Result<Self,TransportError>{
         if !trusted_file(&runtime,false)||!trusted_file(&script,false)||!trusted_file(&credential,true)||
             !identifier(&handle)||timeout.is_zero()||timeout>MAX_WAIT{return Err(TransportError::Configuration)}
-        Ok(Self{runtime,script,credential,handle,timeout})
+        Ok(Self{runtime,script,credential,handle,timeout,expected_origin:None})
+    }
+    /// Pin owner configuration for every subsequent command; never read the
+    /// expected origin from the credential, mission, or discovered data.
+    pub fn with_expected_origin(mut self,origin:String)->Result<Self,TransportError>{
+        if origin.is_empty()||origin.len()>2048||origin.bytes().any(|b|b.is_ascii_control()||b.is_ascii_whitespace()){
+            return Err(TransportError::Configuration)
+        }
+        self.expected_origin=Some(origin);Ok(self)
     }
     /// Bounded public resource declarations only. No execution permission.
     pub fn resources(&self,limit:u8,cursor:Option<&str>)->Result<ConnectReply,TransportError>{
@@ -54,6 +62,7 @@ impl ConnectTransport{
         if !identifier(issue_id)||!(8..=80).contains(&key.len())||!key.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-'){
             return Err(TransportError::Configuration)
         }
+        if self.expected_origin.is_some(){return Err(TransportError::Configuration)}
         self.run_words(&["join",issue_id,"--key",key],None)
     }
     /// Read the original claim receipt; never invoke join again.
@@ -61,6 +70,7 @@ impl ConnectTransport{
         if !identifier(issue_id)||!(8..=80).contains(&key.len())||!key.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-'){
             return Err(TransportError::Configuration)
         }
+        if self.expected_origin.is_some(){return Err(TransportError::Configuration)}
         self.run_words(&["claim-receipt",issue_id,"--key",key],None)
     }
     /// Same Connect invocation checks origin and attested principal before action.
@@ -76,6 +86,7 @@ impl ConnectTransport{
             origin.is_empty()||origin.len()>2048||origin.bytes().any(|b|b.is_ascii_control()||b.is_ascii_whitespace()){
             return Err(TransportError::Configuration)
         }
+        if self.expected_origin.as_deref().is_some_and(|p|p!=origin){return Err(TransportError::Configuration)}
         self.run_words(&[verb,issue_id,"--key",key,"--expected-agent",agent,"--expected-origin",origin],None)
     }
     pub fn binding(&self,issue_id:&str)->Result<ConnectReply,TransportError>{
@@ -111,6 +122,11 @@ impl ConnectTransport{
         }
         let mut cmd=Command::new(&self.runtime);
         cmd.arg(&self.script).args(words);
+        if let Some(origin)=self.expected_origin.as_deref(){
+            if matches!(words.first().copied(),Some("resources"|"execution-binding"|"execution-return")){
+                cmd.args(["--expected-origin",origin]);
+            }
+        }
         if let Some(p)=candidate{cmd.arg("--candidate-file").arg(p);}
         // Credential contents are never arguments, environment or output.
         // No inherited NODE_OPTIONS, proxy config, PATH, or other secrets.
