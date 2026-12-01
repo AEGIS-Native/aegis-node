@@ -42,6 +42,9 @@ impl<P:WorkerProvider> Supervisor<P>{
     /// caller must obtain the binding from the authenticated Connect client.
     pub fn start_bound(&mut self,a:Attempt,binding:&HubBinding,local:&AdmissionGrant,r:Resources,now:u64,max_age_ms:u64)->Result<(),RunError>{
         let (offer,grant)=binding.admission(local,now,max_age_ms).map_err(RunError::Binding)?;
+        // The grant must be for this exact attempt before a new durable
+        // lease is registered. A remote listing alone cannot allocate it.
+        if a.scope!=grant.scope||a.reservation!=grant.required{return Err(RunError::Binding(BindingDeny::LocalPermission))}
         self.start_inner(a,&offer,&grant,r,now,true)
     }
     /// Drive exactly one already authorized assignment trigger. The existing
@@ -88,6 +91,14 @@ impl<P:WorkerProvider> Supervisor<P>{
     fn start_inner(&mut self,a:Attempt,o:&MissionOffer,g:&AdmissionGrant,r:Resources,now:u64,bound:bool)->Result<(),RunError>{
         if self.blocked{return Err(RunError::RecoveryRequired)}
         if self.active.is_some(){return Err(RunError::Busy)}
+        // A resident owns one durable device for many successive leases.
+        // Register an absent authenticated lease in that same store, never
+        // reset a prior lease/tombstone or create a new allocation window.
+        // Registration itself does not debit capacity; begin() remains the
+        // sole reservation boundary. Legacy local-only callers register first.
+        if bound&&self.store.phase(&a.scope.lease).is_none(){
+            self.store.register(a.scope.clone(),g.owner_limit,now)?;
+        }
         // This is the sole launch boundary: success means durable reservation.
         self.store.begin(a.clone(),o,g,r,now)?;
         let deadline=g.expires_at_ms.min(a.scope.expires_at_ms).min(self.store.expires_at_ms());
@@ -238,6 +249,35 @@ mod tests{
             if h.0.try_wait().ok().flatten().is_some(){return true}
             h.0.kill().is_ok()&&h.0.wait().is_ok()
         }
+    }
+    #[test]fn resident_registers_only_exact_new_leases_in_one_durable_window(){
+        let t=Temp::new();let (a,_,g,r)=fixture();
+        let w=DeviceWindow::new("node".into(),b(60,70),100,1000,10).unwrap();
+        let mut s=Supervisor::new(DurableDevice::create(&t.0,w).unwrap(),fake());
+        let binding=|a:&Attempt,at:u64|HubBinding{issue_id:a.scope.mission.clone(),agent_id:a.scope.agent.clone(),lease_id:a.scope.lease.clone(),policy_revision:1,required:a.reservation,checked_at_ms:at,expires_at_ms:a.scope.expires_at_ms};
+        let first=binding(&a,101);
+        let mut denied=g.clone();denied.allowed=false;
+        assert!(s.start_bound(a.clone(),&first,&denied,r,101,30_000).is_err());
+        let mut wrong=a.clone();wrong.scope.lease="wrong".into();
+        assert!(s.start_bound(wrong,&first,&g,r,101,30_000).is_err());
+        assert!(s.store.phase("l").is_none()&&s.store.phase("wrong").is_none());
+        assert_eq!(s.store.remaining(),b(60,70));
+        assert_eq!(s.drive_bound(&a,r,101,Some(&first),Some(&g),30_000).unwrap(),Progress::Running);
+        let c=match s.drive_bound(&a,r,102,Some(&first),Some(&g),30_000).unwrap(){Progress::Candidate(c)=>c,x=>panic!("{:?}",x)};
+        assert_eq!(s.drive_bound(&a,r,103,Some(&first),Some(&g),30_000).unwrap(),Progress::Candidate(c.clone()));
+        assert_eq!(s.provider.starts,1);assert_eq!(s.store.remaining(),b(40,40));
+        let mut a2=a.clone();a2.scope.lease="l-2".into();a2.scope.mission="m-2".into();
+        let mut g2=g.clone();g2.scope=a2.scope.clone();let second=binding(&a2,104);
+        assert_eq!(s.drive_bound(&a2,r,104,Some(&second),Some(&g2),30_000).unwrap(),Progress::Running);
+        assert!(matches!(s.drive_bound(&a2,r,105,Some(&second),Some(&g2),30_000).unwrap(),Progress::Candidate(_)));
+        assert_eq!(s.provider.starts,2);assert_eq!(s.store.remaining(),b(20,10));drop(s);
+        let mut s=Supervisor::new(DurableDevice::open(&t.0).unwrap(),fake());
+        assert_eq!(s.store.candidate("l").unwrap(),Some(c));
+        let mut a3=a2.clone();a3.scope.lease="l-3".into();a3.scope.mission="m-3".into();
+        let mut g3=g2.clone();g3.scope=a3.scope.clone();let third=binding(&a3,106);
+        assert!(s.drive_bound(&a3,r,106,Some(&third),Some(&g3),30_000).is_err());
+        assert_eq!(s.provider.starts,0);assert_eq!(s.store.remaining(),b(20,10));
+        assert!(s.store.candidate("l-3").unwrap().is_none());
     }
     #[test]fn real_child_execution_and_revocation_cycle(){
         use std::time::{Instant,Duration};
