@@ -3,6 +3,7 @@ name = "aegis-node-connect-adapter"
 version = "0.1.0"
 edition = "2021"
 publish = false
+license = "Apache-2.0"
 
 [dependencies]
 aegis-node-core = { path = ".." }

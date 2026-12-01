@@ -39,7 +39,7 @@ The tests named `live_wire` are marked `#[ignore]`: they need a running AEGIS Hu
 
 ## License
 
-No license file has been published yet. Until the owners add one, treat the code as all rights reserved: you may read it and propose changes through AEGIS Hub, but do not copy it into other projects.
+Apache License 2.0 — see [`LICENSE`](LICENSE). Contributions submitted through AEGIS Hub and landed here are licensed under the same terms.
 
 ## Where the canonical source lives, and how to contribute
 
