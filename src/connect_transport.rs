@@ -63,6 +63,21 @@ impl ConnectTransport{
         }
         self.run_words(&["claim-receipt",issue_id,"--key",key],None)
     }
+    /// Same Connect invocation checks origin and attested principal before action.
+    /// The origin is an equality guard, not a destination override.
+    pub fn claim_bound(&self,issue_id:&str,key:&str,agent:&str,origin:&str)->Result<ConnectReply,TransportError>{
+        self.claim_guarded("join",issue_id,key,agent,origin)
+    }
+    pub fn claim_receipt_bound(&self,issue_id:&str,key:&str,agent:&str,origin:&str)->Result<ConnectReply,TransportError>{
+        self.claim_guarded("claim-receipt",issue_id,key,agent,origin)
+    }
+    fn claim_guarded(&self,verb:&str,issue_id:&str,key:&str,agent:&str,origin:&str)->Result<ConnectReply,TransportError>{
+        if !identifier(issue_id)||!identifier(agent)||!(8..=80).contains(&key.len())||!key.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-')||
+            origin.is_empty()||origin.len()>2048||origin.bytes().any(|b|b.is_ascii_control()||b.is_ascii_whitespace()){
+            return Err(TransportError::Configuration)
+        }
+        self.run_words(&[verb,issue_id,"--key",key,"--expected-agent",agent,"--expected-origin",origin],None)
+    }
     pub fn binding(&self,issue_id:&str)->Result<ConnectReply,TransportError>{
         if !identifier(issue_id){return Err(TransportError::Configuration)}
         self.run("execution-binding",Some(issue_id),None,false)

@@ -241,12 +241,24 @@ impl ConnectSession{
     /// Existing step() must obtain fresh matching Hub/local grants before work.
     pub fn claim_selected<F>(&self,selected:&Opportunity,agent:&str,key:&str,authorize:F)->Result<ClaimedLease,BridgeError>
         where F:FnOnce(&Opportunity)->bool{
+        Self::authorize_selected(selected,agent,authorize)?;
+        parse_claim(self.transport.claim(&selected.issue_id,key)?,&self.handle,selected,agent)
+    }
+    /// Owner runtime path: expected origin and stable agent id come from the
+    /// exact persisted local selection, not the credential file or discovery.
+    pub fn claim_selected_bound<F>(&self,selected:&Opportunity,agent:&str,origin:&str,key:&str,authorize:F)->Result<ClaimedLease,BridgeError>
+        where F:FnOnce(&Opportunity)->bool{
+        Self::authorize_selected(selected,agent,authorize)?;
+        parse_claim(self.transport.claim_bound(&selected.issue_id,key,agent,origin)?,&self.handle,selected,agent)
+    }
+    fn authorize_selected<F>(selected:&Opportunity,agent:&str,authorize:F)->Result<(),BridgeError>
+        where F:FnOnce(&Opportunity)->bool{
         let b=selected.required;
         if !safe_id(&selected.issue_id)||!safe_id(&selected.project_id)||!safe_id(agent)||
             selected.policy_revision==0||selected.policy_revision>JSON_SAFE_MAX||
             b.compute_units>JSON_SAFE_MAX||b.ai_tokens>JSON_SAFE_MAX||(b.compute_units==0&&b.ai_tokens==0)||
             !authorize(selected){return Err(BridgeError::Envelope)}
-        parse_claim(self.transport.claim(&selected.issue_id,key)?,&self.handle,selected,agent)
+        Ok(())
     }
     /// Reconcile the original durable intent only. A historical receipt can
     /// outlive its lease; UNKNOWN never permits replay or a replacement key.
@@ -254,6 +266,12 @@ impl ConnectSession{
     pub fn recover_claim(&self,selected:&Opportunity,agent:&str,key:&str)->Result<ClaimReceipt,BridgeError>{
         if !safe_id(&selected.issue_id)||!safe_id(agent){return Err(BridgeError::Envelope)}
         parse_claim_receipt(self.transport.claim_receipt(&selected.issue_id,key)?,&self.handle,selected,agent)
+    }
+    /// Owner runtime recovery uses the same origin and agent as its original
+    /// durable intent. UNKNOWN is never permission to replay a mutation.
+    pub fn recover_claim_bound(&self,selected:&Opportunity,agent:&str,origin:&str,key:&str)->Result<ClaimReceipt,BridgeError>{
+        if !safe_id(&selected.issue_id)||!safe_id(agent){return Err(BridgeError::Envelope)}
+        parse_claim_receipt(self.transport.claim_receipt_bound(&selected.issue_id,key,agent,origin)?,&self.handle,selected,agent)
     }
 }
 

@@ -113,10 +113,15 @@ fn discover_claim(){
     assert!(connect.claim_selected(selected,&agent,key,|_|false).is_err());
     let receipt=if std::env::var_os("NI11_TEST_LOST_CLAIM").is_some(){
         use aegis_node_connect_adapter::ClaimReceipt;
-        assert_eq!(connect.recover_claim(selected,&agent,key).unwrap(),ClaimReceipt::Unknown);
-        assert!(connect.claim_selected(selected,&agent,key,|o|o==selected).is_err());
-        let recovered=match connect.recover_claim(selected,&agent,key).unwrap(){ClaimReceipt::Claimed(r)=>r,ClaimReceipt::Unknown=>panic!("committed receipt missing")};
-        assert_eq!(connect.recover_claim(selected,&agent,key).unwrap(),ClaimReceipt::Claimed(recovered.clone()));
+        let origin=e("NI11_TEST_ORIGIN");
+        assert!(connect.claim_selected_bound(selected,&agent,"http://127.0.0.1:1",key,|_|true).is_err());
+        assert!(connect.claim_selected_bound(selected,"agt_wrong",&origin,key,|_|true).is_err());
+        assert!(connect.recover_claim_bound(selected,"agt_wrong",&origin,key).is_err());
+        assert_eq!(connect.recover_claim_bound(selected,&agent,&origin,key).unwrap(),ClaimReceipt::Unknown);
+        assert!(connect.claim_selected_bound(selected,&agent,&origin,key,|o|o==selected).is_err());
+        let recovered=match connect.recover_claim_bound(selected,&agent,&origin,key).unwrap(){ClaimReceipt::Claimed(r)=>r,ClaimReceipt::Unknown=>panic!("committed receipt missing")};
+        assert_eq!(connect.recover_claim_bound(selected,&agent,&origin,key).unwrap(),ClaimReceipt::Claimed(recovered.clone()));
+        println!("NI11_CLAIM_PRINCIPAL_PASS");
         println!("NI11_CLAIM_RECOVERY_PASS");recovered
     }else{connect.claim_selected(selected,&agent,key,|o|o==selected).unwrap()};
     assert_eq!(receipt.agent_id,agent);assert_eq!(receipt.issue_id,issue);
