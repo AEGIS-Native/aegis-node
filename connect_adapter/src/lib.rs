@@ -12,7 +12,9 @@ use std::path::Path;
 
 #[derive(Debug)]
 pub enum BridgeError{Transport(TransportError),Envelope,Store(StoreError),Runtime(RunError)}
-impl From<TransportError> for BridgeError{fn from(e:TransportError)->Self{Self::Transport(e)}}
+impl From<TransportError> for BridgeError{fn from(e:TransportError)->Self{
+    match e{TransportError::InvalidEnvelope=>Self::Envelope,other=>Self::Transport(other)}
+}}
 impl From<StoreError> for BridgeError{fn from(e:StoreError)->Self{Self::Store(e)}}
 impl From<RunError> for BridgeError{fn from(e:RunError)->Self{Self::Runtime(e)}}
 
