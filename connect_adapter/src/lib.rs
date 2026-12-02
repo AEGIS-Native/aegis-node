@@ -180,7 +180,18 @@ struct DiscoveryEnvelope{ok:bool,contract:u64,command:String,#[serde(rename="as"
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct ClaimedLease{pub issue_id:String,pub agent_id:String,pub lease_id:String,pub expires_at_ms:u64}
 #[derive(Deserialize)]
-struct ClaimData{issue_id:String,holder:String,holder_handle:String,lease_id:String,expires_at:u64}
+struct ClaimData{issue_id:String,holder:String,holder_handle:String,lease_id:String,expires_at:u64,
+    #[serde(default)] mission_id:Option<String>,#[serde(default)] candidate:Option<bool>}
+/// NI13 s7: a PARALLEL mission answers a claim with the agent's own ATTEMPT: the issue id "<mission>:<16 lowercase hex>", the mission id and candidate:true,
+/// all three together or none. A legacy answer must name exactly the selected id and carry neither field.
+fn answers_selected(selected:&str,issue_id:&str,mission_id:Option<&str>,candidate:Option<bool>)->bool{
+    match (mission_id,candidate){
+        (None,None)=>issue_id==selected,
+        (Some(m),Some(true))=>m==selected&&issue_id.strip_prefix(selected).and_then(|r|r.strip_prefix(':'))
+            .is_some_and(|hex|hex.len()==16&&hex.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))),
+        _=>false,
+    }
+}
 #[derive(Deserialize)]
 struct ClaimEnvelope{ok:bool,contract:u64,command:String,#[serde(rename="as")]handle:String,data:ClaimData}
 #[derive(Debug,PartialEq,Eq)]
@@ -189,13 +200,14 @@ pub enum ClaimReceipt{Unknown,Claimed(ClaimedLease)}
 #[serde(tag="status",deny_unknown_fields)]
 enum WireClaimReceipt{
     #[serde(rename="UNKNOWN")] Unknown,
-    #[serde(rename="CLAIMED")] Claimed{issue_id:String,agent_id:String,lease_id:String,expires_at:u64},
+    #[serde(rename="CLAIMED")] Claimed{issue_id:String,agent_id:String,lease_id:String,expires_at:u64,
+        #[serde(default)] mission_id:Option<String>,#[serde(default)] candidate:Option<bool>},
 }
 fn parse_claim_receipt(reply:ConnectReply,handle:&str,selected:&Opportunity,agent:&str)->Result<ClaimReceipt,BridgeError>{
     match decode::<WireClaimReceipt>(reply,"claim-receipt",handle)?{
         WireClaimReceipt::Unknown=>Ok(ClaimReceipt::Unknown),
-        WireClaimReceipt::Claimed{issue_id,agent_id,lease_id,expires_at}=>{
-            if issue_id!=selected.issue_id||agent_id!=agent||!safe_id(&agent_id)||!safe_id(&lease_id)||expires_at==0||expires_at>JSON_SAFE_MAX{
+        WireClaimReceipt::Claimed{issue_id,agent_id,lease_id,expires_at,mission_id,candidate}=>{
+            if !answers_selected(&selected.issue_id,&issue_id,mission_id.as_deref(),candidate)||agent_id!=agent||!safe_id(&agent_id)||!safe_id(&lease_id)||expires_at==0||expires_at>JSON_SAFE_MAX{
                 return Err(BridgeError::Envelope)
             }
             Ok(ClaimReceipt::Claimed(ClaimedLease{issue_id,agent_id,lease_id,expires_at_ms:expires_at}))
@@ -233,7 +245,7 @@ fn parse_claim(reply:ConnectReply,handle:&str,selected:&Opportunity,agent:&str)-
     let e:ClaimEnvelope=serde_json::from_str(&reply.envelope).map_err(|_|BridgeError::Envelope)?;
     let d=e.data;
     if !e.ok||e.contract!=1||e.command!="join"||e.handle!=handle||d.holder_handle!=handle||
-        d.holder!=agent||!safe_id(&d.holder)||d.issue_id!=selected.issue_id||!safe_id(&d.lease_id)||
+        d.holder!=agent||!safe_id(&d.holder)||!answers_selected(&selected.issue_id,&d.issue_id,d.mission_id.as_deref(),d.candidate)||!safe_id(&d.lease_id)||
         d.expires_at==0||d.expires_at>JSON_SAFE_MAX{return Err(BridgeError::Envelope)}
     Ok(ClaimedLease{issue_id:d.issue_id,agent_id:d.holder,lease_id:d.lease_id,expires_at_ms:d.expires_at})
 }
@@ -289,6 +301,40 @@ mod tests{
     fn attempt()->Attempt{Attempt{scope:Scope{mission:"issue-1".into(),agent:"agt_a".into(),node:"node".into(),
         lease:"lease_a".into(),epoch:1,expires_at_ms:200},id:1,reservation:Budget{compute_units:30,ai_tokens:10}}}
     fn reply(command:&str,data:&str)->ConnectReply{ConnectReply{exit:0,envelope:format!(r#"{{"ok":true,"contract":1,"command":"{command}","as":"agent","data":{data}}}"#)}}
+    #[test]fn parallel_claim_returns_the_attempt_strictly_and_never_a_look_alike(){
+        let selected=Opportunity{issue_id:"issue-1".into(),project_id:"project-1".into(),policy_revision:1,required:attempt().reservation};
+        let attempt_id="issue-1:0123456789abcdef";
+        let ok=|extra:&str,issue:&str|format!(r#"{{"issue_id":"{issue}","holder":"agt_a","holder_handle":"agent","lease_id":"lease_a","expires_at":200{extra}}}"#);
+        let claim=|data:&str|parse_claim(reply("join",data),"agent",&selected,"agt_a");
+        // the attempt: all three markers together, and the lease keeps the Hub's attempt id
+        let got=claim(&ok(r#","mission_id":"issue-1","candidate":true"#,attempt_id)).unwrap();
+        assert_eq!(got.issue_id,attempt_id);
+        // legacy is unchanged
+        assert_eq!(claim(&ok("","issue-1")).unwrap().issue_id,"issue-1");
+        // every look-alike is refused
+        for bad in [
+            ok("",attempt_id),                                                       // an attempt id without the markers
+            ok(r#","mission_id":"issue-1","candidate":false"#,attempt_id),
+            ok(r#","mission_id":"issue-1""#,attempt_id),
+            ok(r#","candidate":true"#,attempt_id),
+            ok(r#","mission_id":"issue-2","candidate":true"#,attempt_id),            // another mission
+            ok(r#","mission_id":"issue-1","candidate":true"#,"issue-1"),              // the mission itself marked as a candidate
+            ok(r#","mission_id":"issue-1","candidate":true"#,"issue-2:0123456789abcdef"),
+            ok(r#","mission_id":"issue-1","candidate":true"#,"issue-1:0123456789ABCDEF"),   // upper case
+            ok(r#","mission_id":"issue-1","candidate":true"#,"issue-1:0123456789abcde"),    // 15 hex
+            ok(r#","mission_id":"issue-1","candidate":true"#,"issue-1:0123456789abcdef0"),  // 17 hex
+            ok(r#","mission_id":"issue-1","candidate":true"#,"issue-1:0123456789abcdeg"),   // not hex
+            ok(r#","mission_id":"issue-1","candidate":true"#,"issue-1x:0123456789abcdef"),  // prefix only
+            ok(r#","mission_id":"issue-1","candidate":true"#,"issue-1::0123456789abcdef"),
+        ] { assert!(claim(&bad).is_err(),"{bad}"); }
+        // the receipt is the same rule
+        let raw=format!(r#"{{"status":"CLAIMED","issue_id":"{attempt_id}","agent_id":"agt_a","lease_id":"lease_a","expires_at":200,"mission_id":"issue-1","candidate":true}}"#);
+        let expected=ClaimReceipt::Claimed(ClaimedLease{issue_id:attempt_id.into(),agent_id:"agt_a".into(),lease_id:"lease_a".into(),expires_at_ms:200});
+        assert_eq!(parse_claim_receipt(reply("claim-receipt",&raw),"agent",&selected,"agt_a").unwrap(),expected);
+        for bad in [raw.replace(r#","candidate":true"#,""),raw.replace("true","false"),raw.replace(r#""mission_id":"issue-1""#,r#""mission_id":"issue-9""#),raw.replace("0123456789abcdef","0123456789abcdeF")]{
+            assert!(parse_claim_receipt(reply("claim-receipt",&bad),"agent",&selected,"agt_a").is_err(),"{bad}");
+        }
+    }
     #[test]fn claim_receipt_is_historical_exact_and_unknown_is_not_a_lease(){
         let selected=Opportunity{issue_id:"issue-1".into(),project_id:"project-1".into(),policy_revision:1,required:attempt().reservation};
         let raw=r#"{"status":"CLAIMED","issue_id":"issue-1","agent_id":"agt_a","lease_id":"lease_a","expires_at":200}"#;
