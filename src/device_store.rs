@@ -193,6 +193,15 @@ impl DurableDevice {
         self.persist()?;r.map_err(StoreError::Device)
     }
     pub fn remaining(&self)->Budget{self.window.remaining()}
+    /// Read-only preflight for a NEW lease, under the existing exclusive
+    /// device lock. Tombstones count against the window limit; never free
+    /// them by retry or revoke. This is not an admission or reservation.
+    pub fn new_lease_slots(&self,now:u64)->Result<usize>{
+        self.ready()?;
+        if now<self.window.last_now_ms||now<self.window.starts_at_ms{return Err(StoreError::Device(DeviceDeny::ClockRegression));}
+        if now>=self.window.expires_at_ms{return Err(StoreError::Device(DeviceDeny::WindowExpired));}
+        Ok(self.window.max_leases.saturating_sub(self.window.lease_count()))
+    }
     pub fn expires_at_ms(&self)->u64{self.window.expires_at_ms}
     pub fn phase(&self,lease:&str)->Option<Phase>{self.window.phase(lease)}
     /// True for the exact attempt this device already began and provably stopped; survives restart.
@@ -422,6 +431,22 @@ mod tests{
         let required=b(20,30);let obs=Some(Observation{availability:Availability::Available(100),observed_at_ms:100,expires_at_ms:999});
         (Attempt{scope:scope.clone(),id:1,reservation:required},MissionOffer{mission:"m".into(),policy_revision:1,open:true,required},
         AdmissionGrant{scope,policy_revision:1,required,owner_limit:b(100,100),allowed:true,expires_at_ms:999},Resources{compute:obs,ai:obs})
+    }
+    #[test] fn new_lease_slots_are_durable_read_only_and_never_refunded(){
+        let t=Temp::new();let(a,_,_,_)=fixture();
+        let mut s=DurableDevice::create(&t.0,DeviceWindow::new("node".into(),b(100,100),100,1000,1).unwrap()).unwrap();
+        assert_eq!(s.new_lease_slots(100).unwrap(),1);
+        assert!(matches!(s.new_lease_slots(99),Err(StoreError::Device(DeviceDeny::ClockRegression))));
+        assert!(matches!(s.new_lease_slots(1000),Err(StoreError::Device(DeviceDeny::WindowExpired))));
+        let before=fs::read(t.0.join("device.state")).unwrap();
+        assert_eq!(s.new_lease_slots(200).unwrap(),1);
+        assert_eq!(fs::read(t.0.join("device.state")).unwrap(),before);
+        s.register(a.scope.clone(),b(100,100),101).unwrap();
+        assert_eq!(s.new_lease_slots(101).unwrap(),0);
+        s.revoke(&a.scope.lease).unwrap();drop(s);
+        let s=DurableDevice::open(&t.0).unwrap();
+        assert_eq!(s.new_lease_slots(102).unwrap(),0);
+        assert_eq!(s.remaining(),b(100,100));
     }
     #[test] fn restart_preserves_charge_and_fences_uncertain_worker(){
         let t=Temp::new();let(mut a,o,g,r)=fixture();
