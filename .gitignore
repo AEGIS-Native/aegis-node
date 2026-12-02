@@ -1,0 +1,2 @@
+# build output is never committed (a commit of connect_adapter/target/ was caught in review 2026-12-02)
+**/target/
