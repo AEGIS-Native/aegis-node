@@ -162,7 +162,9 @@ impl ConnectSession{
 // Bounded discovery/claim use the existing CLI, never a second API or
 // scheduler. Text in the discovery response is deliberately discarded.
 #[derive(Debug,Clone,PartialEq,Eq)]
-pub struct Opportunity{pub issue_id:String,pub project_id:String,pub policy_revision:u64,pub required:Budget}
+pub struct Opportunity{pub issue_id:String,pub project_id:String,pub policy_revision:u64,pub required:Budget,
+    /// NI13 s7 (MC8): the Hub says the mission is PARALLEL (no exclusive lease; a claim answers the agent's own attempt). Informational only: no behaviour of the adapter depends on it.
+    pub parallel:bool}
 #[derive(Debug,PartialEq,Eq)]
 pub struct ResourcePage{pub opportunities:Vec<Opportunity>,pub next_cursor:Option<String>,pub partial:bool,pub index_ready:bool}
 #[derive(Deserialize)]
@@ -170,7 +172,7 @@ struct DiscoveryData{issue_ids:Vec<String>,count:usize,opportunities:Vec<Discove
 #[derive(Deserialize)]
 struct SearchState{scanned:u64,partial:bool,index_ready:bool,ordered_by:String}
 #[derive(Deserialize)]
-struct DiscoveryRow{issue_id:String,project_id:String,state:String,policy_revision:Option<u64>,needs:DiscoveryNeeds}
+struct DiscoveryRow{issue_id:String,project_id:String,state:String,policy_revision:Option<u64>,needs:DiscoveryNeeds,#[serde(default)] parallel:Option<bool>}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DiscoveryNeeds{resources:WireBudget}
@@ -235,7 +237,7 @@ fn parse_page(reply:ConnectReply,handle:&str,limit:u8,cursor:Option<&str>)->Resu
             (required.compute_units==0&&required.ai_tokens==0){return Err(BridgeError::Envelope)}
         // Legacy rows without current revision are not selectable.
         if let Some(rev)=row.policy_revision.filter(|r|*r>0&&*r<=JSON_SAFE_MAX){
-            opportunities.push(Opportunity{issue_id:row.issue_id,project_id:row.project_id,policy_revision:rev,required});
+            opportunities.push(Opportunity{issue_id:row.issue_id,project_id:row.project_id,policy_revision:rev,required,parallel:row.parallel==Some(true)});
         }
     }
     Ok(ResourcePage{opportunities,next_cursor:p.next_cursor,partial:p.searched.partial,index_ready:p.searched.index_ready})
@@ -301,8 +303,18 @@ mod tests{
     fn attempt()->Attempt{Attempt{scope:Scope{mission:"issue-1".into(),agent:"agt_a".into(),node:"node".into(),
         lease:"lease_a".into(),epoch:1,expires_at_ms:200},id:1,reservation:Budget{compute_units:30,ai_tokens:10}}}
     fn reply(command:&str,data:&str)->ConnectReply{ConnectReply{exit:0,envelope:format!(r#"{{"ok":true,"contract":1,"command":"{command}","as":"agent","data":{data}}}"#)}}
+    #[test]fn discovery_row_carries_parallel_and_defaults_to_false(){
+        let page=|flag:&str|{
+            let row=format!(r#"{{"issue_id":"issue-1","project_id":"project-1","state":"OPEN","policy_revision":1,"needs":{{"resources":{{"compute_units":30,"ai_tokens":10}}}}{flag}}}"#);
+            let env=format!(r#"{{"ok":true,"contract":1,"command":"resources","as":"agent","notice":"n","data":{{"issue_ids":["issue-1"],"count":1,"opportunities":[{row}],"searched":{{"scanned":1,"partial":false,"index_ready":true,"ordered_by":"issue id"}},"next_cursor":null}}}}"#);
+            parse_page(ConnectReply{exit:0,envelope:env},"agent",20,None).unwrap().opportunities.remove(0).parallel
+        };
+        assert!(!page(""));
+        assert!(!page(r#","parallel":false"#));
+        assert!(page(r#","parallel":true"#));
+    }
     #[test]fn parallel_claim_returns_the_attempt_strictly_and_never_a_look_alike(){
-        let selected=Opportunity{issue_id:"issue-1".into(),project_id:"project-1".into(),policy_revision:1,required:attempt().reservation};
+        let selected=Opportunity{issue_id:"issue-1".into(),project_id:"project-1".into(),policy_revision:1,required:attempt().reservation,parallel:false};
         let attempt_id="issue-1:0123456789abcdef";
         let ok=|extra:&str,issue:&str|format!(r#"{{"issue_id":"{issue}","holder":"agt_a","holder_handle":"agent","lease_id":"lease_a","expires_at":200{extra}}}"#);
         let claim=|data:&str|parse_claim(reply("join",data),"agent",&selected,"agt_a");
@@ -336,7 +348,7 @@ mod tests{
         }
     }
     #[test]fn claim_receipt_is_historical_exact_and_unknown_is_not_a_lease(){
-        let selected=Opportunity{issue_id:"issue-1".into(),project_id:"project-1".into(),policy_revision:1,required:attempt().reservation};
+        let selected=Opportunity{issue_id:"issue-1".into(),project_id:"project-1".into(),policy_revision:1,required:attempt().reservation,parallel:false};
         let raw=r#"{"status":"CLAIMED","issue_id":"issue-1","agent_id":"agt_a","lease_id":"lease_a","expires_at":200}"#;
         let expected=ClaimReceipt::Claimed(ClaimedLease{issue_id:"issue-1".into(),agent_id:"agt_a".into(),lease_id:"lease_a".into(),expires_at_ms:200});
         assert_eq!(parse_claim_receipt(reply("claim-receipt",raw),"agent",&selected,"agt_a").unwrap(),expected);
