@@ -10,7 +10,7 @@ The AEGIS Node core in Rust (see `README.md`). It is safety-critical glue: it de
 
 - `src/lib.rs` Core lifecycle · `src/admission.rs` admission · `src/hub_binding.rs` Hub current-lease binding · `src/device.rs` + `src/device_store.rs` durable device window · `src/supervisor.rs` attempt supervision · `src/connect_transport.rs` fixed Connect commands.
 - `connect_adapter/` owner-runtime composition; its `tests/live_wire.rs` are explicit `#[ignore]` integration fixtures (they need a Hub).
-- `docs/core.md` design notes. `.aegis/land_test` is the owner's land gate: `cargo test --offline --locked`.
+- `docs/core.md` design notes. `.aegis/land_test` is the owner's land gate: both the core and `connect_adapter` locked offline tests, matching the two required commands below. The authorized runner must supply the pinned Rust toolchain and dependency cache; missing tools are infrastructure failure, not test success.
 
 ## Rules that are not negotiable
 

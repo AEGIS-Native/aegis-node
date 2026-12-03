@@ -33,11 +33,18 @@ struct WireBinding{issue_id:String,agent_id:String,lease_id:String,policy_revisi
 enum WireReceipt{
     #[serde(rename="UNKNOWN")] Unknown,
     #[serde(rename="SUBMITTED_FOR_REVIEW")] Submitted{issue_id:String,agent_id:String,lease_id:String,
-        artifact_sha256:String,criteria_revision:u64,#[serde(default)] uses:Vec<WireUse>}
+        artifact_sha256:String,criteria_revision:u64,#[serde(default,deserialize_with="present_uses")] uses:Option<Vec<WireUse>>}
 }
 #[derive(Deserialize,Debug,PartialEq,Eq)]
 #[serde(deny_unknown_fields)]
 struct WireUse{artifact_id:String,sha256:String}
+// Missing means legacy. A present field must be a real, nonempty list;
+ // null or [] cannot impersonate an omitted declaration.
+fn present_uses<'de,D:serde::Deserializer<'de>>(d:D)->Result<Option<Vec<WireUse>>,D::Error>{
+    let raw=Vec::<WireUse>::deserialize(d)?;
+    if raw.is_empty(){return Err(serde::de::Error::custom("empty uses field"))}
+    Ok(Some(raw))
+}
 fn declared_uses(raw:Vec<WireUse>)->Result<Vec<ArtifactUse>,BridgeError>{
     let uses=raw.into_iter().map(|u|ArtifactUse{artifact_id:u.artifact_id,sha256:u.sha256}).collect::<Vec<_>>();
     if !valid_artifact_uses(&uses){return Err(BridgeError::Envelope)}
@@ -91,7 +98,12 @@ fn receipt_with_uses(reply:ConnectReply,handle:&str,c:&Candidate,expected:&[Arti
             let digest=c.artifact_sha256.iter().map(|b|format!("{b:02x}")).collect::<String>();
             if issue_id!=c.attempt.scope.mission||agent_id!=c.attempt.scope.agent||lease_id!=c.attempt.scope.lease||
                 c.policy_revision!=Some(criteria_revision)||artifact_sha256!=digest{return Err(BridgeError::Envelope)}
-            if declared_uses(uses)?.as_slice()!=expected{return Err(BridgeError::Envelope)}
+            let actual=match uses{
+                None if expected.is_empty()=>vec![],
+                Some(raw) if !expected.is_empty()=>declared_uses(raw)?,
+                _=>return Err(BridgeError::Envelope),
+            };
+            if actual.as_slice()!=expected{return Err(BridgeError::Envelope)}
             Ok(ReturnState::SubmittedForReview)
         }
     }
@@ -438,6 +450,11 @@ mod tests{
         assert_eq!(receipt_with_uses(reply("execution-return",&exact),"agent",&c,&[u.clone()]).unwrap(),ReturnState::SubmittedForReview);
         assert!(receipt_with_uses(reply("execution-return",&legacy.to_string()),"agent",&c,&[u.clone()]).is_err());
         assert!(receipt(reply("execution-return",&exact),"agent",&c).is_err());
+        for malformed in [serde_json::Value::Null,serde_json::json!([])]{
+            let mut invalid=legacy.clone();invalid["uses"]=malformed;
+            assert!(receipt(reply("execution-return",&invalid.to_string()),"agent",&c).is_err());
+            assert!(receipt_with_uses(reply("execution-return",&invalid.to_string()),"agent",&c,&[u.clone()]).is_err());
+        }
         let mut other=u.clone();other.sha256="cd".repeat(32);
         assert!(receipt_with_uses(reply("execution-return",&exact),"agent",&c,&[other]).is_err());
         let spool=serde_json::json!({"candidate":{"uses":declared["uses"].clone()}});
