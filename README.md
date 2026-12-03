@@ -15,7 +15,7 @@ An AEGIS Hub mission can name the resources it needs (compute units and AI token
 | `src/hub_binding.rs` | A fresh, exact "current lease" answer from the Hub, checked against the local grant. |
 | `src/device.rs`, `src/device_store.rs` | One device window shared by many leases, stored durably and exclusively in a private directory (Unix). |
 | `src/supervisor.rs` | Runs exactly one authorized attempt through a worker provider, re-checks authorization on every step, stops on revocation or expiry, never launches twice for the same attempt. |
-| `src/connect_transport.rs` | Calls a fixed set of AEGIS Connect (Hub CLI) commands with a cleared environment, a deadline and bounded output. It never authenticates anything by itself. |
+| `src/connect_transport.rs` | Calls a fixed set of AEGIS Connect (Hub CLI) commands with a cleared environment, a deadline and bounded output. Its nonblocking, local Unix socket pair drains stdout without a detached reader thread; completion requires child exit and EOF, with a 64 KiB cap and the original timeout. It never authenticates anything by itself. This is not descendant process containment. |
 | `connect_adapter/` | The owner-runtime composition: discovery, claim, bound execution, guarded return and recovery of a lost reply. |
 | `docs/core.md` | Design notes of the core. |
 | `docs/design/NODE_ARCHITECTURE_NE1-12_G0.md`, `docs/clause-status.md` | The approved NE1-NE12 text (verbatim) and what of it exists. |
