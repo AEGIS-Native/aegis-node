@@ -135,13 +135,25 @@ fn private_regular(path:&Path)->Result<bool>{
         Err(e)=>Err(e.into())
     }
 }
+/// An acquired exclusive file lock, never exposed or cloned in production.
+struct DeviceLock(File);
+impl Drop for DeviceLock {
+    fn drop(&mut self){
+        // On Unix flock belongs to the open file description. Even with
+        // close-on-exec, a concurrent fork can retain that description until
+        // exec. Explicitly release at the end of the owner's lifetime rather
+        // than waiting for all transient descriptors to close.
+        // On failure the File still closes; never unlink the lock inode.
+        let _=self.0.unlock();
+    }
+}
 /// Store directory must already exist, be private and be controlled exclusively
 /// by the trusted local supervisor. A lock is held until this value drops.
 pub struct DurableDevice {
-    dir:PathBuf,_lock:File,window:DeviceWindow,poisoned:bool,recovering:bool,
+    dir:PathBuf,_lock:DeviceLock,window:DeviceWindow,poisoned:bool,recovering:bool,
 }
 impl DurableDevice {
-    fn lock(dir:&Path,fresh:bool)->Result<File>{
+    fn lock(dir:&Path,fresh:bool)->Result<DeviceLock>{
         let m=fs::symlink_metadata(dir)?;
         if !m.file_type().is_dir()||m.permissions().mode()&0o077!=0{return Err(StoreError::UntrustedDirectory)}
         let path=dir.join("device.lock");let exists=private_regular(&path)?;
@@ -149,10 +161,11 @@ impl DurableDevice {
         if !fresh&&!exists{return Err(StoreError::Missing)}
         let f=OpenOptions::new().read(true).write(true).create_new(fresh).mode(0o600).open(path)?;
         f.try_lock().map_err(|_|StoreError::Locked)?;
+        let lock=DeviceLock(f);
         // Persistent initialization marker: even a lost snapshot cannot be
         // mistaken for a fresh allocation. Never unlink this lock inode.
-        if fresh{f.sync_all()?;File::open(dir)?.sync_all()?}
-        Ok(f)
+        if fresh{lock.0.sync_all()?;File::open(dir)?.sync_all()?}
+        Ok(lock)
     }
     pub fn create(dir:&Path,window:DeviceWindow)->Result<Self>{
         let lock=Self::lock(dir,true)?;
@@ -651,6 +664,23 @@ mod tests{
         let t=Temp::new();let s=DurableDevice::create(&t.0,w()).unwrap();
         assert!(matches!(DurableDevice::open(&t.0),Err(StoreError::Locked)));
         drop(s);assert!(matches!(DurableDevice::create(&t.0,w()),Err(StoreError::Exists)));
+        assert!(DurableDevice::open(&t.0).is_ok());
+    }
+    #[test] fn owner_drop_releases_lock_even_with_transient_inherited_description(){
+        let t=Temp::new();let s=DurableDevice::create(&t.0,w()).unwrap();
+        // dup models the same open file description that a fork inherits
+        // before close-on-exec. No process, sleeps or timing assumptions.
+        let inherited=s._lock.0.try_clone().unwrap();
+        let before=fs::read(t.0.join("device.state")).unwrap();
+        assert!(matches!(DurableDevice::open(&t.0),Err(StoreError::Locked)));
+        drop(s);
+        let new_owner=DurableDevice::open(&t.0).unwrap();
+        assert_eq!(fs::read(t.0.join("device.state")).unwrap(),before);
+        assert!(matches!(DurableDevice::open(&t.0),Err(StoreError::Locked)));
+        drop(inherited);
+        // Closing the old description must not release the new owner's lock.
+        assert!(matches!(DurableDevice::open(&t.0),Err(StoreError::Locked)));
+        drop(new_owner);
         assert!(DurableDevice::open(&t.0).is_ok());
     }
     #[test] fn corrupted_or_missing_snapshot_never_resets(){
