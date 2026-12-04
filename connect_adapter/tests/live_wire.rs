@@ -118,6 +118,83 @@ fn completed_invalid_binding_stops_active_worker(){
     }
 }
 
+// Exercise the real bounded Connect child and durable spool, with a local
+// shell peer only. A lost reply is not permission to send again. Reopening
+// the store must recover the original ordered uses, not a new declaration.
+#[test]
+fn mc9_lost_return_recovers_exact_ordered_uses_after_reopen(){
+    use aegis_node_core::device::store::ArtifactUse;
+    use std::os::unix::fs::DirBuilderExt;
+    use std::sync::atomic::{AtomicU64,Ordering};
+    static SEQ:AtomicU64=AtomicU64::new(0);
+    struct Temp(PathBuf);
+    impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    let dir=std::env::temp_dir().join(format!("aegis-mc9-return-{}-{}",std::process::id(),SEQ.fetch_add(1,Ordering::Relaxed)));
+    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();let _guard=Temp(dir.clone());
+    let spool=dir.join("spool");fs::DirBuilder::new().mode(0o700).create(&spool).unwrap();
+    let script=dir.join("connect.sh");let credential=dir.join("fixture.json");
+    fs::write(&credential,b"fixture-only").unwrap();fs::set_permissions(&credential,fs::Permissions::from_mode(0o600)).unwrap();
+    let t=now();let expires=t+60_000;let required=b(30,10);
+    let scope=Scope{mission:"issue-1".into(),agent:"agt_a".into(),node:"fixture-node".into(),lease:"lease_a".into(),epoch:1,expires_at_ms:expires};
+    let a=Attempt{scope:scope.clone(),id:1,reservation:required};
+    let binding=serde_json::json!({"ok":true,"contract":1,"command":"execution-binding","as":"fixture-agent","data":{
+        "issue_id":"issue-1","agent_id":"agt_a","lease_id":"lease_a","policy_revision":1,
+        "required":{"compute_units":30,"ai_tokens":10},"checked_at":t,"expires_at":expires}});
+    // The send peer exits without a receipt, recording exactly one local
+    // invocation. No network, provider login or actual submission occurs.
+    let sent=dir.join("sent");
+    fs::write(&script,format!("case \"$1\" in execution-binding) printf '%s\\n' '{}' ;; execution-return) printf 'sent\\n' >> '{}' ; exit 9 ;; *) exit 8 ;; esac",binding,sent.display())).unwrap();
+    let transport=ConnectTransport::new(fs::canonicalize("/bin/sh").unwrap(),script.clone(),credential,"fixture-agent".into(),Duration::from_secs(2)).unwrap();
+    let connect=ConnectSession::new(transport,"fixture-agent".into(),30_000).unwrap();
+    let mut local=Local{grant:AdmissionGrant{scope:scope.clone(),policy_revision:1,required,owner_limit:b(100,100),allowed:true,expires_at_ms:expires},allow_reads:None,reads:0};
+    let sample=Some(Observation{availability:Availability::Available(100),observed_at_ms:t,expires_at_ms:expires});
+    let resources=Resources{compute:sample,ai:sample};
+    let w=DeviceWindow::new(scope.node.clone(),b(100,100),t,expires,10).unwrap();
+    let store=DurableDevice::create(&spool,w).unwrap();
+    let output=dir.join("result");
+    let mut supervisor=Supervisor::new(store,Worker{path:output.clone(),starts:0});
+    assert_eq!(connect.step(&mut supervisor,&a,1,resources,&mut local).unwrap(),Progress::Running);
+    let until=Instant::now()+Duration::from_secs(10);
+    let c=loop{match connect.step(&mut supervisor,&a,1,resources,&mut local).unwrap(){
+        Progress::Running=>{assert!(Instant::now()<until);std::thread::sleep(Duration::from_millis(10));}
+        Progress::Candidate(c)=>break c,
+        p=>panic!("unexpected fixture progress {:?}",p)
+    }};
+    drop(supervisor);
+    let store=DurableDevice::open(&spool).unwrap();
+    let content=fs::read_to_string(output).unwrap();
+    let uses=vec![ArtifactUse{artifact_id:"part-a".into(),sha256:"ab".repeat(32)},
+        ArtifactUse{artifact_id:"part-b".into(),sha256:"cd".repeat(32)}];
+    assert!(connect.dispatch_with_uses(&store,&c,"https://example.invalid","mc9-fixture-key",&content,&uses,&mut local).is_err());
+    assert_eq!(fs::read_to_string(&sent).unwrap(),"sent\n");
+    let path=store.recovery_path(&c).unwrap().expect("durable send intent");
+    let original=fs::read(&path).unwrap();
+    let parsed:serde_json::Value=serde_json::from_slice(&original).unwrap();
+    let refs=serde_json::json!([{"artifact_id":"part-a","sha256":"ab".repeat(32)},{"artifact_id":"part-b","sha256":"cd".repeat(32)}]);
+    assert_eq!(parsed["candidate"]["uses"],refs);
+    drop(store);
+    let store=DurableDevice::open(&spool).unwrap();
+    let c=store.candidate(&a.scope.lease).unwrap().unwrap();
+    // Only the recovery verb is accepted by this peer.
+    let set_recovery=|data:serde_json::Value|{
+        let wire=serde_json::json!({"ok":true,"contract":1,"command":"execution-return","as":"fixture-agent","data":data});
+        fs::write(&script,format!("test \"$1\" = execution-return && test \"$2\" = --recover || exit 8; printf '%s\\n' '{}'",wire)).unwrap();
+    };
+    set_recovery(serde_json::json!({"status":"UNKNOWN"}));
+    assert_eq!(connect.recover_persisted(&store,&c).unwrap(),ReturnState::Unknown);
+    let digest=c.artifact_sha256.iter().map(|x|format!("{x:02x}")).collect::<String>();
+    let mut result=serde_json::json!({"status":"SUBMITTED_FOR_REVIEW","issue_id":"issue-1","agent_id":"agt_a","lease_id":"lease_a","artifact_sha256":digest,"criteria_revision":1,"uses":refs});
+    result["uses"].as_array_mut().unwrap().swap(0,1);
+    set_recovery(result.clone());
+    assert!(connect.recover_persisted(&store,&c).is_err());
+    result["uses"].as_array_mut().unwrap().swap(0,1);
+    set_recovery(result);
+    assert_eq!(connect.recover_persisted(&store,&c).unwrap(),ReturnState::SubmittedForReview);
+    assert_eq!(fs::read(&path).unwrap(),original);
+    assert_eq!(fs::read_to_string(&sent).unwrap(),"sent\n");
+    assert_eq!(store.remaining(),b(70,90));
+}
+
 #[test]
 #[ignore="explicit isolated loopback discovery/claim"]
 fn discover_claim(){
