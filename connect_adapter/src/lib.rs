@@ -5,7 +5,7 @@ use aegis_node_core::{Attempt,Budget,Candidate};
 use aegis_node_core::admission::{AdmissionGrant,Resources,JSON_SAFE_MAX};
 use aegis_node_core::hub_binding::HubBinding;
 use aegis_node_core::supervisor::{Supervisor,WorkerProvider,Progress,RunError};
-use aegis_node_core::device::store::{DurableDevice,StoreError};
+use aegis_node_core::device::store::{DurableDevice,StoreError,ArtifactUse,valid_artifact_uses};
 use aegis_node_core::connect_transport::{ConnectTransport,ConnectReply,TransportError};
 use serde::Deserialize;
 use std::path::Path;
@@ -33,7 +33,22 @@ struct WireBinding{issue_id:String,agent_id:String,lease_id:String,policy_revisi
 enum WireReceipt{
     #[serde(rename="UNKNOWN")] Unknown,
     #[serde(rename="SUBMITTED_FOR_REVIEW")] Submitted{issue_id:String,agent_id:String,lease_id:String,
-        artifact_sha256:String,criteria_revision:u64}
+        artifact_sha256:String,criteria_revision:u64,#[serde(default,deserialize_with="present_uses")] uses:Option<Vec<WireUse>>}
+}
+#[derive(Deserialize,Debug,PartialEq,Eq)]
+#[serde(deny_unknown_fields)]
+struct WireUse{artifact_id:String,sha256:String}
+// Missing means legacy. A present field must be a real, nonempty list;
+ // null or [] cannot impersonate an omitted declaration.
+fn present_uses<'de,D:serde::Deserializer<'de>>(d:D)->Result<Option<Vec<WireUse>>,D::Error>{
+    let raw=Vec::<WireUse>::deserialize(d)?;
+    if raw.is_empty(){return Err(serde::de::Error::custom("empty uses field"))}
+    Ok(Some(raw))
+}
+fn declared_uses(raw:Vec<WireUse>)->Result<Vec<ArtifactUse>,BridgeError>{
+    let uses=raw.into_iter().map(|u|ArtifactUse{artifact_id:u.artifact_id,sha256:u.sha256}).collect::<Vec<_>>();
+    if !valid_artifact_uses(&uses){return Err(BridgeError::Envelope)}
+    Ok(uses)
 }
 #[derive(Debug,PartialEq,Eq)]
 pub enum ReturnState{Unknown,SubmittedForReview}
@@ -74,12 +89,21 @@ fn binding(reply:ConnectReply,handle:&str,a:&Attempt,revision:u64)->Result<HubBi
         required,checked_at_ms:b.checked_at,expires_at_ms:b.expires_at})
 }
 fn receipt(reply:ConnectReply,handle:&str,c:&Candidate)->Result<ReturnState,BridgeError>{
+    receipt_with_uses(reply,handle,c,&[])
+}
+fn receipt_with_uses(reply:ConnectReply,handle:&str,c:&Candidate,expected:&[ArtifactUse])->Result<ReturnState,BridgeError>{
     match decode::<WireReceipt>(reply,"execution-return",handle)?{
         WireReceipt::Unknown=>Ok(ReturnState::Unknown),
-        WireReceipt::Submitted{issue_id,agent_id,lease_id,artifact_sha256,criteria_revision}=>{
+        WireReceipt::Submitted{issue_id,agent_id,lease_id,artifact_sha256,criteria_revision,uses}=>{
             let digest=c.artifact_sha256.iter().map(|b|format!("{b:02x}")).collect::<String>();
             if issue_id!=c.attempt.scope.mission||agent_id!=c.attempt.scope.agent||lease_id!=c.attempt.scope.lease||
                 c.policy_revision!=Some(criteria_revision)||artifact_sha256!=digest{return Err(BridgeError::Envelope)}
+            let actual=match uses{
+                None if expected.is_empty()=>vec![],
+                Some(raw) if !expected.is_empty()=>declared_uses(raw)?,
+                _=>return Err(BridgeError::Envelope),
+            };
+            if actual.as_slice()!=expected{return Err(BridgeError::Envelope)}
             Ok(ReturnState::SubmittedForReview)
         }
     }
@@ -138,12 +162,16 @@ impl ConnectSession{
     /// durable device lock and the two fresh local/Hub authorization checks.
     pub fn dispatch<A:LocalAuthority>(&self,store:&DurableDevice,c:&Candidate,origin:&str,key:&str,
         content:&str,local:&mut A)->Result<ReturnState,BridgeError>{
+        self.dispatch_with_uses(store,c,origin,key,content,&[],local)
+    }
+    pub fn dispatch_with_uses<A:LocalAuthority>(&self,store:&DurableDevice,c:&Candidate,origin:&str,key:&str,
+        content:&str,uses:&[ArtifactUse],local:&mut A)->Result<ReturnState,BridgeError>{
         let revision=c.policy_revision.ok_or(BridgeError::Envelope)?;
         let exact=store.candidate(&c.attempt.scope.lease)?.ok_or(BridgeError::Envelope)?;
         if &exact!=c{return Err(BridgeError::Envelope)}
-        let reply=store.dispatch_return(&c.attempt.scope.lease,origin,&self.handle,key,content,c.artifact_sha256,
-            self.max_age_ms,|persisted|self.refresh(&persisted.attempt,revision,local),|path|self.transport.submit(path))??;
-        receipt(reply,&self.handle,c)
+        let reply=store.dispatch_return_with_uses(&c.attempt.scope.lease,origin,&self.handle,key,content,c.artifact_sha256,
+            self.max_age_ms,uses,|persisted|self.refresh(&persisted.attempt,revision,local),|path|self.transport.submit(path))??;
+        receipt_with_uses(reply,&self.handle,c,uses)
     }
     /// Read-only recovery can proceed after local grant or lease expiry.
     /// Only exact persisted candidate identity and artifact are returned.
@@ -155,7 +183,27 @@ impl ConnectSession{
     /// An unpublished send intent remains UNKNOWN without a network call.
     pub fn recover_persisted(&self,store:&DurableDevice,c:&Candidate)->Result<ReturnState,BridgeError>{
         let Some(path)=store.recovery_path(c)? else{return Ok(ReturnState::Unknown)};
-        self.recover(c,&path)
+        // recovery_path already checks the owner-private canonical spool,
+        // under the held device lock. Read its original refs, never regenerate
+        // from the current mission or a new model response.
+        use std::io::Read;
+        let mut raw=Vec::new();
+        std::fs::File::open(&path).map_err(StoreError::Io)?.take(262145)
+            .read_to_end(&mut raw).map_err(StoreError::Io)?;
+        if raw.len()>262144{return Err(BridgeError::Envelope)}
+        let uses=spooled_uses(&raw)?;
+        receipt_with_uses(self.transport.recover(&path)?,&self.handle,c,&uses)
+    }
+}
+fn spooled_uses(raw:&[u8])->Result<Vec<ArtifactUse>,BridgeError>{
+    let v:serde_json::Value=serde_json::from_slice(raw).map_err(|_|BridgeError::Envelope)?;
+    let c=v.get("candidate").and_then(|c|c.as_object()).ok_or(BridgeError::Envelope)?;
+    match c.get("uses"){
+        None=>Ok(vec![]),
+        Some(v)=>{let uses:Vec<WireUse>=serde_json::from_value(v.clone()).map_err(|_|BridgeError::Envelope)?;
+            if uses.is_empty(){return Err(BridgeError::Envelope)}
+            declared_uses(uses)
+        }
     }
 }
 
@@ -392,6 +440,28 @@ mod tests{
         }
         assert!(binding(reply("execution-return",data),"agent",&a,1).is_err());
         assert!(binding(reply("execution-binding",data),"other",&a,1).is_err());
+    }
+    #[test]fn return_receipt_binds_exact_original_uses(){
+        let c=Candidate{attempt:attempt(),policy_revision:Some(1),artifact_sha256:[1;32]};
+        let u=ArtifactUse{artifact_id:"part-a".into(),sha256:"ab".repeat(32)};
+        let legacy=serde_json::json!({"status":"SUBMITTED_FOR_REVIEW","issue_id":"issue-1","agent_id":"agt_a","lease_id":"lease_a","artifact_sha256":"01".repeat(32),"criteria_revision":1});
+        let mut declared=legacy.clone();declared["uses"]=serde_json::json!([{"artifact_id":"part-a","sha256":u.sha256.clone()}]);
+        let exact=declared.to_string();
+        assert_eq!(receipt_with_uses(reply("execution-return",&exact),"agent",&c,&[u.clone()]).unwrap(),ReturnState::SubmittedForReview);
+        assert!(receipt_with_uses(reply("execution-return",&legacy.to_string()),"agent",&c,&[u.clone()]).is_err());
+        assert!(receipt(reply("execution-return",&exact),"agent",&c).is_err());
+        for malformed in [serde_json::Value::Null,serde_json::json!([])]{
+            let mut invalid=legacy.clone();invalid["uses"]=malformed;
+            assert!(receipt(reply("execution-return",&invalid.to_string()),"agent",&c).is_err());
+            assert!(receipt_with_uses(reply("execution-return",&invalid.to_string()),"agent",&c,&[u.clone()]).is_err());
+        }
+        let mut other=u.clone();other.sha256="cd".repeat(32);
+        assert!(receipt_with_uses(reply("execution-return",&exact),"agent",&c,&[other]).is_err());
+        let spool=serde_json::json!({"candidate":{"uses":declared["uses"].clone()}});
+        assert_eq!(spooled_uses(spool.to_string().as_bytes()).unwrap(),vec![u]);
+        assert!(spooled_uses(br#"{"candidate":{"uses":null}}"#).is_err());
+        assert!(spooled_uses(br#"{"candidate":{"uses":[]}}"#).is_err());
+        assert!(spooled_uses(br#"{"candidate":{}}"#).unwrap().is_empty());
     }
     #[test]fn receipt_is_exact_and_never_acceptance(){
         let c=Candidate{attempt:attempt(),policy_revision:Some(1),artifact_sha256:[1;32]};
