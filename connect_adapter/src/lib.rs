@@ -463,6 +463,25 @@ mod tests{
         assert!(spooled_uses(br#"{"candidate":{"uses":[]}}"#).is_err());
         assert!(spooled_uses(br#"{"candidate":{}}"#).unwrap().is_empty());
     }
+    #[test]fn ordered_uses_recovery_preserves_uncertainty_and_exact_versions(){
+        let c=Candidate{attempt:attempt(),policy_revision:Some(1),artifact_sha256:[1;32]};
+        let a=ArtifactUse{artifact_id:"part-a".into(),sha256:"ab".repeat(32)};
+        let b=ArtifactUse{artifact_id:"part-b".into(),sha256:"cd".repeat(32)};
+        let expected=vec![a.clone(),b.clone()];
+        let mut wire=serde_json::json!({"status":"SUBMITTED_FOR_REVIEW","issue_id":"issue-1","agent_id":"agt_a","lease_id":"lease_a","artifact_sha256":"01".repeat(32),"criteria_revision":1,
+            "uses":[{"artifact_id":a.artifact_id.clone(),"sha256":a.sha256.clone()},{"artifact_id":b.artifact_id.clone(),"sha256":b.sha256.clone()}]});
+        let spool=serde_json::json!({"candidate":{"uses":wire["uses"].clone()}});
+        let persisted=spooled_uses(spool.to_string().as_bytes()).unwrap();
+        assert_eq!(persisted,expected);
+        assert_eq!(receipt_with_uses(reply("execution-return",&wire.to_string()),"agent",&c,&persisted).unwrap(),ReturnState::SubmittedForReview);
+        wire["uses"].as_array_mut().unwrap().swap(0,1);
+        assert!(receipt_with_uses(reply("execution-return",&wire.to_string()),"agent",&c,&persisted).is_err());
+        wire["uses"].as_array_mut().unwrap().swap(0,1);
+        wire["uses"][0]["untrusted"]=serde_json::json!(true);
+        assert!(receipt_with_uses(reply("execution-return",&wire.to_string()),"agent",&c,&persisted).is_err());
+        assert_eq!(receipt_with_uses(reply("execution-return",r#"{"status":"UNKNOWN"}"#),"agent",&c,&persisted).unwrap(),ReturnState::Unknown);
+        assert!(receipt_with_uses(reply("execution-return",r#"{"status":"UNKNOWN","uses":[]}"#),"agent",&c,&persisted).is_err());
+    }
     #[test]fn receipt_is_exact_and_never_acceptance(){
         let c=Candidate{attempt:attempt(),policy_revision:Some(1),artifact_sha256:[1;32]};
         let data=format!(r#"{{"status":"SUBMITTED_FOR_REVIEW","issue_id":"issue-1","agent_id":"agt_a","lease_id":"lease_a","artifact_sha256":"{}","criteria_revision":1}}"#,"01".repeat(32));
