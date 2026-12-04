@@ -2,8 +2,8 @@
 //! It does not authenticate JSON, mint a grant, spawn mission code, or
 //! constitute a worker containment provider. Use the existing OS JSON
 //! decoder and authenticated HubBinding validation on the returned envelope.
-use std::{fs,io::{self,Read},path::{Path,PathBuf},process::{Command,Stdio,Child},sync::mpsc,thread,time::{Duration,Instant}};
-use std::os::unix::fs::MetadataExt;
+use std::{fs,io::{self,Read},path::{Path,PathBuf},process::{Command,Stdio,Child},thread,time::{Duration,Instant}};
+use std::os::{fd::OwnedFd,unix::{fs::MetadataExt,net::UnixStream}};
 
 const MAX_OUTPUT:usize=64*1024;
 const MAX_WAIT:Duration=Duration::from_secs(45);
@@ -13,7 +13,7 @@ pub enum TransportError{Configuration,Unavailable,Uncertain,OutputLimit,InvalidE
 /// Raw bounded CLI envelope; even exit 0 is NOT proof of a current grant or
 /// accepted contribution. The trusted caller must decode and validate it.
 pub struct ConnectReply{pub exit:i32,pub envelope:String}
-pub struct ConnectTransport{runtime:PathBuf,script:PathBuf,credential:PathBuf,handle:String,timeout:Duration,expected_origin:Option<String>}
+pub struct ConnectTransport{runtime:PathBuf,script:PathBuf,credential:PathBuf,handle:String,timeout:Duration,expected_origin:Option<String>,attempt_observer:Option<fn(&str)>}
 
 fn trusted_file(p:&Path,private:bool)->bool{
     // These paths come from the owner runtime's trusted installation config.
@@ -38,7 +38,15 @@ impl ConnectTransport{
         ->Result<Self,TransportError>{
         if !trusted_file(&runtime,false)||!trusted_file(&script,false)||!trusted_file(&credential,true)||
             !identifier(&handle)||timeout.is_zero()||timeout>MAX_WAIT{return Err(TransportError::Configuration)}
-        Ok(Self{runtime,script,credential,handle,timeout,expected_origin:None})
+        Ok(Self{runtime,script,credential,handle,timeout,expected_origin:None,attempt_observer:None})
+    }
+    /// Optional trusted host telemetry. Called once per attempted fixed-command
+    /// spawn, after configuration checks. Not an HTTP count or a receipt:
+    /// a child can fail before talking to the Hub or perform several requests.
+    /// The callback receives only the fixed verb, never arguments, IDs, paths,
+    /// credentials, envelopes or mission text. Default behavior is unchanged.
+    pub fn with_attempt_observer(mut self,observe:fn(&str))->Self{
+        self.attempt_observer=Some(observe);self
     }
     /// Pin owner configuration for every subsequent command; never read the
     /// expected origin from the credential, mission, or discovered data.
@@ -130,45 +138,55 @@ impl ConnectTransport{
         if let Some(p)=candidate{cmd.arg("--candidate-file").arg(p);}
         // Credential contents are never arguments, environment or output.
         // No inherited NODE_OPTIONS, proxy config, PATH, or other secrets.
+        // Reuse the OS runner's single-owner, nonblocking read pattern.
+        // UnixStream gives us a standard-library nonblocking endpoint
+        // without a new crate or a detached reader. The child still has
+        // ordinary blocking stdout. No socket is bound or exposed remotely.
+        let (mut output,writer)=UnixStream::pair().map_err(|_|TransportError::Unavailable)?;
+        output.set_nonblocking(true).map_err(|_|TransportError::Unavailable)?;
+        let stdout_fd:OwnedFd=writer.into();
         cmd.args(["--as",&self.handle,"--credential-file"]).arg(&self.credential)
-            .env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+            .env_clear().stdin(Stdio::null()).stdout(Stdio::from(stdout_fd)).stderr(Stdio::null());
         let deadline=Instant::now()+timeout;
+        if let Some(observe)=self.attempt_observer{
+            // All words originate in the private fixed-command builders above.
+            if let Some(verb)=words.first(){observe(verb);}
+        }
         let mut child=cmd.spawn().map_err(|_|TransportError::Unavailable)?;
-        let Some(stdout)=child.stdout.take()else{stop(&mut child);return Err(TransportError::Uncertain)};
-        let (tx,rx)=mpsc::sync_channel(1);
-        // Drain the pipe concurrently, bounded to MAX_OUTPUT+1. The only
-        // executable is trusted Connect (not a user/mission worker). The
-        // reader is not joined on uncertainty, so an inherited open pipe
-        // cannot extend this call's deadline.
-        let reader=thread::Builder::new().spawn(move||{
-            let mut bytes=Vec::new();
-            let result=stdout.take((MAX_OUTPUT+1) as u64).read_to_end(&mut bytes).map(|_|bytes);
-            let _=tx.send(result);
-        });
-        if reader.is_err(){stop(&mut child);return Err(TransportError::Uncertain)}
-        let mut result:Option<io::Result<Vec<u8>>>=None;let mut status=None;
+        // Command can retain the writer descriptor for another spawn.
+        // Drop it now, otherwise successful replies never reach EOF.
+        drop(cmd);
+        let mut bytes=Vec::new();let mut status=None;let mut eof=false;
+        let mut block=[0u8;8192];
         loop{
-            if result.is_none(){
-                match rx.try_recv(){Ok(v)=>result=Some(v),Err(mpsc::TryRecvError::Empty)=>{},
-                    Err(_)=>{stop(&mut child);return Err(TransportError::Uncertain)}}
+            if Instant::now()>=deadline{stop(&mut child);return Err(TransportError::Uncertain)}
+            let mut progress=false;
+            if !eof{
+                // Read at most one byte past the cap, including when
+                // exactly MAX_OUTPUT has arrived but EOF has not.
+                let limit=(MAX_OUTPUT+1-bytes.len()).min(block.len());
+                match output.read(&mut block[..limit]){
+                    Ok(0)=>{eof=true;progress=true;}
+                    Ok(n)=>{
+                        if n>MAX_OUTPUT-bytes.len(){stop(&mut child);return Err(TransportError::OutputLimit)}
+                        bytes.extend_from_slice(&block[..n]);progress=true;
+                    }
+                    Err(e) if matches!(e.kind(),io::ErrorKind::WouldBlock|io::ErrorKind::Interrupted)=>{},
+                    Err(_)=>{stop(&mut child);return Err(TransportError::Uncertain)}
+                }
             }
-            if matches!(&result,Some(Ok(v)) if v.len()>MAX_OUTPUT){
-                stop(&mut child);return Err(TransportError::OutputLimit)
-            }
-            if matches!(&result,Some(Err(_))){stop(&mut child);return Err(TransportError::Uncertain)}
             if status.is_none(){
                 match child.try_wait(){Ok(s)=>status=s,Err(_)=>{stop(&mut child);return Err(TransportError::Uncertain)}}
             }
-            if status.is_some()&&result.is_some(){break}
-            if Instant::now()>=deadline{stop(&mut child);return Err(TransportError::Uncertain)}
-            thread::sleep(Duration::from_millis(5).min(deadline.saturating_duration_since(Instant::now())));
+            if status.is_some()&&eof{break}
+            if !progress{thread::sleep(Duration::from_millis(5).min(deadline.saturating_duration_since(Instant::now())));}
         }
         let exit=status.and_then(|s|s.code()).ok_or(TransportError::Uncertain)?;
-        // A completed process with unusable output is a protocol failure,
-        // not evidence of a transient read outage. Actual I/O and deadline
-        // uncertainty above retain their distinct classification.
-        let envelope=String::from_utf8(result.unwrap().map_err(|_|TransportError::Uncertain)?)
-            .map_err(|_|TransportError::InvalidEnvelope)?;
+        // Only a completed child AND EOF can supply the envelope. If a
+        // descendant inherits stdout, we close our endpoint at the same
+        // deadline rather than leave an orphan reader. Direct-child kill
+        // and reap semantics remain unchanged (not a process-tree sandbox).
+        let envelope=String::from_utf8(bytes).map_err(|_|TransportError::InvalidEnvelope)?;
         if envelope.trim().is_empty()||!(0..=3).contains(&exit){return Err(TransportError::InvalidEnvelope)}
         Ok(ConnectReply{exit,envelope})
     }
@@ -199,11 +217,46 @@ mod tests{
         fs::set_permissions(&c.credential,fs::Permissions::from_mode(0o644)).unwrap();
         assert!(matches!(c.binding("issue-1"),Err(TransportError::Configuration)));
     }
+    #[test]fn observer_counts_attempts_only_after_preflight_and_never_receives_arguments(){
+        static SEEN:AtomicU64=AtomicU64::new(0);
+        fn observed(verb:&str){
+            assert_eq!(verb,"execution-binding");
+            SEEN.fetch_add(1,Ordering::Relaxed);
+        }
+        let t=Temp::new();
+        let c=fixture(&t,"printf '{}'",Duration::from_secs(2)).with_attempt_observer(observed);
+        assert!(matches!(c.binding("--as"),Err(TransportError::Configuration)));
+        assert_eq!(SEEN.load(Ordering::Relaxed),0);
+        assert_eq!(c.binding("issue-1").unwrap().envelope,"{}");
+        assert_eq!(SEEN.load(Ordering::Relaxed),1);
+        fs::set_permissions(&c.credential,fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(c.binding("issue-2"),Err(TransportError::Configuration)));
+        assert_eq!(SEEN.load(Ordering::Relaxed),1);
+        fs::set_permissions(&c.credential,fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(&c.script,"exit 9").unwrap();
+        assert!(matches!(c.binding("issue-2"),Err(TransportError::InvalidEnvelope)));
+        assert_eq!(SEEN.load(Ordering::Relaxed),2);
+    }
     #[test]fn completed_invalid_output_is_not_uncertain(){
         for body in ["exit 0","printf '  \\n'","printf '\\377'","printf '{}'; exit 9"]{
             let t=Temp::new();let c=fixture(&t,body,Duration::from_secs(2));
             assert!(matches!(c.binding("issue-1"),Err(TransportError::InvalidEnvelope)));
         }
+    }
+    #[test]fn inherited_stdout_does_not_turn_partial_reply_into_success(){
+        let t=Temp::new();
+        // A bounded child of the shell holds stdout after its parent exits.
+        // It exits independently; this is not an attempt to kill other PIDs.
+        let c=fixture(&t,"printf '{}'; (/bin/sleep 0.4) & exit 0",Duration::from_millis(80));
+        assert!(matches!(c.binding("issue-1"),Err(TransportError::Uncertain)));
+        // A later unrelated invocation still completes normally.
+        let t=Temp::new();let c=fixture(&t,"printf '{}'",Duration::from_secs(2));
+        assert_eq!(c.binding("issue-1").unwrap().envelope,"{}");
+    }
+    #[test]fn exact_output_cap_is_accepted_only_on_eof(){
+        let t=Temp::new();
+        let c=fixture(&t,"i=0; while [ \"$i\" -lt 8192 ]; do printf '12345678'; i=$((i+1)); done",Duration::from_secs(3));
+        assert_eq!(c.binding("issue-1").unwrap().envelope.len(),MAX_OUTPUT);
     }
     #[test]fn bounded_timeout_and_output(){
         let t=Temp::new();
