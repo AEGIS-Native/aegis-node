@@ -143,7 +143,10 @@ fn mc9_lost_return_recovers_exact_ordered_uses_after_reopen(){
     // The send peer exits without a receipt, recording exactly one local
     // invocation. No network, provider login or actual submission occurs.
     let sent=dir.join("sent");
-    fs::write(&script,format!("case \"$1\" in execution-binding) printf '%s\\n' '{}' ;; execution-return) printf 'sent\\n' >> '{}' ; exit 9 ;; *) exit 8 ;; esac",binding,sent.display())).unwrap();
+    // The real Connect journal publishes .intent before the mutation.
+    // Emulate only its presence/permissions in this synthetic peer; the
+    // journal's exact digest format is tested in Connect itself.
+    fs::write(&script,format!("case \"$1\" in execution-binding) printf '%s\\n' '{}' ;; execution-return) shift; while [ \"$#\" -gt 0 ]; do if [ \"$1\" = --candidate-file ]; then shift; candidate=\"$1\"; break; fi; shift; done; test -n \"$candidate\" || exit 8; umask 077; (set -C; printf 'fixture intent\\n' > \"$candidate.intent\") || exit 8; printf 'sent\\n' >> '{}' ; exit 9 ;; *) exit 8 ;; esac",binding,sent.display())).unwrap();
     let transport=ConnectTransport::new(fs::canonicalize("/bin/sh").unwrap(),script.clone(),credential,"fixture-agent".into(),Duration::from_secs(2)).unwrap();
     let connect=ConnectSession::new(transport,"fixture-agent".into(),30_000).unwrap();
     let mut local=Local{grant:AdmissionGrant{scope:scope.clone(),policy_revision:1,required,owner_limit:b(100,100),allowed:true,expires_at_ms:expires},allow_reads:None,reads:0};
