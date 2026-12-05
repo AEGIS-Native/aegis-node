@@ -2,6 +2,7 @@
 //! An authenticated adapter must provide current scope, resource caps and time.
 pub mod admission;
 pub mod storage_policy;
+pub mod storage_writer;
 pub mod hub_binding;
 pub mod device;
 #[cfg(unix)]
