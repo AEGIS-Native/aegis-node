@@ -10,6 +10,8 @@ use aegis_node_core::connect_transport::{ConnectTransport,ConnectReply,Transport
 use serde::Deserialize;
 use std::path::Path;
 
+pub mod device_authority;
+
 #[derive(Debug)]
 pub enum BridgeError{Transport(TransportError),Envelope,Store(StoreError),Runtime(RunError)}
 impl From<TransportError> for BridgeError{fn from(e:TransportError)->Self{
