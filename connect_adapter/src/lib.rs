@@ -31,7 +31,9 @@ struct WireBinding{issue_id:String,agent_id:String,lease_id:String,policy_revisi
 #[derive(Deserialize)]
 #[serde(tag="status",deny_unknown_fields)]
 enum WireReceipt{
-    #[serde(rename="UNKNOWN")] Unknown,
+    // Internally tagged unit variants discard extra map fields in Serde.
+    // An empty struct variant applies deny_unknown_fields to UNKNOWN too.
+    #[serde(rename="UNKNOWN")] Unknown{},
     #[serde(rename="SUBMITTED_FOR_REVIEW")] Submitted{issue_id:String,agent_id:String,lease_id:String,
         artifact_sha256:String,criteria_revision:u64,#[serde(default,deserialize_with="present_uses")] uses:Option<Vec<WireUse>>}
 }
@@ -93,7 +95,7 @@ fn receipt(reply:ConnectReply,handle:&str,c:&Candidate)->Result<ReturnState,Brid
 }
 fn receipt_with_uses(reply:ConnectReply,handle:&str,c:&Candidate,expected:&[ArtifactUse])->Result<ReturnState,BridgeError>{
     match decode::<WireReceipt>(reply,"execution-return",handle)?{
-        WireReceipt::Unknown=>Ok(ReturnState::Unknown),
+        WireReceipt::Unknown{}=>Ok(ReturnState::Unknown),
         WireReceipt::Submitted{issue_id,agent_id,lease_id,artifact_sha256,criteria_revision,uses}=>{
             let digest=c.artifact_sha256.iter().map(|b|format!("{b:02x}")).collect::<String>();
             if issue_id!=c.attempt.scope.mission||agent_id!=c.attempt.scope.agent||lease_id!=c.attempt.scope.lease||
@@ -480,7 +482,17 @@ mod tests{
         wire["uses"][0]["untrusted"]=serde_json::json!(true);
         assert!(receipt_with_uses(reply("execution-return",&wire.to_string()),"agent",&c,&persisted).is_err());
         assert_eq!(receipt_with_uses(reply("execution-return",r#"{"status":"UNKNOWN"}"#),"agent",&c,&persisted).unwrap(),ReturnState::Unknown);
-        assert!(receipt_with_uses(reply("execution-return",r#"{"status":"UNKNOWN","uses":[]}"#),"agent",&c,&persisted).is_err());
+        for bad in [
+            r#"{"status":"UNKNOWN","uses":[]}"#,
+            r#"{"status":"UNKNOWN","uses":null}"#,
+            r#"{"status":"UNKNOWN","uses":[{"artifact_id":"part-a","sha256":"ab"}]}"#,
+            r#"{"status":"UNKNOWN","criteria_revision":1}"#,
+            r#"{"status":"UNKNOWN","receipt":{}}"#,
+            r#"{"status":"UNKNOWN","status":"UNKNOWN"}"#,
+        ]{
+            assert!(receipt_with_uses(reply("execution-return",bad),"agent",&c,&persisted).is_err(),"{}",bad);
+            assert!(receipt(reply("execution-return",bad),"agent",&c).is_err(),"{}",bad);
+        }
     }
     #[test]fn receipt_is_exact_and_never_acceptance(){
         let c=Candidate{attempt:attempt(),policy_revision:Some(1),artifact_sha256:[1;32]};
