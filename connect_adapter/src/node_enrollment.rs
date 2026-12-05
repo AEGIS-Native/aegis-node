@@ -35,16 +35,59 @@ struct Data{node:Node,credential:String,credential_record:Record,bound_tenant:St
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Node{
-    node_id:String,owner_id:String,agent_id:Option<String>,label:String,platform:String,
+    node_id:String,owner_id:String,#[serde(deserialize_with="required_nullable")] agent_id:Option<String>,label:String,platform:String,
     public_fingerprint:String,key_generation:u64,status:String,credential_id:String,
-    created_at:u64,updated_at:u64,rotated_at:Option<u64>,revoked_at:Option<u64>,
+    created_at:u64,updated_at:u64,#[serde(deserialize_with="required_nullable")] rotated_at:Option<u64>,
+    #[serde(deserialize_with="required_nullable")] revoked_at:Option<u64>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record{
-    credential_id:String,node_id:String,owner_id:String,agent_id:Option<String>,
+    credential_id:String,node_id:String,owner_id:String,#[serde(deserialize_with="required_nullable")] agent_id:Option<String>,
     key_prefix:String,key_generation:u64,public_fingerprint:String,
-    issued_at:u64,expires_at:u64,revoked_at:Option<u64>,status:String,
+    issued_at:u64,expires_at:u64,#[serde(deserialize_with="required_nullable")] revoked_at:Option<u64>,status:String,
+}
+// Wire records carry explicit null for absent bindings and revocations.
+// Omission is a malformed record, not proof of owner-only or active status.
+fn required_nullable<'de,D:serde::Deserializer<'de>,T:Deserialize<'de>>(d:D)->Result<Option<T>,D::Error>{
+    Option::<T>::deserialize(d)
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatusData{node:Node,credential_record:Record}
+/// Observation only: this does not create a mission grant or prove local
+/// delegation. The existing LocalAuthority must still check current consent.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct StatusEvidence{pub checked_at_ms:u64,pub expires_at_ms:u64}
+/// Call only for a fresh, correlated authenticated status response from the
+/// pinned origin, using the enrolled node's own credential. No cache replay.
+/// request_started_ms and received_ms are trusted local UTC times. Reuse the
+/// existing bounded check cadence; this function performs no network call.
+pub fn validate_status(raw_data:&[u8],binding:&EnrollmentBinding,request_started_ms:u64,
+    received_ms:u64,max_roundtrip_ms:u64)->Result<StatusEvidence,EnrollmentError>{
+    let deny=EnrollmentError::Invalid;
+    if raw_data.len()>16384||request_started_ms==0||received_ms<request_started_ms||
+        received_ms>JSON_SAFE_MAX||max_roundtrip_ms==0||max_roundtrip_ms>60_000||
+        received_ms-request_started_ms>=max_roundtrip_ms||binding.expires_at_ms<=received_ms{return Err(deny);}
+    let d:StatusData=serde_json::from_slice(raw_data).map_err(|_|EnrollmentError::Invalid)?;
+    let n=&d.node;let r=&d.credential_record;let x=&binding.identity;
+    let fp=fingerprint(x.public_key_fingerprint);
+    if n.owner_id!=x.owner||r.owner_id!=x.owner||n.node_id!=x.node||r.node_id!=x.node||
+        n.agent_id!=x.agent||r.agent_id!=x.agent||n.platform!=binding.platform.wire()||
+        n.public_fingerprint!=fp||r.public_fingerprint!=fp||
+        x.key_generation==0||n.key_generation!=x.key_generation||r.key_generation!=x.key_generation||
+        n.credential_id!=binding.credential_id||r.credential_id!=binding.credential_id||
+        !id(&r.credential_id,"nodcred_")||n.status!="active"||r.status!="ACTIVE"||
+        n.revoked_at.is_some()||r.revoked_at.is_some()||n.created_at==0||
+        n.created_at>n.updated_at||n.updated_at>received_ms||
+        r.issued_at<n.created_at||r.issued_at>received_ms||
+        n.updated_at<r.issued_at||n.rotated_at.is_some_and(|t|t<n.created_at||t>n.updated_at)||
+        r.expires_at<=received_ms||r.expires_at>binding.expires_at_ms{return Err(deny);}
+    let tail=r.key_prefix.strip_prefix("aaw_nod_").ok_or(EnrollmentError::Invalid)?;
+    if tail.len()!=12||!tail.bytes().all(lower_hex){return Err(deny);}
+    // Age starts at request initiation, not at completion. A slow response
+    // cannot extend the freshness window.
+    Ok(StatusEvidence{checked_at_ms:request_started_ms,expires_at_ms:r.expires_at})
 }
 fn id(s:&str,prefix:&str)->bool{
     s.strip_prefix(prefix).is_some_and(|v|v.len()==16&&v.bytes().all(lower_hex))
@@ -150,6 +193,48 @@ mod tests{
             assert!(matches!(accept(&x,&v,&mut s),Err(EnrollmentError::Invalid)),"case {case}");
             assert_eq!(s.writes,0);
         }
+    }
+    #[test]
+    fn status_is_observation_not_new_authority(){
+        let(x,v)=fixture();let mut s=Store::default();
+        let b=accept(&x,&v,&mut s).unwrap();
+        let status=json!({"node":v["node"],"credential_record":v["credential_record"]});
+        assert_eq!(validate_status(status.to_string().as_bytes(),&b,110,111,60),
+            Ok(StatusEvidence{checked_at_ms:110,expires_at_ms:200}));
+        assert_eq!(s.writes,1);
+        assert!(validate_status(status.to_string().as_bytes(),&b,110,170,60).is_err());
+        assert!(validate_status(status.to_string().as_bytes(),&b,110,109,60).is_err());
+        assert!(validate_status(status.to_string().as_bytes(),&b,199,200,60).is_err());
+    }
+    #[test]
+    fn status_refuses_changed_revoked_or_incomplete_device(){
+        let(x,v)=fixture();let mut s=Store::default();
+        let b=accept(&x,&v,&mut s).unwrap();
+        for case in 0..12{
+            let mut w=json!({"node":v["node"],"credential_record":v["credential_record"]});
+            match case{
+                0=>w["node"]["status"]=json!("revoked"),
+                1=>w["credential_record"]["revoked_at"]=json!(111),
+                2=>w["node"]["key_generation"]=json!(2),
+                3=>w["credential_record"]["credential_id"]=json!("nodcred_other"),
+                4=>w["credential_record"]["owner_id"]=json!("other"),
+                5=>w["node"]["public_fingerprint"]=json!("other"),
+                6=>w["credential_record"]["expires_at"]=json!(201),
+                7=>w["credential_record"]["expires_at"]=json!(111),
+                8=>{w["node"].as_object_mut().unwrap().remove("agent_id");},
+                9=>{w["credential_record"].as_object_mut().unwrap().remove("revoked_at");},
+                10=>w["credential"]=json!("unexpected"),
+                _=>w["node"]["updated_at"]=json!(112),
+            }
+            assert!(validate_status(w.to_string().as_bytes(),&b,110,111,60).is_err(),"case {case}");
+        }
+    }
+    #[test]
+    fn missing_nullable_fields_cannot_look_like_valid_enrollment(){
+        let(x,mut v)=fixture();let mut s=Store::default();
+        v["node"].as_object_mut().unwrap().remove("agent_id");
+        assert!(matches!(accept(&x,&v,&mut s),Err(EnrollmentError::Invalid)));
+        assert_eq!(s.writes,0);
     }
     #[test]
     fn failed_private_store_does_not_return_a_binding(){
