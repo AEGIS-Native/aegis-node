@@ -1,0 +1,160 @@
+//! NE9 enrollment/rotation proof construction. Canonical bytes agreed with
+//! Hub (ATLAS MAIL-0FC0400D, GEMINI MAIL-7B38B67C). Crypto operations are
+//! delegated to a trusted platform implementation; no private key export.
+//! This is not a transport, key store, or authenticated response verifier.
+use super::node_enrollment::{EnrollmentBinding,id,lower_hex};
+use aegis_node_core::admission::JSON_SAFE_MAX;
+
+#[derive(Debug,PartialEq,Eq)]
+pub enum ProofError{InvalidInput,Crypto}
+/// Implement with established platform crypto and owner-private key storage.
+/// The caller selects an existing key for enrollment, the NEW key for rotation.
+pub trait DeviceCrypto{
+    fn public_key(&mut self)->Result<[u8;32],()>;
+    fn sha256(&mut self,bytes:&[u8])->Result<[u8;32],()>;
+    fn sign_ed25519(&mut self,message:&[u8])->Result<[u8;64],()>;
+}
+/// Not Debug/Serialize: caller explicitly maps the public key, signature and
+/// time to the agreed request fields. Never log a proof or connect code.
+pub struct Proof{
+    pub public_key_b64:String,
+    pub signature_b64:String,
+    pub issued_at_ms:u64,
+    pub public_key_fingerprint:[u8;32],
+}
+fn hex(bytes:&[u8])->String{
+    bytes.iter().map(|b|format!("{b:02x}")).collect::<String>()
+}
+// RFC4648 standard padded encoding, only used on fixed-size public proof
+// fields. No custom hash or signature implementation.
+fn base64(bytes:&[u8])->String{
+    const A:&[u8;64]=b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out=String::with_capacity(((bytes.len()+2)/3)*4);
+    for c in bytes.chunks(3){
+        let a=c[0] as usize;
+        let b=c.get(1).copied().unwrap_or(0) as usize;
+        let d=c.get(2).copied().unwrap_or(0) as usize;
+        out.push(A[a>>2] as char);
+        out.push(A[((a&3)<<4)|(b>>4)] as char);
+        out.push(if c.len()>1{A[((b&15)<<2)|(d>>6)] as char}else{'='});
+        out.push(if c.len()>2{A[d&63] as char}else{'='});
+    }
+    out
+}
+// First-network HTTPS origins only: trusted canonical DNS/IPv4 host with
+// optional non-default port. Reject delimiters, path, userinfo, ambiguity.
+// This is a syntax fence; transport MUST verify TLS and the pinned origin.
+fn origin_ok(origin:&str)->bool{
+    if origin.len()>256{return false;}
+    let Some(authority)=origin.strip_prefix("https://") else{return false;};
+    let (host,port)=match authority.split_once(':'){
+        Some((h,p))=>(h,Some(p)),None=>(authority,None),
+    };
+    if host.is_empty()||!host.split('.').all(|l|!l.is_empty()&&l.len()<=63&&
+        l.as_bytes()[0].is_ascii_alphanumeric()&&l.as_bytes()[l.len()-1].is_ascii_alphanumeric()&&
+        l.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-')){return false;}
+    port.map_or(true,|p|p.parse::<u16>().ok().is_some_and(|n|
+        n!=0&&n!=443&&p==n.to_string()))
+}
+fn code_ok(code:&str)->bool{
+    let Some(t)=code.strip_prefix("aaw_cc_") else{return false;};
+    let Some((a,b))=t.split_once('_') else{return false;};
+    a.len()==8&&b.len()==32&&a.bytes().chain(b.bytes()).all(lower_hex)
+}
+fn time_ok(t:u64)->bool{t>0&&t<=JSON_SAFE_MAX}
+fn key<C:DeviceCrypto>(c:&mut C)->Result<([u8;32],String),ProofError>{
+    let public=c.public_key().map_err(|_|ProofError::Crypto)?;
+    if public==[0;32]{return Err(ProofError::Crypto);}
+    let fp=c.sha256(&public).map_err(|_|ProofError::Crypto)?;
+    if fp==[0;32]{return Err(ProofError::Crypto);}
+    Ok((fp,base64(&public)))
+}
+fn finish<C:DeviceCrypto>(c:&mut C,fp:[u8;32],pub64:String,t:u64,msg:&str)->Result<Proof,ProofError>{
+    let sig=c.sign_ed25519(msg.as_bytes()).map_err(|_|ProofError::Crypto)?;
+    if sig==[0;64]{return Err(ProofError::Crypto);}
+    Ok(Proof{public_key_b64:pub64,signature_b64:base64(&sig),issued_at_ms:t,public_key_fingerprint:fp})
+}
+/// Fresh enrollment uses a host-generated stable Node ID. The raw code is
+/// never part of the signed bytes or returned Proof. Owner/agent binding is
+/// verified separately from the Hub receipt, as the code owns that scope.
+pub fn enrollment<C:DeviceCrypto>(c:&mut C,origin:&str,code:&str,node:&str,t:u64)->Result<Proof,ProofError>{
+    if !origin_ok(origin)||!code_ok(code)||!id(node,"nod_")||!time_ok(t){
+        return Err(ProofError::InvalidInput);
+    }
+    let digest=c.sha256(code.as_bytes()).map_err(|_|ProofError::Crypto)?;
+    let(fp,p)=key(c)?;
+    let msg=format!("aegis-node-enroll/v1|{origin}|{}|{node}|{p}|{t}",hex(&digest));
+    finish(c,fp,p,t,&msg)
+}
+/// Rotation is signed by the NEW key, and bound to the old credential ID.
+/// This does not commit local key replacement or authorize remote rotation.
+pub fn rotation<C:DeviceCrypto>(c:&mut C,old:&EnrollmentBinding,t:u64)->Result<Proof,ProofError>{
+    let x=&old.identity;
+    if !origin_ok(&x.origin)||!id(&x.node,"nod_")||!id(&old.credential_id,"nodcred_")||
+        !time_ok(t)||x.key_generation==0||x.public_key_fingerprint==[0;32]||
+        old.expires_at_ms<=t{return Err(ProofError::InvalidInput);}
+    let(fp,p)=key(c)?;
+    if fp==x.public_key_fingerprint{return Err(ProofError::InvalidInput);}
+    let msg=format!("aegis-node-rotate/v1|{}|{}|{}|{p}|{t}",x.origin,x.node,old.credential_id);
+    finish(c,fp,p,t,&msg)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use crate::{device_authority::DeviceIdentity,node_enrollment::Platform};
+    #[derive(Default)]
+    struct Crypto{signed:Vec<u8>,fail:bool}
+    impl DeviceCrypto for Crypto{
+        fn public_key(&mut self)->Result<[u8;32],()>{Ok([1;32])}
+        fn sha256(&mut self,b:&[u8])->Result<[u8;32],()>{
+            // Synthetic signer fixture, not a cryptographic implementation.
+            if b==[1;32]{Ok([3;32])}else{Ok([4;32])}
+        }
+        fn sign_ed25519(&mut self,b:&[u8])->Result<[u8;64],()>{
+            self.signed=b.to_vec();if self.fail{Err(())}else{Ok([2;64])}
+        }
+    }
+    fn code()->String{format!("aaw_cc_{}_{}","1".repeat(8),"2".repeat(32))}
+    fn old()->EnrollmentBinding{EnrollmentBinding{
+        identity:DeviceIdentity{origin:"https://hub.example".into(),owner:format!("own_{}","1".repeat(16)),
+            agent:None,node:format!("nod_{}","3".repeat(16)),key_generation:1,public_key_fingerprint:[9;32]},
+        platform:Platform::Macos,credential_id:format!("nodcred_{}","5".repeat(16)),expires_at_ms:2000,
+    }}
+    #[test]
+    fn enrollment_signs_exact_canonical_bytes(){
+        let mut c=Crypto::default();let b=old();
+        let proof=enrollment(&mut c,&b.identity.origin,&code(),&b.identity.node,1000).unwrap();
+        assert_eq!(proof.public_key_b64,"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=");
+        assert_eq!(proof.signature_b64,"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg==");
+        assert_eq!(proof.public_key_fingerprint,[3;32]);
+        assert_eq!(String::from_utf8(c.signed).unwrap(),format!(
+            "aegis-node-enroll/v1|https://hub.example|{}|{}|{}|1000",
+            "04".repeat(32),b.identity.node,proof.public_key_b64));
+    }
+    #[test]
+    fn rotation_signs_with_new_key_and_exact_current_credential(){
+        let mut c=Crypto::default();let mut b=old();
+        let p=rotation(&mut c,&b,1000).unwrap();
+        assert_eq!(String::from_utf8(c.signed.clone()).unwrap(),format!(
+            "aegis-node-rotate/v1|https://hub.example|{}|{}|{}|1000",
+            b.identity.node,b.credential_id,p.public_key_b64));
+        b.identity.public_key_fingerprint=[3;32];
+        assert!(matches!(rotation(&mut c,&b,1000),Err(ProofError::InvalidInput)));
+    }
+    #[test]
+    fn bad_inputs_never_sign_and_crypto_failure_never_returns_proof(){
+        let mut c=Crypto::default();let b=old();
+        for origin in ["http://hub.example","https://hub.example/path","https://a|b","https://a@b",
+            "https://hub.example:443","https://hub.example:0","https://HUB.example","https://a..b"]{
+            assert!(enrollment(&mut c,origin,&code(),&b.identity.node,1000).is_err());
+        }
+        assert!(enrollment(&mut c,&b.identity.origin,"bad",&b.identity.node,1000).is_err());
+        assert!(enrollment(&mut c,&b.identity.origin,&code(),"bad|node",1000).is_err());
+        assert!(enrollment(&mut c,&b.identity.origin,&code(),&b.identity.node,0).is_err());
+        assert!(rotation(&mut c,&b,2000).is_err());
+        assert!(c.signed.is_empty());
+        c.fail=true;
+        assert!(matches!(rotation(&mut c,&b,1000),Err(ProofError::Crypto)));
+    }
+}

@@ -89,10 +89,10 @@ pub fn validate_status(raw_data:&[u8],binding:&EnrollmentBinding,request_started
     // cannot extend the freshness window.
     Ok(StatusEvidence{checked_at_ms:request_started_ms,expires_at_ms:r.expires_at})
 }
-fn id(s:&str,prefix:&str)->bool{
+pub(super) fn id(s:&str,prefix:&str)->bool{
     s.strip_prefix(prefix).is_some_and(|v|v.len()==16&&v.bytes().all(lower_hex))
 }
-fn lower_hex(b:u8)->bool{b.is_ascii_digit()||(b'a'..=b'f').contains(&b)}
+pub(super) fn lower_hex(b:u8)->bool{b.is_ascii_digit()||(b'a'..=b'f').contains(&b)}
 fn fingerprint(b:[u8;32])->String{
     format!("sha256:{}",b.iter().map(|v|format!("{v:02x}")).collect::<String>())
 }
