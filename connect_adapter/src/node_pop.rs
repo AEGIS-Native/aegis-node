@@ -119,7 +119,8 @@ mod tests{
     fn old()->EnrollmentBinding{EnrollmentBinding{
         identity:DeviceIdentity{origin:"https://hub.example".into(),owner:format!("own_{}","1".repeat(16)),
             agent:None,node:format!("nod_{}","3".repeat(16)),key_generation:1,public_key_fingerprint:[9;32]},
-        platform:Platform::Macos,credential_id:format!("nodcred_{}","5".repeat(16)),expires_at_ms:2000,
+        platform:Platform::Macos,credential_id:format!("nodcred_{}","5".repeat(16)),
+        public_key_b64:"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=".into(),expires_at_ms:2000,
     }}
     #[test]
     fn enrollment_signs_exact_canonical_bytes(){

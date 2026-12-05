@@ -1,6 +1,6 @@
 //! Validate the data object from the authenticated-origin NE9 enrollment
 //! response before handing the one-time bearer to the platform's private store.
-//! Hub contract pinned at 95b731788fb622336b368d77772e7ce910fa2402.
+//! Hub PoP contract verified at 9bf3a69c913bbff020d9e120e1f86d6f205494ec.
 //! This is NOT a transport, signature verifier, keychain implementation, or
 //! proof that Hub has verified possession of the device's private key.
 use super::device_authority::DeviceIdentity;
@@ -20,6 +20,7 @@ pub struct EnrollmentBinding {
     pub identity:DeviceIdentity,
     pub platform:Platform,
     pub credential_id:String,
+    pub public_key_b64:String,
     pub expires_at_ms:u64,
 }
 /// The host must atomically save the binding AND bearer in owner-private,
@@ -36,7 +37,7 @@ struct Data{node:Node,credential:String,credential_record:Record,bound_tenant:St
 #[serde(deny_unknown_fields)]
 struct Node{
     node_id:String,owner_id:String,#[serde(deserialize_with="required_nullable")] agent_id:Option<String>,label:String,platform:String,
-    public_fingerprint:String,key_generation:u64,status:String,credential_id:String,
+    public_key_b64:String,public_fingerprint:String,key_generation:u64,status:String,credential_id:String,
     created_at:u64,updated_at:u64,#[serde(deserialize_with="required_nullable")] rotated_at:Option<u64>,
     #[serde(deserialize_with="required_nullable")] revoked_at:Option<u64>,
 }
@@ -44,7 +45,7 @@ struct Node{
 #[serde(deny_unknown_fields)]
 struct Record{
     credential_id:String,node_id:String,owner_id:String,#[serde(deserialize_with="required_nullable")] agent_id:Option<String>,
-    key_prefix:String,key_generation:u64,public_fingerprint:String,
+    key_prefix:String,key_generation:u64,public_key_b64:String,public_fingerprint:String,
     issued_at:u64,expires_at:u64,#[serde(deserialize_with="required_nullable")] revoked_at:Option<u64>,status:String,
 }
 // Wire records carry explicit null for absent bindings and revocations.
@@ -74,6 +75,7 @@ pub fn validate_status(raw_data:&[u8],binding:&EnrollmentBinding,request_started
     let fp=fingerprint(x.public_key_fingerprint);
     if n.owner_id!=x.owner||r.owner_id!=x.owner||n.node_id!=x.node||r.node_id!=x.node||
         n.agent_id!=x.agent||r.agent_id!=x.agent||n.platform!=binding.platform.wire()||
+        n.public_key_b64!=binding.public_key_b64||r.public_key_b64!=binding.public_key_b64||
         n.public_fingerprint!=fp||r.public_fingerprint!=fp||
         x.key_generation==0||n.key_generation!=x.key_generation||r.key_generation!=x.key_generation||
         n.credential_id!=binding.credential_id||r.credential_id!=binding.credential_id||
@@ -102,11 +104,14 @@ fn fingerprint(b:[u8;32])->String{
 /// success envelope. Never pass a response supplied by a mission or peer.
 /// A lost or refused response requires owner reconciliation, not blind retry.
 pub fn accept_fresh_enrollment<S:EnrollmentStore>(
-    raw_data:&[u8],expected:&DeviceIdentity,platform:Platform,now_ms:u64,store:&mut S,
+    raw_data:&[u8],expected:&DeviceIdentity,proof:&super::node_pop::Proof,platform:Platform,now_ms:u64,store:&mut S,
 )->Result<EnrollmentBinding,EnrollmentError>{
     let deny=EnrollmentError::Invalid;
     if raw_data.len()>16384||now_ms==0||now_ms>JSON_SAFE_MAX||
         expected.key_generation!=1||expected.public_key_fingerprint==[0;32]||
+        proof.public_key_fingerprint!=expected.public_key_fingerprint||
+        proof.public_key_b64.len()!=44||proof.issued_at_ms==0||proof.issued_at_ms>now_ms||
+        now_ms-proof.issued_at_ms>300_000||
         !id(&expected.owner,"own_")||!id(&expected.node,"nod_")||
         expected.agent.as_ref().is_some_and(|a|!id(a,"agt_"))||
         !expected.origin.starts_with("https://")||expected.origin.len()>256{return Err(deny);}
@@ -116,7 +121,8 @@ pub fn accept_fresh_enrollment<S:EnrollmentStore>(
     if d.bound_tenant!=expected.owner||n.owner_id!=expected.owner||r.owner_id!=expected.owner||
         n.node_id!=expected.node||r.node_id!=expected.node||
         n.agent_id!=expected.agent||r.agent_id!=expected.agent||
-        n.platform!=platform.wire()||n.public_fingerprint!=fp||r.public_fingerprint!=fp||
+        n.platform!=platform.wire()||n.public_key_b64!=proof.public_key_b64||r.public_key_b64!=proof.public_key_b64||
+        n.public_fingerprint!=fp||r.public_fingerprint!=fp||
         n.key_generation!=1||r.key_generation!=1||n.status!="active"||r.status!="ACTIVE"||
         n.revoked_at.is_some()||r.revoked_at.is_some()||n.rotated_at.is_some()||
         !id(&n.credential_id,"nodcred_")||r.credential_id!=n.credential_id||
@@ -130,7 +136,8 @@ pub fn accept_fresh_enrollment<S:EnrollmentStore>(
     if tail.len()!=12||!tail.bytes().all(lower_hex){return Err(EnrollmentError::Invalid);}
     let body=d.credential.strip_prefix(&r.key_prefix).and_then(|s|s.strip_prefix('_')).ok_or(EnrollmentError::Invalid)?;
     if body.len()!=48||!body.bytes().all(lower_hex){return Err(EnrollmentError::Invalid);}
-    let binding=EnrollmentBinding{identity:expected.clone(),platform,credential_id:n.credential_id.clone(),expires_at_ms:r.expires_at};
+    let binding=EnrollmentBinding{identity:expected.clone(),platform,credential_id:n.credential_id.clone(),
+        public_key_b64:proof.public_key_b64.clone(),expires_at_ms:r.expires_at};
     store.store_new(&binding,&d.credential).map_err(|_|EnrollmentError::Store)?;
     Ok(binding)
 }
@@ -153,15 +160,17 @@ mod tests{
         let prefix=format!("aaw_nod_{}","5".repeat(12));
         let wire=json!({"bound_tenant":x.owner,"credential":format!("{}_{}",prefix,"6".repeat(48)),
             "node":{"node_id":x.node,"owner_id":x.owner,"agent_id":null,"label":"Mac","platform":"macos",
-                "public_fingerprint":fingerprint(x.public_key_fingerprint),"key_generation":1,"status":"active",
+                "public_key_b64":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=","public_fingerprint":fingerprint(x.public_key_fingerprint),"key_generation":1,"status":"active",
                 "credential_id":cid,"created_at":100,"updated_at":100,"rotated_at":null,"revoked_at":null},
             "credential_record":{"credential_id":cid,"node_id":x.node,"owner_id":x.owner,"agent_id":null,
-                "key_prefix":prefix,"public_fingerprint":fingerprint(x.public_key_fingerprint),"key_generation":1,
+                "key_prefix":prefix,"public_key_b64":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=","public_fingerprint":fingerprint(x.public_key_fingerprint),"key_generation":1,
                 "issued_at":100,"expires_at":200,"revoked_at":null,"status":"ACTIVE"}});
         (x,wire)
     }
     fn accept(x:&DeviceIdentity,v:&Value,s:&mut Store)->Result<EnrollmentBinding,EnrollmentError>{
-        accept_fresh_enrollment(v.to_string().as_bytes(),x,Platform::Macos,101,s)
+        let proof=super::super::node_pop::Proof{public_key_b64:"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=".into(),
+            signature_b64:String::new(),issued_at_ms:99,public_key_fingerprint:x.public_key_fingerprint};
+        accept_fresh_enrollment(v.to_string().as_bytes(),x,&proof,Platform::Macos,101,s)
     }
     #[test]
     fn exact_owner_and_agent_bound_enrollment(){
@@ -173,7 +182,7 @@ mod tests{
     }
     #[test]
     fn mismatch_revocation_expiry_or_reenrollment_never_writes(){
-        for case in 0..13{
+        for case in 0..16{
             let (x,mut v)=fixture();let mut s=Store::default();
             match case{
                 0=>v["bound_tenant"]=json!("wrong"),
@@ -188,6 +197,9 @@ mod tests{
                 9=>v["node"]["platform"]=json!("android"),
                 10=>v["credential"]=json!("wrong"),
                 11=>v["credential_record"]["credential_id"]=json!("wrong"),
+                12=>v["node"]["public_key_b64"]=json!("wrong"),
+                13=>v["credential_record"]["public_key_b64"]=json!(null),
+                14=>{v["node"].as_object_mut().unwrap().remove("public_key_b64");},
                 _=>v["unexpected"]=json!(true),
             }
             assert!(matches!(accept(&x,&v,&mut s),Err(EnrollmentError::Invalid)),"case {case}");
@@ -210,7 +222,7 @@ mod tests{
     fn status_refuses_changed_revoked_or_incomplete_device(){
         let(x,v)=fixture();let mut s=Store::default();
         let b=accept(&x,&v,&mut s).unwrap();
-        for case in 0..12{
+        for case in 0..15{
             let mut w=json!({"node":v["node"],"credential_record":v["credential_record"]});
             match case{
                 0=>w["node"]["status"]=json!("revoked"),
@@ -224,6 +236,9 @@ mod tests{
                 8=>{w["node"].as_object_mut().unwrap().remove("agent_id");},
                 9=>{w["credential_record"].as_object_mut().unwrap().remove("revoked_at");},
                 10=>w["credential"]=json!("unexpected"),
+                11=>w["node"]["public_key_b64"]=json!("wrong"),
+                12=>w["credential_record"]["public_key_b64"]=json!(null),
+                13=>{w["node"].as_object_mut().unwrap().remove("public_key_b64");},
                 _=>w["node"]["updated_at"]=json!(112),
             }
             assert!(validate_status(w.to_string().as_bytes(),&b,110,111,60).is_err(),"case {case}");
