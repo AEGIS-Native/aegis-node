@@ -1,6 +1,6 @@
 #!/bin/bash
 # Owner land recipe; same immutable Node tree for both workspaces.
-set -eu
+set -euo pipefail
 : "${AEGIS_BIN:?run through aegis land}"
 t=$(mktemp -d "${TMPDIR:-/tmp}/anode_land.XXXXXX")
 trap 'rm -r --one-file-system -- "$t"' EXIT
