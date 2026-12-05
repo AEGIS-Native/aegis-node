@@ -120,6 +120,21 @@ fn receipt_with_uses(reply:ConnectReply,handle:&str,c:&Candidate,expected:&[Arti
 pub trait LocalAuthority{
     fn now_ms(&mut self)->u64;
     fn current(&mut self,attempt:&Attempt)->Option<AdmissionGrant>;
+    /// Freshness of the last observation, distinct from the permission's
+    /// lifetime. Legacy local authorities without a sampled source retain
+    /// their existing semantics. Sampled sources override this method.
+    fn observation_valid_until_ms(&self)->Option<u64>{None}
+}
+fn current_checked<A:LocalAuthority>(local:&mut A,a:&Attempt)->(Option<AdmissionGrant>,u64){
+    let g=local.current(a);
+    let now=local.now_ms();
+    let g=g.filter(|g|now>0&&now<g.expires_at_ms&&
+        local.observation_valid_until_ms().map_or(true,|end|now<end));
+    (g,now)
+}
+fn read_deadline<A:LocalAuthority>(local:&A,grant:&AdmissionGrant,original:u64)->u64{
+    original.min(grant.expires_at_ms)
+        .min(local.observation_valid_until_ms().unwrap_or(u64::MAX))
 }
 pub struct ConnectSession{transport:ConnectTransport,handle:String,max_age_ms:u64}
 impl ConnectSession{
@@ -131,8 +146,8 @@ impl ConnectSession{
         // Read the independent local authority AFTER the bounded network read.
         let reply=self.transport.binding(&a.scope.mission).ok()?;
         let b=binding(reply,&self.handle,a,revision).ok()?;
-        let g=local.current(a)?;
-        let now=local.now_ms();
+        let (g,now)=current_checked(local,a);
+        let g=g?;
         b.admission(&g,now,self.max_age_ms).ok()?;
         Some((b,g,now))
     }
@@ -145,15 +160,17 @@ impl ConnectSession{
             let before=local.now_ms();
             if before>=deadline{return Ok(supervisor.drive_bound(attempt,resources,before,None,None,self.max_age_ms)?)}
             // Check local revocation before a possibly slow network read.
-            let first=local.current(attempt);
-            let checked=local.now_ms();
+            let (first,checked)=current_checked(local,attempt);
             if supervisor.hold_bound_unavailable(attempt,checked,first.as_ref())?!=Progress::Running{
                 return Ok(Progress::Interrupted)
             }
+            let Some(first)=first.as_ref() else{
+                return Ok(supervisor.drive_bound(attempt,resources,checked,None,None,self.max_age_ms)?)
+            };
+            let read_end=read_deadline(local,first,deadline);
             let reply=self.transport.binding_within(&attempt.scope.mission,
-                std::time::Duration::from_millis(deadline.saturating_sub(checked)));
-            let current=local.current(attempt);
-            let now=local.now_ms();
+                std::time::Duration::from_millis(read_end.saturating_sub(checked)));
+            let (current,now)=current_checked(local,attempt);
             if transient_binding(&reply,&self.handle){
                 return Ok(supervisor.hold_bound_unavailable(attempt,now,current.as_ref())?)
             }
@@ -424,6 +441,22 @@ mod tests{
         assert!(parse_page(make(data),"agent",20,Some("issue-1")).is_err());
         let legacy=data.replace("\"policy_revision\":1,","");
         assert!(parse_page(make(&legacy),"agent",20,None).unwrap().opportunities.is_empty());
+    }
+    #[test]fn network_read_never_exceeds_local_expiry_or_observation(){
+        struct Clock{fresh:Option<u64>}
+        impl LocalAuthority for Clock{
+            fn now_ms(&mut self)->u64{100}
+            fn current(&mut self,_:&Attempt)->Option<AdmissionGrant>{None}
+            fn observation_valid_until_ms(&self)->Option<u64>{self.fresh}
+        }
+        let g=AdmissionGrant{
+            scope:aegis_node_core::Scope{mission:"m".into(),agent:"a".into(),node:"n".into(),lease:"l".into(),epoch:1,expires_at_ms:1000},
+            policy_revision:1,required:Budget{compute_units:1,ai_tokens:0},
+            owner_limit:Budget{compute_units:1,ai_tokens:0},allowed:true,expires_at_ms:600,
+        };
+        assert_eq!(read_deadline(&Clock{fresh:None},&g,900),600);
+        assert_eq!(read_deadline(&Clock{fresh:Some(150)},&g,900),150);
+        assert_eq!(read_deadline(&Clock{fresh:Some(800)},&g,500),500);
     }
     #[test]fn transient_binding_is_not_an_explicit_refusal(){
         let raw=r#"{"ok":false,"contract":1,"command":"execution-binding","as":"agent","error":{"code":"UNAVAILABLE","message":"unreachable","retryable":true}}"#;

@@ -47,23 +47,30 @@ pub trait DeviceConsentSource {
 /// Legacy hosts are unchanged until explicitly wired to this adapter.
 pub struct DeviceAuthority<A,S>{
     local:A, source:S, expected:DeviceIdentity, max_age_ms:u64,
+    observation_deadline:Option<u64>,
 }
 impl<A:LocalAuthority,S:DeviceConsentSource> DeviceAuthority<A,S>{
     pub fn new(local:A,source:S,expected:DeviceIdentity,max_age_ms:u64)->Option<Self>{
         if !expected.valid()||max_age_ms==0||max_age_ms>60_000{return None;}
-        Some(Self{local,source,expected,max_age_ms})
+        Some(Self{local,source,expected,max_age_ms,observation_deadline:None})
     }
 }
 impl<A:LocalAuthority,S:DeviceConsentSource> LocalAuthority for DeviceAuthority<A,S>{
     fn now_ms(&mut self)->u64{self.local.now_ms()}
+    fn observation_valid_until_ms(&self)->Option<u64>{self.observation_deadline}
     fn current(&mut self,a:&Attempt)->Option<AdmissionGrant>{
+        self.observation_deadline=Some(0);
         if a.scope.agent.trim().is_empty()||a.scope.agent.len()>256||
             self.expected.agent.as_ref().is_some_and(|bound|bound!=&a.scope.agent)||
             a.scope.node!=self.expected.node{return None;}
         let mut grant=self.local.current(a)?;
         let c=self.source.current(&a.scope.agent)?;
         let now=self.local.now_ms();
-        if !grant.allowed||grant.scope!=a.scope||grant.required!=a.reservation||
+        let freshness=c.checked_at_ms.checked_add(self.max_age_ms)?
+            .min(self.local.observation_valid_until_ms().unwrap_or(u64::MAX));
+        if now>=freshness||now>JSON_SAFE_MAX||
+            c.expires_at_ms>JSON_SAFE_MAX||grant.expires_at_ms>JSON_SAFE_MAX||
+            !grant.allowed||grant.scope!=a.scope||grant.required!=a.reservation||
             grant.expires_at_ms<=now||grant.expires_at_ms>grant.scope.expires_at_ms||
             !c.enabled||c.identity!=self.expected||c.authorized_agent!=a.scope.agent||
             now==0||c.checked_at_ms==0||
@@ -77,6 +84,7 @@ impl<A:LocalAuthority,S:DeviceConsentSource> LocalAuthority for DeviceAuthority<
         grant.expires_at_ms=grant.expires_at_ms.min(c.expires_at_ms);
         if a.reservation.compute_units>grant.owner_limit.compute_units||
             a.reservation.ai_tokens>grant.owner_limit.ai_tokens{return None;}
+        self.observation_deadline=Some(freshness);
         Some(grant)
     }
 }
@@ -116,6 +124,20 @@ mod tests{
         x.source.0.as_mut().unwrap().limit=b(200,200);
         assert_eq!(x.current(&a).unwrap().owner_limit,b(100,20));
         x.local.g=None;assert!(x.current(&a).is_none());
+    }
+    #[test]
+    fn observation_freshness_is_separate_from_lease_lifetime(){
+        let (mut x,a)=fixture();
+        assert_eq!(x.current(&a).unwrap().expires_at_ms,800);
+        assert_eq!(x.observation_valid_until_ms(),Some(160));
+        x.local.now=159;
+        assert!(x.current(&a).is_some());
+        x.local.now=160;
+        assert!(x.current(&a).is_none());
+        assert_eq!(x.observation_valid_until_ms(),Some(0));
+        x.source.0.as_mut().unwrap().checked_at_ms=160;
+        assert_eq!(x.current(&a).unwrap().expires_at_ms,800);
+        assert_eq!(x.observation_valid_until_ms(),Some(220));
     }
     #[test]
     fn deny_wrong_binding_stale_revoke_and_exhausted_consent(){
