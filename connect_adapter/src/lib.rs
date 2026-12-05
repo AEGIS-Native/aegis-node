@@ -125,11 +125,14 @@ pub trait LocalAuthority{
     /// their existing semantics. Sampled sources override this method.
     fn observation_valid_until_ms(&self)->Option<u64>{None}
 }
+fn fresh_at(g:&AdmissionGrant,sampled_at:u64,now:u64,valid_until:Option<u64>)->bool{
+    sampled_at>0&&now>=sampled_at&&now<=JSON_SAFE_MAX&&now<g.expires_at_ms&&
+        valid_until.map_or(true,|end|now<end)
+}
 fn current_checked<A:LocalAuthority>(local:&mut A,a:&Attempt)->(Option<AdmissionGrant>,u64){
     let g=local.current(a);
     let now=local.now_ms();
-    let g=g.filter(|g|now>0&&now<g.expires_at_ms&&
-        local.observation_valid_until_ms().map_or(true,|end|now<end));
+    let g=g.filter(|g|fresh_at(g,now,now,local.observation_valid_until_ms()));
     (g,now)
 }
 fn read_deadline<A:LocalAuthority>(local:&A,grant:&AdmissionGrant,original:u64)->u64{
@@ -179,7 +182,12 @@ impl ConnectSession{
         }
         let fresh=self.refresh(attempt,revision,local);
         let now=local.now_ms();
-        let (b,g)=fresh.as_ref().map(|(b,g,_)|(Some(b),Some(g))).unwrap_or((None,None));
+        // The final clock read can cross a freshness boundary after refresh.
+        // Do not convert short-lived observation validity into a permanently
+        // shortened execution lease; only refuse the stale launch.
+        let (b,g)=fresh.as_ref().filter(|(_,g,at)|
+            fresh_at(g,*at,now,local.observation_valid_until_ms()))
+            .map(|(b,g,_)|(Some(b),Some(g))).unwrap_or((None,None));
         Ok(supervisor.drive_bound(attempt,resources,now,b,g,self.max_age_ms)?)
     }
     /// Exact result from trusted worker output. No mutation outside the
@@ -457,6 +465,10 @@ mod tests{
         assert_eq!(read_deadline(&Clock{fresh:None},&g,900),600);
         assert_eq!(read_deadline(&Clock{fresh:Some(150)},&g,900),150);
         assert_eq!(read_deadline(&Clock{fresh:Some(800)},&g,500),500);
+        assert!(fresh_at(&g,100,149,Some(150)));
+        assert!(!fresh_at(&g,100,150,Some(150)));
+        assert!(!fresh_at(&g,100,99,Some(150)));
+        assert!(!fresh_at(&g,100,600,None));
     }
     #[test]fn transient_binding_is_not_an_explicit_refusal(){
         let raw=r#"{"ok":false,"contract":1,"command":"execution-binding","as":"agent","error":{"code":"UNAVAILABLE","message":"unreachable","retryable":true}}"#;
