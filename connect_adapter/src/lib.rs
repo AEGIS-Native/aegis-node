@@ -13,6 +13,7 @@ use std::path::Path;
 pub mod device_authority;
 pub mod node_enrollment;
 pub mod node_pop;
+pub mod storage_settings;
 
 #[derive(Debug)]
 pub enum BridgeError{Transport(TransportError),Envelope,Store(StoreError),Runtime(RunError)}
