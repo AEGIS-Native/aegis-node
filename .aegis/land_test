@@ -1,1 +1,1 @@
-cargo test --offline --locked
+cargo test --offline --locked && cargo test --offline --locked --manifest-path connect_adapter/Cargo.toml
