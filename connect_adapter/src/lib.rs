@@ -11,6 +11,7 @@ use serde::Deserialize;
 use std::path::Path;
 
 pub mod device_authority;
+pub mod node_enrollment;
 
 #[derive(Debug)]
 pub enum BridgeError{Transport(TransportError),Envelope,Store(StoreError),Runtime(RunError)}

@@ -1,0 +1,160 @@
+//! Validate the data object from the authenticated-origin NE9 enrollment
+//! response before handing the one-time bearer to the platform's private store.
+//! Hub contract pinned at 95b731788fb622336b368d77772e7ce910fa2402.
+//! This is NOT a transport, signature verifier, keychain implementation, or
+//! proof that Hub has verified possession of the device's private key.
+use super::device_authority::DeviceIdentity;
+use aegis_node_core::admission::JSON_SAFE_MAX;
+use serde::Deserialize;
+
+#[derive(Clone,Copy,PartialEq,Eq,Debug)]
+pub enum Platform { Linux, Macos, Android }
+impl Platform {
+    fn wire(self)->&'static str{match self{Self::Linux=>"linux",Self::Macos=>"macos",Self::Android=>"android"}}
+}
+#[derive(Debug,PartialEq,Eq)]
+pub enum EnrollmentError { Invalid, Store }
+/// No bearer, raw response, or private key in the public return value.
+#[derive(Debug,Clone)]
+pub struct EnrollmentBinding {
+    pub identity:DeviceIdentity,
+    pub platform:Platform,
+    pub credential_id:String,
+    pub expires_at_ms:u64,
+}
+/// The host must atomically save the binding AND bearer in owner-private,
+/// platform-protected storage, refusing an occupied enrollment. Never log the
+/// bearer; Err means the host must not enable work or auto-redeem another code.
+/// This interface is not itself a secure storage implementation.
+pub trait EnrollmentStore {
+    fn store_new(&mut self,binding:&EnrollmentBinding,bearer:&str)->Result<(),()>;
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Data{node:Node,credential:String,credential_record:Record,bound_tenant:String}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Node{
+    node_id:String,owner_id:String,agent_id:Option<String>,label:String,platform:String,
+    public_fingerprint:String,key_generation:u64,status:String,credential_id:String,
+    created_at:u64,updated_at:u64,rotated_at:Option<u64>,revoked_at:Option<u64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record{
+    credential_id:String,node_id:String,owner_id:String,agent_id:Option<String>,
+    key_prefix:String,key_generation:u64,public_fingerprint:String,
+    issued_at:u64,expires_at:u64,revoked_at:Option<u64>,status:String,
+}
+fn id(s:&str,prefix:&str)->bool{
+    s.strip_prefix(prefix).is_some_and(|v|v.len()==16&&v.bytes().all(lower_hex))
+}
+fn lower_hex(b:u8)->bool{b.is_ascii_digit()||(b'a'..=b'f').contains(&b)}
+fn fingerprint(b:[u8;32])->String{
+    format!("sha256:{}",b.iter().map(|v|format!("{v:02x}")).collect::<String>())
+}
+/// Fresh enrollment only: host-generated unique nod_ ID, expected owner from
+/// approved enrollment, exact public SHA256 fingerprint from its local key.
+/// Call only after the trusted HTTPS/Connect layer verifies the endpoint and
+/// success envelope. Never pass a response supplied by a mission or peer.
+/// A lost or refused response requires owner reconciliation, not blind retry.
+pub fn accept_fresh_enrollment<S:EnrollmentStore>(
+    raw_data:&[u8],expected:&DeviceIdentity,platform:Platform,now_ms:u64,store:&mut S,
+)->Result<EnrollmentBinding,EnrollmentError>{
+    let deny=EnrollmentError::Invalid;
+    if raw_data.len()>16384||now_ms==0||now_ms>JSON_SAFE_MAX||
+        expected.key_generation!=1||expected.public_key_fingerprint==[0;32]||
+        !id(&expected.owner,"own_")||!id(&expected.node,"nod_")||
+        expected.agent.as_ref().is_some_and(|a|!id(a,"agt_"))||
+        !expected.origin.starts_with("https://")||expected.origin.len()>256{return Err(deny);}
+    let d:Data=serde_json::from_slice(raw_data).map_err(|_|EnrollmentError::Invalid)?;
+    let n=&d.node;let r=&d.credential_record;
+    let fp=fingerprint(expected.public_key_fingerprint);
+    if d.bound_tenant!=expected.owner||n.owner_id!=expected.owner||r.owner_id!=expected.owner||
+        n.node_id!=expected.node||r.node_id!=expected.node||
+        n.agent_id!=expected.agent||r.agent_id!=expected.agent||
+        n.platform!=platform.wire()||n.public_fingerprint!=fp||r.public_fingerprint!=fp||
+        n.key_generation!=1||r.key_generation!=1||n.status!="active"||r.status!="ACTIVE"||
+        n.revoked_at.is_some()||r.revoked_at.is_some()||n.rotated_at.is_some()||
+        !id(&n.credential_id,"nodcred_")||r.credential_id!=n.credential_id||
+        n.label.trim().is_empty()||n.label.encode_utf16().count()>80||
+        n.label.chars().any(|c|c.is_control()||c=='<'||c=='>')||
+        r.issued_at==0||r.issued_at>now_ms||n.created_at!=r.issued_at||n.updated_at!=r.issued_at||
+        r.expires_at<=now_ms||r.expires_at>JSON_SAFE_MAX{return Err(deny);}
+    // Wire shape from Hub: prefix + 12 lowercase hex + '_' + 48 lowercase hex.
+    // Shape and exact prefix check only; this is not cryptographic validation.
+    let tail=r.key_prefix.strip_prefix("aaw_nod_").ok_or(EnrollmentError::Invalid)?;
+    if tail.len()!=12||!tail.bytes().all(lower_hex){return Err(EnrollmentError::Invalid);}
+    let body=d.credential.strip_prefix(&r.key_prefix).and_then(|s|s.strip_prefix('_')).ok_or(EnrollmentError::Invalid)?;
+    if body.len()!=48||!body.bytes().all(lower_hex){return Err(EnrollmentError::Invalid);}
+    let binding=EnrollmentBinding{identity:expected.clone(),platform,credential_id:n.credential_id.clone(),expires_at_ms:r.expires_at};
+    store.store_new(&binding,&d.credential).map_err(|_|EnrollmentError::Store)?;
+    Ok(binding)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use serde_json::{json,Value};
+    #[derive(Default)]
+    struct Store{writes:usize,fail:bool}
+    impl EnrollmentStore for Store{
+        fn store_new(&mut self,_:&EnrollmentBinding,_:&str)->Result<(),()>{
+            self.writes+=1;if self.fail{Err(())}else{Ok(())}
+        }
+    }
+    fn fixture()->(DeviceIdentity,Value){
+        let x=DeviceIdentity{origin:"https://hub.example".into(),owner:format!("own_{}","1".repeat(16)),
+            agent:None,node:format!("nod_{}","2".repeat(16)),key_generation:1,public_key_fingerprint:[3;32]};
+        let cid=format!("nodcred_{}","4".repeat(16));
+        let prefix=format!("aaw_nod_{}","5".repeat(12));
+        let wire=json!({"bound_tenant":x.owner,"credential":format!("{}_{}",prefix,"6".repeat(48)),
+            "node":{"node_id":x.node,"owner_id":x.owner,"agent_id":null,"label":"Mac","platform":"macos",
+                "public_fingerprint":fingerprint(x.public_key_fingerprint),"key_generation":1,"status":"active",
+                "credential_id":cid,"created_at":100,"updated_at":100,"rotated_at":null,"revoked_at":null},
+            "credential_record":{"credential_id":cid,"node_id":x.node,"owner_id":x.owner,"agent_id":null,
+                "key_prefix":prefix,"public_fingerprint":fingerprint(x.public_key_fingerprint),"key_generation":1,
+                "issued_at":100,"expires_at":200,"revoked_at":null,"status":"ACTIVE"}});
+        (x,wire)
+    }
+    fn accept(x:&DeviceIdentity,v:&Value,s:&mut Store)->Result<EnrollmentBinding,EnrollmentError>{
+        accept_fresh_enrollment(v.to_string().as_bytes(),x,Platform::Macos,101,s)
+    }
+    #[test]
+    fn exact_owner_and_agent_bound_enrollment(){
+        let (mut x,mut v)=fixture();let mut s=Store::default();
+        assert_eq!(accept(&x,&v,&mut s).unwrap().identity,x);assert_eq!(s.writes,1);
+        x.agent=Some(format!("agt_{}","7".repeat(16)));
+        v["node"]["agent_id"]=json!(x.agent);v["credential_record"]["agent_id"]=json!(x.agent);
+        assert_eq!(accept(&x,&v,&mut s).unwrap().identity,x);assert_eq!(s.writes,2);
+    }
+    #[test]
+    fn mismatch_revocation_expiry_or_reenrollment_never_writes(){
+        for case in 0..13{
+            let (x,mut v)=fixture();let mut s=Store::default();
+            match case{
+                0=>v["bound_tenant"]=json!("wrong"),
+                1=>v["node"]["owner_id"]=json!("wrong"),
+                2=>v["credential_record"]["node_id"]=json!("wrong"),
+                3=>v["node"]["agent_id"]=json!("wrong"),
+                4=>v["node"]["public_fingerprint"]=json!("wrong"),
+                5=>v["credential_record"]["key_generation"]=json!(2),
+                6=>v["node"]["revoked_at"]=json!(101),
+                7=>v["credential_record"]["expires_at"]=json!(101),
+                8=>v["node"]["rotated_at"]=json!(100),
+                9=>v["node"]["platform"]=json!("android"),
+                10=>v["credential"]=json!("wrong"),
+                11=>v["credential_record"]["credential_id"]=json!("wrong"),
+                _=>v["unexpected"]=json!(true),
+            }
+            assert!(matches!(accept(&x,&v,&mut s),Err(EnrollmentError::Invalid)),"case {case}");
+            assert_eq!(s.writes,0);
+        }
+    }
+    #[test]
+    fn failed_private_store_does_not_return_a_binding(){
+        let (x,v)=fixture();let mut s=Store{writes:0,fail:true};
+        assert!(matches!(accept(&x,&v,&mut s),Err(EnrollmentError::Store)));
+        assert_eq!(s.writes,1);
+    }
+}
