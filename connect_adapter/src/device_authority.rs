@@ -1,7 +1,7 @@
 //! NE9: device consent narrows the existing local mission authority.
 //! The platform must supply verified local enrollment and consent records.
 //! This module does not enroll, authenticate a key, contact Hub, or store secrets.
-use super::LocalAuthority;
+use super::{LocalAuthority,node_enrollment::{EnrollmentBinding,StatusEvidence}};
 use aegis_node_core::{Attempt,Budget};
 use aegis_node_core::admission::{AdmissionGrant,JSON_SAFE_MAX};
 
@@ -48,11 +48,68 @@ pub trait DeviceConsentSource {
 pub struct DeviceAuthority<A,S>{
     local:A, source:S, expected:DeviceIdentity, max_age_ms:u64,
     observation_deadline:Option<u64>,
+    enrolled:Option<EnrolledStatus>,
+}
+struct EnrolledStatus{
+    binding:EnrollmentBinding,
+    max_age_ms:u64,
+    evidence:Option<StatusEvidence>,
+    last_checked_ms:u64,
+}
+impl EnrolledStatus{
+    fn deadline(&self,now:u64)->Option<u64>{
+        let e=self.evidence.as_ref()?;
+        let until=e.checked_at_ms.checked_add(self.max_age_ms)?
+            .min(e.expires_at_ms).min(self.binding.expires_at_ms);
+        if now==0||now>JSON_SAFE_MAX||e.checked_at_ms==0||
+            e.checked_at_ms>now||until<=now{return None;}
+        Some(until)
+    }
 }
 impl<A:LocalAuthority,S:DeviceConsentSource> DeviceAuthority<A,S>{
     pub fn new(local:A,source:S,expected:DeviceIdentity,max_age_ms:u64)->Option<Self>{
         if !expected.valid()||max_age_ms==0||max_age_ms>60_000{return None;}
-        Some(Self{local,source,expected,max_age_ms,observation_deadline:None})
+        Some(Self{local,source,expected,max_age_ms,observation_deadline:None,enrolled:None})
+    }
+    /// New enrolled platform runtimes must use this path. A local consent
+    /// read alone cannot refresh the independently authenticated Node status.
+    /// The caller supplies an already verified, durably committed binding.
+    /// Neither construction nor status refresh performs I/O or grants work.
+    pub fn new_enrolled(local:A,source:S,binding:EnrollmentBinding,
+        consent_max_age_ms:u64,status_max_age_ms:u64)->Option<Self>{
+        if status_max_age_ms==0||status_max_age_ms>60_000||
+            binding.expires_at_ms==0||binding.expires_at_ms>JSON_SAFE_MAX{return None;}
+        let mut x=Self::new(local,source,binding.identity.clone(),consent_max_age_ms)?;
+        x.enrolled=Some(EnrolledStatus{binding,max_age_ms:status_max_age_ms,
+            evidence:None,last_checked_ms:0});
+        Some(x)
+    }
+    /// Only the trusted platform may call this after fresh authenticated
+    /// status verification with its committed credential. A failed check
+    /// must call invalidate_status; old evidence cannot resurrect it.
+    pub fn update_verified_status(&mut self,binding:&EnrollmentBinding,evidence:StatusEvidence)->bool{
+        self.observation_deadline=Some(0);
+        let now=self.local.now_ms();
+        let Some(s)=self.enrolled.as_mut()else{return false;};
+        s.evidence=None;
+        if binding.identity!=s.binding.identity||binding.platform!=s.binding.platform||
+            binding.credential_id!=s.binding.credential_id||
+            binding.public_key_b64!=s.binding.public_key_b64||
+            binding.expires_at_ms!=s.binding.expires_at_ms||
+            evidence.checked_at_ms<=s.last_checked_ms||
+            evidence.expires_at_ms>s.binding.expires_at_ms||
+            evidence.expires_at_ms<=evidence.checked_at_ms{return false;}
+        let checked=evidence.checked_at_ms;
+        s.evidence=Some(evidence);
+        if s.deadline(now).is_none(){s.evidence=None;return false;}
+        s.last_checked_ms=checked;
+        true
+    }
+    /// Failed, revoked or unavailable status is not a permission to reuse
+    /// the previous sample. Do not start a refresh loop here.
+    pub fn invalidate_status(&mut self){
+        self.observation_deadline=Some(0);
+        if let Some(s)=self.enrolled.as_mut(){s.evidence=None;}
     }
 }
 impl<A:LocalAuthority,S:DeviceConsentSource> LocalAuthority for DeviceAuthority<A,S>{
@@ -66,8 +123,11 @@ impl<A:LocalAuthority,S:DeviceConsentSource> LocalAuthority for DeviceAuthority<
         let mut grant=self.local.current(a)?;
         let c=self.source.current(&a.scope.agent)?;
         let now=self.local.now_ms();
-        let freshness=c.checked_at_ms.checked_add(self.max_age_ms)?
+        let mut freshness=c.checked_at_ms.checked_add(self.max_age_ms)?
             .min(self.local.observation_valid_until_ms().unwrap_or(u64::MAX));
+        if let Some(s)=&self.enrolled{
+            freshness=freshness.min(s.deadline(now)?);
+        }
         if now>=freshness||now>JSON_SAFE_MAX||
             c.expires_at_ms>JSON_SAFE_MAX||grant.expires_at_ms>JSON_SAFE_MAX||
             !grant.allowed||grant.scope!=a.scope||grant.required!=a.reservation||
@@ -114,6 +174,51 @@ mod tests{
         let c=DeviceConsent{identity:identity.clone(),authorized_agent:"agent".into(),enabled:true,checked_at_ms:100,
             expires_at_ms:800,limit:b(40,0)};
         (DeviceAuthority::new(Local{now:101,g:Some(g)},Consent(Some(c)),identity,60).unwrap(),a)
+    }
+    fn enrolled_fixture()->(DeviceAuthority<Local,Consent>,Attempt,EnrollmentBinding){
+        let (old,a)=fixture();
+        let binding=EnrollmentBinding{identity:old.expected,platform:super::super::node_enrollment::Platform::Linux,
+            credential_id:"fixture-record".into(),public_key_b64:"fixture-public".into(),expires_at_ms:900};
+        let authority=DeviceAuthority::new_enrolled(old.local,old.source,binding.clone(),60,60).unwrap();
+        (authority,a,binding)
+    }
+    #[test]
+    fn enrolled_status_is_required_and_not_refreshed_by_local_consent(){
+        let(mut x,a,binding)=enrolled_fixture();
+        assert!(x.current(&a).is_none());
+        assert!(x.update_verified_status(&binding,StatusEvidence{checked_at_ms:100,expires_at_ms:800}));
+        assert!(x.current(&a).is_some());
+        assert_eq!(x.observation_valid_until_ms(),Some(160));
+        x.local.now=159;
+        x.source.0.as_mut().unwrap().checked_at_ms=159;
+        assert!(x.current(&a).is_some());
+        assert_eq!(x.observation_valid_until_ms(),Some(160));
+        x.local.now=160;
+        assert!(x.current(&a).is_none());
+        assert!(x.update_verified_status(&binding,StatusEvidence{checked_at_ms:160,expires_at_ms:165}));
+        assert!(x.current(&a).is_some());
+        assert_eq!(x.observation_valid_until_ms(),Some(165));
+        x.local.now=165;
+        assert!(x.current(&a).is_none());
+    }
+    #[test]
+    fn enrolled_status_failure_and_replay_clear_previous_authority(){
+        let(mut x,a,binding)=enrolled_fixture();
+        let old=StatusEvidence{checked_at_ms:100,expires_at_ms:800};
+        assert!(x.update_verified_status(&binding,old.clone()));
+        x.invalidate_status();
+        assert!(x.current(&a).is_none());
+        assert!(!x.update_verified_status(&binding,old));
+        x.local.now=102;
+        let mut wrong=binding.clone();wrong.credential_id.push('x');
+        let e=StatusEvidence{checked_at_ms:102,expires_at_ms:800};
+        assert!(!x.update_verified_status(&wrong,e.clone()));
+        assert!(x.current(&a).is_none());
+        assert!(x.update_verified_status(&binding,e));
+        assert!(x.current(&a).is_some());
+        let future=StatusEvidence{checked_at_ms:103,expires_at_ms:800};
+        assert!(!x.update_verified_status(&binding,future));
+        assert!(x.current(&a).is_none());
     }
     #[test]
     fn consent_only_narrows_existing_grant_and_preserves_lease(){
