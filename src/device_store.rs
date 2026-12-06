@@ -218,6 +218,12 @@ impl DurableDevice {
         self.persist()?;r.map_err(StoreError::Device)
     }
     pub fn remaining(&self)->Budget{self.window.remaining()}
+    /// Advisory selection under the existing device lock. A poisoned or
+    /// unreconciled device cannot establish available capacity.
+    pub fn preview_budget(&self,observed:Resources,now:u64)->Result<Budget>{
+        self.ready()?;
+        self.window.preview_budget(observed,now).map_err(StoreError::Device)
+    }
     /// Read-only preflight for a NEW lease, under the existing exclusive
     /// device lock. Tombstones count against the window limit; never free
     /// them by retry or revoke. This is not an admission or reservation.
@@ -491,6 +497,21 @@ mod tests{
         let s=DurableDevice::open(&t.0).unwrap();
         assert_eq!(s.new_lease_slots(102).unwrap(),0);
         assert_eq!(s.remaining(),b(100,100));
+    }
+    #[test] fn preview_budget_survives_restart_without_refill(){
+        let t=Temp::new();let(a,o,g,r)=fixture();
+        let mut s=DurableDevice::create(&t.0,w()).unwrap();
+        let before=s.preview_budget(r,100).unwrap();
+        s.register(a.scope.clone(),b(100,100),100).unwrap();
+        s.begin(a.clone(),&o,&g,r,101).unwrap();
+        drop(s);let mut s=DurableDevice::open(&t.0).unwrap();
+        assert!(matches!(s.preview_budget(r,102),Err(StoreError::RecoveryRequired)));
+        s.confirm_stopped(&a).unwrap();
+        let expected=b(before.compute_units-20,before.ai_tokens-30);
+        assert_eq!(s.preview_budget(r,102).unwrap(),expected);
+        drop(s);let s=DurableDevice::open(&t.0).unwrap();
+        assert_eq!(s.preview_budget(r,103).unwrap(),expected);
+        assert_eq!(s.remaining(),b(80,70));
     }
     #[test] fn restart_preserves_charge_and_fences_uncertain_worker(){
         let t=Temp::new();let(mut a,o,g,r)=fixture();

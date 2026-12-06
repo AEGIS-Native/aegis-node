@@ -12,19 +12,31 @@ use crate::admission::{AdmissionDeny, AdmissionGrant, MissionOffer, Resources, D
 #[derive(Default)]
 struct Sample { last: Option<Observation>, remaining: Option<u64> }
 impl Sample {
+    fn validated(&self,offered:Option<Observation>,now:u64)->Option<Observation>{
+        let o=offered?;
+        if !o.valid_at(now){return None;}
+        if let Some(last)=self.last{
+            if o.observed_at_ms<last.observed_at_ms||(o.observed_at_ms==last.observed_at_ms&&o!=last){return None;}
+        }
+        Some(o)
+    }
+    fn unspent(&self,n:u64)->u64{self.remaining.map_or(n,|old|old.min(n))}
+    // Advisory only. Do not alter last/remaining on discovery.
+    fn preview(&self,offered:Option<Observation>,now:u64)->u64{
+        match self.validated(offered,now){
+            Some(Observation{availability:Availability::Available(n),..})=>self.unspent(n),
+            _=>0,
+        }
+    }
     fn observe(&mut self, offered: Option<Observation>, need: u64, now:u64,
         dim:Dimension) -> Result<Option<Observation>,DeviceDeny> {
         if need==0{return Ok(None)}
         let unknown=DeviceDeny::Admission(AdmissionDeny::Unknown(dim));
-        let o=offered.ok_or(unknown)?;
-        if !o.valid_at(now){return Err(unknown)}
-        if let Some(last)=self.last {
-            if o.observed_at_ms<last.observed_at_ms || (o.observed_at_ms==last.observed_at_ms && o!=last){return Err(unknown)}
-        }
+        let o=self.validated(offered,now).ok_or(unknown)?;
         self.last=Some(o);
         match o.availability {
             Availability::Available(n)=>{
-                let cap=self.remaining.map_or(n,|old|old.min(n));
+                let cap=self.unspent(n);
                 self.remaining=Some(cap);
                 Ok(Some(Observation{availability:Availability::Available(cap),..o}))
             },
@@ -68,6 +80,16 @@ impl DeviceWindow {
             compute_sample:Sample::default(),ai_sample:Sample::default()})
     }
     pub fn remaining(&self)->Budget {self.remaining}
+    /// Match new work against the same unspent ceilings final admission uses.
+    /// No reservation, observation mutation, clock advancement or permission.
+    /// Return a budget, NOT rewritten observations: those would conflict
+    /// with the original immutable sample when final admission rechecks it.
+    pub fn preview_budget(&self,observed:Resources,now:u64)->Result<Budget,DeviceDeny>{
+        if now<self.starts_at_ms||now<self.last_now_ms{return Err(DeviceDeny::ClockRegression);}
+        if now>=self.expires_at_ms{return Err(DeviceDeny::WindowExpired);}
+        Ok(Budget{compute_units:self.remaining.compute_units.min(self.compute_sample.preview(observed.compute,now)),
+            ai_tokens:self.remaining.ai_tokens.min(self.ai_sample.preview(observed.ai,now))})
+    }
     pub fn lease_count(&self)->usize {self.leases.len()}
     pub fn phase(&self,lease:&str)->Option<Phase>{self.leases.get(lease).map(Core::phase)}
     /// Exact already-stopped attempt of a registered lease (see Core::interrupted_attempt).
@@ -205,6 +227,33 @@ mod tests {
         r.ai.as_mut().unwrap().availability=Availability::Available(100);
         assert_eq!(w.begin(a2,&o2,&g2,r,103),Err(DeviceDeny::Admission(AdmissionDeny::Insufficient(Dimension::Ai))));
         assert_eq!(w.remaining(),b(92,92));
+    }
+    #[test] fn selection_preview_preserves_cumulative_sample_and_original_observation(){
+        let mut w=window(b(100,100),3);
+        let (a,o,g,mut r)=fixture(1,b(8,8));
+        let (a2,o2,g2,_)=fixture(2,b(1,1));
+        r.compute.as_mut().unwrap().availability=Availability::Available(10);
+        r.ai.as_mut().unwrap().availability=Availability::Available(8);
+        assert_eq!(w.preview_budget(r,100),Ok(b(10,8)));
+        w.register(a.scope.clone(),b(100,100),100).unwrap();
+        w.register(a2.scope.clone(),b(100,100),100).unwrap();
+        w.begin(a,&o,&g,r,101).unwrap();
+        assert_eq!(w.preview_budget(r,102),Ok(b(2,0)));
+        let mut newer=r;
+        newer.compute.as_mut().unwrap().observed_at_ms=102;
+        newer.compute.as_mut().unwrap().availability=Availability::Available(99);
+        assert_eq!(w.preview_budget(newer,102),Ok(b(2,0)));
+        let mut conflict=r;
+        conflict.compute.as_mut().unwrap().availability=Availability::Available(1);
+        assert_eq!(w.preview_budget(conflict,102),Ok(b(0,0)));
+        let mut expired=r;expired.compute.as_mut().unwrap().expires_at_ms=102;
+        assert_eq!(w.preview_budget(expired,102),Ok(b(0,0)));
+        // Preview did not advance time, narrow, reserve or alter the sample.
+        assert_eq!(w.remaining(),b(92,92));
+        assert_eq!(w.preview_budget(r,101),Ok(b(2,0)));
+        assert_eq!(w.preview_budget(r,100),Err(DeviceDeny::ClockRegression));
+        assert_eq!(w.preview_budget(r,1000),Err(DeviceDeny::WindowExpired));
+        assert_eq!(w.begin(a2,&o2,&g2,r,102),Err(DeviceDeny::Admission(AdmissionDeny::Insufficient(Dimension::Ai))));
     }
     #[test] fn conflicting_and_regressing_samples_fail_closed(){
         let mut w=window(b(100,100),3);
