@@ -36,6 +36,38 @@ pub struct DeviceConsent {
     pub expires_at_ms:u64,
     pub limit:Budget,
 }
+/// Read-only narrowing evidence for selection preflight, not a lease,
+/// reservation, observation of physical capacity, or permission to execute.
+/// Keep the freshness deadline separate from the consent's expiry.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub struct ConsentWindow{
+    pub limit:Budget,
+    pub expires_at_ms:u64,
+    pub fresh_until_ms:u64,
+}
+impl ConsentWindow{
+    pub fn allows(&self,required:Budget)->bool{
+        required.compute_units<=self.limit.compute_units&&required.ai_tokens<=self.limit.ai_tokens
+    }
+}
+/// Reuse exactly the same validation before selecting work and at execution.
+/// The host supplies a verified local consent observation and the trusted
+/// current clock; this function performs no I/O, grant issuance or claiming.
+/// A preflight success cannot be cached as final admission.
+pub fn check_consent(expected:&DeviceIdentity,agent:&str,c:&DeviceConsent,now:u64,max_age_ms:u64)
+    ->Option<ConsentWindow>{
+    if !expected.valid()||agent.trim().is_empty()||agent.len()>256||
+        expected.agent.as_deref().is_some_and(|bound|bound!=agent)||
+        max_age_ms==0||max_age_ms>60_000||now==0||now>JSON_SAFE_MAX||
+        !c.enabled||&c.identity!=expected||c.authorized_agent!=agent||
+        c.checked_at_ms==0||c.checked_at_ms>now||
+        c.expires_at_ms<=now||c.expires_at_ms<=c.checked_at_ms||
+        c.expires_at_ms>JSON_SAFE_MAX||
+        c.limit.compute_units>JSON_SAFE_MAX||c.limit.ai_tokens>JSON_SAFE_MAX{return None;}
+    let fresh_until_ms=c.checked_at_ms.checked_add(max_age_ms)?;
+    if now>=fresh_until_ms{return None;}
+    Some(ConsentWindow{limit:c.limit,expires_at_ms:c.expires_at_ms,fresh_until_ms})
+}
 /// Must read current trusted local policy, not mission text or cached Hub data.
 /// Missing/unverifiable enrollment, key, owner membership or agent-specific
 /// local delegation returns None. The agent argument is a lookup key only.
@@ -66,22 +98,18 @@ impl<A:LocalAuthority,S:DeviceConsentSource> LocalAuthority for DeviceAuthority<
         let mut grant=self.local.current(a)?;
         let c=self.source.current(&a.scope.agent)?;
         let now=self.local.now_ms();
-        let freshness=c.checked_at_ms.checked_add(self.max_age_ms)?
+        let consent=check_consent(&self.expected,&a.scope.agent,&c,now,self.max_age_ms)?;
+        let freshness=consent.fresh_until_ms
             .min(self.local.observation_valid_until_ms().unwrap_or(u64::MAX));
-        if now>=freshness||now>JSON_SAFE_MAX||
-            c.expires_at_ms>JSON_SAFE_MAX||grant.expires_at_ms>JSON_SAFE_MAX||
+        if now>=freshness||grant.expires_at_ms>JSON_SAFE_MAX||
             !grant.allowed||grant.scope!=a.scope||grant.required!=a.reservation||
             grant.expires_at_ms<=now||grant.expires_at_ms>grant.scope.expires_at_ms||
-            !c.enabled||c.identity!=self.expected||c.authorized_agent!=a.scope.agent||
-            now==0||c.checked_at_ms==0||
-            c.checked_at_ms>now||now-c.checked_at_ms>=self.max_age_ms||
-            c.expires_at_ms<=now||c.expires_at_ms<=c.checked_at_ms||
-            c.limit.compute_units>JSON_SAFE_MAX||c.limit.ai_tokens>JSON_SAFE_MAX{return None;}
+            !consent.allows(a.reservation){return None;}
         grant.owner_limit=Budget{
-            compute_units:grant.owner_limit.compute_units.min(c.limit.compute_units),
-            ai_tokens:grant.owner_limit.ai_tokens.min(c.limit.ai_tokens),
+            compute_units:grant.owner_limit.compute_units.min(consent.limit.compute_units),
+            ai_tokens:grant.owner_limit.ai_tokens.min(consent.limit.ai_tokens),
         };
-        grant.expires_at_ms=grant.expires_at_ms.min(c.expires_at_ms);
+        grant.expires_at_ms=grant.expires_at_ms.min(consent.expires_at_ms);
         if a.reservation.compute_units>grant.owner_limit.compute_units||
             a.reservation.ai_tokens>grant.owner_limit.ai_tokens{return None;}
         self.observation_deadline=Some(freshness);
@@ -114,6 +142,24 @@ mod tests{
         let c=DeviceConsent{identity:identity.clone(),authorized_agent:"agent".into(),enabled:true,checked_at_ms:100,
             expires_at_ms:800,limit:b(40,0)};
         (DeviceAuthority::new(Local{now:101,g:Some(g)},Consent(Some(c)),identity,60).unwrap(),a)
+    }
+    #[test]
+    fn selection_preflight_and_final_admission_share_the_same_consent(){
+        let (mut x,mut a)=fixture();
+        let c=x.source.0.clone().unwrap();
+        let w=check_consent(&x.expected,&a.scope.agent,&c,101,60).unwrap();
+        assert_eq!(w.limit,b(40,0));assert_eq!(w.expires_at_ms,800);
+        assert_eq!(w.fresh_until_ms,160);assert!(w.allows(a.reservation));
+        assert!(!w.allows(b(41,0)));assert!(!w.allows(b(1,1)));
+        // Passing selection does not authorize a launch after revocation.
+        x.source.0.as_mut().unwrap().enabled=false;
+        assert!(x.current(&a).is_none());
+        x.source.0=Some(c.clone());x.local.now=160;
+        assert!(x.current(&a).is_none());
+        assert!(check_consent(&x.expected,&a.scope.agent,&c,160,60).is_none());
+        for age in [0,60_001]{assert!(check_consent(&x.expected,&a.scope.agent,&c,101,age).is_none());}
+        a.scope.agent="other-agent".into();
+        assert!(check_consent(&x.expected,&a.scope.agent,&c,101,60).is_none());
     }
     #[test]
     fn consent_only_narrows_existing_grant_and_preserves_lease(){
