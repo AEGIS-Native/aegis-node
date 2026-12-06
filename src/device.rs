@@ -17,7 +17,7 @@ impl Sample {
         if need==0{return Ok(None)}
         let unknown=DeviceDeny::Admission(AdmissionDeny::Unknown(dim));
         let o=offered.ok_or(unknown)?;
-        if o.observed_at_ms>now||o.expires_at_ms<=now||o.expires_at_ms<=o.observed_at_ms{return Err(unknown)}
+        if !o.valid_at(now){return Err(unknown)}
         if let Some(last)=self.last {
             if o.observed_at_ms<last.observed_at_ms || (o.observed_at_ms==last.observed_at_ms && o!=last){return Err(unknown)}
         }
@@ -218,6 +218,24 @@ mod tests {
         r.ai.as_mut().unwrap().observed_at_ms=100;
         assert_eq!(w.begin(a2,&o2,&g2,r,103),Err(DeviceDeny::Admission(AdmissionDeny::Unknown(Dimension::Ai))));
         assert_eq!(w.remaining(),b(99,99));
+    }
+    #[test] fn invalid_sample_cannot_be_masked_by_remaining_ceiling(){
+        let mut w=window(b(100,100),2);
+        let(a,o,g,mut r)=fixture(1,b(1,1));
+        let(a2,o2,g2,_)=fixture(2,b(1,1));
+        w.register(a.scope.clone(),b(100,100),100).unwrap();
+        w.register(a2.scope.clone(),b(100,100),100).unwrap();
+        w.begin(a,&o,&g,r,101).unwrap();
+        let valid=r.ai.unwrap();
+        r.ai=Some(Observation{availability:Availability::Available(JSON_SAFE_MAX+1),
+            observed_at_ms:102,..valid});
+        assert_eq!(w.begin(a2.clone(),&o2,&g2,r,102),
+            Err(DeviceDeny::Admission(AdmissionDeny::Unknown(Dimension::Ai))));
+        assert_eq!(w.remaining(),b(99,99));
+        assert_eq!(w.phase("l-2"),Some(Phase::Ready));
+        r.ai=Some(Observation{observed_at_ms:102,..valid});
+        w.begin(a2,&o2,&g2,r,103).unwrap();
+        assert_eq!(w.remaining(),b(98,98));
     }
     #[test] fn thousand_leases_share_bounded_budget(){
         let mut w=window(b(700,1100),1000);let mut admitted=0;

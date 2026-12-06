@@ -31,6 +31,18 @@ pub struct Observation {
     pub observed_at_ms: u64,
     pub expires_at_ms: u64,
 }
+impl Observation {
+    /// A trusted sampler still has to supply bounded, current evidence.
+    /// Validate before a sample enters the shared reservation window;
+    /// invalid values must not be narrowed into apparently valid capacity.
+    pub(crate) fn valid_at(&self, now:u64)->bool {
+        now>0 && now<=JSON_SAFE_MAX &&
+        self.observed_at_ms>0 && self.observed_at_ms<=now &&
+        self.expires_at_ms>now && self.expires_at_ms<=JSON_SAFE_MAX &&
+        self.expires_at_ms>self.observed_at_ms &&
+        !matches!(self.availability,Availability::Available(n) if n>JSON_SAFE_MAX)
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Resources {
     pub compute: Option<Observation>,
@@ -53,8 +65,7 @@ fn check(d: Dimension, need: u64, cap: u64, observed: Option<Observation>, now: 
     if need == 0 { return Ok(()); }
     if need > cap { return Err(AdmissionDeny::OwnerLimit(d)); }
     let o = observed.ok_or(AdmissionDeny::Unknown(d))?;
-    if o.observed_at_ms > now || o.expires_at_ms <= now ||
-        o.expires_at_ms <= o.observed_at_ms {
+    if !o.valid_at(now) {
         return Err(AdmissionDeny::Unknown(d));
     }
     match o.availability {
@@ -154,6 +165,22 @@ mod tests {
             };
             assert_eq!(c.begin_discovered(a,&o,&g,r,1000),Err(expected));
             assert_eq!(c.remaining(),b(100,20));
+        }
+    }
+    #[test] fn invalid_resource_observations_do_not_reserve(){
+        for invalid in [
+            Observation{observed_at_ms:0,..obs(30)},
+            Observation{expires_at_ms:JSON_SAFE_MAX+1,..obs(30)},
+            obs(JSON_SAFE_MAX+1),
+        ]{
+            for compute in [true,false]{
+                let(mut c,a,o,g,mut r)=fixture();
+                let dim=if compute{r.compute=Some(invalid);Dimension::Compute}
+                    else{r.ai=Some(invalid);Dimension::Ai};
+                assert_eq!(c.begin_discovered(a,&o,&g,r,1000),Err(AdmissionDeny::Unknown(dim)));
+                assert_eq!(c.remaining(),b(100,20));
+                assert_eq!(c.phase(),Phase::Ready);
+            }
         }
     }
     #[test] fn retry_cannot_bypass_existing_core_budget_or_revocation() {
