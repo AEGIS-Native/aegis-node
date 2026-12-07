@@ -48,6 +48,53 @@ pub struct Resources {
     pub compute: Option<Observation>,
     pub ai: Option<Observation>,
 }
+/// Candidate NE4/NE6/NI11 explicit workload-resource profile. This is
+/// CPU time in integer microseconds, NOT wall time, a benchmark score,
+/// CPU quota percent, idle ticks, or a contribution/reward measure.
+/// No existing unprofiled wire value or durable reservation is reinterpreted.
+/// C05 must bind the profile to the authenticated mission and claim receipt
+/// before a registered host can enable it.
+pub const CPU_TIME_US_V1:&str="cpu_time_us_v1";
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub struct ProfiledBudget<'a>{
+    pub profile:&'a str,
+    pub budget:Budget,
+}
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub struct ProfiledResources<'a>{
+    pub profile:&'a str,
+    pub resources:Resources,
+}
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum ProfileDeny{Unsupported,InvalidBudget,UnknownMeasurement,UnsupportedAi}
+/// Validate an authenticated, profile-bound requirement/cap and two
+/// independently obtained observations BEFORE entering the existing
+/// admission/reservation path. Returns the same original observations,
+/// not a refreshed sample or another reservation. The caller must
+/// establish trusted source and enforceability; this cannot turn raw
+/// measured consumption or a configured cap into available CPU time.
+/// A CPU rate limit alone does not enforce a cumulative CPU-time budget.
+pub fn cpu_time_v1_inputs<'a>(
+    required:ProfiledBudget<'a>,owner:ProfiledBudget<'a>,
+    observed:ProfiledResources<'a>,enforced:ProfiledResources<'a>,now:u64
+)->Result<(Budget,Budget,Resources,Resources),ProfileDeny>{
+    if [required.profile,owner.profile,observed.profile,enforced.profile]
+        .iter().any(|p|*p!=CPU_TIME_US_V1){return Err(ProfileDeny::Unsupported);}
+    if required.budget.ai_tokens!=0||owner.budget.ai_tokens!=0||
+        observed.resources.ai.is_some()||enforced.resources.ai.is_some(){
+        return Err(ProfileDeny::UnsupportedAi);
+    }
+    if required.budget.compute_units==0||required.budget.compute_units>JSON_SAFE_MAX||
+        owner.budget.compute_units==0||owner.budget.compute_units>JSON_SAFE_MAX{
+        return Err(ProfileDeny::InvalidBudget);
+    }
+    for sample in [observed.resources.compute,enforced.resources.compute]{
+        if !sample.is_some_and(|o|o.valid_at(now)&&matches!(o.availability,Availability::Available(_))){
+            return Err(ProfileDeny::UnknownMeasurement);
+        }
+    }
+    Ok((required.budget,owner.budget,observed.resources,enforced.resources))
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dimension { Compute, Ai }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +170,32 @@ mod tests {
     }
     fn obs(n:u64)->Observation {Observation{availability:Availability::Available(n),
         observed_at_ms:900,expires_at_ms:1100}}
+    #[test] fn cpu_time_profile_refuses_mixed_legacy_or_unknown_units(){
+        let r=Resources{compute:Some(obs(30)),ai:None};
+        let p=ProfiledBudget{profile:CPU_TIME_US_V1,budget:b(30,0)};
+        let cap=ProfiledBudget{profile:CPU_TIME_US_V1,budget:b(40,0)};
+        let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:r};
+        assert_eq!(cpu_time_v1_inputs(p,cap,sample,sample,1000),Ok((p.budget,cap.budget,r,r)));
+        for legacy in ["","legacy","cpu_time_ms_v1","cpu_quota_percent","cpu_time_us_v2"]{
+            assert_eq!(cpu_time_v1_inputs(ProfiledBudget{profile:legacy,..p},cap,sample,sample,1000),Err(ProfileDeny::Unsupported));
+            assert_eq!(cpu_time_v1_inputs(p,ProfiledBudget{profile:legacy,..cap},sample,sample,1000),Err(ProfileDeny::Unsupported));
+            assert_eq!(cpu_time_v1_inputs(p,cap,ProfiledResources{profile:legacy,..sample},sample,1000),Err(ProfileDeny::Unsupported));
+            assert_eq!(cpu_time_v1_inputs(p,cap,sample,ProfiledResources{profile:legacy,..sample},1000),Err(ProfileDeny::Unsupported));
+        }
+        for bad in [b(0,0),b(JSON_SAFE_MAX+1,0)]{
+            assert_eq!(cpu_time_v1_inputs(ProfiledBudget{budget:bad,..p},cap,sample,sample,1000),Err(ProfileDeny::InvalidBudget));
+        }
+        assert_eq!(cpu_time_v1_inputs(ProfiledBudget{budget:b(30,1),..p},cap,sample,sample,1000),Err(ProfileDeny::UnsupportedAi));
+        let ai=ProfiledResources{resources:Resources{ai:Some(obs(10)),..r},..sample};
+        assert_eq!(cpu_time_v1_inputs(p,cap,ai,sample,1000),Err(ProfileDeny::UnsupportedAi));
+        for invalid in [None,Some(Observation{availability:Availability::Unknown,..obs(30)}),
+            Some(Observation{availability:Availability::Unavailable,..obs(30)}),
+            Some(Observation{expires_at_ms:1000,..obs(30)}),Some(obs(JSON_SAFE_MAX+1))]{
+            let unknown=ProfiledResources{resources:Resources{compute:invalid,..r},..sample};
+            assert_eq!(cpu_time_v1_inputs(p,cap,unknown,sample,1000),Err(ProfileDeny::UnknownMeasurement));
+            assert_eq!(cpu_time_v1_inputs(p,cap,sample,unknown,1000),Err(ProfileDeny::UnknownMeasurement));
+        }
+    }
     #[test] fn reserve_exact_once_and_finish_candidate() {
         let (mut c,a,o,g,r)=fixture();
         c.begin_discovered(a.clone(),&o,&g,r,1000).unwrap();
