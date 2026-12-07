@@ -60,6 +60,15 @@ pub struct ClaimHold{
     pub key:String,pub mission:String,pub agent:String,pub policy_revision:u64,pub required:Budget,
 }
 impl ClaimHold{
+    /// Same strict receipt identity relation as the owner OS ledger.
+    /// A matching suffix is not itself authentication: caller still
+    /// supplies the verified task receipt, exact Hub binding and grant.
+    fn matches_mission(&self,received:&str)->bool{
+        if received==self.mission{return true;}
+        let Some(suffix)=received.strip_prefix(self.mission.as_str()).and_then(|s|s.strip_prefix(':'))else{return false;};
+        (8..=64).contains(&suffix.len())&&suffix.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))&&
+            suffix==self.agent.strip_prefix("agt_").unwrap_or(self.agent.as_str())
+    }
     fn valid(&self)->bool{
         [&self.key,&self.mission,&self.agent].iter().all(|s|!s.trim().is_empty()&&s.len()<=256&&
             !s.chars().any(char::is_control))&&self.policy_revision>0&&self.policy_revision<=JSON_SAFE_MAX&&
@@ -142,7 +151,7 @@ impl DeviceWindow {
         observed:Resources,now:u64)->Result<(),DeviceDeny>{
         self.time(now)?;
         let h=self.claim_hold.as_ref().ok_or(DeviceDeny::ClaimMismatch)?;
-        if h.key!=key||h.mission!=a.scope.mission||h.agent!=a.scope.agent||
+        if h.key!=key||!h.matches_mission(&a.scope.mission)||h.agent!=a.scope.agent||
             a.scope.node!=self.node||a.id!=1||h.policy_revision!=o.policy_revision||
             h.required!=a.reservation||h.required!=o.required||self.leases.contains_key(&a.scope.lease){
             return Err(DeviceDeny::ClaimMismatch);

@@ -511,6 +511,28 @@ mod tests{
         (Attempt{scope:scope.clone(),id:1,reservation:required},MissionOffer{mission:"m".into(),policy_revision:1,open:true,required},
         AdmissionGrant{scope,policy_revision:1,required,owner_limit:b(100,100),allowed:true,expires_at_ms:999},Resources{compute:obs,ai:obs})
     }
+    #[test] fn held_parallel_claim_transfers_only_own_exact_attempt(){
+        let t=Temp::new();let(mut a,mut o,mut g,r)=fixture();
+        a.scope.agent="agt_0123456789abcdef".into();
+        let h=ClaimHold{key:"task-1".into(),mission:"m".into(),agent:a.scope.agent.clone(),
+            policy_revision:o.policy_revision,required:a.reservation};
+        let mut s=DurableDevice::create(&t.0,w()).unwrap();
+        s.hold_claim(h.clone(),r,101).unwrap();drop(s);
+        let mut s=DurableDevice::open(&t.0).unwrap();
+        for bad in ["m:0123456789abcdeF","m:fedcba9876543210","m2:0123456789abcdef",
+            "m:0123456789abcdef:ff","m:0123","m:"]{
+            a.scope.mission=bad.into();o.mission=bad.into();g.scope=a.scope.clone();
+            assert!(s.begin_held_claim("task-1",a.clone(),b(100,100),&o,&g,r,102).is_err());
+            assert_eq!(s.pending_claim(),Some(&h));assert_eq!(s.remaining(),b(100,100));
+        }
+        a.scope.mission="m:0123456789abcdef".into();o.mission=a.scope.mission.clone();g.scope=a.scope.clone();
+        assert!(s.begin_held_claim("other-task",a.clone(),b(100,100),&o,&g,r,102).is_err());
+        s.begin_held_claim("task-1",a.clone(),b(100,100),&o,&g,r,103).unwrap();
+        assert!(s.pending_claim().is_none());assert_eq!(s.remaining(),b(80,70));drop(s);
+        let mut s=DurableDevice::open(&t.0).unwrap();
+        assert_eq!(s.unresolved(),vec![a.clone()]);s.confirm_stopped(&a).unwrap();
+        assert_eq!(s.remaining(),b(80,70));
+    }
     #[test] fn held_claim_survives_restart_fences_other_work_and_charges_exactly_once(){
         let t=Temp::new();let(a,o,mut g,r)=fixture();
         let h=ClaimHold{key:"task-1".into(),mission:a.scope.mission.clone(),agent:a.scope.agent.clone(),
