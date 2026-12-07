@@ -71,6 +71,9 @@ pub fn check_consent(expected:&DeviceIdentity,agent:&str,c:&DeviceConsent,now:u6
 /// local delegation returns None. The agent argument is a lookup key only.
 pub trait DeviceConsentSource {
     fn current(&mut self,agent:&str)->Option<DeviceConsent>;
+    /// Explicit installer-selected CPU profile, never inferred from a
+    /// legacy numeric cap. Implementations must reread the protected setup.
+    fn current_cpu_time(&mut self,_agent:&str)->Option<DeviceConsent>{None}
 }
 /// Opt-in composition for enrolled hosts. Reuses ConnectSession's existing
 /// local-authority checks (including revocation on every active step).
@@ -159,13 +162,21 @@ impl<A:LocalAuthority,S:DeviceConsentSource> DeviceAuthority<A,S>{
 impl<A:LocalAuthority,S:DeviceConsentSource> LocalAuthority for DeviceAuthority<A,S>{
     fn now_ms(&mut self)->u64{self.local.now_ms()}
     fn observation_valid_until_ms(&self)->Option<u64>{self.observation_deadline}
-    fn current(&mut self,a:&Attempt)->Option<AdmissionGrant>{
+    fn current(&mut self,a:&Attempt)->Option<AdmissionGrant>{self.current_inner(a,false)}
+    fn current_cpu_time(&mut self,a:&Attempt)->Option<AdmissionGrant>{self.current_inner(a,true)}
+}
+impl<A:LocalAuthority,S:DeviceConsentSource> DeviceAuthority<A,S>{
+    fn current_inner(&mut self,a:&Attempt,cpu:bool)->Option<AdmissionGrant>{
         self.observation_deadline=Some(0);
+        // CPU-time permission requires explicit enrolled status, typed local
+        // mission authority and typed device consent. Legacy is not fallback.
+        if cpu&&(self.enrolled.is_none()||a.reservation.ai_tokens!=0||a.reservation.compute_units==0){return None;}
         if a.scope.agent.trim().is_empty()||a.scope.agent.len()>256||
             self.expected.agent.as_ref().is_some_and(|bound|bound!=&a.scope.agent)||
             a.scope.node!=self.expected.node{return None;}
-        let mut grant=self.local.current(a)?;
-        let c=self.source.current(&a.scope.agent)?;
+        let mut grant=if cpu{self.local.current_cpu_time(a)?}else{self.local.current(a)?};
+        let c=if cpu{self.source.current_cpu_time(&a.scope.agent)?}else{self.source.current(&a.scope.agent)?};
+        if cpu&&(grant.owner_limit.ai_tokens!=0||c.limit.ai_tokens!=0){return None;}
         let now=self.local.now_ms();
         let consent=check_consent(&self.expected,&a.scope.agent,&c,now,self.max_age_ms)?;
         let mut freshness=consent.fresh_until_ms
@@ -223,6 +234,35 @@ mod tests{
             credential_id:"fixture-record".into(),public_key_b64:"fixture-public".into(),expires_at_ms:900};
         let authority=DeviceAuthority::new_enrolled(old.local,old.source,binding.clone(),60,60).unwrap();
         (authority,a,binding)
+    }
+    #[test]
+    fn profiled_device_authority_never_borrows_legacy_permission(){
+        struct CpuLocal(Local);
+        impl LocalAuthority for CpuLocal{
+            fn now_ms(&mut self)->u64{self.0.now}
+            fn current(&mut self,_:&Attempt)->Option<AdmissionGrant>{None}
+            fn current_cpu_time(&mut self,_:&Attempt)->Option<AdmissionGrant>{self.0.g.clone()}
+        }
+        struct CpuConsent(Consent);
+        impl DeviceConsentSource for CpuConsent{
+            fn current(&mut self,_:&str)->Option<DeviceConsent>{None}
+            fn current_cpu_time(&mut self,_:&str)->Option<DeviceConsent>{self.0.0.clone()}
+        }
+        let (mut legacy,a,binding)=enrolled_fixture();
+        assert!(legacy.update_verified_status(&binding,StatusEvidence{checked_at_ms:100,expires_at_ms:800}));
+        assert!(legacy.current(&a).is_some());
+        assert!(legacy.current_cpu_time(&a).is_none());
+        legacy.local.g.as_mut().unwrap().owner_limit.ai_tokens=0;
+        let mut cpu=DeviceAuthority::new_enrolled(CpuLocal(legacy.local),CpuConsent(legacy.source),binding.clone(),60,60).unwrap();
+        assert!(cpu.current_cpu_time(&a).is_none());
+        assert!(cpu.update_verified_status(&binding,StatusEvidence{checked_at_ms:100,expires_at_ms:800}));
+        assert_eq!(cpu.current_cpu_time(&a).unwrap().owner_limit,b(40,0));
+        assert!(cpu.current(&a).is_none());
+        cpu.source.0.0.as_mut().unwrap().limit.ai_tokens=1;
+        assert!(cpu.current_cpu_time(&a).is_none());
+        cpu.source.0.0.as_mut().unwrap().limit.ai_tokens=0;
+        cpu.source.0.0.as_mut().unwrap().enabled=false;
+        assert!(cpu.current_cpu_time(&a).is_none());
     }
     #[test]
     fn selection_consent_is_not_enrolled_execution_authority(){
