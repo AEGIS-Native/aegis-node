@@ -49,8 +49,23 @@ impl Sample {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceDeny {
     InvalidAllocation, WrongDevice, WindowExpired, ClockRegression,
-    LeaseExists, LeaseLimit, UnknownLease, Capacity(Dimension),
+    LeaseExists, LeaseLimit, UnknownLease, Capacity(Dimension), ClaimHeld, ClaimMismatch,
     Admission(AdmissionDeny), Core(Deny),
+}
+/// One pre-remote-claim hold for the existing serial resident slot.
+/// The trusted host derives key from its stable local task/claim intent.
+/// This is not a Hub lease, execution grant, charge or reward.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct ClaimHold{
+    pub key:String,pub mission:String,pub agent:String,pub policy_revision:u64,pub required:Budget,
+}
+impl ClaimHold{
+    fn valid(&self)->bool{
+        [&self.key,&self.mission,&self.agent].iter().all(|s|!s.trim().is_empty()&&s.len()<=256&&
+            !s.chars().any(char::is_control))&&self.policy_revision>0&&self.policy_revision<=JSON_SAFE_MAX&&
+            (self.required.compute_units>0||self.required.ai_tokens>0)&&
+            self.required.compute_units<=JSON_SAFE_MAX&&self.required.ai_tokens<=JSON_SAFE_MAX
+    }
 }
 /// Owner-approved cumulative allocation for one device window. One exclusive
 /// trusted supervisor owns this value. Never recreate it to retry a denial.
@@ -65,6 +80,7 @@ pub struct DeviceWindow {
     leases: BTreeMap<String, Core>,
     compute_sample: Sample,
     ai_sample: Sample,
+    claim_hold:Option<ClaimHold>,
 }
 impl DeviceWindow {
     pub fn new(node: String, allocation: Budget, starts_at_ms: u64,
@@ -77,7 +93,7 @@ impl DeviceWindow {
         }
         Ok(Self{node,starts_at_ms,expires_at_ms,last_now_ms:starts_at_ms,
             remaining:allocation,max_leases,leases:BTreeMap::new(),
-            compute_sample:Sample::default(),ai_sample:Sample::default()})
+            compute_sample:Sample::default(),ai_sample:Sample::default(),claim_hold:None})
     }
     pub fn node_id(&self)->&str{&self.node}
     pub fn remaining(&self)->Budget {self.remaining}
@@ -88,8 +104,54 @@ impl DeviceWindow {
     pub fn preview_budget(&self,observed:Resources,now:u64)->Result<Budget,DeviceDeny>{
         if now<self.starts_at_ms||now<self.last_now_ms{return Err(DeviceDeny::ClockRegression);}
         if now>=self.expires_at_ms{return Err(DeviceDeny::WindowExpired);}
+        if self.claim_hold.is_some(){return Ok(Budget{compute_units:0,ai_tokens:0});}
         Ok(Budget{compute_units:self.remaining.compute_units.min(self.compute_sample.preview(observed.compute,now)),
             ai_tokens:self.remaining.ai_tokens.min(self.ai_sample.preview(observed.ai,now))})
+    }
+    pub fn pending_claim(&self)->Option<&ClaimHold>{self.claim_hold.as_ref()}
+    /// Reserve the existing single local slot before remote mutation.
+    /// No spend yet; all unrelated admissions are fenced. Persist this
+    /// transition before issuing any remote claim. Never expire it by time.
+    pub fn hold_claim(&mut self,h:ClaimHold,observed:Resources,now:u64)->Result<(),DeviceDeny>{
+        self.time(now)?;
+        if self.claim_hold.is_some()||self.leases.values().any(|c|c.active.is_some()){return Err(DeviceDeny::ClaimHeld);}
+        if !h.valid(){return Err(DeviceDeny::ClaimMismatch);}
+        if self.leases.len()>=self.max_leases{return Err(DeviceDeny::LeaseLimit);}
+        let cap=self.preview_budget(observed,now)?;
+        if h.required.compute_units>cap.compute_units{return Err(DeviceDeny::Capacity(Dimension::Compute));}
+        if h.required.ai_tokens>cap.ai_tokens{return Err(DeviceDeny::Capacity(Dimension::Ai));}
+        self.claim_hold=Some(h);Ok(())
+    }
+    /// Trusted adapter ONLY after exact proof no remote lease was acquired
+    /// or the acquired lease was terminally released without starting.
+    /// Unknown, timeout and mere expiry are not such proof. This releases
+    /// an unspent hold, never refunds a started attempt.
+    pub fn release_proven_unstarted_claim(&mut self,key:&str,now:u64)->Result<(),DeviceDeny>{
+        if now==0||now>JSON_SAFE_MAX||now<self.last_now_ms{return Err(DeviceDeny::ClockRegression);}
+        if self.claim_hold.as_ref().is_none_or(|h|h.key!=key){return Err(DeviceDeny::ClaimMismatch);}
+        self.last_now_ms=now;self.claim_hold=None;Ok(())
+    }
+    /// Trusted adapter supplies exact authenticated lease receipt and fresh
+    /// grant for the held task. Transfer the hold to the original admission
+    /// operation in one durable transition, with no double charge.
+    pub fn begin_held_claim(&mut self,key:&str,a:Attempt,cap:Budget,o:&MissionOffer,g:&AdmissionGrant,
+        observed:Resources,now:u64)->Result<(),DeviceDeny>{
+        self.time(now)?;
+        let h=self.claim_hold.as_ref().ok_or(DeviceDeny::ClaimMismatch)?;
+        if h.key!=key||h.mission!=a.scope.mission||h.agent!=a.scope.agent||
+            a.scope.node!=self.node||a.id!=1||h.policy_revision!=o.policy_revision||
+            h.required!=a.reservation||h.required!=o.required||self.leases.contains_key(&a.scope.lease){
+            return Err(DeviceDeny::ClaimMismatch);
+        }
+        let h=self.claim_hold.take().unwrap();
+        let lease=a.scope.lease.clone();
+        if let Err(e)=self.register(a.scope.clone(),cap,now){
+            self.claim_hold=Some(h);return Err(e);
+        }
+        match self.begin(a,o,g,observed,now){
+            Ok(())=>Ok(()),
+            Err(e)=>{self.leases.remove(&lease);self.claim_hold=Some(h);Err(e)}
+        }
     }
     pub fn lease_count(&self)->usize {self.leases.len()}
     pub fn phase(&self,lease:&str)->Option<Phase>{self.leases.get(lease).map(Core::phase)}
@@ -105,6 +167,7 @@ impl DeviceWindow {
     /// Retain lease tombstones for the window; no reset by re-registration.
     pub fn register(&mut self,scope:Scope,cap:Budget,now:u64)->Result<(),DeviceDeny>{
         self.time(now)?;
+        if self.claim_hold.is_some(){return Err(DeviceDeny::ClaimHeld);}
         if scope.node!=self.node{return Err(DeviceDeny::WrongDevice)}
         if scope.expires_at_ms<=now{return Err(DeviceDeny::Core(Deny::Expired))}
         if self.leases.contains_key(&scope.lease){return Err(DeviceDeny::LeaseExists)}
@@ -122,6 +185,7 @@ impl DeviceWindow {
     pub fn begin(&mut self,attempt:Attempt,offer:&MissionOffer,grant:&AdmissionGrant,
         observed:Resources,now:u64)->Result<(),DeviceDeny>{
         self.time(now)?;
+        if self.claim_hold.is_some(){return Err(DeviceDeny::ClaimHeld);}
         if attempt.scope.node!=self.node{return Err(DeviceDeny::WrongDevice)}
         let core=self.leases.get_mut(&attempt.scope.lease).ok_or(DeviceDeny::UnknownLease)?;
         let b=attempt.reservation;

@@ -5,6 +5,7 @@ use super::*;
 use std::{fs::{self,File,OpenOptions},io::{Read,Write},path::{Path,PathBuf}};
 use std::os::unix::fs::{OpenOptionsExt,PermissionsExt};
 const MAGIC:&[u8]=b"AEGISNODE3";
+const HOLD_MAGIC:&[u8]=b"AEGISNODE4";
 const MAX_BYTES:usize=16*1024*1024;
 
 #[derive(Debug)]
@@ -47,7 +48,9 @@ fn sample(out:&mut Vec<u8>,s:&Sample){
     match s.remaining{None=>out.push(0),Some(n)=>{out.push(1);num(out,n)}}
 }
 fn encode(w:&DeviceWindow)->Result<Vec<u8>>{
-    let mut out=MAGIC.to_vec();string(&mut out,&w.node);
+    // Preserve exact legacy format when no hold exists. Old readers must
+    // refuse (not ignore) the new pending-hold format.
+    let mut out=if w.claim_hold.is_some(){HOLD_MAGIC}else{MAGIC}.to_vec();string(&mut out,&w.node);
     num(&mut out,w.starts_at_ms);num(&mut out,w.expires_at_ms);num(&mut out,w.last_now_ms);
     budget(&mut out,w.remaining);num(&mut out,w.max_leases as u64);
     sample(&mut out,&w.compute_sample);sample(&mut out,&w.ai_sample);
@@ -63,6 +66,12 @@ fn encode(w:&DeviceWindow)->Result<Vec<u8>>{
         }
         if out.len()>MAX_BYTES-8{return corrupt()}
     }
+    if let Some(h)=&w.claim_hold{
+        if !h.valid(){return corrupt();}
+        string(&mut out,&h.key);string(&mut out,&h.mission);string(&mut out,&h.agent);
+        num(&mut out,h.policy_revision);budget(&mut out,h.required);
+    }
+    if out.len()>MAX_BYTES-8{return corrupt();}
     let sum=check(&out);num(&mut out,sum);Ok(out)
 }
 struct Reader<'a>{b:&'a [u8],p:usize}
@@ -105,7 +114,9 @@ fn decode(bytes:&[u8])->Result<DeviceWindow>{
     if bytes.len()<MAGIC.len()+8||bytes.len()>MAX_BYTES{return corrupt()}
     let (body,sum)=bytes.split_at(bytes.len()-8);
     if check(body)!=u64::from_le_bytes(sum.try_into().map_err(|_|StoreError::Corrupt)?){return corrupt()}
-    let mut r=Reader{b:body,p:0};if r.take(MAGIC.len())?!=MAGIC{return corrupt()}
+    let mut r=Reader{b:body,p:0};let magic=r.take(MAGIC.len())?;
+    let has_hold=magic==HOLD_MAGIC;
+    if magic!=MAGIC&&!has_hold{return corrupt()}
     let node=r.string()?;let starts_at_ms=r.num()?;let expires_at_ms=r.num()?;let last_now_ms=r.num()?;
     if starts_at_ms>=expires_at_ms||last_now_ms<starts_at_ms{return corrupt()}
     let remaining=r.budget()?;let max_leases=usize::try_from(r.num()?).map_err(|_|StoreError::Corrupt)?;
@@ -136,8 +147,14 @@ fn decode(bytes:&[u8])->Result<DeviceWindow>{
         }
         if leases.insert(id,c).is_some(){return corrupt()}
     }
+    let claim_hold=if has_hold{
+        let h=ClaimHold{key:r.string()?,mission:r.string()?,agent:r.string()?,policy_revision:r.num()?,required:r.budget()?};
+        if !h.valid()||leases.len()>=max_leases||leases.values().any(|c|c.active.is_some())||
+            h.required.compute_units>remaining.compute_units||h.required.ai_tokens>remaining.ai_tokens{return corrupt();}
+        Some(h)
+    }else{None};
     if r.p!=body.len(){return corrupt()}
-    Ok(DeviceWindow{node,starts_at_ms,expires_at_ms,last_now_ms,remaining,max_leases,leases,compute_sample,ai_sample})
+    Ok(DeviceWindow{node,starts_at_ms,expires_at_ms,last_now_ms,remaining,max_leases,leases,compute_sample,ai_sample,claim_hold})
 }
 fn private_regular(path:&Path)->Result<bool>{
     match fs::symlink_metadata(path){
@@ -183,7 +200,7 @@ impl DurableDevice {
         let lock=Self::lock(dir,true)?;
         // A fresh allocation may only be created by the authenticated adapter,
         // never as recovery or after a denied/uncertain previous allocation.
-        if !window.leases.is_empty()||window.last_now_ms!=window.starts_at_ms{return corrupt()}
+        if !window.leases.is_empty()||window.claim_hold.is_some()||window.last_now_ms!=window.starts_at_ms{return corrupt()}
         let mut s=Self{dir:dir.into(),_lock:lock,window,poisoned:false,recovering:false};s.persist()?;Ok(s)
     }
     pub fn open(dir:&Path)->Result<Self>{
@@ -217,6 +234,16 @@ impl DurableDevice {
         // narrow on denial. Failed persistence never returns launch permission.
         self.persist()?;r.map_err(StoreError::Device)
     }
+    pub fn pending_claim(&self)->Option<&ClaimHold>{self.window.pending_claim()}
+    pub fn hold_claim(&mut self,h:ClaimHold,observed:Resources,now:u64)->Result<()>{
+        self.ready()?;let r=self.window.hold_claim(h,observed,now);self.commit(r)
+    }
+    pub fn release_proven_unstarted_claim(&mut self,key:&str,now:u64)->Result<()>{
+        self.ready()?;let r=self.window.release_proven_unstarted_claim(key,now);self.commit(r)
+    }
+    pub fn begin_held_claim(&mut self,key:&str,a:Attempt,cap:Budget,o:&MissionOffer,g:&AdmissionGrant,observed:Resources,now:u64)->Result<()>{
+        self.ready()?;let r=self.window.begin_held_claim(key,a,cap,o,g,observed,now);self.commit(r)
+    }
     pub fn node_id(&self)->&str{self.window.node_id()}
     pub fn remaining(&self)->Budget{self.window.remaining()}
     /// Advisory selection under the existing device lock. A poisoned or
@@ -232,6 +259,7 @@ impl DurableDevice {
         self.ready()?;
         if now<self.window.last_now_ms||now<self.window.starts_at_ms{return Err(StoreError::Device(DeviceDeny::ClockRegression));}
         if now>=self.window.expires_at_ms{return Err(StoreError::Device(DeviceDeny::WindowExpired));}
+        if self.window.pending_claim().is_some(){return Ok(0);}
         Ok(self.window.max_leases.saturating_sub(self.window.lease_count()))
     }
     pub fn expires_at_ms(&self)->u64{self.window.expires_at_ms}
@@ -482,6 +510,48 @@ mod tests{
         let required=b(20,30);let obs=Some(Observation{availability:Availability::Available(100),observed_at_ms:100,expires_at_ms:999});
         (Attempt{scope:scope.clone(),id:1,reservation:required},MissionOffer{mission:"m".into(),policy_revision:1,open:true,required},
         AdmissionGrant{scope,policy_revision:1,required,owner_limit:b(100,100),allowed:true,expires_at_ms:999},Resources{compute:obs,ai:obs})
+    }
+    #[test] fn held_claim_survives_restart_fences_other_work_and_charges_exactly_once(){
+        let t=Temp::new();let(a,o,mut g,r)=fixture();
+        let h=ClaimHold{key:"task-1".into(),mission:a.scope.mission.clone(),agent:a.scope.agent.clone(),
+            policy_revision:o.policy_revision,required:a.reservation};
+        let mut s=DurableDevice::create(&t.0,w()).unwrap();
+        assert!(fs::read(t.0.join("device.state")).unwrap().starts_with(MAGIC));
+        s.hold_claim(h.clone(),r,101).unwrap();
+        assert!(fs::read(t.0.join("device.state")).unwrap().starts_with(HOLD_MAGIC));
+        assert_eq!(s.remaining(),b(100,100));drop(s);
+        let mut s=DurableDevice::open(&t.0).unwrap();
+        assert_eq!(s.pending_claim(),Some(&h));assert_eq!(s.new_lease_slots(102).unwrap(),0);
+        assert_eq!(s.preview_budget(r,102).unwrap(),b(0,0));
+        assert!(matches!(s.register(a.scope.clone(),b(100,100),102),Err(StoreError::Device(DeviceDeny::ClaimHeld))));
+        assert!(s.hold_claim(h.clone(),r,102).is_err());
+        assert!(s.release_proven_unstarted_claim("wrong",102).is_err());
+        assert!(s.begin_held_claim("wrong",a.clone(),b(100,100),&o,&g,r,102).is_err());
+        g.allowed=false;
+        assert!(s.begin_held_claim("task-1",a.clone(),b(100,100),&o,&g,r,103).is_err());
+        assert_eq!(s.pending_claim(),Some(&h));assert_eq!(s.phase(&a.scope.lease),None);
+        assert_eq!(s.remaining(),b(100,100));g.allowed=true;
+        s.begin_held_claim("task-1",a.clone(),b(100,100),&o,&g,r,104).unwrap();
+        assert_eq!(s.pending_claim(),None);assert_eq!(s.remaining(),b(80,70));
+        assert!(fs::read(t.0.join("device.state")).unwrap().starts_with(MAGIC));
+        drop(s);let mut s=DurableDevice::open(&t.0).unwrap();
+        assert_eq!(s.unresolved(),vec![a.clone()]);
+        assert!(s.begin_held_claim("task-1",a.clone(),b(100,100),&o,&g,r,105).is_err());
+        s.confirm_stopped(&a).unwrap();assert_eq!(s.remaining(),b(80,70));
+    }
+    #[test] fn held_claim_never_expires_into_new_work_and_proven_release_is_unspent(){
+        let t=Temp::new();let(a,o,_,r)=fixture();
+        let h=ClaimHold{key:"task-1".into(),mission:a.scope.mission,agent:a.scope.agent,
+            policy_revision:o.policy_revision,required:a.reservation};
+        let mut s=DurableDevice::create(&t.0,w()).unwrap();
+        s.hold_claim(h.clone(),r,101).unwrap();drop(s);
+        let mut s=DurableDevice::open(&t.0).unwrap();
+        assert!(s.new_lease_slots(1000).is_err());assert_eq!(s.pending_claim(),Some(&h));
+        assert!(s.release_proven_unstarted_claim("task-1",100).is_err());
+        s.release_proven_unstarted_claim("task-1",1001).unwrap();
+        assert_eq!(s.remaining(),b(100,100));drop(s);
+        let s=DurableDevice::open(&t.0).unwrap();assert_eq!(s.pending_claim(),None);
+        assert!(s.new_lease_slots(1001).is_err());
     }
     #[test] fn new_lease_slots_are_durable_read_only_and_never_refunded(){
         let t=Temp::new();let(a,_,_,_)=fixture();
