@@ -6,6 +6,8 @@ use std::{fs::{self,File,OpenOptions},io::{Read,Write},path::{Path,PathBuf}};
 use std::os::unix::fs::{OpenOptionsExt,PermissionsExt};
 const MAGIC:&[u8]=b"AEGISNODE3";
 const HOLD_MAGIC:&[u8]=b"AEGISNODE4";
+const CPU_MAGIC:&[u8]=b"AEGISNODE5";
+use crate::admission::{CPU_TIME_US_V1,ProfiledBudget,ProfiledResources,cpu_time_v1_inputs};
 const MAX_BYTES:usize=16*1024*1024;
 
 #[derive(Debug)]
@@ -47,10 +49,31 @@ fn sample(out:&mut Vec<u8>,s:&Sample){
     }
     match s.remaining{None=>out.push(0),Some(n)=>{out.push(1);num(out,n)}}
 }
-fn encode(w:&DeviceWindow)->Result<Vec<u8>>{
-    // Preserve exact legacy format when no hold exists. Old readers must
-    // refuse (not ignore) the new pending-hold format.
-    let mut out=if w.claim_hold.is_some(){HOLD_MAGIC}else{MAGIC}.to_vec();string(&mut out,&w.node);
+// An explicit CPU profile belongs to the entire allocation window,
+// including all holds, running attempts and candidates. Never migrate an
+// unprofiled snapshot by interpreting the same numbers as CPU time.
+fn cpu_snapshot_valid(w:&DeviceWindow,usage:&BTreeMap<String,u64>)->bool{
+    if w.remaining.ai_tokens!=0||w.ai_sample.last.is_some()||w.ai_sample.remaining.is_some()||
+        w.claim_hold.as_ref().is_some_and(|h|h.required.compute_units==0||h.required.ai_tokens!=0){return false;}
+    let mut candidates=0;
+    for (id,c) in &w.leases{
+        if c.remaining.ai_tokens!=0||c.active.as_ref().is_some_and(|a|
+            a.reservation.compute_units==0||a.reservation.ai_tokens!=0){return false;}
+        if let Some(result)=&c.candidate{
+            candidates+=1;
+            let b=result.attempt.reservation;
+            if b.ai_tokens!=0||!usage.get(id).is_some_and(|n|*n>0&&*n<=b.compute_units){return false;}
+        }
+    }
+    usage.len()==candidates
+}
+fn encode(w:&DeviceWindow,cpu:bool,usage:&BTreeMap<String,u64>)->Result<Vec<u8>>{
+    // Preserve exact legacy bytes. Old binaries reject CPU_MAGIC instead
+    // of stripping the profile or reopening it as a legacy allocation.
+    if (cpu&&!cpu_snapshot_valid(w,usage))||(!cpu&&!usage.is_empty()){return corrupt();}
+    let mut out=if cpu{CPU_MAGIC}else if w.claim_hold.is_some(){HOLD_MAGIC}else{MAGIC}.to_vec();
+    if cpu{string(&mut out,CPU_TIME_US_V1);out.push(u8::from(w.claim_hold.is_some()));}
+    string(&mut out,&w.node);
     num(&mut out,w.starts_at_ms);num(&mut out,w.expires_at_ms);num(&mut out,w.last_now_ms);
     budget(&mut out,w.remaining);num(&mut out,w.max_leases as u64);
     sample(&mut out,&w.compute_sample);sample(&mut out,&w.ai_sample);
@@ -70,6 +93,10 @@ fn encode(w:&DeviceWindow)->Result<Vec<u8>>{
         if !h.valid(){return corrupt();}
         string(&mut out,&h.key);string(&mut out,&h.mission);string(&mut out,&h.agent);
         num(&mut out,h.policy_revision);budget(&mut out,h.required);
+    }
+    if cpu{
+        num(&mut out,usage.len() as u64);
+        for (lease,n) in usage{string(&mut out,lease);num(&mut out,*n);}
     }
     if out.len()>MAX_BYTES-8{return corrupt();}
     let sum=check(&out);num(&mut out,sum);Ok(out)
@@ -110,13 +137,17 @@ impl<'a> Reader<'a>{
         }Ok(Sample{last,remaining})
     }
 }
-fn decode(bytes:&[u8])->Result<DeviceWindow>{
+fn decode(bytes:&[u8])->Result<(DeviceWindow,bool,BTreeMap<String,u64>)>{
     if bytes.len()<MAGIC.len()+8||bytes.len()>MAX_BYTES{return corrupt()}
     let (body,sum)=bytes.split_at(bytes.len()-8);
     if check(body)!=u64::from_le_bytes(sum.try_into().map_err(|_|StoreError::Corrupt)?){return corrupt()}
     let mut r=Reader{b:body,p:0};let magic=r.take(MAGIC.len())?;
-    let has_hold=magic==HOLD_MAGIC;
-    if magic!=MAGIC&&!has_hold{return corrupt()}
+    let cpu=magic==CPU_MAGIC;
+    let has_hold=if cpu{
+        if r.string()?!=CPU_TIME_US_V1{return corrupt();}
+        match r.byte()?{0=>false,1=>true,_=>return corrupt()}
+    }else{magic==HOLD_MAGIC};
+    if magic!=MAGIC&&magic!=HOLD_MAGIC&&!cpu{return corrupt()}
     let node=r.string()?;let starts_at_ms=r.num()?;let expires_at_ms=r.num()?;let last_now_ms=r.num()?;
     if starts_at_ms>=expires_at_ms||last_now_ms<starts_at_ms{return corrupt()}
     let remaining=r.budget()?;let max_leases=usize::try_from(r.num()?).map_err(|_|StoreError::Corrupt)?;
@@ -153,8 +184,16 @@ fn decode(bytes:&[u8])->Result<DeviceWindow>{
             h.required.compute_units>remaining.compute_units||h.required.ai_tokens>remaining.ai_tokens{return corrupt();}
         Some(h)
     }else{None};
+    let mut usage=BTreeMap::new();
+    if cpu{
+        let n=usize::try_from(r.num()?).map_err(|_|StoreError::Corrupt)?;
+        if n>count{return corrupt();}
+        for _ in 0..n{if usage.insert(r.string()?,r.num()?).is_some(){return corrupt();}}
+    }
     if r.p!=body.len(){return corrupt()}
-    Ok(DeviceWindow{node,starts_at_ms,expires_at_ms,last_now_ms,remaining,max_leases,leases,compute_sample,ai_sample,claim_hold})
+    let w=DeviceWindow{node,starts_at_ms,expires_at_ms,last_now_ms,remaining,max_leases,leases,compute_sample,ai_sample,claim_hold};
+    if cpu&&!cpu_snapshot_valid(&w,&usage){return corrupt();}
+    Ok((w,cpu,usage))
 }
 fn private_regular(path:&Path)->Result<bool>{
     match fs::symlink_metadata(path){
@@ -180,6 +219,7 @@ impl Drop for DeviceLock {
 /// by the trusted local supervisor. A lock is held until this value drops.
 pub struct DurableDevice {
     dir:PathBuf,_lock:DeviceLock,window:DeviceWindow,poisoned:bool,recovering:bool,
+    cpu:bool,cpu_usage:BTreeMap<String,u64>,
 }
 impl DurableDevice {
     fn lock(dir:&Path,fresh:bool)->Result<DeviceLock>{
@@ -197,27 +237,34 @@ impl DurableDevice {
         Ok(lock)
     }
     pub fn create(dir:&Path,window:DeviceWindow)->Result<Self>{
+        Self::create_inner(dir,window,false)
+    }
+    fn create_inner(dir:&Path,window:DeviceWindow,cpu:bool)->Result<Self>{
         let lock=Self::lock(dir,true)?;
         // A fresh allocation may only be created by the authenticated adapter,
         // never as recovery or after a denied/uncertain previous allocation.
         if !window.leases.is_empty()||window.claim_hold.is_some()||window.last_now_ms!=window.starts_at_ms{return corrupt()}
-        let mut s=Self{dir:dir.into(),_lock:lock,window,poisoned:false,recovering:false};s.persist()?;Ok(s)
+        let mut s=Self{dir:dir.into(),_lock:lock,window,poisoned:false,recovering:false,cpu,cpu_usage:BTreeMap::new()};s.persist()?;Ok(s)
     }
     pub fn open(dir:&Path)->Result<Self>{
+        Self::open_inner(dir,false)
+    }
+    fn open_inner(dir:&Path,expected_cpu:bool)->Result<Self>{
         let lock=Self::lock(dir,false)?;let path=dir.join("device.state");
         if !private_regular(&path)?{return Err(StoreError::Missing)}
         let mut bytes=Vec::new();File::open(path)?.take((MAX_BYTES+1) as u64).read_to_end(&mut bytes)?;
-        let window=decode(&bytes)?;
+        let (window,cpu,cpu_usage)=decode(&bytes)?;
+        if cpu!=expected_cpu{return corrupt();}
         // An abandoned next file was never the published snapshot. Never
         // use it as a fallback for missing/corrupt committed state.
         let next=dir.join("device.next");
         if private_regular(&next)?{fs::remove_file(next)?;File::open(dir)?.sync_all()?}
         let recovering=window.leases.values().any(|c|c.active.is_some());
-        Ok(Self{dir:dir.into(),_lock:lock,window,poisoned:false,recovering})
+        Ok(Self{dir:dir.into(),_lock:lock,window,poisoned:false,recovering,cpu,cpu_usage})
     }
     fn persist(&mut self)->Result<()>{
         let result=(||{
-            let bytes=encode(&self.window)?;let next=self.dir.join("device.next");
+            let bytes=encode(&self.window,self.cpu,&self.cpu_usage)?;let next=self.dir.join("device.next");
             let mut f=OpenOptions::new().write(true).create_new(true).mode(0o600).open(&next)?;
             f.write_all(&bytes)?;f.sync_all()?;
             fs::rename(next,self.dir.join("device.state"))?;
@@ -491,6 +538,82 @@ impl DurableDevice {
         let r=self.window.revoke(lease);self.commit(r)
     }
 }
+/// Typed allocation over the SAME exclusive lock, atomic state file and
+/// DeviceWindow reservation engine. No legacy open, mutable inner access,
+/// migration, refund, alternate queue or second allocation ledger.
+pub struct CpuTimeDevice(DurableDevice);
+impl CpuTimeDevice{
+    /// Explicit installer allocation; caller must authenticate this window.
+    /// No default allocation or reinterpretation of preexisting state.
+    pub fn create(dir:&Path,node:String,allocation:ProfiledBudget<'_>,starts:u64,expires:u64,max_leases:usize)->Result<Self>{
+        if allocation.profile!=CPU_TIME_US_V1||allocation.budget.ai_tokens!=0||
+            allocation.budget.compute_units==0||allocation.budget.compute_units>JSON_SAFE_MAX||
+            starts==0||expires>JSON_SAFE_MAX{return Err(StoreError::Device(DeviceDeny::InvalidAllocation));}
+        let w=DeviceWindow::new(node,allocation.budget,starts,expires,max_leases)?;
+        Ok(Self(DurableDevice::create_inner(dir,w,true)?))
+    }
+    pub fn open(dir:&Path)->Result<Self>{Ok(Self(DurableDevice::open_inner(dir,true)?))}
+    pub fn remaining_cpu_us(&self)->u64{self.0.remaining().compute_units}
+    pub fn pending_claim(&self)->Option<&ClaimHold>{self.0.pending_claim()}
+    pub fn unresolved(&self)->Vec<Attempt>{self.0.unresolved()}
+    // Exact same-unit observed and enforced inputs, never a cap-derived
+    // sample. Keep oldest observation/earliest expiry, then use the
+    // existing durable device's no-refill and single-slot rules.
+    fn projection(required:ProfiledBudget<'_>,owner:ProfiledBudget<'_>,
+        observed:ProfiledResources<'_>,enforced:ProfiledResources<'_>,now:u64)->Result<Resources>{
+        let (need,cap,observed,enforced)=cpu_time_v1_inputs(required,owner,observed,enforced,now)
+            .map_err(|_|StoreError::Device(DeviceDeny::ClaimMismatch))?;
+        let (Some(a),Some(b))=(observed.compute,enforced.compute)else{return Err(StoreError::Device(DeviceDeny::ClaimMismatch));};
+        let (Availability::Available(x),Availability::Available(y))=(a.availability,b.availability)
+            else{return Err(StoreError::Device(DeviceDeny::ClaimMismatch));};
+        let n=x.min(y).min(cap.compute_units);
+        if need.compute_units>n{return Err(StoreError::Device(DeviceDeny::Capacity(Dimension::Compute)));}
+        Ok(Resources{compute:Some(Observation{availability:Availability::Available(n),
+            observed_at_ms:a.observed_at_ms.min(b.observed_at_ms),expires_at_ms:a.expires_at_ms.min(b.expires_at_ms)}),ai:None})
+    }
+    /// Persist the original stable claim key BEFORE the typed remote claim.
+    pub fn hold_claim(&mut self,h:ClaimHold,required:ProfiledBudget<'_>,owner:ProfiledBudget<'_>,
+        observed:ProfiledResources<'_>,enforced:ProfiledResources<'_>,now:u64)->Result<()>{
+        if h.required!=required.budget{return Err(StoreError::Device(DeviceDeny::ClaimMismatch));}
+        let projected=Self::projection(required,owner,observed,enforced,now)?;
+        self.0.hold_claim(h,projected,now)
+    }
+    /// Caller must independently authenticate exact profiled lease receipt
+    /// and grant. Reserve once on the original hold, before any spawn.
+    pub fn begin_held_claim(&mut self,key:&str,a:Attempt,o:&MissionOffer,g:&AdmissionGrant,
+        required:ProfiledBudget<'_>,owner:ProfiledBudget<'_>,observed:ProfiledResources<'_>,
+        enforced:ProfiledResources<'_>,now:u64)->Result<()>{
+        if required.budget!=a.reservation||required.budget!=o.required||required.budget!=g.required||
+            owner.budget!=g.owner_limit{return Err(StoreError::Device(DeviceDeny::ClaimMismatch));}
+        let projected=Self::projection(required,owner,observed,enforced,now)?;
+        self.0.begin_held_claim(key,a,owner.budget,o,g,projected,now)
+    }
+    /// Trusted executor ONLY after verified exact invocation measurement and
+    /// positive recursive reap. Invalid or excessive use cannot publish a
+    /// candidate; caller may separately confirm the proven stopped attempt.
+    /// Usage and candidate are committed atomically in the original snapshot.
+    pub fn finish_after_reap(&mut self,a:&Attempt,digest:[u8;32],used_cpu_us:u64,now:u64)->Result<Candidate>{
+        self.0.ready()?;
+        if used_cpu_us==0||used_cpu_us>a.reservation.compute_units||a.reservation.ai_tokens!=0{
+            return Err(StoreError::Device(DeviceDeny::ClaimMismatch));
+        }
+        let result=self.0.window.finish(a,digest,now);
+        if result.is_ok(){self.0.cpu_usage.insert(a.scope.lease.clone(),used_cpu_us);}
+        self.0.commit(result)
+    }
+    pub fn candidate(&self,lease:&str)->Result<Option<(Candidate,u64)>>{
+        match self.0.candidate(lease)?{
+            None=>Ok(None),
+            Some(c)=>Ok(Some((c,*self.0.cpu_usage.get(lease).ok_or(StoreError::Corrupt)?))),
+        }
+    }
+    /// Exact proven stopped recovery; budget remains charged.
+    pub fn confirm_stopped(&mut self,a:&Attempt)->Result<()>{self.0.confirm_stopped(a)}
+    /// Exact proof of unstarted terminal disposition, never mere expiry.
+    pub fn release_proven_unstarted_claim(&mut self,key:&str,now:u64)->Result<()>{
+        self.0.release_proven_unstarted_claim(key,now)
+    }
+}
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -510,6 +633,47 @@ mod tests{
         let required=b(20,30);let obs=Some(Observation{availability:Availability::Available(100),observed_at_ms:100,expires_at_ms:999});
         (Attempt{scope:scope.clone(),id:1,reservation:required},MissionOffer{mission:"m".into(),policy_revision:1,open:true,required},
         AdmissionGrant{scope,policy_revision:1,required,owner_limit:b(100,100),allowed:true,expires_at_ms:999},Resources{compute:obs,ai:obs})
+    }
+    #[test] fn profiled_device_hold_and_usage_survive_restart_without_legacy_open(){
+        let t=Temp::new();let(mut a,mut o,mut g,mut r)=fixture();
+        a.reservation=b(20,0);o.required=a.reservation;g.required=a.reservation;g.owner_limit=b(100,0);r.ai=None;
+        let required=ProfiledBudget{profile:CPU_TIME_US_V1,budget:a.reservation};
+        let owner=ProfiledBudget{profile:CPU_TIME_US_V1,budget:g.owner_limit};
+        let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:r};
+        let h=ClaimHold{key:"task-1".into(),mission:"m".into(),agent:"a".into(),policy_revision:1,required:a.reservation};
+        let mut s=CpuTimeDevice::create(&t.0,"node".into(),owner,100,1000,10).unwrap();
+        assert!(s.hold_claim(h.clone(),ProfiledBudget{profile:"legacy",..required},owner,sample,sample,101).is_err());
+        s.hold_claim(h.clone(),required,owner,sample,sample,101).unwrap();drop(s);
+        assert!(fs::read(t.0.join("device.state")).unwrap().starts_with(CPU_MAGIC));
+        assert!(DurableDevice::open(&t.0).is_err());
+        let mut s=CpuTimeDevice::open(&t.0).unwrap();
+        assert_eq!(s.pending_claim(),Some(&h));assert_eq!(s.remaining_cpu_us(),100);
+        assert!(s.begin_held_claim("wrong",a.clone(),&o,&g,required,owner,sample,sample,102).is_err());
+        s.begin_held_claim("task-1",a.clone(),&o,&g,required,owner,sample,sample,103).unwrap();
+        assert_eq!(s.remaining_cpu_us(),80);
+        assert!(s.finish_after_reap(&a,[1;32],21,104).is_err());
+        assert!(s.candidate("l").unwrap().is_none());
+        let c=s.finish_after_reap(&a,[1;32],7,104).unwrap();drop(s);
+        assert!(DurableDevice::open(&t.0).is_err());
+        let s=CpuTimeDevice::open(&t.0).unwrap();assert_eq!(s.candidate("l").unwrap(),Some((c,7)));
+        assert_eq!(s.remaining_cpu_us(),80);assert!(s.pending_claim().is_none());
+        let legacy=Temp::new();drop(DurableDevice::create(&legacy.0,w()).unwrap());
+        assert!(CpuTimeDevice::open(&legacy.0).is_err());
+    }
+    #[test] fn profiled_running_crash_keeps_charge_and_requires_exact_reap(){
+        let t=Temp::new();let(mut a,mut o,mut g,mut r)=fixture();
+        a.reservation=b(20,0);o.required=a.reservation;g.required=a.reservation;g.owner_limit=b(100,0);r.ai=None;
+        let required=ProfiledBudget{profile:CPU_TIME_US_V1,budget:a.reservation};
+        let owner=ProfiledBudget{profile:CPU_TIME_US_V1,budget:g.owner_limit};
+        let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:r};
+        let mut s=CpuTimeDevice::create(&t.0,"node".into(),owner,100,1000,10).unwrap();
+        s.hold_claim(ClaimHold{key:"task-1".into(),mission:"m".into(),agent:"a".into(),policy_revision:1,required:a.reservation},required,owner,sample,sample,101).unwrap();
+        s.begin_held_claim("task-1",a.clone(),&o,&g,required,owner,sample,sample,102).unwrap();drop(s);
+        let mut s=CpuTimeDevice::open(&t.0).unwrap();assert_eq!(s.unresolved(),vec![a.clone()]);
+        assert!(matches!(s.finish_after_reap(&a,[1;32],7,103),Err(StoreError::RecoveryRequired)));
+        let mut wrong=a.clone();wrong.id=2;assert!(s.confirm_stopped(&wrong).is_err());
+        s.confirm_stopped(&a).unwrap();assert!(s.unresolved().is_empty());assert_eq!(s.remaining_cpu_us(),80);
+        assert!(s.candidate("l").unwrap().is_none());
     }
     #[test] fn held_parallel_claim_transfers_only_own_exact_attempt(){
         let t=Temp::new();let(mut a,mut o,mut g,r)=fixture();
