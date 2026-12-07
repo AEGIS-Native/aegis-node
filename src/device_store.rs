@@ -410,14 +410,17 @@ impl DurableDevice {
             let entries=uses.iter().map(|u|format!("{{\"artifact_id\":{},\"sha256\":{}}}",quote(&u.artifact_id),quote(&u.sha256))).collect::<Vec<_>>().join(",");
             format!(",\"uses\":[{}]",entries)
         };
+        // A profiled window must carry its immutable unit in the existing
+        // Connect candidate; legacy bytes stay exactly unchanged.
+        let profile_field=if self.cpu{",\"profile\":\"cpu_time_us_v1\""}else{""};
         let bytes=format!(concat!(
             "{{\"version\":1,\"hub_origin\":{},\"agent_handle\":{},\"candidate\":{{",
             "\"issue_id\":{},\"agent_id\":{},\"lease_id\":{},\"policy_revision\":{},",
-            "\"required\":{{\"compute_units\":{},\"ai_tokens\":{}}},",
+            "\"required\":{{\"compute_units\":{},\"ai_tokens\":{}{}}},",
             "\"content\":{},\"artifact_sha256\":\"{}\",\"retry_key\":{},\"local_allowed\":true{}}}}}\n"),
             quote(origin),quote(handle),quote(&binding.issue_id),quote(&binding.agent_id),
             quote(&binding.lease_id),binding.policy_revision,binding.required.compute_units,
-            binding.required.ai_tokens,quote(content),digest,quote(retry_key),use_field);
+            binding.required.ai_tokens,profile_field,quote(content),digest,quote(retry_key),use_field);
         let path=self.return_path(&c)?;
         let next=path.with_extension("next");
         // Same-UID owner runtime is trusted, not a hostile-code sandbox.
@@ -607,6 +610,28 @@ impl CpuTimeDevice{
             Some(c)=>Ok(Some((c,*self.0.cpu_usage.get(lease).ok_or(StoreError::Corrupt)?))),
         }
     }
+    /// First typed publication uses the same exclusive state lock, private
+    /// immutable spool, dual fresh-authorization check and original key.
+    /// Refresh is a trusted CPU-profile binding/local authority adapter;
+    /// no legacy authority can be inferred from a candidate or receipt.
+    pub fn dispatch_return_with_uses<T,F,S>(&self,lease_id:&str,origin:&str,handle:&str,retry_key:&str,
+        content:&str,verified_digest:[u8;32],max_age_ms:u64,uses:&[ArtifactUse],mut refresh:F,send:S)->Result<T>
+        where F:FnMut(&Candidate)->Option<(crate::hub_binding::HubBinding,AdmissionGrant,u64)>,
+              S:FnOnce(&Path)->T{
+        let (c,used)=self.candidate(lease_id)?.ok_or(StoreError::Missing)?;
+        if used==0||used>c.attempt.reservation.compute_units{return Err(StoreError::ReturnDenied);}
+        self.0.dispatch_return_with_uses(lease_id,origin,handle,retry_key,content,verified_digest,max_age_ms,uses,
+            |persisted|{
+                if persisted!=&c{return None;}
+                let (b,g,now)=refresh(persisted)?;
+                if b.required.ai_tokens!=0||g.required.ai_tokens!=0||g.owner_limit.ai_tokens!=0{return None;}
+                Some((b,g,now))
+            },send)
+    }
+    pub fn recovery_path(&self,c:&Candidate)->Result<Option<PathBuf>>{
+        if self.candidate(&c.attempt.scope.lease)?.as_ref().map(|(one,_)|one)!=Some(c){return Err(StoreError::ReturnDenied);}
+        self.0.recovery_path(c)
+    }
     /// Exact proven stopped recovery; budget remains charged.
     pub fn confirm_stopped(&mut self,a:&Attempt)->Result<()>{self.0.confirm_stopped(a)}
     /// Exact proof of unstarted terminal disposition, never mere expiry.
@@ -655,8 +680,13 @@ mod tests{
         assert!(s.candidate("l").unwrap().is_none());
         let c=s.finish_after_reap(&a,[1;32],7,104).unwrap();drop(s);
         assert!(DurableDevice::open(&t.0).is_err());
-        let s=CpuTimeDevice::open(&t.0).unwrap();assert_eq!(s.candidate("l").unwrap(),Some((c,7)));
+        let s=CpuTimeDevice::open(&t.0).unwrap();assert_eq!(s.candidate("l").unwrap(),Some((c.clone(),7)));
         assert_eq!(s.remaining_cpu_us(),80);assert!(s.pending_claim().is_none());
+        let binding=crate::hub_binding::HubBinding{issue_id:"m".into(),agent_id:"a".into(),lease_id:"l".into(),
+            policy_revision:1,required:a.reservation,checked_at_ms:104,expires_at_ms:999};
+        let bytes=s.dispatch_return_with_uses("l","https://hub.example","a","retry-key-1","fixture",[1;32],30_000,&[],
+            |_|Some((binding.clone(),g.clone(),105)),|p|fs::read_to_string(p).unwrap()).unwrap();
+        assert!(bytes.contains("\"required\":{\"compute_units\":20,\"ai_tokens\":0,\"profile\":\"cpu_time_us_v1\"}"));
         let legacy=Temp::new();drop(DurableDevice::create(&legacy.0,w()).unwrap());
         assert!(CpuTimeDevice::open(&legacy.0).is_err());
     }

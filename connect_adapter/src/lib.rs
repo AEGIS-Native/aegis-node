@@ -5,7 +5,7 @@ use aegis_node_core::{Attempt,Budget,Candidate};
 use aegis_node_core::admission::{AdmissionGrant,Resources,JSON_SAFE_MAX};
 use aegis_node_core::hub_binding::HubBinding;
 use aegis_node_core::supervisor::{Supervisor,WorkerProvider,Progress,RunError};
-use aegis_node_core::device::store::{DurableDevice,StoreError,ArtifactUse,valid_artifact_uses};
+use aegis_node_core::device::store::{DurableDevice,CpuTimeDevice,StoreError,ArtifactUse,valid_artifact_uses};
 use aegis_node_core::connect_transport::{ConnectTransport,ConnectReply,TransportError};
 use serde::Deserialize;
 use std::path::Path;
@@ -56,7 +56,8 @@ enum WireReceipt{
     // An empty struct variant applies deny_unknown_fields to UNKNOWN too.
     #[serde(rename="UNKNOWN")] Unknown{},
     #[serde(rename="SUBMITTED_FOR_REVIEW")] Submitted{issue_id:String,agent_id:String,lease_id:String,
-        artifact_sha256:String,criteria_revision:u64,#[serde(default,deserialize_with="present_uses")] uses:Option<Vec<WireUse>>}
+        artifact_sha256:String,criteria_revision:u64,#[serde(default,deserialize_with="present_uses")] uses:Option<Vec<WireUse>>,
+        #[serde(default,deserialize_with="present_profile")] resource_profile:Option<String>}
 }
 #[derive(Deserialize,Debug,PartialEq,Eq)]
 #[serde(deny_unknown_fields)]
@@ -118,12 +119,15 @@ fn receipt(reply:ConnectReply,handle:&str,c:&Candidate)->Result<ReturnState,Brid
     receipt_with_uses(reply,handle,c,&[])
 }
 fn receipt_with_uses(reply:ConnectReply,handle:&str,c:&Candidate,expected:&[ArtifactUse])->Result<ReturnState,BridgeError>{
+    receipt_for_profile(reply,handle,c,expected,None)
+}
+fn receipt_for_profile(reply:ConnectReply,handle:&str,c:&Candidate,expected:&[ArtifactUse],profile:Option<&str>)->Result<ReturnState,BridgeError>{
     match decode::<WireReceipt>(reply,"execution-return",handle)?{
         WireReceipt::Unknown{}=>Ok(ReturnState::Unknown),
-        WireReceipt::Submitted{issue_id,agent_id,lease_id,artifact_sha256,criteria_revision,uses}=>{
+        WireReceipt::Submitted{issue_id,agent_id,lease_id,artifact_sha256,criteria_revision,uses,resource_profile}=>{
             let digest=c.artifact_sha256.iter().map(|b|format!("{b:02x}")).collect::<String>();
             if issue_id!=c.attempt.scope.mission||agent_id!=c.attempt.scope.agent||lease_id!=c.attempt.scope.lease||
-                c.policy_revision!=Some(criteria_revision)||artifact_sha256!=digest{return Err(BridgeError::Envelope)}
+                c.policy_revision!=Some(criteria_revision)||artifact_sha256!=digest||resource_profile.as_deref()!=profile{return Err(BridgeError::Envelope)}
             let actual=match uses{
                 None if expected.is_empty()=>vec![],
                 Some(raw) if !expected.is_empty()=>declared_uses(raw)?,
@@ -139,6 +143,11 @@ fn receipt_with_uses(reply:ConnectReply,handle:&str,c:&Candidate,expected:&[Arti
 pub trait LocalAuthority{
     fn now_ms(&mut self)->u64;
     fn current(&mut self,attempt:&Attempt)->Option<AdmissionGrant>;
+    /// Explicit CPU-time local authority only. Existing implementations
+    /// are legacy and must NOT silently authorize a new profile. The
+    /// trusted implementation validates persisted allocation/profile,
+    /// exact local task/lease and current owner consent in the same read.
+    fn current_cpu_time(&mut self,_attempt:&Attempt)->Option<AdmissionGrant>{None}
     /// Freshness of the last observation, distinct from the permission's
     /// lifetime. Legacy local authorities without a sampled source retain
     /// their existing semantics. Sampled sources override this method.
@@ -172,6 +181,21 @@ impl ConnectSession{
         let g=g?;
         b.admission(&g,now,self.max_age_ms).ok()?;
         Some((b,g,now))
+    }
+    fn refresh_cpu_time<A:LocalAuthority>(&self,a:&Attempt,revision:u64,local:&mut A)->Option<(HubBinding,AdmissionGrant,u64)>{
+        let reply=self.transport.binding(&a.scope.mission).ok()?;
+        let b=binding_for_profile(reply,&self.handle,a,revision,Some(aegis_node_core::admission::CPU_TIME_US_V1)).ok()?;
+        let g=local.current_cpu_time(a)?;
+        let now=local.now_ms();
+        if g.required.ai_tokens!=0||g.owner_limit.ai_tokens!=0||
+            !fresh_at(&g,now,now,local.observation_valid_until_ms()){return None;}
+        b.admission(&g,now,self.max_age_ms).ok()?;
+        Some((b,g,now))
+    }
+    /// Read only, after authenticated local CPU allocation validation.
+    /// No legacy LocalAuthority fallback or work admission here.
+    pub fn cpu_time_binding<A:LocalAuthority>(&self,a:&Attempt,revision:u64,local:&mut A)->Option<(HubBinding,AdmissionGrant,u64)>{
+        self.refresh_cpu_time(a,revision,local)
     }
     /// One existing OS trigger/tick, not a scheduling loop. Only a transient
     /// read failure can hold an existing exact worker until its original
@@ -236,6 +260,35 @@ impl ConnectSession{
         let reply=store.dispatch_return_with_uses(&c.attempt.scope.lease,origin,&self.handle,key,content,c.artifact_sha256,
             self.max_age_ms,uses,|persisted|self.refresh(&persisted.attempt,revision,local),|path|self.transport.submit(path))??;
         receipt_with_uses(reply,&self.handle,c,uses)
+    }
+    /// Explicit profiled return through the same durable device spool and
+    /// authenticated Connect transport. A fresh profiled local authority is
+    /// mandatory for both existing checks; a receipt is not acceptance.
+    pub fn dispatch_cpu_time<A:LocalAuthority>(&self,store:&CpuTimeDevice,c:&Candidate,origin:&str,key:&str,
+        content:&str,uses:&[ArtifactUse],local:&mut A)->Result<ReturnState,BridgeError>{
+        let revision=c.policy_revision.ok_or(BridgeError::Envelope)?;
+        let (exact,_)=store.candidate(&c.attempt.scope.lease)?.ok_or(BridgeError::Envelope)?;
+        if &exact!=c{return Err(BridgeError::Envelope);}
+        let reply=store.dispatch_return_with_uses(&c.attempt.scope.lease,origin,&self.handle,key,content,c.artifact_sha256,
+            self.max_age_ms,uses,|persisted|self.refresh_cpu_time(&persisted.attempt,revision,local),|path|self.transport.submit(path))??;
+        receipt_for_profile(reply,&self.handle,c,uses,Some(aegis_node_core::admission::CPU_TIME_US_V1))
+    }
+    /// Read-only recovery from the original profiled immutable spool.
+    /// Never retries the mutation or derives a new key from current state.
+    pub fn recover_cpu_time_persisted(&self,store:&CpuTimeDevice,c:&Candidate)->Result<ReturnState,BridgeError>{
+        let Some(path)=store.recovery_path(c)?else{return Ok(ReturnState::Unknown);};
+        use std::io::Read;
+        let mut raw=Vec::new();
+        std::fs::File::open(&path).map_err(StoreError::Io)?.take(262145)
+            .read_to_end(&mut raw).map_err(StoreError::Io)?;
+        if raw.len()>262144{return Err(BridgeError::Envelope);}
+        let value:serde_json::Value=serde_json::from_slice(&raw).map_err(|_|BridgeError::Envelope)?;
+        let b:WireBudget=serde_json::from_value(value.get("candidate").and_then(|c|c.get("required")).cloned().ok_or(BridgeError::Envelope)?)
+            .map_err(|_|BridgeError::Envelope)?;
+        if b.profile.as_deref()!=Some(aegis_node_core::admission::CPU_TIME_US_V1)||!b.valid_profile()||
+            b.compute_units!=c.attempt.reservation.compute_units||b.ai_tokens!=c.attempt.reservation.ai_tokens{return Err(BridgeError::Envelope);}
+        let uses=spooled_uses(&raw)?;
+        receipt_for_profile(self.transport.recover(&path)?,&self.handle,c,&uses,Some(aegis_node_core::admission::CPU_TIME_US_V1))
     }
     /// Read-only recovery can proceed after local grant or lease expiry.
     /// Only exact persisted candidate identity and artifact are returned.
@@ -482,6 +535,16 @@ mod tests{
     fn attempt()->Attempt{Attempt{scope:Scope{mission:"issue-1".into(),agent:"agt_a".into(),node:"node".into(),
         lease:"lease_a".into(),epoch:1,expires_at_ms:200},id:1,reservation:Budget{compute_units:30,ai_tokens:10}}}
     fn reply(command:&str,data:&str)->ConnectReply{ConnectReply{exit:0,envelope:format!(r#"{{"ok":true,"contract":1,"command":"{command}","as":"agent","data":{data}}}"#)}}
+    #[test]fn cpu_time_return_receipt_must_preserve_exact_profile(){
+        let c=Candidate{attempt:attempt(),policy_revision:Some(1),artifact_sha256:[1;32]};
+        let raw=format!(r#"{{"status":"SUBMITTED_FOR_REVIEW","issue_id":"issue-1","agent_id":"agt_a","lease_id":"lease_a","artifact_sha256":"{}","criteria_revision":1}}"#,"01".repeat(32));
+        let tagged=raw.replace(r#""criteria_revision":1"#,r#""criteria_revision":1,"resource_profile":"cpu_time_us_v1""#);
+        let p=Some(aegis_node_core::admission::CPU_TIME_US_V1);
+        assert!(receipt_for_profile(reply("execution-return",&raw),"agent",&c,&[],p).is_err());
+        assert!(receipt_with_uses(reply("execution-return",&tagged),"agent",&c,&[]).is_err());
+        assert_eq!(receipt_for_profile(reply("execution-return",&tagged),"agent",&c,&[],p).unwrap(),ReturnState::SubmittedForReview);
+        assert!(receipt_for_profile(reply("execution-return",&tagged.replace("cpu_time_us_v1","cpu_time_us_v2")),"agent",&c,&[],p).is_err());
+    }
     #[test]fn legacy_discovery_never_erases_explicit_profile_or_breaks_mixed_page(){
         let data=r#"{"issue_ids":["issue-1","issue-2"],"count":2,"opportunities":[{"issue_id":"issue-1","project_id":"p","state":"OPEN","policy_revision":1,"needs":{"resources":{"compute_units":30,"ai_tokens":0,"profile":"cpu_time_us_v1"}}},{"issue_id":"issue-2","project_id":"p","state":"OPEN","policy_revision":1,"needs":{"resources":{"compute_units":30,"ai_tokens":10}}}],"searched":{"scanned":2,"partial":true,"index_ready":true,"ordered_by":"issue id"},"next_cursor":"issue-2"}"#;
         let make=|d:&str|ConnectReply{exit:0,envelope:format!(r#"{{"ok":true,"contract":1,"command":"resources","as":"agent","notice":"n","data":{d}}}"#)};
