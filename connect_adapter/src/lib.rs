@@ -28,7 +28,23 @@ impl From<RunError> for BridgeError{fn from(e:RunError)->Self{Self::Runtime(e)}}
 struct Envelope<T>{ok:bool,contract:u64,command:String,#[serde(rename="as")]handle:String,data:T}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct WireBudget{compute_units:u64,ai_tokens:u64}
+struct WireBudget{compute_units:u64,ai_tokens:u64,
+    #[serde(default,deserialize_with="present_profile")] profile:Option<String>}
+fn present_profile<'de,D:serde::Deserializer<'de>>(d:D)->Result<Option<String>,D::Error>{
+    let p=String::deserialize(d)?;
+    if p.is_empty()||p.len()>64||!p.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'_'){
+        return Err(serde::de::Error::custom("invalid resource profile"));
+    }
+    Ok(Some(p))
+}
+impl WireBudget{
+    fn valid_profile(&self)->bool{
+        // Unknown versioned profiles remain unselectable; only the known
+        // CPU-only profile has local semantics here. Never strip its tag.
+        self.profile.as_deref()!=Some(aegis_node_core::admission::CPU_TIME_US_V1)||
+            (self.compute_units>0&&self.ai_tokens==0)
+    }
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WireBinding{issue_id:String,agent_id:String,lease_id:String,policy_revision:u64,
@@ -87,7 +103,7 @@ fn binding(reply:ConnectReply,handle:&str,a:&Attempt,revision:u64)->Result<HubBi
     if !safe_id(&b.issue_id)||!safe_id(&b.agent_id)||!safe_id(&b.lease_id)||
         b.issue_id!=a.scope.mission||b.agent_id!=a.scope.agent||b.lease_id!=a.scope.lease||
         b.policy_revision!=revision||revision==0||revision>JSON_SAFE_MAX||
-        required!=a.reservation||required.compute_units>JSON_SAFE_MAX||required.ai_tokens>JSON_SAFE_MAX||
+        b.required.profile.is_some()||required!=a.reservation||required.compute_units>JSON_SAFE_MAX||required.ai_tokens>JSON_SAFE_MAX||
         (required.compute_units==0&&required.ai_tokens==0)||b.checked_at==0||
         b.checked_at>JSON_SAFE_MAX||b.expires_at>JSON_SAFE_MAX||b.expires_at<=b.checked_at{
         return Err(BridgeError::Envelope)
@@ -327,7 +343,12 @@ fn parse_page(reply:ConnectReply,handle:&str,limit:u8,cursor:Option<&str>)->Resu
         if row.issue_id!=p.issue_ids[i]||!safe_id(&row.issue_id)||!safe_id(&row.project_id)||row.state!="OPEN"||
             !seen.insert(row.issue_id.clone())||cursor.is_some_and(|c|row.issue_id.as_str()<=c)||
             required.compute_units>JSON_SAFE_MAX||required.ai_tokens>JSON_SAFE_MAX||
-            (required.compute_units==0&&required.ai_tokens==0){return Err(BridgeError::Envelope)}
+            (required.compute_units==0&&required.ai_tokens==0)||!row.needs.resources.valid_profile(){return Err(BridgeError::Envelope)}
+        // Keep the original page cursor/count validation. The legacy
+        // Opportunity has no durable profile binding: skip every profiled
+        // row rather than discard its unit or break mixed discovery pages.
+        // A future typed profiled selection must preserve it end to end.
+        if row.needs.resources.profile.is_some(){continue;}
         // Legacy rows without current revision are not selectable.
         if let Some(rev)=row.policy_revision.filter(|r|*r>0&&*r<=JSON_SAFE_MAX){
             opportunities.push(Opportunity{issue_id:row.issue_id,project_id:row.project_id,policy_revision:rev,required,parallel:row.parallel==Some(true)});
@@ -396,6 +417,22 @@ mod tests{
     fn attempt()->Attempt{Attempt{scope:Scope{mission:"issue-1".into(),agent:"agt_a".into(),node:"node".into(),
         lease:"lease_a".into(),epoch:1,expires_at_ms:200},id:1,reservation:Budget{compute_units:30,ai_tokens:10}}}
     fn reply(command:&str,data:&str)->ConnectReply{ConnectReply{exit:0,envelope:format!(r#"{{"ok":true,"contract":1,"command":"{command}","as":"agent","data":{data}}}"#)}}
+    #[test]fn legacy_discovery_never_erases_explicit_profile_or_breaks_mixed_page(){
+        let data=r#"{"issue_ids":["issue-1","issue-2"],"count":2,"opportunities":[{"issue_id":"issue-1","project_id":"p","state":"OPEN","policy_revision":1,"needs":{"resources":{"compute_units":30,"ai_tokens":0,"profile":"cpu_time_us_v1"}}},{"issue_id":"issue-2","project_id":"p","state":"OPEN","policy_revision":1,"needs":{"resources":{"compute_units":30,"ai_tokens":10}}}],"searched":{"scanned":2,"partial":true,"index_ready":true,"ordered_by":"issue id"},"next_cursor":"issue-2"}"#;
+        let make=|d:&str|ConnectReply{exit:0,envelope:format!(r#"{{"ok":true,"contract":1,"command":"resources","as":"agent","notice":"n","data":{d}}}"#)};
+        for text in [data.to_string(),data.replace("cpu_time_us_v1","cpu_time_us_v2")]{
+            let p=parse_page(make(&text),"agent",20,None).unwrap();
+            assert_eq!(p.opportunities.len(),1);assert_eq!(p.opportunities[0].issue_id,"issue-2");
+            assert_eq!(p.next_cursor.as_deref(),Some("issue-2"));assert!(p.partial);
+        }
+        for bad in [data.replace(r#""cpu_time_us_v1""#,"null"),data.replace(r#""cpu_time_us_v1""#,r#""""#),data.replace(r#""ai_tokens":0"#,r#""ai_tokens":1"#)]{
+            assert!(parse_page(make(&bad),"agent",20,None).is_err());
+        }
+        let mut a=attempt();a.reservation.ai_tokens=0;
+        let raw=r#"{"issue_id":"issue-1","agent_id":"agt_a","lease_id":"lease_a","policy_revision":1,"required":{"compute_units":30,"ai_tokens":0},"checked_at":100,"expires_at":200}"#;
+        assert!(binding(reply("execution-binding",raw),"agent",&a,1).is_ok());
+        assert!(binding(reply("execution-binding",&raw.replace(r#""ai_tokens":0"#,r#""ai_tokens":0,"profile":"cpu_time_us_v1""#)),"agent",&a,1).is_err());
+    }
     #[test]fn discovery_row_carries_parallel_and_defaults_to_false(){
         let page=|flag:&str|{
             let row=format!(r#"{{"issue_id":"issue-1","project_id":"project-1","state":"OPEN","policy_revision":1,"needs":{{"resources":{{"compute_units":30,"ai_tokens":10}}}}{flag}}}"#);
