@@ -45,7 +45,15 @@ impl<P:WorkerProvider> Supervisor<P>{
         // The grant must be for this exact attempt before a new durable
         // lease is registered. A remote listing alone cannot allocate it.
         if a.scope!=grant.scope||a.reservation!=grant.required{return Err(RunError::Binding(BindingDeny::LocalPermission))}
-        self.start_inner(a,&offer,&grant,r,now,true)
+        self.start_inner(a,&offer,&grant,r,now,true,None)
+    }
+    /// Exact held task identity comes from the trusted local claim receipt,
+    /// never from mission text or by guessing from the held mission id.
+    fn start_bound_held(&mut self,key:&str,a:Attempt,binding:&HubBinding,local:&AdmissionGrant,
+        r:Resources,now:u64,max_age_ms:u64)->Result<(),RunError>{
+        let (offer,grant)=binding.admission(local,now,max_age_ms).map_err(RunError::Binding)?;
+        if a.scope!=grant.scope||a.reservation!=grant.required{return Err(RunError::Binding(BindingDeny::LocalPermission));}
+        self.start_inner(a,&offer,&grant,r,now,true,Some(key))
     }
     /// Drive exactly one already authorized assignment trigger. The existing
     /// OS event loop calls this on arrival and on its normal ticks; this is
@@ -54,6 +62,16 @@ impl<P:WorkerProvider> Supervisor<P>{
     /// persisted candidate. A candidate is only a result for guarded return.
     pub fn drive_bound(&mut self,a:&Attempt,r:Resources,now:u64,binding:Option<&HubBinding>,
         local:Option<&AdmissionGrant>,max_age_ms:u64)->Result<Progress,RunError>{
+        self.drive_bound_inner(a,r,now,binding,local,max_age_ms,None)
+    }
+    /// Same active/candidate/replay handling, but a new worker may only
+    /// start by consuming the exact durable preclaim hold.
+    pub fn drive_bound_held(&mut self,key:&str,a:&Attempt,r:Resources,now:u64,binding:Option<&HubBinding>,
+        local:Option<&AdmissionGrant>,max_age_ms:u64)->Result<Progress,RunError>{
+        self.drive_bound_inner(a,r,now,binding,local,max_age_ms,Some(key))
+    }
+    fn drive_bound_inner(&mut self,a:&Attempt,r:Resources,now:u64,binding:Option<&HubBinding>,
+        local:Option<&AdmissionGrant>,max_age_ms:u64,hold:Option<&str>)->Result<Progress,RunError>{
         if self.blocked{return Err(RunError::RecoveryRequired)}
         if let Some(active)=&self.active{
             // An unrelated event must not cancel the currently held worker.
@@ -73,7 +91,11 @@ impl<P:WorkerProvider> Supervisor<P>{
         // Only a provider-proven NotStarted whose durable stop succeeded is a
         // closed lease, not a fault: the resident loop must be able to move on.
         // Uncertain or a failed persist stay errors and keep the device blocked.
-        match self.start_bound(a.clone(),binding,local,r,now,max_age_ms){
+        let started=match hold{
+            Some(key)=>self.start_bound_held(key,a.clone(),binding,local,r,now,max_age_ms),
+            None=>self.start_bound(a.clone(),binding,local,r,now,max_age_ms),
+        };
+        match started{
             Ok(())=>Ok(Progress::Running),
             Err(RunError::NotStarted)=>Ok(Progress::Interrupted),
             Err(e)=>Err(e),
@@ -95,9 +117,9 @@ impl<P:WorkerProvider> Supervisor<P>{
     }
     /// Legacy local-only path. A Hub-bound worker must use tick_bound.
     pub fn start(&mut self,a:Attempt,o:&MissionOffer,g:&AdmissionGrant,r:Resources,now:u64)->Result<(),RunError>{
-        self.start_inner(a,o,g,r,now,false)
+        self.start_inner(a,o,g,r,now,false,None)
     }
-    fn start_inner(&mut self,a:Attempt,o:&MissionOffer,g:&AdmissionGrant,r:Resources,now:u64,bound:bool)->Result<(),RunError>{
+    fn start_inner(&mut self,a:Attempt,o:&MissionOffer,g:&AdmissionGrant,r:Resources,now:u64,bound:bool,hold:Option<&str>)->Result<(),RunError>{
         if self.blocked{return Err(RunError::RecoveryRequired)}
         if self.active.is_some(){return Err(RunError::Busy)}
         // A resident owns one durable device for many successive leases.
@@ -105,11 +127,16 @@ impl<P:WorkerProvider> Supervisor<P>{
         // reset a prior lease/tombstone or create a new allocation window.
         // Registration itself does not debit capacity; begin() remains the
         // sole reservation boundary. Legacy local-only callers register first.
-        if bound&&self.store.phase(&a.scope.lease).is_none(){
-            self.store.register(a.scope.clone(),g.owner_limit,now)?;
+        if let Some(key)=hold{
+            // Atomic transfer and existing final admission; persistence
+            // precedes provider.start just as on the legacy path.
+            self.store.begin_held_claim(key,a.clone(),g.owner_limit,o,g,r,now)?;
+        }else{
+            if bound&&self.store.phase(&a.scope.lease).is_none(){
+                self.store.register(a.scope.clone(),g.owner_limit,now)?;
+            }
+            self.store.begin(a.clone(),o,g,r,now)?;
         }
-        // This is the sole launch boundary: success means durable reservation.
-        self.store.begin(a.clone(),o,g,r,now)?;
         let deadline=g.expires_at_ms.min(a.scope.expires_at_ms).min(self.store.expires_at_ms());
         match self.provider.start(&a){
             Started::Running(handle)=>{
@@ -264,6 +291,31 @@ mod tests{
             if h.0.try_wait().ok().flatten().is_some(){return true}
             h.0.kill().is_ok()&&h.0.wait().is_ok()
         }
+    }
+    #[test]fn held_start_uses_original_worker_boundary_and_survives_replay(){
+        use crate::device::ClaimHold;
+        let t=Temp::new();let(a,o,g,r)=fixture();
+        let w=DeviceWindow::new("node".into(),b(100,100),100,1000,10).unwrap();
+        let mut store=DurableDevice::create(&t.0,w).unwrap();
+        let hold=ClaimHold{key:"task-1".into(),mission:a.scope.mission.clone(),agent:a.scope.agent.clone(),
+            policy_revision:o.policy_revision,required:a.reservation};
+        store.hold_claim(hold.clone(),r,101).unwrap();drop(store);
+        let mut s=Supervisor::new(DurableDevice::open(&t.0).unwrap(),fake());
+        let binding=HubBinding{issue_id:a.scope.mission.clone(),agent_id:a.scope.agent.clone(),
+            lease_id:a.scope.lease.clone(),policy_revision:1,required:a.reservation,checked_at_ms:102,expires_at_ms:1000};
+        assert!(s.drive_bound(&a,r,102,Some(&binding),Some(&g),30_000).is_err());
+        assert!(s.drive_bound_held("wrong",&a,r,102,Some(&binding),Some(&g),30_000).is_err());
+        assert!(s.drive_bound_held("task-1",&a,r,102,None,Some(&g),30_000).is_err());
+        assert_eq!(s.provider.starts,0);assert_eq!(s.store.pending_claim(),Some(&hold));
+        assert_eq!(s.drive_bound_held("task-1",&a,r,103,Some(&binding),Some(&g),30_000).unwrap(),Progress::Running);
+        assert_eq!(s.store.remaining(),b(80,70));assert!(s.store.pending_claim().is_none());
+        let result=s.drive_bound_held("task-1",&a,r,104,Some(&binding),Some(&g),30_000).unwrap();
+        assert!(matches!(&result,Progress::Candidate(_)));
+        assert_eq!(s.drive_bound_held("task-1",&a,r,105,Some(&binding),Some(&g),30_000).unwrap(),result);
+        assert_eq!(s.provider.starts,1);assert_eq!(s.store.remaining(),b(80,70));drop(s);
+        let mut s=Supervisor::new(DurableDevice::open(&t.0).unwrap(),fake());
+        assert_eq!(s.drive_bound_held("task-1",&a,r,106,Some(&binding),Some(&g),30_000).unwrap(),result);
+        assert_eq!(s.provider.starts,0);assert_eq!(s.store.remaining(),b(80,70));
     }
     #[test]fn supervisor_reopens_for_revision_only_the_exact_candidate_with_no_live_worker(){
         let t=Temp::new();let (a,_,g,r)=fixture();

@@ -159,6 +159,16 @@ impl ConnectSession{
     /// deadline, with current local permission. No poll/result on that path.
     pub fn step<P:WorkerProvider,A:LocalAuthority>(&self,supervisor:&mut Supervisor<P>,attempt:&Attempt,
         revision:u64,resources:Resources,local:&mut A)->Result<Progress,BridgeError>{
+        self.step_inner(supervisor,attempt,revision,resources,local,None)
+    }
+    /// Exact local claim receipt supplies the held task key. All existing
+    /// authenticated binding and local permission checks remain identical.
+    pub fn step_held<P:WorkerProvider,A:LocalAuthority>(&self,supervisor:&mut Supervisor<P>,key:&str,attempt:&Attempt,
+        revision:u64,resources:Resources,local:&mut A)->Result<Progress,BridgeError>{
+        self.step_inner(supervisor,attempt,revision,resources,local,Some(key))
+    }
+    fn step_inner<P:WorkerProvider,A:LocalAuthority>(&self,supervisor:&mut Supervisor<P>,attempt:&Attempt,
+        revision:u64,resources:Resources,local:&mut A,hold:Option<&str>)->Result<Progress,BridgeError>{
         if let Some(deadline)=supervisor.bound_deadline(attempt){
             let before=local.now_ms();
             if before>=deadline{return Ok(supervisor.drive_bound(attempt,resources,before,None,None,self.max_age_ms)?)}
@@ -188,7 +198,10 @@ impl ConnectSession{
         let (b,g)=fresh.as_ref().filter(|(_,g,at)|
             fresh_at(g,*at,now,local.observation_valid_until_ms()))
             .map(|(b,g,_)|(Some(b),Some(g))).unwrap_or((None,None));
-        Ok(supervisor.drive_bound(attempt,resources,now,b,g,self.max_age_ms)?)
+        Ok(match hold{
+            Some(key)=>supervisor.drive_bound_held(key,attempt,resources,now,b,g,self.max_age_ms)?,
+            None=>supervisor.drive_bound(attempt,resources,now,b,g,self.max_age_ms)?,
+        })
     }
     /// Exact result from trusted worker output. No mutation outside the
     /// durable device lock and the two fresh local/Hub authorization checks.
