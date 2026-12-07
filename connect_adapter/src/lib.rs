@@ -185,10 +185,11 @@ impl ConnectSession{
     fn refresh_cpu_time<A:LocalAuthority>(&self,a:&Attempt,revision:u64,local:&mut A)->Option<(HubBinding,AdmissionGrant,u64)>{
         let reply=self.transport.binding(&a.scope.mission).ok()?;
         let b=binding_for_profile(reply,&self.handle,a,revision,Some(aegis_node_core::admission::CPU_TIME_US_V1)).ok()?;
+        let sampled=local.now_ms();
         let g=local.current_cpu_time(a)?;
         let now=local.now_ms();
         if g.required.ai_tokens!=0||g.owner_limit.ai_tokens!=0||
-            !fresh_at(&g,now,now,local.observation_valid_until_ms()){return None;}
+            !fresh_at(&g,sampled,now,local.observation_valid_until_ms()){return None;}
         b.admission(&g,now,self.max_age_ms).ok()?;
         Some((b,g,now))
     }
@@ -442,6 +443,18 @@ impl CpuTimeOpportunity{
     pub fn policy_revision(&self)->u64{self.0.policy_revision}
     pub fn required_cpu_us(&self)->u64{self.0.required.compute_units}
     pub fn parallel(&self)->bool{self.0.parallel}
+    /// Restore only a selection from the owner's already verified,
+    /// immutable CPU-profile claim intent (not a new discovery grant).
+    /// Recovery uses the original stable key and never sends join.
+    pub fn restore_cpu_time_intent(issue_id:String,project_id:String,policy_revision:u64,
+        required_cpu_us:u64,profile:&str)->Result<Self,BridgeError>{
+        if profile!=aegis_node_core::admission::CPU_TIME_US_V1||!safe_id(&issue_id)||!safe_id(&project_id)||
+            policy_revision==0||policy_revision>JSON_SAFE_MAX||required_cpu_us==0||required_cpu_us>JSON_SAFE_MAX{
+            return Err(BridgeError::Envelope);
+        }
+        Ok(Self(Opportunity{issue_id,project_id,policy_revision,
+            required:Budget{compute_units:required_cpu_us,ai_tokens:0},parallel:false}))
+    }
 }
 #[derive(Debug,PartialEq,Eq)]
 pub struct CpuTimePage{pub opportunities:Vec<CpuTimeOpportunity>,pub next_cursor:Option<String>,pub partial:bool,pub index_ready:bool}
