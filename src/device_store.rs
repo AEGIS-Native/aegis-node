@@ -549,7 +549,7 @@ impl CpuTimeDevice{
         if allocation.profile!=CPU_TIME_US_V1||allocation.budget.ai_tokens!=0||
             allocation.budget.compute_units==0||allocation.budget.compute_units>JSON_SAFE_MAX||
             starts==0||expires>JSON_SAFE_MAX{return Err(StoreError::Device(DeviceDeny::InvalidAllocation));}
-        let w=DeviceWindow::new(node,allocation.budget,starts,expires,max_leases)?;
+        let w=DeviceWindow::new(node,allocation.budget,starts,expires,max_leases).map_err(StoreError::Device)?;
         Ok(Self(DurableDevice::create_inner(dir,w,true)?))
     }
     pub fn open(dir:&Path)->Result<Self>{Ok(Self(DurableDevice::open_inner(dir,true)?))}
