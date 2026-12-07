@@ -135,6 +135,14 @@ impl<A:LocalAuthority,S:DeviceConsentSource> DeviceAuthority<A,S>{
         s.last_checked_ms=checked;
         true
     }
+    /// The original verified status window, not a local grant or a
+    /// reservation. Reuse the same freshness predicate as final admission.
+    /// Missing, expired or invalidated evidence returns None; reading it
+    /// cannot extend the window or authorize a worker.
+    pub fn verified_status_window(&self,now:u64)->Option<(u64,u64)>{
+        let s=self.enrolled.as_ref()?;
+        Some((s.evidence.as_ref()?.checked_at_ms,s.deadline(now)?))
+    }
     /// Failed, revoked or unavailable status is not a permission to reuse
     /// the previous sample. Do not start a refresh loop here.
     pub fn invalidate_status(&mut self){
@@ -235,6 +243,9 @@ mod tests{
         let(mut x,a,binding)=enrolled_fixture();
         assert!(x.current(&a).is_none());
         assert!(x.update_verified_status(&binding,StatusEvidence{checked_at_ms:100,expires_at_ms:800}));
+        assert_eq!(x.verified_status_window(101),Some((100,160)));
+        assert_eq!(x.verified_status_window(99),None);
+        assert_eq!(x.verified_status_window(160),None);
         assert!(x.current(&a).is_some());
         assert_eq!(x.observation_valid_until_ms(),Some(160));
         x.local.now=159;
@@ -255,6 +266,7 @@ mod tests{
         let old=StatusEvidence{checked_at_ms:100,expires_at_ms:800};
         assert!(x.update_verified_status(&binding,old.clone()));
         x.invalidate_status();
+        assert_eq!(x.verified_status_window(101),None);
         assert!(x.current(&a).is_none());
         assert!(!x.update_verified_status(&binding,old));
         x.local.now=102;
