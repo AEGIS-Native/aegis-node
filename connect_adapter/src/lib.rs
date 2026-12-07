@@ -433,6 +433,37 @@ fn parse_claim_for_profile(reply:ConnectReply,handle:&str,selected:&Opportunity,
         d.expires_at==0||d.expires_at>JSON_SAFE_MAX{return Err(BridgeError::Envelope)}
     Ok(ClaimedLease{issue_id:d.issue_id,agent_id:d.holder,lease_id:d.lease_id,expires_at_ms:d.expires_at})
 }
+// Exact private-visible read is not the public resource page. Do not
+// add private records to public indexes or accept caller-supplied needs.
+#[derive(Deserialize)]
+struct ExactCpuEnvelope{ok:bool,contract:u64,command:String,#[serde(rename="as")]handle:String,
+    notice:Option<String>,data:ExactCpuData}
+#[derive(Deserialize)]
+struct ExactCpuData{issue_id:String,untrusted:ExactCpuUntrusted}
+#[derive(Deserialize)]
+struct ExactCpuUntrusted{brief:ExactCpuContract}
+#[derive(Deserialize)]
+struct ExactCpuContract{issue_id:String,project_id:String,policy_revision:u64,mode:String,state:String,
+    visibility:String,needs:ExactCpuNeeds,#[serde(default)]parallel:bool,#[serde(default)]hidden:bool,
+    #[serde(default)]blocked:bool,#[serde(default)]candidate_of:Option<String>}
+#[derive(Deserialize)]
+struct ExactCpuNeeds{resources:WireBudget}
+fn parse_exact_cpu_brief(reply:ConnectReply,handle:&str,issue:&str)->Result<CpuTimeOpportunity,BridgeError>{
+    if reply.exit!=0{return Err(BridgeError::Envelope);}
+    let e:ExactCpuEnvelope=serde_json::from_str(&reply.envelope).map_err(|_|BridgeError::Envelope)?;
+    let b=e.data.untrusted.brief;
+    if !e.ok||e.contract!=1||e.command!="issue"||e.handle!=handle||e.notice.is_none()||
+        e.data.issue_id!=issue||b.issue_id!=issue||!safe_id(issue)||!safe_id(&b.project_id)||
+        b.mode!="ARTIFACT_NATIVE"||b.state!="OPEN"||!matches!(b.visibility.as_str(),"private"|"public")||
+        b.parallel||b.hidden||b.blocked||b.candidate_of.is_some()||
+        b.policy_revision==0||b.policy_revision>JSON_SAFE_MAX||
+        b.needs.resources.profile.as_deref()!=Some(aegis_node_core::admission::CPU_TIME_US_V1)||
+        !b.needs.resources.valid_profile()||b.needs.resources.compute_units>JSON_SAFE_MAX{
+        return Err(BridgeError::Envelope);
+    }
+    Ok(CpuTimeOpportunity(Opportunity{issue_id:b.issue_id,project_id:b.project_id,
+        policy_revision:b.policy_revision,required:Budget{compute_units:b.needs.resources.compute_units,ai_tokens:0},parallel:false}))
+}
 /// Typed CPU-time discovery, separate from the legacy Opportunity path.
 /// Private field prevents a legacy opportunity being relabeled by callers.
 #[derive(Debug,Clone,PartialEq,Eq)]
@@ -470,6 +501,11 @@ impl CpuTimeClaimedLease{
 #[derive(Debug,PartialEq,Eq)]
 pub enum CpuTimeClaimReceipt{Unknown,Claimed(CpuTimeClaimedLease)}
 impl ConnectSession{
+    /// Owner explicitly pinned this exact issue. The authenticated Hub
+    /// contract read enforces visibility; this read alone is not admission.
+    pub fn read_cpu_time_exact(&self,issue:&str,agent:&str,origin:&str)->Result<CpuTimeOpportunity,BridgeError>{
+        parse_exact_cpu_brief(self.transport.cpu_time_brief_bound(issue,agent,origin)?,&self.handle,issue)
+    }
     pub fn discover_cpu_time(&self,limit:u8,cursor:Option<&str>)->Result<CpuTimePage,BridgeError>{
         let p=parse_page_for_profile(self.transport.resources(limit,cursor)?,&self.handle,limit,cursor,
             Some(aegis_node_core::admission::CPU_TIME_US_V1))?;
@@ -548,6 +584,21 @@ mod tests{
     fn attempt()->Attempt{Attempt{scope:Scope{mission:"issue-1".into(),agent:"agt_a".into(),node:"node".into(),
         lease:"lease_a".into(),epoch:1,expires_at_ms:200},id:1,reservation:Budget{compute_units:30,ai_tokens:10}}}
     fn reply(command:&str,data:&str)->ConnectReply{ConnectReply{exit:0,envelope:format!(r#"{{"ok":true,"contract":1,"command":"{command}","as":"agent","data":{data}}}"#)}}
+    #[test]fn exact_cpu_read_preserves_private_visibility_and_typed_needs(){
+        let raw=r#"{"ok":true,"contract":1,"command":"issue","as":"agent","notice":"untrusted","data":{"issue_id":"private-1","untrusted":{"brief":{"issue_id":"private-1","project_id":"p","policy_revision":1,"mode":"ARTIFACT_NATIVE","state":"OPEN","visibility":"private","needs":{"resources":{"compute_units":2000000,"ai_tokens":0,"profile":"cpu_time_us_v1"}}}}}}"#;
+        let read=|s:&str|parse_exact_cpu_brief(ConnectReply{exit:0,envelope:s.into()},"agent","private-1");
+        let o=read(raw).unwrap();assert_eq!(o.issue_id(),"private-1");assert_eq!(o.required_cpu_us(),2_000_000);
+        for s in [raw.replace("cpu_time_us_v1","cpu_time_us_v2"),raw.replace(r#""ai_tokens":0"#,r#""ai_tokens":1"#),
+            raw.replace(r#""state":"OPEN""#,r#""state":"ACCEPTED""#),
+            raw.replace(r#""visibility":"private""#,r#""visibility":"private","parallel":true"#),
+            raw.replace(r#""visibility":"private""#,r#""visibility":"private","blocked":true"#),
+            raw.replace(r#""visibility":"private""#,r#""visibility":"private","hidden":true"#),
+            raw.replace(r#""visibility":"private""#,r#""visibility":"private","candidate_of":"parent""#),
+            raw.replace(r#""as":"agent""#,r#""as":"other""#),raw.replace("private-1","private-2")]{
+            assert!(read(&s).is_err());
+        }
+        assert!(read(&raw.replace(r#","profile":"cpu_time_us_v1""#,"")).is_err());
+    }
     #[test]fn cpu_time_return_receipt_must_preserve_exact_profile(){
         let c=Candidate{attempt:attempt(),policy_revision:Some(1),artifact_sha256:[1;32]};
         let raw=format!(r#"{{"status":"SUBMITTED_FOR_REVIEW","issue_id":"issue-1","agent_id":"agt_a","lease_id":"lease_a","artifact_sha256":"{}","criteria_revision":1}}"#,"01".repeat(32));

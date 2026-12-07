@@ -64,6 +64,15 @@ impl ConnectTransport{
         if let Some(c)=cursor{args.extend(["--cursor",c]);}
         self.run_words(&args,None)
     }
+    /// Exact owner-pinned issue read, using the existing private-visible
+    /// contract.get path. Both guards must be checked in the same CLI
+    /// process before the read; no public-index scan or new grant.
+    pub fn cpu_time_brief_bound(&self,issue_id:&str,agent:&str,origin:&str)->Result<ConnectReply,TransportError>{
+        if !identifier(issue_id)||!identifier(agent)||self.expected_origin.as_deref()!=Some(origin){
+            return Err(TransportError::Configuration);
+        }
+        self.run_words(&["issue",issue_id,"--brief","--expected-agent",agent,"--expected-origin",origin],None)
+    }
     /// Explicit caller-authorized claim only. The caller must persist its
     /// selected mission and original key before calling; no automatic retry.
     pub fn claim(&self,issue_id:&str,key:&str)->Result<ConnectReply,TransportError>{
@@ -218,6 +227,17 @@ mod tests{
         fs::write(&script,body).unwrap();fs::write(&credential,b"fixture-only").unwrap();
         fs::set_permissions(&credential,fs::Permissions::from_mode(0o600)).unwrap();
         ConnectTransport::new(fs::canonicalize("/bin/sh").unwrap(),script,credential,"fixture-agent".into(),timeout).unwrap()
+    }
+    #[test]fn exact_cpu_brief_is_read_only_and_bound(){
+        let t=Temp::new();
+        let c=fixture(&t,r#"[ "$1" = issue ] && [ "$2" = private-1 ] &&
+[ "$3" = --brief ] && [ "$4" = --expected-agent ] && [ "$5" = agt_a ] &&
+[ "$6" = --expected-origin ] && [ "$7" = https://hub.example ] &&
+[ "$8" = --as ] && printf '{}'"#,Duration::from_secs(2))
+            .with_expected_origin("https://hub.example".into()).unwrap();
+        assert_eq!(c.cpu_time_brief_bound("private-1","agt_a","https://hub.example").unwrap().exit,0);
+        assert!(matches!(c.cpu_time_brief_bound("private-1","agt_a","https://other.example"),Err(TransportError::Configuration)));
+        assert!(matches!(c.cpu_time_brief_bound("--as","agt_a","https://hub.example"),Err(TransportError::Configuration)));
     }
     #[test]fn cpu_profile_transport_keeps_origin_agent_key_and_fixed_profile(){
         let t=Temp::new();
