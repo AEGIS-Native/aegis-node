@@ -86,14 +86,20 @@ struct EnrolledStatus{
     evidence:Option<StatusEvidence>,
     last_checked_ms:u64,
 }
+/// Freshness of an ALREADY authenticated, exact-binding status receipt.
+/// Does not authenticate a receipt or establish consent/permission itself.
+/// One predicate for preclaim, running refresh and final authority.
+pub fn verified_status_deadline(binding:&EnrollmentBinding,e:&StatusEvidence,max_age_ms:u64,now:u64)->Option<u64>{
+    if !binding.identity.valid()||!(1..=60_000).contains(&max_age_ms)||
+        binding.expires_at_ms>JSON_SAFE_MAX||e.expires_at_ms>binding.expires_at_ms||
+        e.expires_at_ms<=e.checked_at_ms||now==0||now>JSON_SAFE_MAX||
+        e.checked_at_ms==0||e.checked_at_ms>now{return None;}
+    let until=e.checked_at_ms.checked_add(max_age_ms)?.min(e.expires_at_ms).min(binding.expires_at_ms);
+    (until>now).then_some(until)
+}
 impl EnrolledStatus{
     fn deadline(&self,now:u64)->Option<u64>{
-        let e=self.evidence.as_ref()?;
-        let until=e.checked_at_ms.checked_add(self.max_age_ms)?
-            .min(e.expires_at_ms).min(self.binding.expires_at_ms);
-        if now==0||now>JSON_SAFE_MAX||e.checked_at_ms==0||
-            e.checked_at_ms>now||until<=now{return None;}
-        Some(until)
+        verified_status_deadline(&self.binding,self.evidence.as_ref()?,self.max_age_ms,now)
     }
 }
 impl<A:LocalAuthority,S:DeviceConsentSource> DeviceAuthority<A,S>{
@@ -246,6 +252,11 @@ mod tests{
         assert_eq!(x.verified_status_window(101),Some((100,160)));
         assert_eq!(x.verified_status_window(99),None);
         assert_eq!(x.verified_status_window(160),None);
+        let valid=StatusEvidence{checked_at_ms:100,expires_at_ms:800};
+        assert_eq!(verified_status_deadline(&binding,&valid,60,101),Some(160));
+        assert_eq!(verified_status_deadline(&binding,&valid,0,101),None);
+        assert_eq!(verified_status_deadline(&binding,&valid,60,160),None);
+        assert_eq!(verified_status_deadline(&binding,&StatusEvidence{checked_at_ms:100,expires_at_ms:901},60,101),None);
         assert!(x.current(&a).is_some());
         assert_eq!(x.observation_valid_until_ms(),Some(160));
         x.local.now=159;

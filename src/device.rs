@@ -79,6 +79,7 @@ impl DeviceWindow {
             remaining:allocation,max_leases,leases:BTreeMap::new(),
             compute_sample:Sample::default(),ai_sample:Sample::default()})
     }
+    pub fn node_id(&self)->&str{&self.node}
     pub fn remaining(&self)->Budget {self.remaining}
     /// Match new work against the same unspent ceilings final admission uses.
     /// No reservation, observation mutation, clock advancement or permission.

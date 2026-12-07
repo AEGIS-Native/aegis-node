@@ -217,6 +217,7 @@ impl DurableDevice {
         // narrow on denial. Failed persistence never returns launch permission.
         self.persist()?;r.map_err(StoreError::Device)
     }
+    pub fn node_id(&self)->&str{self.window.node_id()}
     pub fn remaining(&self)->Budget{self.window.remaining()}
     /// Advisory selection under the existing device lock. A poisoned or
     /// unreconciled device cannot establish available capacity.
