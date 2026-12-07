@@ -37,6 +37,14 @@ impl<P:WorkerProvider> Supervisor<P>{
         Self{store,provider,active:None,blocked}
     }
     pub fn store(&self)->&DurableDevice{&self.store}
+    /// Trusted serialized owner adapter has already proved the exact held
+    /// task never reached remote claim or has terminal unstarted proof.
+    /// Never a generic clear, refund, or bypass of worker recovery.
+    pub fn release_proven_unstarted_claim(&mut self,key:&str,now:u64)->Result<(),RunError>{
+        if self.blocked{return Err(RunError::RecoveryRequired);}
+        if self.active.is_some(){return Err(RunError::Busy);}
+        self.store.release_proven_unstarted_claim(key,now)?;Ok(())
+    }
     /// Production adapter path: exact authenticated current Hub binding and
     /// independently supplied current local grant are both mandatory. The
     /// caller must obtain the binding from the authenticated Connect client.
@@ -291,6 +299,28 @@ mod tests{
             if h.0.try_wait().ok().flatten().is_some(){return true}
             h.0.kill().is_ok()&&h.0.wait().is_ok()
         }
+    }
+    #[test]fn held_release_is_exact_idle_and_never_refunds_worker(){
+        use crate::device::ClaimHold;
+        let t=Temp::new();let(a,o,g,r)=fixture();
+        let w=DeviceWindow::new("node".into(),b(100,100),100,1000,10).unwrap();
+        let mut store=DurableDevice::create(&t.0,w).unwrap();
+        let hold=ClaimHold{key:"task-1".into(),mission:a.scope.mission.clone(),agent:a.scope.agent.clone(),
+            policy_revision:o.policy_revision,required:a.reservation};
+        store.hold_claim(hold.clone(),r,101).unwrap();drop(store);
+        let mut s=Supervisor::new(DurableDevice::open(&t.0).unwrap(),fake());
+        assert!(s.release_proven_unstarted_claim("wrong",102).is_err());
+        assert_eq!(s.store.pending_claim(),Some(&hold));
+        s.release_proven_unstarted_claim("task-1",102).unwrap();
+        assert_eq!(s.store.remaining(),b(100,100));assert_eq!(s.provider.starts,0);
+        assert!(s.release_proven_unstarted_claim("task-1",103).is_err());
+        let binding=HubBinding{issue_id:a.scope.mission.clone(),agent_id:a.scope.agent.clone(),
+            lease_id:a.scope.lease.clone(),policy_revision:1,required:a.reservation,checked_at_ms:103,expires_at_ms:1000};
+        assert_eq!(s.drive_bound(&a,r,103,Some(&binding),Some(&g),30_000).unwrap(),Progress::Running);
+        assert!(matches!(s.release_proven_unstarted_claim("task-1",104),Err(RunError::Busy)));
+        drop(s);let mut s=Supervisor::new(DurableDevice::open(&t.0).unwrap(),fake());
+        assert!(matches!(s.release_proven_unstarted_claim("task-1",105),Err(RunError::RecoveryRequired)));
+        assert_eq!(s.store.remaining(),b(80,70));
     }
     #[test]fn held_start_uses_original_worker_boundary_and_survives_replay(){
         use crate::device::ClaimHold;
