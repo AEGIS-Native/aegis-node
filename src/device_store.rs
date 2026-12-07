@@ -683,7 +683,7 @@ mod tests{
         let s=CpuTimeDevice::open(&t.0).unwrap();assert_eq!(s.candidate("l").unwrap(),Some((c.clone(),7)));
         assert_eq!(s.remaining_cpu_us(),80);assert!(s.pending_claim().is_none());
         let binding=crate::hub_binding::HubBinding{issue_id:"m".into(),agent_id:"a".into(),lease_id:"l".into(),
-            policy_revision:1,required:a.reservation,checked_at_ms:104,expires_at_ms:999};
+            policy_revision:1,required:a.reservation,checked_at_ms:104,expires_at_ms:a.scope.expires_at_ms};
         let bytes=s.dispatch_return_with_uses("l","https://hub.example","a","retry-key-1","fixture",[1;32],30_000,&[],
             |_|Some((binding.clone(),g.clone(),105)),|p|fs::read_to_string(p).unwrap()).unwrap();
         assert!(bytes.contains("\"required\":{\"compute_units\":20,\"ai_tokens\":0,\"profile\":\"cpu_time_us_v1\"}"));
