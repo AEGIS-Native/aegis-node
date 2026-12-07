@@ -120,6 +120,10 @@ impl DeviceWindow {
         let cap=self.preview_budget(observed,now)?;
         if h.required.compute_units>cap.compute_units{return Err(DeviceDeny::Capacity(Dimension::Compute));}
         if h.required.ai_tokens>cap.ai_tokens{return Err(DeviceDeny::Capacity(Dimension::Ai));}
+        // Preserve the trusted observation watermark through crash and
+        // later admission, without charging the budget a second time.
+        self.compute_sample.observe(observed.compute,h.required.compute_units,now,Dimension::Compute)?;
+        self.ai_sample.observe(observed.ai,h.required.ai_tokens,now,Dimension::Ai)?;
         self.claim_hold=Some(h);Ok(())
     }
     /// Trusted adapter ONLY after exact proof no remote lease was acquired
@@ -211,6 +215,7 @@ impl DeviceWindow {
     /// A REVISE came back: reopen the lease for the author's next attempt (exact returned candidate; see Core::reopen_for_revision). No refund.
     pub fn reopen_for_revision(&mut self,c:&Candidate,now:u64)->Result<(),DeviceDeny>{
         self.time(now)?;
+        if self.claim_hold.is_some(){return Err(DeviceDeny::ClaimHeld);}
         self.leases.get_mut(&c.attempt.scope.lease).ok_or(DeviceDeny::UnknownLease)?
             .reopen_for_revision(c,now).map_err(DeviceDeny::Core)
     }
