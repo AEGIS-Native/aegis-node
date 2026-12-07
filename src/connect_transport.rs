@@ -84,18 +84,29 @@ impl ConnectTransport{
     /// Same Connect invocation checks origin and attested principal before action.
     /// The origin is an equality guard, not a destination override.
     pub fn claim_bound(&self,issue_id:&str,key:&str,agent:&str,origin:&str)->Result<ConnectReply,TransportError>{
-        self.claim_guarded("join",issue_id,key,agent,origin)
+        self.claim_guarded("join",issue_id,key,agent,origin,None)
     }
     pub fn claim_receipt_bound(&self,issue_id:&str,key:&str,agent:&str,origin:&str)->Result<ConnectReply,TransportError>{
-        self.claim_guarded("claim-receipt",issue_id,key,agent,origin)
+        self.claim_guarded("claim-receipt",issue_id,key,agent,origin,None)
     }
-    fn claim_guarded(&self,verb:&str,issue_id:&str,key:&str,agent:&str,origin:&str)->Result<ConnectReply,TransportError>{
+    /// Explicit typed CPU-time claim/receipt transport only. As with the
+    /// existing claim methods, caller must persist the exact profile,
+    /// selection and retry key before mutation. Never auto-retry.
+    pub fn claim_cpu_time_bound(&self,issue_id:&str,key:&str,agent:&str,origin:&str)->Result<ConnectReply,TransportError>{
+        self.claim_guarded("join",issue_id,key,agent,origin,Some(crate::admission::CPU_TIME_US_V1))
+    }
+    pub fn claim_cpu_time_receipt_bound(&self,issue_id:&str,key:&str,agent:&str,origin:&str)->Result<ConnectReply,TransportError>{
+        self.claim_guarded("claim-receipt",issue_id,key,agent,origin,Some(crate::admission::CPU_TIME_US_V1))
+    }
+    fn claim_guarded(&self,verb:&str,issue_id:&str,key:&str,agent:&str,origin:&str,profile:Option<&str>)->Result<ConnectReply,TransportError>{
         if !identifier(issue_id)||!identifier(agent)||!(8..=80).contains(&key.len())||!key.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-')||
             origin.is_empty()||origin.len()>2048||origin.bytes().any(|b|b.is_ascii_control()||b.is_ascii_whitespace()){
             return Err(TransportError::Configuration)
         }
         if self.expected_origin.as_deref().is_some_and(|p|p!=origin){return Err(TransportError::Configuration)}
-        self.run_words(&[verb,issue_id,"--key",key,"--expected-agent",agent,"--expected-origin",origin],None)
+        let mut words=vec![verb,issue_id,"--key",key,"--expected-agent",agent,"--expected-origin",origin];
+        if let Some(p)=profile{words.extend(["--resource-profile",p]);}
+        self.run_words(&words,None)
     }
     pub fn binding(&self,issue_id:&str)->Result<ConnectReply,TransportError>{
         if !identifier(issue_id){return Err(TransportError::Configuration)}
@@ -207,6 +218,18 @@ mod tests{
         fs::write(&script,body).unwrap();fs::write(&credential,b"fixture-only").unwrap();
         fs::set_permissions(&credential,fs::Permissions::from_mode(0o600)).unwrap();
         ConnectTransport::new(fs::canonicalize("/bin/sh").unwrap(),script,credential,"fixture-agent".into(),timeout).unwrap()
+    }
+    #[test]fn cpu_profile_transport_keeps_origin_agent_key_and_fixed_profile(){
+        let t=Temp::new();
+        let c=fixture(&t,r#"case "$1" in join|claim-receipt) ;; *) exit 2;; esac
+[ "$2" = issue-1 ] && [ "$3" = --key ] && [ "$4" = claim-key-01 ] &&
+[ "$5" = --expected-agent ] && [ "$6" = agt_a ] &&
+[ "$7" = --expected-origin ] && [ "$8" = https://hub.example ] &&
+[ "$9" = --resource-profile ] && [ "${10}" = cpu_time_us_v1 ] && printf '{}'"#,Duration::from_secs(2))
+            .with_expected_origin("https://hub.example".into()).unwrap();
+        assert_eq!(c.claim_cpu_time_bound("issue-1","claim-key-01","agt_a","https://hub.example").unwrap().exit,0);
+        assert_eq!(c.claim_cpu_time_receipt_bound("issue-1","claim-key-01","agt_a","https://hub.example").unwrap().exit,0);
+        assert!(matches!(c.claim_cpu_time_bound("issue-1","claim-key-01","agt_a","https://other.example"),Err(TransportError::Configuration)));
     }
     #[test]fn fixed_arguments_no_env_and_private_input(){
         let t=Temp::new();

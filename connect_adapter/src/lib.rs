@@ -98,12 +98,15 @@ fn transient_binding(reply:&Result<ConnectReply,TransportError>,handle:&str)->bo
 }
 fn safe_id(s:&str)->bool{!s.is_empty()&&s.len()<=256&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'|b':'))}
 fn binding(reply:ConnectReply,handle:&str,a:&Attempt,revision:u64)->Result<HubBinding,BridgeError>{
+    binding_for_profile(reply,handle,a,revision,None)
+}
+fn binding_for_profile(reply:ConnectReply,handle:&str,a:&Attempt,revision:u64,profile:Option<&str>)->Result<HubBinding,BridgeError>{
     let b:WireBinding=decode(reply,"execution-binding",handle)?;
     let required=Budget{compute_units:b.required.compute_units,ai_tokens:b.required.ai_tokens};
     if !safe_id(&b.issue_id)||!safe_id(&b.agent_id)||!safe_id(&b.lease_id)||
         b.issue_id!=a.scope.mission||b.agent_id!=a.scope.agent||b.lease_id!=a.scope.lease||
         b.policy_revision!=revision||revision==0||revision>JSON_SAFE_MAX||
-        b.required.profile.is_some()||required!=a.reservation||required.compute_units>JSON_SAFE_MAX||required.ai_tokens>JSON_SAFE_MAX||
+        b.required.profile.as_deref()!=profile||!b.required.valid_profile()||required!=a.reservation||required.compute_units>JSON_SAFE_MAX||required.ai_tokens>JSON_SAFE_MAX||
         (required.compute_units==0&&required.ai_tokens==0)||b.checked_at==0||
         b.checked_at>JSON_SAFE_MAX||b.expires_at>JSON_SAFE_MAX||b.expires_at<=b.checked_at{
         return Err(BridgeError::Envelope)
@@ -292,7 +295,8 @@ struct DiscoveryEnvelope{ok:bool,contract:u64,command:String,#[serde(rename="as"
 pub struct ClaimedLease{pub issue_id:String,pub agent_id:String,pub lease_id:String,pub expires_at_ms:u64}
 #[derive(Deserialize)]
 struct ClaimData{issue_id:String,holder:String,holder_handle:String,lease_id:String,expires_at:u64,
-    #[serde(default)] mission_id:Option<String>,#[serde(default)] candidate:Option<bool>}
+    #[serde(default)] mission_id:Option<String>,#[serde(default)] candidate:Option<bool>,
+    #[serde(default,deserialize_with="present_profile")] resource_profile:Option<String>}
 /// NI13 s7: a PARALLEL mission answers a claim with the agent's own ATTEMPT: the issue id "<mission>:<16 lowercase hex>", the mission id and candidate:true,
 /// all three together or none. A legacy answer must name exactly the selected id and carry neither field.
 fn answers_selected(selected:&str,issue_id:&str,mission_id:Option<&str>,candidate:Option<bool>)->bool{
@@ -312,13 +316,17 @@ pub enum ClaimReceipt{Unknown,Claimed(ClaimedLease)}
 enum WireClaimReceipt{
     #[serde(rename="UNKNOWN")] Unknown,
     #[serde(rename="CLAIMED")] Claimed{issue_id:String,agent_id:String,lease_id:String,expires_at:u64,
-        #[serde(default)] mission_id:Option<String>,#[serde(default)] candidate:Option<bool>},
+        #[serde(default)] mission_id:Option<String>,#[serde(default)] candidate:Option<bool>,
+        #[serde(default,deserialize_with="present_profile")] resource_profile:Option<String>},
 }
 fn parse_claim_receipt(reply:ConnectReply,handle:&str,selected:&Opportunity,agent:&str)->Result<ClaimReceipt,BridgeError>{
+    parse_claim_receipt_for_profile(reply,handle,selected,agent,None)
+}
+fn parse_claim_receipt_for_profile(reply:ConnectReply,handle:&str,selected:&Opportunity,agent:&str,profile:Option<&str>)->Result<ClaimReceipt,BridgeError>{
     match decode::<WireClaimReceipt>(reply,"claim-receipt",handle)?{
         WireClaimReceipt::Unknown=>Ok(ClaimReceipt::Unknown),
-        WireClaimReceipt::Claimed{issue_id,agent_id,lease_id,expires_at,mission_id,candidate}=>{
-            if !answers_selected(&selected.issue_id,&issue_id,mission_id.as_deref(),candidate)||agent_id!=agent||!safe_id(&agent_id)||!safe_id(&lease_id)||expires_at==0||expires_at>JSON_SAFE_MAX{
+        WireClaimReceipt::Claimed{issue_id,agent_id,lease_id,expires_at,mission_id,candidate,resource_profile}=>{
+            if resource_profile.as_deref()!=profile||!answers_selected(&selected.issue_id,&issue_id,mission_id.as_deref(),candidate)||agent_id!=agent||!safe_id(&agent_id)||!safe_id(&lease_id)||expires_at==0||expires_at>JSON_SAFE_MAX{
                 return Err(BridgeError::Envelope)
             }
             Ok(ClaimReceipt::Claimed(ClaimedLease{issue_id,agent_id,lease_id,expires_at_ms:expires_at}))
@@ -326,6 +334,9 @@ fn parse_claim_receipt(reply:ConnectReply,handle:&str,selected:&Opportunity,agen
     }
 }
 fn parse_page(reply:ConnectReply,handle:&str,limit:u8,cursor:Option<&str>)->Result<ResourcePage,BridgeError>{
+    parse_page_for_profile(reply,handle,limit,cursor,None)
+}
+fn parse_page_for_profile(reply:ConnectReply,handle:&str,limit:u8,cursor:Option<&str>,profile:Option<&str>)->Result<ResourcePage,BridgeError>{
     if reply.exit!=0{return Err(BridgeError::Envelope)}
     let e:DiscoveryEnvelope=serde_json::from_str(&reply.envelope).map_err(|_|BridgeError::Envelope)?;
     let p=e.data;
@@ -348,7 +359,7 @@ fn parse_page(reply:ConnectReply,handle:&str,limit:u8,cursor:Option<&str>)->Resu
         // Opportunity has no durable profile binding: skip every profiled
         // row rather than discard its unit or break mixed discovery pages.
         // A future typed profiled selection must preserve it end to end.
-        if row.needs.resources.profile.is_some(){continue;}
+        if row.needs.resources.profile.as_deref()!=profile{continue;}
         // Legacy rows without current revision are not selectable.
         if let Some(rev)=row.policy_revision.filter(|r|*r>0&&*r<=JSON_SAFE_MAX){
             opportunities.push(Opportunity{issue_id:row.issue_id,project_id:row.project_id,policy_revision:rev,required,parallel:row.parallel==Some(true)});
@@ -357,15 +368,69 @@ fn parse_page(reply:ConnectReply,handle:&str,limit:u8,cursor:Option<&str>)->Resu
     Ok(ResourcePage{opportunities,next_cursor:p.next_cursor,partial:p.searched.partial,index_ready:p.searched.index_ready})
 }
 fn parse_claim(reply:ConnectReply,handle:&str,selected:&Opportunity,agent:&str)->Result<ClaimedLease,BridgeError>{
+    parse_claim_for_profile(reply,handle,selected,agent,None)
+}
+fn parse_claim_for_profile(reply:ConnectReply,handle:&str,selected:&Opportunity,agent:&str,profile:Option<&str>)->Result<ClaimedLease,BridgeError>{
     if reply.exit!=0{return Err(BridgeError::Envelope)}
     let e:ClaimEnvelope=serde_json::from_str(&reply.envelope).map_err(|_|BridgeError::Envelope)?;
     let d=e.data;
-    if !e.ok||e.contract!=1||e.command!="join"||e.handle!=handle||d.holder_handle!=handle||
+    if !e.ok||e.contract!=1||e.command!="join"||e.handle!=handle||d.holder_handle!=handle||d.resource_profile.as_deref()!=profile||
         d.holder!=agent||!safe_id(&d.holder)||!answers_selected(&selected.issue_id,&d.issue_id,d.mission_id.as_deref(),d.candidate)||!safe_id(&d.lease_id)||
         d.expires_at==0||d.expires_at>JSON_SAFE_MAX{return Err(BridgeError::Envelope)}
     Ok(ClaimedLease{issue_id:d.issue_id,agent_id:d.holder,lease_id:d.lease_id,expires_at_ms:d.expires_at})
 }
+/// Typed CPU-time discovery, separate from the legacy Opportunity path.
+/// Private field prevents a legacy opportunity being relabeled by callers.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct CpuTimeOpportunity(Opportunity);
+impl CpuTimeOpportunity{
+    pub fn issue_id(&self)->&str{&self.0.issue_id}
+    pub fn project_id(&self)->&str{&self.0.project_id}
+    pub fn policy_revision(&self)->u64{self.0.policy_revision}
+    pub fn required_cpu_us(&self)->u64{self.0.required.compute_units}
+    pub fn parallel(&self)->bool{self.0.parallel}
+}
+#[derive(Debug,PartialEq,Eq)]
+pub struct CpuTimePage{pub opportunities:Vec<CpuTimeOpportunity>,pub next_cursor:Option<String>,pub partial:bool,pub index_ready:bool}
+/// Exact typed claim receipt. Not a grant, does not expose a legacy lease.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct CpuTimeClaimedLease(ClaimedLease);
+impl CpuTimeClaimedLease{
+    pub fn issue_id(&self)->&str{&self.0.issue_id}
+    pub fn agent_id(&self)->&str{&self.0.agent_id}
+    pub fn lease_id(&self)->&str{&self.0.lease_id}
+    pub fn expires_at_ms(&self)->u64{self.0.expires_at_ms}
+}
+#[derive(Debug,PartialEq,Eq)]
+pub enum CpuTimeClaimReceipt{Unknown,Claimed(CpuTimeClaimedLease)}
 impl ConnectSession{
+    pub fn discover_cpu_time(&self,limit:u8,cursor:Option<&str>)->Result<CpuTimePage,BridgeError>{
+        let p=parse_page_for_profile(self.transport.resources(limit,cursor)?,&self.handle,limit,cursor,
+            Some(aegis_node_core::admission::CPU_TIME_US_V1))?;
+        Ok(CpuTimePage{opportunities:p.opportunities.into_iter().map(CpuTimeOpportunity).collect(),
+            next_cursor:p.next_cursor,partial:p.partial,index_ready:p.index_ready})
+    }
+    /// Call only after exact typed selection and stable retry key have been
+    /// persisted and independently authorized by the local owner runtime.
+    /// No retry on uncertainty. The typed result cannot enter legacy step().
+    pub fn claim_cpu_time_selected_bound<F>(&self,selected:&CpuTimeOpportunity,agent:&str,origin:&str,key:&str,authorize:F)
+        ->Result<CpuTimeClaimedLease,BridgeError> where F:FnOnce(&CpuTimeOpportunity)->bool{
+        Self::authorize_selected(&selected.0,agent,|_|authorize(selected))?;
+        Ok(CpuTimeClaimedLease(parse_claim_for_profile(
+            self.transport.claim_cpu_time_bound(selected.issue_id(),key,agent,origin)?,
+            &self.handle,&selected.0,agent,Some(aegis_node_core::admission::CPU_TIME_US_V1))?))
+    }
+    /// Historical recovery is read-only and still requires original typed
+    /// selection and key from the trusted durable caller.
+    pub fn recover_cpu_time_claim_bound(&self,selected:&CpuTimeOpportunity,agent:&str,origin:&str,key:&str)
+        ->Result<CpuTimeClaimReceipt,BridgeError>{
+        match parse_claim_receipt_for_profile(
+            self.transport.claim_cpu_time_receipt_bound(selected.issue_id(),key,agent,origin)?,
+            &self.handle,&selected.0,agent,Some(aegis_node_core::admission::CPU_TIME_US_V1))?{
+            ClaimReceipt::Unknown=>Ok(CpuTimeClaimReceipt::Unknown),
+            ClaimReceipt::Claimed(l)=>Ok(CpuTimeClaimReceipt::Claimed(CpuTimeClaimedLease(l))),
+        }
+    }
     pub fn discover(&self,limit:u8,cursor:Option<&str>)->Result<ResourcePage,BridgeError>{
         parse_page(self.transport.resources(limit,cursor)?,&self.handle,limit,cursor)
     }
@@ -428,6 +493,16 @@ mod tests{
         for bad in [data.replace(r#""cpu_time_us_v1""#,"null"),data.replace(r#""cpu_time_us_v1""#,r#""""#),data.replace(r#""ai_tokens":0"#,r#""ai_tokens":1"#)]{
             assert!(parse_page(make(&bad),"agent",20,None).is_err());
         }
+        let profiled=parse_page_for_profile(make(data),"agent",20,None,Some(aegis_node_core::admission::CPU_TIME_US_V1)).unwrap();
+        assert_eq!(profiled.opportunities.len(),1);assert_eq!(profiled.opportunities[0].issue_id,"issue-1");
+        let o=&profiled.opportunities[0];
+        let join=r#"{"issue_id":"issue-1","holder":"agt_a","holder_handle":"agent","lease_id":"lease_a","expires_at":200,"resource_profile":"cpu_time_us_v1"}"#;
+        assert!(parse_claim(reply("join",join),"agent",o,"agt_a").is_err());
+        assert!(parse_claim_for_profile(reply("join",join),"agent",o,"agt_a",Some(aegis_node_core::admission::CPU_TIME_US_V1)).is_ok());
+        assert!(parse_claim_for_profile(reply("join",&join.replace(r#","resource_profile":"cpu_time_us_v1""#,"")),"agent",o,"agt_a",Some(aegis_node_core::admission::CPU_TIME_US_V1)).is_err());
+        let receipt=r#"{"status":"CLAIMED","issue_id":"issue-1","agent_id":"agt_a","lease_id":"lease_a","expires_at":200,"resource_profile":"cpu_time_us_v1"}"#;
+        assert!(parse_claim_receipt(reply("claim-receipt",receipt),"agent",o,"agt_a").is_err());
+        assert!(matches!(parse_claim_receipt_for_profile(reply("claim-receipt",receipt),"agent",o,"agt_a",Some(aegis_node_core::admission::CPU_TIME_US_V1)).unwrap(),ClaimReceipt::Claimed(_)));
         let mut a=attempt();a.reservation.ai_tokens=0;
         let raw=r#"{"issue_id":"issue-1","agent_id":"agt_a","lease_id":"lease_a","policy_revision":1,"required":{"compute_units":30,"ai_tokens":0},"checked_at":100,"expires_at":200}"#;
         assert!(binding(reply("execution-binding",raw),"agent",&a,1).is_ok());
