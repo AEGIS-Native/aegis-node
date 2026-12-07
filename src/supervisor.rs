@@ -37,6 +37,15 @@ impl<P:WorkerProvider> Supervisor<P>{
         Self{store,provider,active:None,blocked}
     }
     pub fn store(&self)->&DurableDevice{&self.store}
+    /// Trusted owner composition only: serialize the existing claim selection
+    /// against this same device/provider slot. No second lock or allocation.
+    /// The callback is local trusted code, not remotely selected behavior.
+    /// Never enter during worker recovery, active execution or a pending hold.
+    pub fn with_idle_claim_store<T>(&mut self,select:impl FnOnce(&mut DurableDevice)->T)->Result<T,RunError>{
+        if self.blocked{return Err(RunError::RecoveryRequired);}
+        if self.active.is_some()||self.store.pending_claim().is_some(){return Err(RunError::Busy);}
+        Ok(select(&mut self.store))
+    }
     /// Trusted serialized owner adapter has already proved the exact held
     /// task never reached remote claim or has terminal unstarted proof.
     /// Never a generic clear, refund, or bypass of worker recovery.
@@ -311,15 +320,19 @@ mod tests{
         let mut s=Supervisor::new(DurableDevice::open(&t.0).unwrap(),fake());
         assert!(s.release_proven_unstarted_claim("wrong",102).is_err());
         assert_eq!(s.store.pending_claim(),Some(&hold));
+        assert!(matches!(s.with_idle_claim_store(|_|panic!("pending hold must not select")),Err(RunError::Busy)));
         s.release_proven_unstarted_claim("task-1",102).unwrap();
+        assert_eq!(s.with_idle_claim_store(|store|store.remaining()).unwrap(),b(100,100));
         assert_eq!(s.store.remaining(),b(100,100));assert_eq!(s.provider.starts,0);
         assert!(s.release_proven_unstarted_claim("task-1",103).is_err());
         let binding=HubBinding{issue_id:a.scope.mission.clone(),agent_id:a.scope.agent.clone(),
             lease_id:a.scope.lease.clone(),policy_revision:1,required:a.reservation,checked_at_ms:103,expires_at_ms:1000};
         assert_eq!(s.drive_bound(&a,r,103,Some(&binding),Some(&g),30_000).unwrap(),Progress::Running);
         assert!(matches!(s.release_proven_unstarted_claim("task-1",104),Err(RunError::Busy)));
+        assert!(matches!(s.with_idle_claim_store(|_|panic!("active worker must not select")),Err(RunError::Busy)));
         drop(s);let mut s=Supervisor::new(DurableDevice::open(&t.0).unwrap(),fake());
         assert!(matches!(s.release_proven_unstarted_claim("task-1",105),Err(RunError::RecoveryRequired)));
+        assert!(matches!(s.with_idle_claim_store(|_|panic!("unresolved worker must not select")),Err(RunError::RecoveryRequired)));
         assert_eq!(s.store.remaining(),b(80,70));
     }
     #[test]fn held_start_uses_original_worker_boundary_and_survives_replay(){
