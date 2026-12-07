@@ -557,6 +557,15 @@ impl CpuTimeDevice{
     }
     pub fn open(dir:&Path)->Result<Self>{Ok(Self(DurableDevice::open_inner(dir,true)?))}
     pub fn remaining_cpu_us(&self)->u64{self.0.remaining().compute_units}
+    pub fn node_id(&self)->&str{self.0.node_id()}
+    pub fn expires_at_ms(&self)->u64{self.0.expires_at_ms()}
+    pub fn new_lease_slots(&self,now:u64)->Result<usize>{self.0.new_lease_slots(now)}
+    pub fn preview_cpu_us(&self,owner:ProfiledBudget<'_>,observed:ProfiledResources<'_>,
+        enforced:ProfiledResources<'_>,now:u64)->Result<u64>{
+        let minimum=ProfiledBudget{profile:CPU_TIME_US_V1,budget:crate::Budget{compute_units:1,ai_tokens:0}};
+        let r=Self::projection(minimum,owner,observed,enforced,now)?;
+        Ok(self.0.preview_budget(r,now)?.compute_units)
+    }
     pub fn pending_claim(&self)->Option<&ClaimHold>{self.0.pending_claim()}
     pub fn unresolved(&self)->Vec<Attempt>{self.0.unresolved()}
     // Exact same-unit observed and enforced inputs, never a cap-derived
