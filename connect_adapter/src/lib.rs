@@ -23,6 +23,7 @@ pub mod android_enrollment_ffi;
 pub mod personal_recovery;
 pub mod session_transport;
 pub mod personal_execution;
+pub mod personal_receipt_recovery;
 use session_transport::SessionTransport;
 
 #[derive(Debug)]
@@ -295,6 +296,14 @@ impl<T:SessionTransport> ConnectSession<T>{
     /// Read-only recovery from the original profiled immutable spool.
     /// Never retries the mutation or derives a new key from current state.
     pub fn recover_cpu_time_persisted(&self,store:&CpuTimeDevice,c:&Candidate)->Result<ReturnState,BridgeError>{
+        self.recover_cpu_time_persisted_inner(store,c,None)
+    }
+    /// Personal-device recovery additionally binds the original immutable
+    /// spool to the selected origin and session handle before any read.
+    pub fn recover_cpu_time_persisted_bound(&self,store:&CpuTimeDevice,c:&Candidate,origin:&str)->Result<ReturnState,BridgeError>{
+        self.recover_cpu_time_persisted_inner(store,c,Some(origin))
+    }
+    fn recover_cpu_time_persisted_inner(&self,store:&CpuTimeDevice,c:&Candidate,origin:Option<&str>)->Result<ReturnState,BridgeError>{
         let Some(path)=store.recovery_path(c)?else{return Ok(ReturnState::Unknown);};
         use std::io::Read;
         let mut raw=Vec::new();
@@ -302,6 +311,12 @@ impl<T:SessionTransport> ConnectSession<T>{
             .read_to_end(&mut raw).map_err(StoreError::Io)?;
         if raw.len()>262144{return Err(BridgeError::Envelope);}
         let value:serde_json::Value=serde_json::from_slice(&raw).map_err(|_|BridgeError::Envelope)?;
+        if let Some(origin)=origin{
+            if value.get("hub_origin").and_then(|v|v.as_str())!=Some(origin)||
+                value.get("agent_handle").and_then(|v|v.as_str())!=Some(self.handle.as_str()){
+                return Err(BridgeError::Envelope);
+            }
+        }
         let b:WireBudget=serde_json::from_value(value.get("candidate").and_then(|c|c.get("required")).cloned().ok_or(BridgeError::Envelope)?)
             .map_err(|_|BridgeError::Envelope)?;
         if b.profile.as_deref()!=Some(aegis_node_core::admission::CPU_TIME_US_V1)||!b.valid_profile()||
