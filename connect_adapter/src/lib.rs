@@ -17,6 +17,7 @@ pub mod storage_settings;
 pub mod platform_consent;
 pub mod native_device_crypto;
 pub mod native_ffi;
+pub mod personal_cpu;
 
 #[derive(Debug)]
 pub enum BridgeError{Transport(TransportError),Envelope,Store(StoreError),Runtime(RunError)}
