@@ -34,3 +34,22 @@ Do not use before actual signed app/SDK build, native test device verification,
 shared binding/receipt integration, protected enrollment persistence,
 cancellation/reap and enforced same-unit resource proof. No platform
 activation until Linux closure/owner release gates.
+
+## Build and install boundary
+
+The macOS SwiftPM manifest compiles only the existing native library on a
+supported Mac. Build with the local approved Xcode/Swift toolchain:
+`swift build --package-path platform/macos`. This is not an app bundle,
+signed installer, or entitlement proof. The Android Kotlin file must be
+compiled against an actual Android SDK (API 33 or newer for the existing-key
+signer); integrate it into the owner-reviewed app module rather than
+introducing a second application identity or unpinned Gradle toolchain.
+
+The Rust `NativeDeviceCrypto` wrapper reuses the existing DeviceCrypto proof
+construction, validates lengths/platform and pins the existing public key.
+It is a typed in-process binding contract, not yet Swift C ABI or Android JNI.
+Platform glue must implement NativeKeyOps without exporting private keys and
+serialize signing with key rotation. Synthetic tests cannot prove Keychain
+or Keystore support. Do not produce or install a runnable package until
+actual SDK build, signing/entitlements, binding, enrollment persistence,
+resource enforcement, restart and independent review pass.

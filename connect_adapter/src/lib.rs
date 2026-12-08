@@ -14,6 +14,7 @@ pub mod device_authority;
 pub mod node_enrollment;
 pub mod node_pop;
 pub mod storage_settings;
+pub mod native_device_crypto;
 
 #[derive(Debug)]
 pub enum BridgeError{Transport(TransportError),Envelope,Store(StoreError),Runtime(RunError)}
