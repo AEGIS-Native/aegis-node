@@ -75,50 +75,44 @@ class TrialActivity : Activity() {
             setBackgroundColor(Color.parseColor("#F4F7FC"))
         }
 
-        // 1) AEGIS Hub top bar matching mobile Studio header (#FFFFFF, #DCE5F5 border, #283D86 shield mark)
+        // 1) AEGIS Hub mobile top bar matching aegis-hub app/studio CSS at 390px:
+        // .topline background #1d2644, color #c7ceef, min-height 44px, padding 0 12px.
+        val appVersion = runCatching {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.1.0"
+        }.getOrDefault("0.1.0")
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.WHITE)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+            minimumHeight = dp(44)
+            setBackgroundColor(Color.parseColor("#1D2644"))
+            setPadding(dp(12), 0, dp(12), 0)
         }
-        val shieldBadge = TextView(this).apply {
-            text = "\uD83D\uDEE1"
-            textSize = 18f
+        val topStatusIcon = TextView(this).apply {
+            text = "\u25CF"
+            textSize = 10f
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#E6EFFF"))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#283D86"))
-                cornerRadius = dp(10).toFloat()
-            }
-            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply {
-                marginEnd = dp(12)
+            setTextColor(Color.parseColor("#A8E7D1"))
+            layoutParams = LinearLayout.LayoutParams(dp(14), dp(14)).apply {
+                marginEnd = dp(8)
             }
         }
-        val headerTitles = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        headerTitles.addView(TextView(this).apply {
+        val topHubTitle = TextView(this).apply {
             text = "AEGIS Hub"
-            textSize = 18f
+            textSize = 13f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#1D2C49"))
-        })
-        headerTitles.addView(TextView(this).apply {
-            text = "AEGIS Node · Staging Trial"
-            textSize = 12f
-            setTextColor(Color.parseColor("#66768A"))
-        })
-        topBar.addView(shieldBadge)
-        topBar.addView(headerTitles)
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val topProductVersion = TextView(this).apply {
+            text = "AEGIS Node $appVersion"
+            textSize = 11f
+            setTextColor(Color.parseColor("#C7CEEF"))
+        }
+        topBar.addView(topStatusIcon)
+        topBar.addView(topHubTitle)
+        topBar.addView(topProductVersion)
         rootContainer.addView(topBar)
-        rootContainer.addView(View(this).apply {
-            setBackgroundColor(Color.parseColor("#DCE5F5"))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(1).coerceAtLeast(1)
-            )
-        })
 
         val scrollView = ScrollView(this).apply {
             isFillViewport = true
@@ -444,9 +438,16 @@ class TrialActivity : Activity() {
             val scale = runCatching {
                 Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1.0f)
             }.getOrDefault(1.0f)
+            if (state == NodeUiState.PAUSED) {
+                topStatusIcon.text = "\u25A0"
+                topStatusIcon.setTextColor(Color.parseColor("#C7CEEF"))
+            } else {
+                topStatusIcon.text = "\u25CF"
+                topStatusIcon.setTextColor(Color.parseColor(if (state == NodeUiState.BLOCKED) "#F4A3A3" else "#A8E7D1"))
+            }
             if (NodeLiveStatus.shouldPulse(state, scale)) {
                 if (pulseAnimator == null) {
-                    pulseAnimator = ObjectAnimator.ofFloat(stateBadge, "alpha", 1f, 0.55f).apply {
+                    pulseAnimator = ObjectAnimator.ofFloat(topStatusIcon, "alpha", 1f, 0.35f).apply {
                         duration = 900L
                         repeatMode = ValueAnimator.REVERSE
                         repeatCount = ValueAnimator.INFINITE
@@ -456,7 +457,7 @@ class TrialActivity : Activity() {
             } else {
                 pulseAnimator?.cancel()
                 pulseAnimator = null
-                stateBadge.alpha = 1f
+                topStatusIcon.alpha = 1f
             }
         }
 
