@@ -162,6 +162,23 @@ mod tests{
         assert!(device_exchange(&mut c,"https://hub.example",&hash,&pk,0).is_err());
         assert!(c.signed.is_empty());
     }
+    // SHARED TEST VECTOR with the Hub (aegis-hub tests/device-pairing.test.mjs 'shared vector') and the Android DevicePairingTest: the SAME literal through THIS (Rust/JNI) builder,
+    // which is what the app actually signs through (AKI MAIL-046035FB). Public key = bytes 1..=32.
+    struct SeqKey{signed:Vec<u8>}
+    impl DeviceCrypto for SeqKey{
+        fn public_key(&mut self)->Result<[u8;32],()>{let mut k=[0u8;32];for i in 0..32{k[i]=(i+1) as u8;}Ok(k)}
+        fn sha256(&mut self,_b:&[u8])->Result<[u8;32],()>{Ok([4;32])}
+        fn sign_ed25519(&mut self,b:&[u8])->Result<[u8;64],()>{self.signed=b.to_vec();Ok([2;64])}
+    }
+    #[test]
+    fn device_exchange_shared_vector_matches_hub_and_android_literal(){
+        let mut c=SeqKey{signed:Vec::new()};
+        let pk="AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=";
+        let hash="937cb2f2d19f598a073f4d4eabd2f5aa2b44b803ae647b9ea2d5530fca8834de";
+        device_exchange(&mut c,"https://ai-agent-world-staging.tradefabric-ops.workers.dev",hash,pk,1796738000000).unwrap();
+        assert_eq!(String::from_utf8(c.signed).unwrap(),
+            "aegis-node-enroll/v1|https://ai-agent-world-staging.tradefabric-ops.workers.dev|937cb2f2d19f598a073f4d4eabd2f5aa2b44b803ae647b9ea2d5530fca8834de||AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=|1796738000000");
+    }
     #[test]
     fn rotation_signs_with_new_key_and_exact_current_credential(){
         let mut c=Crypto::default();let mut b=old();
