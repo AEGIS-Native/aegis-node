@@ -86,7 +86,7 @@ pub fn enrollment<C:DeviceCrypto>(c:&mut C,origin:&str,code:&str,node:&str,t:u64
     let msg=format!("aegis-node-enroll/v1|{origin}|{}|{node}|{p}|{t}",hex(&digest));
     finish(c,fp,p,t,&msg)
 }
-/// Decision 29300: domain-separated device exchange proof. Only the
+/// Decision 29300: reuse Hub OAuth device enrollment proof domain. Only the
 /// already hashed one-use code and exact public key from the original
 /// pending request are accepted. Caller supplies the pinned origin and
 /// fresh clock; Hub verifies PKCE, time, scope, signature and one-use code.
@@ -95,7 +95,8 @@ pub fn device_exchange<C:DeviceCrypto>(c:&mut C,origin:&str,code_hash:&str,expec
         !time_ok(t){return Err(ProofError::InvalidInput);}
     let(fp,p)=key(c)?;
     if p!=expected_public{return Err(ProofError::InvalidInput);}
-    let msg=format!("aegis-device-exchange/v1|{origin}|{code_hash}|{p}|{t}");
+    // Hub 52eb8d24 assigns Node ID after consent; its signed node slot is empty.
+    let msg=format!("aegis-node-enroll/v1|{origin}|{code_hash}||{p}|{t}");
     let proof=finish(c,fp,p,t,&msg)?;
     if base64(&c.public_key().map_err(|_|ProofError::Crypto)?)!=expected_public{return Err(ProofError::Crypto);}
     Ok(proof)
@@ -152,7 +153,7 @@ mod tests{
         let mut c=Crypto::default();let pk=base64(&[1;32]);let hash="ab".repeat(32);
         let p=device_exchange(&mut c,"https://hub.example",&hash,&pk,1000).unwrap();
         assert_eq!(String::from_utf8(c.signed.clone()).unwrap(),
-            format!("aegis-device-exchange/v1|https://hub.example|{hash}|{pk}|1000"));
+            format!("aegis-node-enroll/v1|https://hub.example|{hash}||{pk}|1000"));
         assert_eq!(p.public_key_b64,pk);
         c.signed.clear();
         assert!(device_exchange(&mut c,"https://hub.example",&hash,&base64(&[2;32]),1000).is_err());
