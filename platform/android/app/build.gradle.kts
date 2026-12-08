@@ -1,0 +1,54 @@
+plugins {
+    id("com.android.application") version "8.7.3"
+    id("org.jetbrains.kotlin.android") version "2.2.21"
+}
+val selectedAbi = providers.gradleProperty("aegisAbi").orElse("arm64-v8a").get()
+require(selectedAbi in setOf("arm64-v8a", "x86_64"))
+val nativeDir = providers.gradleProperty("aegisNativeDir").orNull
+    ?: error("Supply -PaegisNativeDir=<absolute directory of reviewed NDK output>")
+val nativeFile = file(nativeDir).resolve("libaegis_node_platform_jni.so")
+require(java.io.File(nativeDir).isAbsolute && nativeFile.isFile && nativeFile.length() > 0) {
+    "Exact ABI-matching native library required"
+}
+val nativeSources by tasks.registering(Sync::class) {
+    from(rootProject.projectDir) { include("NodePlatform.kt", "AndroidProofBridge.kt") }
+    into(layout.buildDirectory.dir("generated/aegisNativeSources"))
+}
+val nativeLibraries by tasks.registering(Sync::class) {
+    from(nativeFile) { into(selectedAbi) }
+    into(layout.buildDirectory.dir("generated/aegisJniLibs"))
+}
+android {
+    namespace = "aegis.node.platform"
+    compileSdk = 35
+    buildToolsVersion = "34.0.0"
+    defaultConfig {
+        // Isolated test identity only; distribution identity/signing requires owner approval.
+        applicationId = "aegis.node.platform.trial"
+        minSdk = 29
+        targetSdk = 35
+        versionCode = 1
+        versionName = "0.1.0-trial"
+        ndk { abiFilters += selectedAbi }
+    }
+    buildTypes {
+        debug {
+            signingConfig = null
+            isMinifyEnabled = false
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    sourceSets.getByName("main").apply {
+        java.srcDir(nativeSources.map { it.destinationDir })
+        jniLibs.srcDir(nativeLibraries.map { it.destinationDir })
+    }
+}
+kotlin { jvmToolchain(17) }
+androidComponents.beforeVariants(androidComponents.selector().withBuildType("release")) {
+    it.enable = false
+}
+tasks.named("preBuild") { dependsOn(nativeSources, nativeLibraries) }
+dependencies { testImplementation("junit:junit:4.13.2") }

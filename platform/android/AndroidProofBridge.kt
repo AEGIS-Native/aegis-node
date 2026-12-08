@@ -4,6 +4,8 @@ package aegis.node.platform
 // registration, service, or network call. The caller serializes key rotation.
 object AndroidProofBridge {
     init { System.loadLibrary("aegis_node_platform_jni") }
+    // A successful library load only; never a proof or activation.
+    fun libraryLoaded(): Boolean = true
     private external fun proof(key: AndroidExistingDeviceCrypto, request: ByteArray): ByteArray?
     fun enrollmentProof(key: AndroidExistingDeviceCrypto, request: ByteArray): ByteArray {
         require(request.size in 1..4096)
