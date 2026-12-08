@@ -26,6 +26,13 @@ impl CpuSupply{
             Self::OwnerAllocated{day_start_ms,day_end_ms,..}=>start==day_start_ms&&end==day_end_ms,
         }
     }
+    pub fn matches_device(self,device:&aegis_node_core::device::store::CpuTimeDevice)->bool{
+        match self{
+            Self::MeasuredIdle{..}=>true,
+            Self::OwnerAllocated{per_day_cpu_us,day_start_ms,day_end_ms,..}=>
+                device.matches_allocated_day(day_start_ms,day_end_ms,per_day_cpu_us),
+        }
+    }
     fn ceiling(self,platform:Platform,now:u64)->Option<u64>{
         match (platform,self){
             (Platform::Macos,Self::MeasuredIdle{idle_cpu_us}) if idle_cpu_us<=JSON_SAFE_MAX=>Some(idle_cpu_us),
@@ -87,9 +94,10 @@ pub fn cpu_inputs(platform:Platform,owner:ProfiledBudget<'_>,e:Option<CpuWorkerE
     match e.supply{
         CpuSupply::MeasuredIdle{..}=>Some((sample(ceiling),sample(e.enforced_cpu_us.min(owner.budget.compute_units)))),
         CpuSupply::OwnerAllocated{day_end_ms,..}=>{
-            if e.valid_until_ms>day_end_ms{return None;}
-            let daily=ceiling.min(owner.budget.compute_units);
-            Some((sample(daily),sample(daily)))
+            // Never reinterpret a smaller current grant as a new day
+            // allowance. Stop instead of shrinking/refilling the day sample.
+            if e.valid_until_ms>day_end_ms||owner.budget.compute_units<ceiling{return None;}
+            Some((sample(ceiling),sample(ceiling)))
         }
     }
 }

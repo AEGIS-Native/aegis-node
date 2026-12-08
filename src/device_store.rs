@@ -558,6 +558,22 @@ impl CpuTimeDevice{
     pub fn open(dir:&Path)->Result<Self>{Ok(Self(DurableDevice::open_inner(dir,true)?))}
     pub fn remaining_cpu_us(&self)->u64{self.0.remaining().compute_units}
     pub fn starts_at_ms(&self)->u64{self.0.window.starts_at_ms}
+    /// Check the exact original allocated day against the existing
+    /// persisted allocation and cumulative sample. No second ledger,
+    /// rollover or refill. Allocated providers always project the full
+    /// immutable day ceiling; any changed ceiling denies until a lawful
+    /// subsequent allocation is established by the owner host.
+    pub fn matches_allocated_day(&self,start:u64,end:u64,daily:u64)->bool{
+        let w=&self.0.window;
+        if self.0.ready().is_err()||start!=w.starts_at_ms||end!=w.expires_at_ms||
+            daily==0||daily>JSON_SAFE_MAX||end<=start||end-start>86_400_000||
+            w.remaining.compute_units>daily{return false;}
+        match w.compute_sample.last{
+            None=>w.leases.is_empty()&&w.claim_hold.is_none()&&w.remaining.compute_units==daily,
+            Some(o)=>o.availability==Availability::Available(daily)&&
+                w.compute_sample.remaining.is_some_and(|n|n<=daily),
+        }
+    }
     pub fn node_id(&self)->&str{self.0.node_id()}
     pub fn expires_at_ms(&self)->u64{self.0.expires_at_ms()}
     pub fn new_lease_slots(&self,now:u64)->Result<usize>{self.0.new_lease_slots(now)}

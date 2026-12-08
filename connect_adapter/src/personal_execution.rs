@@ -49,9 +49,10 @@ where T:SessionTransport,S:DeviceConsentSource,P:PlatformSafetySource{
         let owner=ProfiledBudget{profile:CPU_TIME_US_V1,budget:w.limit};
         let (observed,enforced)=cpu_inputs(platform,owner,Some(sample),now)?;
         cpu_time_v1_inputs(required,owner,observed,enforced,now).ok()?;
-        Some((owner,observed,enforced,now))
+        Some((owner,observed,enforced,now,sample.supply))
     };
-    let (owner,observed,enforced,now)=gate().ok_or_else(deny)?;
+    let (owner,observed,enforced,now,supply)=gate().ok_or_else(deny)?;
+    if !supply.matches_device(device){return Err(deny());}
     if device.new_lease_slots(now)?==0{return Err(deny());}
     device.hold_claim(ClaimHold{key:key.into(),mission:selected.issue_id().into(),agent:agent.into(),
         policy_revision:selected.policy_revision(),required:required.budget},required,owner,observed,enforced,now)?;
@@ -59,7 +60,12 @@ where T:SessionTransport,S:DeviceConsentSource,P:PlatformSafetySource{
     // evidence again after the durable write; an expired hold is not retried.
     let expiry=device.expires_at_ms();
     session.claim_cpu_time_selected_bound(selected,agent,&binding.identity.origin,key,|_|
-        gate().is_some_and(|(_,_,_,at)|at>=now&&at<expiry))
+        gate().is_some_and(|(_,_,_,at,current_supply)|at>=now&&at<expiry&&
+            match (supply,current_supply){
+                (crate::personal_cpu::CpuSupply::OwnerAllocated{..},_)=>supply==current_supply,
+                (crate::personal_cpu::CpuSupply::MeasuredIdle{..},crate::personal_cpu::CpuSupply::MeasuredIdle{..})=>true,
+                _=>false,
+            }))
 }
 
 /// No operation until a current exact enrolled device AND typed local
@@ -95,7 +101,7 @@ where T:SessionTransport,A:LocalAuthority,S:DeviceConsentSource,P:PlatformSafety
     let at=auth.now_ms();
     let p=|budget|ProfiledBudget{profile:CPU_TIME_US_V1,budget};
     let e=worker_evidence.ok_or_else(deny)?;
-    if !e.supports(attempt.reservation.compute_units)||!e.supply.matches_window(device.starts_at_ms(),device.expires_at_ms()){return Err(deny());}
+    if !e.supports(attempt.reservation.compute_units)||!e.supply.matches_device(device){return Err(deny());}
     let _=cpu_inputs(platform,p(pre.owner_limit),Some(e),at).ok_or_else(deny)?;
     let (remote,grant,now)=session.cpu_time_binding(&attempt,revision,&mut auth).ok_or_else(deny)?;
     let (observed,enforced)=cpu_inputs(platform,p(grant.owner_limit),worker_evidence,now).ok_or_else(deny)?;
@@ -264,6 +270,16 @@ mod tests{
             ||{reads.set(reads.get()+1);110}).is_err());
         assert_eq!(samples.get(),2);assert_eq!(reads.get(),2);
         assert!(d.pending_claim().is_some());assert_eq!(d.remaining_cpu_us(),100);
+    }
+    #[test]fn allocated_day_limit_cannot_change_after_reservation_or_restart(){
+        let t=Temp::new();let(d,_a,_b,_l,_c,_e)=fixture(&t);
+        assert!(d.matches_allocated_day(100,500,100));
+        assert!(!d.matches_allocated_day(100,500,99));
+        assert!(!d.matches_allocated_day(100,501,100));
+        drop(d);let d=CpuTimeDevice::open(&t.0).unwrap();
+        assert!(d.matches_allocated_day(100,500,100));
+        assert!(!d.matches_allocated_day(100,500,200));
+        assert!(d.pending_claim().is_some());
     }
     #[test]fn missing_provider_or_stop_never_reads_mission_or_debits(){
         for case in 0..3{
