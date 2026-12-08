@@ -265,6 +265,10 @@ class NodeObservationJob : JobService() {
             }
             val claimKey = "wake_" + java.util.UUID.randomUUID().toString().replace("-", "").take(16)
             val allocatedCpuUs = AndroidBackground.currentCpuMinutes(c).toLong() * 60_000_000L
+            val dayStartMs = (now / 86_400_000L) * 86_400_000L
+            val dayEndMs = dayStartMs + 86_400_000L
+            val perWakeCpuUs = 2_000_000L
+            val workerMemoryBytes = (policy.minimumFreeMemory.coerceAtMost(128L * 1024L * 1024L)).coerceAtLeast(16L * 1024L * 1024L)
             AndroidBackground.updateTurnState(
                 c,
                 NodeUiState.RUNNING,
@@ -276,6 +280,7 @@ class NodeObservationJob : JobService() {
             val req = org.json.JSONObject()
                 .put("origin", ConnectCodeParser.STAGING_ORIGIN)
                 .put("store_dir", vault.cpuStoreDir().absolutePath)
+                .put("native_dir", c.applicationInfo.nativeLibraryDir)
                 .put("owner_id", ownerId)
                 .put("agent_id", agentId)
                 .put("node_id", nodeId)
@@ -283,11 +288,14 @@ class NodeObservationJob : JobService() {
                 .put("claim_key", claimKey)
                 .put("consent_age_ms", 60_000L)
                 .put("status_age_ms", 60_000L)
-                .put("max_cpu_us", allocatedCpuUs)
+                .put("memory_bytes", workerMemoryBytes)
+                .put("diagnostic_budget_cpu_us", 4_000_000L)
+                .put("per_wake_cpu_us", perWakeCpuUs)
+                .put("per_day_cpu_us", allocatedCpuUs)
+                .put("day_start_ms", dayStartMs)
+                .put("day_end_ms", dayEndMs)
                 .put("consent_checked_at_ms", sample.observedAtMs)
                 .put("consent_expires_at_ms", now + 300_000L)
-                .put("idle_cpu_us", 1_000_000L)
-                .put("enforced_cpu_us", 1_000_000L)
                 .toString()
                 .toByteArray(Charsets.UTF_8)
             val rc = host.runBackgroundTurn(req)

@@ -8,6 +8,19 @@ use aegis_node_core::{Attempt,admission::{AdmissionGrant,ProfiledResources,JSON_
 use sha2::{Digest,Sha256};
 use std::{path::Path,os::unix::fs::MetadataExt,process::{Command,Stdio},time::{Duration,Instant}};
 pub mod host_idle;
+#[cfg(any(target_os="android", test))]
+pub mod android_turn_ffi;
+
+#[used]
+static _REEXPORT_ENROLL_FFI: (
+    unsafe extern "C" fn(*mut std::ffi::c_void, Option<unsafe extern "C" fn(*mut std::ffi::c_void, u32, *const u8, usize, *mut u8, usize) -> i32>, *const u8, usize) -> i32,
+    unsafe extern "C" fn(*mut std::ffi::c_void, Option<unsafe extern "C" fn(*mut std::ffi::c_void, u32, *const u8, usize, *mut u8, usize) -> i32>, *const u8, usize) -> i32,
+    unsafe extern "C" fn(u32, *mut std::ffi::c_void, Option<unsafe extern "C" fn(*mut std::ffi::c_void, u32, *const u8, usize, *mut u8, usize) -> i32>, *const u8, usize, *mut u8, usize) -> i32,
+) = (
+    aegis_node_connect_adapter::android_enrollment_ffi::aegis_node_android_enroll_v1,
+    aegis_node_connect_adapter::android_enrollment_ffi::aegis_node_android_recover_v1,
+    aegis_node_connect_adapter::native_ffi::aegis_node_native_enrollment_proof_v1,
+);
 pub const WORKLOAD:&str="sha256-zero-16m-v1";
 const EXPECTED:&str="080acf35a507ac9849cfcba47dc2ad83e01b75663a516279c8b9d243b719643e";
 const WORKER:&str="libaegis_node_cpu_worker.so";
@@ -148,7 +161,7 @@ impl FixedWorkerProbe{
     /// Decision 29042: no /proc/stat dependency on Android. Only a verified
     /// packaged worker and the explicit immutable day/wake allocation.
     /// The caller must enforce live OS safety/consent and the durable ledger.
-    #[cfg(target_os="android")]
+    #[cfg(any(target_os="android",test))]
     pub fn android_evidence(&self,dir:&Path,memory_bytes:u64,required_cpu_us:u64,
         supply:aegis_node_connect_adapter::personal_cpu::CpuSupply,now:u64)
         ->Option<aegis_node_connect_adapter::personal_cpu::CpuWorkerEvidence>{

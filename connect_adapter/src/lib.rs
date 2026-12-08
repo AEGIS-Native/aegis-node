@@ -20,7 +20,7 @@ pub mod native_ffi;
 pub mod personal_cpu;
 pub mod personal_enrollment;
 pub mod android_enrollment_ffi;
-pub mod android_execution_ffi;
+pub mod android_turn_wire;
 pub mod personal_recovery;
 pub mod session_transport;
 pub mod personal_execution;

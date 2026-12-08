@@ -33,8 +33,8 @@ android)
   test -x "$linker"
   envkey="CARGO_TARGET_$(printf '%s' "$target" | tr '[:lower:]-' '[:upper:]_')_LINKER"
   export "$envkey=$linker"
-  cargo rustc --offline --locked --manifest-path "$root/connect_adapter/Cargo.toml" --target "$target" --lib --release --crate-type staticlib
-  archive="$CARGO_TARGET_DIR/$target/release/libaegis_node_connect_adapter.a"
+  cargo rustc --offline --locked --manifest-path "$root/platform/fixed-worker/Cargo.toml" --target "$target" --lib --release --crate-type staticlib
+  archive="$CARGO_TARGET_DIR/$target/release/libaegis_node_fixed_worker.a"
   test -s "$archive"
   cmake -S "$root/platform/android" -B "$out/ndk" -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI="$AEGIS_ANDROID_ABI" -DANDROID_PLATFORM=android-29 -DAEGIS_NODE_RUST_ARCHIVE="$archive" -DCMAKE_BUILD_TYPE=Release
   cmake --build "$out/ndk" --config Release
