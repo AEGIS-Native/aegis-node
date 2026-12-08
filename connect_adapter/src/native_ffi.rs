@@ -94,7 +94,7 @@ mod tests{
         if fail||!matches!((op,n),(1,32)|(2,32)|(3,64)){return -1;}
         if op==3{
             let b=unsafe{std::slice::from_raw_parts(input,len)};
-            if !b.starts_with(b"aegis-node-enroll/v1|https://hub.example|")&&!b.starts_with(b"aegis-device-exchange/v1|https://hub.example|"){return -1;}
+            if !b.starts_with(b"aegis-node-enroll/v1|https://hub.example|"){return -1;}
         }
         unsafe{std::ptr::write_bytes(out,op as u8,n);}
         0
