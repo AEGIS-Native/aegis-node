@@ -123,6 +123,18 @@ class DevicePairingTest {
     }
 
     @Test
+    fun fixedVectorMatchesHubSignedBytes() {
+        // Shared vector: Hub 52eb8d24 verifies aegis-node-enroll/v1|origin|sha256hex(code)||pub_b64|issued_at (empty node slot).
+        val code = "devc_" + "ab".repeat(32)
+        val pub = ByteArray(32) { (it + 1).toByte() }
+        val msg = String(DevicePairing.exchangeSigningMessage(origin, code, pub, 1000L), Charsets.UTF_8)
+        assertEquals(
+            "aegis-node-enroll/v1|$origin|937cb2f2d19f598a073f4d4eabd2f5aa2b44b803ae647b9ea2d5530fca8834de||AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=|1000",
+            msg
+        )
+    }
+
+    @Test
     fun crashAtomicPairBundleProcessDeathStagesAndLegacyPreservation() {
         val dir = Files.createTempDirectory("aegis-pair-vault-test").toFile()
         try {

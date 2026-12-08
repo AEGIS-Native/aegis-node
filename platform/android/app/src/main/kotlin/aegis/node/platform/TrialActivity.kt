@@ -350,59 +350,6 @@ class TrialActivity : Activity() {
         enrollCard.addView(connectBtn)
         enrollCard.addView(enrollFeedback)
 
-        val fallbackToggle = TextView(this).apply {
-            text = "Use manual Connect codes (fallback)"
-            textSize = 12f
-            setTextColor(Color.parseColor("#2B59C3"))
-            setPadding(0, dp(10), 0, dp(4))
-        }
-        val manualBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-        }
-
-        fun makeInput(hintText: String, secret: Boolean): EditText = EditText(this).apply {
-            hint = hintText
-            imeOptions = EditorInfo.IME_ACTION_DONE
-            isSingleLine = true
-            inputType = if (secret) {
-                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            } else {
-                InputType.TYPE_CLASS_TEXT
-            }
-            setOnEditorActionListener { v, actionId, _ ->
-                if (actionId == EditorInfo.IME_ACTION_DONE) {
-                    hideKeyboard(v)
-                    v.clearFocus()
-                    true
-                } else {
-                    false
-                }
-            }
-            setOnFocusChangeListener { v, hasFocus ->
-                if (hasFocus) {
-                    scrollView.post {
-                        scrollView.smoothScrollTo(0, (v.top + enrollCard.top).coerceAtLeast(0))
-                    }
-                }
-            }
-        }
-
-        val ownerIdInput = makeInput("Owner ID (own_...)", secret = false)
-        val agentIdInput = makeInput("Agent ID (agt_...)", secret = false)
-        val nodeCodeInput = makeInput("NODE Connect code (aaw_cc_...)", secret = true)
-        val agentCodeInput = makeInput("STANDARD Agent Connect code (aaw_cc_...)", secret = true)
-        val enrollBtn = Button(this).apply { text = "Enroll Node + STANDARD Agent" }
-        manualBox.addView(ownerIdInput)
-        manualBox.addView(agentIdInput)
-        manualBox.addView(nodeCodeInput)
-        manualBox.addView(agentCodeInput)
-        manualBox.addView(enrollBtn)
-        fallbackToggle.setOnClickListener {
-            manualBox.visibility = if (manualBox.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-        }
-        enrollCard.addView(fallbackToggle)
-        enrollCard.addView(manualBox)
         body.addView(enrollCard)
 
         scrollView.addView(body)
@@ -577,68 +524,6 @@ class TrialActivity : Activity() {
             refresh()
         }
 
-        enrollBtn.setOnClickListener {
-            hideKeyboard()
-            val ownerId = ownerIdInput.text.toString().trim()
-            val agentId = agentIdInput.text.toString().trim()
-            val pair = try {
-                require(ownerId.startsWith("own_")) { "Owner ID must start with own_" }
-                require(agentId.startsWith("agt_")) { "Agent ID must start with agt_" }
-                ConnectCodeParser.parseConnectCodePair(
-                    nodeCodeInput.text.toString(),
-                    agentCodeInput.text.toString()
-                )
-            } catch (e: Exception) {
-                showResult(enrollFeedback, e.message ?: "Invalid enrollment input")
-                return@setOnClickListener
-            }
-            enrollFeedback.text = "Enrolling against staging..."
-            ioExecutor.execute {
-                val outcome = try {
-                    val nodeId = AndroidEnrollmentVault.loadOrCreateNodeId(this@TrialActivity)
-                    val vault = AndroidEnrollmentVault(this@TrialActivity, nodeId)
-                    if (!vault.hasExistingNode()) {
-                        vault.initializeNew()
-                    }
-                    val transport = AndroidConnectEnrollment(ConnectCodeParser.STAGING_ORIGIN)
-                    val host = AndroidEnrollmentHost(vault, transport)
-                    if (!vault.hasExistingNode()) {
-                        val req = JSONObject()
-                            .put("origin", ConnectCodeParser.STAGING_ORIGIN)
-                            .put("owner_id", ownerId)
-                            .put("agent_id", agentId)
-                            .put("node_id", nodeId)
-                            .put("label", "Android")
-                            .put("connect_code", pair.nodeConnectCode)
-                            .toString()
-                            .toByteArray(Charsets.UTF_8)
-                        host.enrollOnce(req)
-                    }
-                    if (!vault.hasAgentCredential()) {
-                        val agentBytes = transport.redeemAgentConnectCode(pair.agentConnectCode, agentId)
-                        try {
-                            vault.storeAgentCredential(agentBytes)
-                        } finally {
-                            agentBytes.fill(0)
-                        }
-                    }
-                    val metaFile = File(noBackupFilesDir, "aegis-enrollment-v1/meta.json")
-                    metaFile.writeText(
-                        JSONObject().put("owner_id", ownerId).put("agent_id", agentId).toString(),
-                        Charsets.UTF_8
-                    )
-                    "Enrolled node + sealed STANDARD agent key"
-                } catch (_: Exception) {
-                    "Enrollment refused or failed (reconcile before retry)"
-                }
-                runOnUiThread {
-                    nodeCodeInput.text.clear()
-                    agentCodeInput.text.clear()
-                    showResult(enrollFeedback, outcome)
-                    refresh()
-                }
-            }
-        }
 
         val pendingFile = File(noBackupFilesDir, "aegis-enrollment-v1/pending_pairing.json")
 
@@ -744,28 +629,33 @@ class TrialActivity : Activity() {
                         throw DevicePairingException("DEVICE_PROOF_INVALID")
                     }
                     val issuedAtMs = System.currentTimeMillis()
-                    val msg = DevicePairing.exchangeSigningMessage(
-                        pending.origin,
-                        code,
-                        pub,
-                        issuedAtMs
-                    )
-                    val sigB64 = Base64.getEncoder().encodeToString(crypto.signEd25519(msg))
+                    val codeSha256Hex = DevicePairing.sha256Hex(code.toByteArray(Charsets.UTF_8))
+                    val proofReq = JSONObject()
+                        .put("origin", pending.origin)
+                        .put("code_sha256_hex", codeSha256Hex)
+                        .put("expected_public_key_b64", pending.devicePubB64)
+                        .put("issued_at_ms", issuedAtMs)
+                        .toString()
+                        .toByteArray(Charsets.UTF_8)
+                    val proofBytes = AndroidProofBridge.deviceExchangeProof(crypto, proofReq)
+                    val proofJson = JSONObject(proofBytes.toString(Charsets.UTF_8))
+                    val sigB64 = proofJson.getString("signature_b64")
+                    val proofPubB64 = proofJson.getString("public_key_b64")
+                    val proofIssuedAtMs = proofJson.getLong("issued_at_ms")
+                    val fpArray = proofJson.getJSONArray("public_key_fingerprint")
                     val paired = AndroidConnectEnrollment(pending.origin)
-                        .exchangeDevicePairing(code, verifier, issuedAtMs, sigB64)
+                        .exchangeDevicePairing(code, verifier, proofIssuedAtMs, sigB64)
 
-                    val fingerprint = MessageDigest.getInstance("SHA-256").digest(pub)
-                    val fpArray = JSONArray().apply { fingerprint.forEach { put(it.toInt() and 0xFF) } }
                     val nodeRecord = JSONObject()
                         .put("version", 1)
-                        .put("origin", ConnectCodeParser.STAGING_ORIGIN)
+                        .put("origin", pending.origin)
                         .put("owner_id", paired.ownerId)
                         .put("agent_id", paired.agentId)
                         .put("node_id", paired.nodeId)
                         .put("platform", "android")
                         .put("key_generation", 1)
                         .put("public_key_fingerprint", fpArray)
-                        .put("public_key_b64", pubB64)
+                        .put("public_key_b64", proofPubB64)
                         .put("credential_id", paired.nodeCredentialId)
                         .put("expires_at_ms", paired.nodeExpiresAtMs)
                         .put("credential", paired.nodeCredential)
