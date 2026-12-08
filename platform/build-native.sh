@@ -21,7 +21,11 @@ macos)
   archive="$CARGO_TARGET_DIR/$target/release/libaegis_node_connect_adapter.a"
   test -s "$archive"
   swift build --package-path "$root/platform/macos" --scratch-path "$out/swift" -c release -Xlinker "-L$(dirname "$archive")"
-  # Compile/link only; no app, entitlements, installer or notarization inferred.
+  cargo build --offline --locked --manifest-path "$root/platform/fixed-worker/Cargo.toml" --target "$target" --release --bin aegis-node-cpu-worker
+  test -s "$CARGO_TARGET_DIR/$target/release/aegis-node-cpu-worker"
+  cargo build --offline --locked --manifest-path "$root/platform/fixed-worker/Cargo.toml" --target "$target" --release --bin aegis-node-mac-status
+  test -s "$CARGO_TARGET_DIR/$target/release/aegis-node-mac-status"
+  # Compile only; no installation, launch, entitlements, or worker proof inferred.
   ;;
 android)
   : "${ANDROID_NDK_HOME:?approved existing NDK path required}"
