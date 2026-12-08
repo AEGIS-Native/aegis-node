@@ -87,21 +87,26 @@ internal object AndroidBackground {
  * Only one bounded observation per callback; never call jobFinished after
  * onStopJob. UI and service share the same app-private policy. */
 class NodeObservationJob : JobService() {
+    companion object { private val turns = BackgroundTurnGate() }
     private data class Run(val params: JobParameters,val stop: AtomicBoolean)
     private var active: Run? = null
     private val main = Handler(Looper.getMainLooper())
     override fun onStartJob(params: JobParameters): Boolean {
         val policy = AndroidBackground.current(this) ?: return false
         if (active != null) return false
-        val run = Run(params,AtomicBoolean(false))
+        val token = turns.acquire() ?: return false
+        val run = Run(params,token)
         active = run
-        Thread({
+        try { Thread({
             try {
                 if (!run.stop.get()) {
                     val sample = AndroidResources.read(this)
                     AndroidBackground.record(this,policy,sample,run.stop)
                 }
             } finally {
+                // Future worker integration must finish stop/reap before
+                // leaving this runner. onStopJob never releases this slot.
+                turns.release(run.stop)
                 main.post {
                     if (active === run) {
                         active = null
@@ -109,19 +114,23 @@ class NodeObservationJob : JobService() {
                     }
                 }
             }
-        },"aegis-node-observation").start()
+        },"aegis-node-observation").start() } catch (_: Exception) {
+            active = null
+            turns.release(run.stop)
+            return false
+        }
         return true
     }
     override fun onStopJob(params: JobParameters): Boolean {
         active?.takeIf { it.params === params || it.params.jobId == params.jobId }?.let {
-            it.stop.set(true)
+            turns.stop(it.stop)
             active = null
         }
         // Periodic policy controls next lawful wake; no immediate retry.
         return false
     }
     override fun onDestroy() {
-        active?.stop?.set(true)
+        active?.let { turns.stop(it.stop) }
         active = null
         super.onDestroy()
     }
