@@ -24,6 +24,7 @@ pub mod personal_recovery;
 pub mod session_transport;
 pub mod personal_execution;
 pub mod personal_receipt_recovery;
+pub mod macos_observation;
 use session_transport::SessionTransport;
 
 #[derive(Debug)]

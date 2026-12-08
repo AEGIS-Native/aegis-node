@@ -3,7 +3,7 @@
 //! receipt recovery. No new authority, credentials, claim, submit or timer.
 use aegis_node_connect_adapter::{node_enrollment::{EnrollmentBinding,Platform},
     personal_cpu::{cpu_inputs,CpuWorkerEvidence,CpuSupply},
-    platform_consent::PlatformSafety};
+    platform_consent::PlatformSafety,macos_observation::MacObservation};
 use aegis_node_core::{admission::ProfiledBudget,device::store::CpuTimeDevice};
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
@@ -23,7 +23,7 @@ fn live_safety(s:PlatformSafety,now:u64)->bool{
 /// The caller must supply an independently verified current binding, typed
 /// owner limit and genuine local containment proof; absence denies.
 pub fn inspect(device:&CpuTimeDevice,binding:&EnrollmentBinding,
-    owner:ProfiledBudget<'_>,safety:Option<PlatformSafety>,worker:Option<CpuWorkerEvidence>,
+    owner:ProfiledBudget<'_>,safety:Option<PlatformSafety>,os:Option<MacObservation>,worker:Option<CpuWorkerEvidence>,
     now:u64)->Inspection {
     use Inspection::*;
     if binding.platform!=Platform::Macos||binding.identity.node!=device.node_id()||
@@ -36,8 +36,13 @@ pub fn inspect(device:&CpuTimeDevice,binding:&EnrollmentBinding,
         Err(_)=>return Unavailable,
     }
     if now>=binding.expires_at_ms||!safety.is_some_and(|s|live_safety(s,now)){return Unavailable;}
+    let Some(os)=os.filter(|o|o.is_current(now)) else{return Unavailable;};
     let Some(e)=worker else{return Unavailable;};
-    if !matches!(e.supply,CpuSupply::MeasuredIdle{..}){return Unavailable;}
+    let CpuSupply::MeasuredIdle{idle_cpu_us}=e.supply else{return Unavailable;};
+    // The worker must be independently verified. It cannot inflate or
+    // extend the OS observation used for the same advisory projection.
+    if idle_cpu_us>os.idle_cpu_us()||e.observed_at_ms<os.observed_at_ms()||
+        e.valid_until_ms>os.valid_until_ms(){return Unavailable;}
     let Some((observed,enforced))=cpu_inputs(Platform::Macos,owner,Some(e),now)
         else{return Unavailable;};
     match device.new_lease_slots(now){
