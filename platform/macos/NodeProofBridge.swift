@@ -30,12 +30,24 @@ extension MacDeviceCrypto {
     // Input contains the one-use enrollment code; never log or persist it.
     // Return is only proof JSON, not an authenticated enrollment receipt.
     func enrollmentProof(request: Data) throws -> Data {
+        try nativeProof(request: request, exchange: false)
+    }
+    // The original pending request supplies pinned origin, code hash and key.
+    func deviceExchangeProof(request: Data) throws -> Data {
+        try nativeProof(request: request, exchange: true)
+    }
+    private func nativeProof(request: Data, exchange: Bool) throws -> Data {
         guard (1...4096).contains(request.count) else { throw NodePlatformError.denied }
         var output = [UInt8](repeating: 0, count: 512)
         let context = Unmanaged.passUnretained(self).toOpaque()
         let n = request.withUnsafeBytes { input in
             output.withUnsafeMutableBytes { out in
-                aegis_node_native_enrollment_proof_v1(1, context, nodeCryptoCallback,
+                if exchange {
+                    return aegis_node_native_device_exchange_proof_v1(1, context, nodeCryptoCallback,
+                        input.bindMemory(to: UInt8.self).baseAddress, input.count,
+                        out.bindMemory(to: UInt8.self).baseAddress, out.count)
+                }
+                return aegis_node_native_enrollment_proof_v1(1, context, nodeCryptoCallback,
                     input.bindMemory(to: UInt8.self).baseAddress, input.count,
                     out.bindMemory(to: UInt8.self).baseAddress, out.count)
             }
