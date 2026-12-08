@@ -1,0 +1,4 @@
+module AEGISNodeNative {
+  header "../../include/aegis_node_native_v1.h"
+  export *
+}
