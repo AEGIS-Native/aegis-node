@@ -11,6 +11,8 @@ use std::{path::Path,os::unix::fs::MetadataExt,process::{Command,Stdio},time::{D
 pub mod host_idle;
 #[cfg(target_os="macos")]
 mod macos_worker;
+#[cfg(any(target_os="macos",test))]
+pub mod macos_recovery;
 pub const WORKLOAD:&str="sha256-zero-16m-v1";
 const EXPECTED:&str="080acf35a507ac9849cfcba47dc2ad83e01b75663a516279c8b9d243b719643e";
 #[cfg(not(target_os="macos"))]

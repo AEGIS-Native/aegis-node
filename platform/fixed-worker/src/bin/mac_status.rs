@@ -5,11 +5,12 @@ use aegis_node_core::device::store::CpuTimeDevice;
 use std::path::Path;
 
 #[derive(Debug,PartialEq,Eq)]
-enum Gate { RecoverWorker, RecoverClaim, ClosedWindow, NoCapacity, InspectOnly }
-fn gate(pending:bool,unresolved:usize,start:u64,end:u64,now:u64,
+enum Gate { RecoverWorker, RecoverClaim, RecoverCandidate, ClosedWindow, NoCapacity, InspectOnly }
+fn gate(pending:bool,unresolved:usize,candidates:usize,start:u64,end:u64,now:u64,
         remaining:u64,slots:Option<usize>)->Gate {
     if unresolved>0{return Gate::RecoverWorker;}
     if pending{return Gate::RecoverClaim;}
+    if candidates>0{return Gate::RecoverCandidate;}
     if now<start||now>=end||slots.is_none(){return Gate::ClosedWindow;}
     if remaining==0||slots==Some(0){return Gate::NoCapacity;}
     Gate::InspectOnly
@@ -22,11 +23,12 @@ fn status(dir:&Path,node:&str,now:u64)->Result<String,&'static str>{
     let pending=device.pending_claim().is_some();
     let unresolved=device.unresolved().len();
     let slots=device.new_lease_slots(now).ok();
-    let state=gate(pending,unresolved,device.starts_at_ms(),device.expires_at_ms(),
+    let candidates=if unresolved==0{device.recovery_candidates().map_err(|_|"candidate_state_unavailable")?.len()}else{0};
+    let state=gate(pending,unresolved,candidates,device.starts_at_ms(),device.expires_at_ms(),
         now,device.remaining_cpu_us(),slots);
     // No node IDs, claim keys, lease IDs, private paths or credential data.
-    Ok(format!("state={:?} remaining_cpu_us={} window_start_ms={} window_end_ms={} unresolved_workers={} pending_claim={} execution_enabled=false",
-        state,device.remaining_cpu_us(),device.starts_at_ms(),device.expires_at_ms(),unresolved,pending))
+    Ok(format!("state={:?} remaining_cpu_us={} window_start_ms={} window_end_ms={} unresolved_workers={} pending_claim={} durable_candidates={} execution_enabled=false",
+        state,device.remaining_cpu_us(),device.starts_at_ms(),device.expires_at_ms(),unresolved,pending,candidates))
 }
 fn main(){
     let mut args=std::env::args_os().skip(1);
@@ -45,16 +47,19 @@ fn main(){
 mod tests{
     use super::*;
     #[test]fn recovery_precedes_capacity(){
-        assert_eq!(gate(true,1,10,20,30,0,None),Gate::RecoverWorker);
-        assert_eq!(gate(true,0,10,20,15,100,Some(1)),Gate::RecoverClaim);
+        assert_eq!(gate(true,1,0,10,20,30,0,None),Gate::RecoverWorker);
+        assert_eq!(gate(true,0,0,10,20,15,100,Some(1)),Gate::RecoverClaim);
+    }
+    #[test]fn candidate_precedes_capacity(){
+        assert_eq!(gate(false,0,1,10,20,15,100,Some(1)),Gate::RecoverCandidate);
     }
     #[test]fn closed_or_empty_never_ready(){
-        assert_eq!(gate(false,0,10,20,20,100,Some(1)),Gate::ClosedWindow);
-        assert_eq!(gate(false,0,10,20,9,100,Some(1)),Gate::ClosedWindow);
-        assert_eq!(gate(false,0,10,20,15,100,None),Gate::ClosedWindow);
-        assert_eq!(gate(false,0,10,20,15,0,Some(1)),Gate::NoCapacity);
-        assert_eq!(gate(false,0,10,20,15,100,Some(0)),Gate::NoCapacity);
-        assert_eq!(gate(false,0,10,20,15,100,Some(1)),Gate::InspectOnly);
+        assert_eq!(gate(false,0,0,10,20,20,100,Some(1)),Gate::ClosedWindow);
+        assert_eq!(gate(false,0,0,10,20,9,100,Some(1)),Gate::ClosedWindow);
+        assert_eq!(gate(false,0,0,10,20,15,100,None),Gate::ClosedWindow);
+        assert_eq!(gate(false,0,0,10,20,15,0,Some(1)),Gate::NoCapacity);
+        assert_eq!(gate(false,0,0,10,20,15,100,Some(0)),Gate::NoCapacity);
+        assert_eq!(gate(false,0,0,10,20,15,100,Some(1)),Gate::InspectOnly);
     }
     #[test]fn missing_never_creates(){
         let root=std::env::temp_dir().join(format!("aegis-mac-status-test-{}",std::process::id()));
