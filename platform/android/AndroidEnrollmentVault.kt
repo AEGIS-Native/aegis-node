@@ -37,8 +37,12 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
 
     private fun store(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     private fun syncDir() {
-        val fd = Os.open(dir.absolutePath, OsConstants.O_RDONLY or OsConstants.O_DIRECTORY, 0)
-        try { Os.fsync(fd) } finally { Os.close(fd) }
+        val fd = Os.open(dir.absolutePath, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW, 0)
+        try {
+            // Verify the actual opened descriptor; no ABI-specific O_DIRECTORY literal.
+            check(OsConstants.S_ISDIR(Os.fstat(fd).st_mode))
+            Os.fsync(fd)
+        } finally { Os.close(fd) }
     }
     private fun <T> locked(block: () -> T): T {
         check(dir.isDirectory || dir.mkdir())
