@@ -143,8 +143,14 @@ pub struct FixedWorkerProbe{
     worker_path:std::path::PathBuf,
     worker_dev:u64,
     worker_ino:u64,
+    worker_len:u64,
+    worker_mtime:(i64,i64),
+    worker_ctime:(i64,i64),
     verified_at_ms:u64,
     verified_at:Instant,
+    invalidated:bool,
+    allocation:Option<aegis_node_connect_adapter::personal_cpu::CpuSupply>,
+    last_projection_ms:u64,
 }
 #[derive(Debug)]
 pub enum ProbeOutcome{
@@ -158,28 +164,42 @@ impl FixedWorkerProbe{
     pub fn measured_cpu_us(&self)->u64{self.measured_cpu_us}
     pub fn memory_bytes(&self)->u64{self.memory_bytes}
     pub fn tested_reservation_cpu_us(&self)->u64{2_000_000}
+    pub fn diagnostic_verified_at_ms(&self)->u64{self.verified_at_ms}
+    /// Host discards the proof after stop, package/policy change, failure or
+    /// unresolved outcome. Process-local only: never serialize this proof.
+    pub fn invalidate(&mut self){self.invalidated=true;}
+    fn reusable(&self,now:u64,day_start:u64,day_end:u64)->bool{
+        !self.invalidated&&day_start>0&&day_start<=self.verified_at_ms&&
+        self.verified_at_ms<=now&&self.last_projection_ms<=now&&now<day_end&&day_end<=JSON_SAFE_MAX&&
+        day_end-day_start<=86_400_000&&self.verified_at.elapsed()<Duration::from_secs(86_400)
+    }
     /// Decision 29042: no /proc/stat dependency on Android. Only a verified
     /// packaged worker and the explicit immutable day/wake allocation.
     /// The caller must enforce live OS safety/consent and the durable ledger.
     #[cfg(any(target_os="android",test))]
-    pub fn android_evidence(&self,dir:&Path,memory_bytes:u64,required_cpu_us:u64,
+    pub fn android_evidence(&mut self,dir:&Path,memory_bytes:u64,required_cpu_us:u64,
         supply:aegis_node_connect_adapter::personal_cpu::CpuSupply,now:u64)
         ->Option<aegis_node_connect_adapter::personal_cpu::CpuWorkerEvidence>{
         use aegis_node_connect_adapter::personal_cpu::CpuSupply;
         let CpuSupply::OwnerAllocated{per_wake_cpu_us,per_day_cpu_us,day_start_ms,day_end_ms}=supply else{return None;};
         if required_cpu_us!=self.tested_reservation_cpu_us()||memory_bytes!=self.memory_bytes||
             per_wake_cpu_us<required_cpu_us||per_day_cpu_us<per_wake_cpu_us||per_day_cpu_us>JSON_SAFE_MAX||
-            day_start_ms==0||day_start_ms>now||now>=day_end_ms||day_end_ms>JSON_SAFE_MAX||
-            day_end_ms-day_start_ms>86_400_000||now<self.verified_at_ms||
-            self.verified_at.elapsed()>=Duration::from_secs(60){return None;}
-        let worker=trusted_worker(dir)?;
-        let m=std::fs::metadata(&worker).ok()?;
-        if worker!=self.worker_path||m.dev()!=self.worker_dev||m.ino()!=self.worker_ino{return None;}
-        let end=day_end_ms.min(self.verified_at_ms.checked_add(60_000)?);
+            !self.reusable(now,day_start_ms,day_end_ms)||
+            self.allocation.is_some_and(|old|old!=supply){self.invalidate();return None;}
+        let Some(worker)=trusted_worker(dir)else{self.invalidate();return None;};
+        let Ok(m)=std::fs::metadata(&worker)else{self.invalidate();return None;};
+        if worker!=self.worker_path||m.dev()!=self.worker_dev||m.ino()!=self.worker_ino||
+            m.len()!=self.worker_len||(m.mtime(),m.mtime_nsec())!=self.worker_mtime||
+            (m.ctime(),m.ctime_nsec())!=self.worker_ctime{self.invalidate();return None;}
+        // Fresh projection of the existing owner allowance, not a new
+        // runtime measurement or permission. Common admission still checks
+        // fresh OS gates, consent, status, ledger and actual child limits.
+        let end=day_end_ms.min(now.checked_add(60_000)?);
         if now>=end{return None;}
+        self.allocation=Some(supply);self.last_projection_ms=now;
         Some(aegis_node_connect_adapter::personal_cpu::CpuWorkerEvidence{
             platform:aegis_node_connect_adapter::node_enrollment::Platform::Android,
-            observed_at_ms:self.verified_at_ms,valid_until_ms:end,
+            observed_at_ms:now,valid_until_ms:end,
             supply,enforced_cpu_us:required_cpu_us,
             single_process_contained:true,memory_limit_enforced:true,exact_stop_reap_supported:true})
     }
@@ -212,9 +232,13 @@ pub fn probe_fixed_worker(dir:&Path,memory_bytes:u64,diagnostic_budget_cpu_us:u6
     if at<started||at>JSON_SAFE_MAX||at-started>20_000{return Unavailable;}
     let Some(exact)=trusted_worker(dir)else{return Unavailable;};
     let Ok(latest)=std::fs::metadata(&exact)else{return Unavailable;};
-    if exact!=worker_path||latest.dev()!=m.dev()||latest.ino()!=m.ino(){return Unavailable;}
+    if exact!=worker_path||latest.dev()!=m.dev()||latest.ino()!=m.ino()||latest.len()!=m.len()||
+        (latest.mtime(),latest.mtime_nsec())!=(m.mtime(),m.mtime_nsec())||
+        (latest.ctime(),latest.ctime_nsec())!=(m.ctime(),m.ctime_nsec()){return Unavailable;}
     Verified(FixedWorkerProbe{measured_cpu_us:used_cpu_us,memory_bytes,worker_path,
-        worker_dev:m.dev(),worker_ino:m.ino(),verified_at_ms:at,verified_at:Instant::now()})
+        worker_dev:m.dev(),worker_ino:m.ino(),worker_len:m.len(),worker_mtime:(m.mtime(),m.mtime_nsec()),
+        worker_ctime:(m.ctime(),m.ctime_nsec()),verified_at_ms:at,verified_at:Instant::now(),
+        invalidated:false,allocation:None,last_projection_ms:at})
 }
 
 /// Trusted owner composition only. Call from existing profiled claim flow
@@ -267,6 +291,18 @@ mod tests{
             ||1,||panic!("budget must deny before callback")),ProbeOutcome::Unavailable));
         assert!(matches!(probe_fixed_worker(missing,16*1024*1024,4_000_000,||1,||false),ProbeOutcome::Unavailable));
         assert!(matches!(probe_fixed_worker(missing,16*1024*1024,4_000_000,||1,||true),ProbeOutcome::Unavailable));
+    }
+    #[test]fn probe_reuse_is_same_process_day_only_and_invalidatable(){
+        let mut p=FixedWorkerProbe{measured_cpu_us:7,memory_bytes:16*1024*1024,
+            worker_path:std::path::PathBuf::from("fixture"),worker_dev:1,worker_ino:1,
+            worker_len:1,worker_mtime:(1,0),worker_ctime:(1,0),verified_at_ms:1000,
+            verified_at:Instant::now(),invalidated:false,allocation:None,last_projection_ms:1000};
+        assert!(p.reusable(901_000,1,86_400_001));
+        assert!(!p.reusable(999,1,86_400_001));
+        assert!(!p.reusable(86_400_001,1,86_400_001));
+        assert!(!p.reusable(901_000,1001,86_400_001));
+        p.last_projection_ms=901_000;assert!(!p.reusable(900_999,1,86_400_001));
+        p.invalidate();assert!(!p.reusable(901_000,1,86_400_001));
     }
     #[test]fn guard_and_timeout(){
         assert_eq!(guard_us(1_999_999),None);assert_eq!(guard_us(2_000_000),Some(1));
