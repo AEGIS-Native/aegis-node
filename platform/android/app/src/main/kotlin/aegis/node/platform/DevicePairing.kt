@@ -39,9 +39,11 @@ internal class DevicePairingException(val code: String) : IllegalStateException(
  * construction, error sentence mapping, and atomic both-or-neither storage
  * coordination for Decision 29300 one-flow device pairing. */
 internal object DevicePairing {
-    const val CLIENT_ID = "aegis-node-android"
+    const val CLIENT_ID = "aegisnode_android"
+    const val AUTHORIZE_PATH = "/oauth/authorize"
+    const val TOKEN_PATH = "/oauth/token"
     const val RETURN_PATH = "/device/return"
-    const val EXCHANGE_DOMAIN = "aegis-device-exchange/v1"
+    const val EXCHANGE_DOMAIN = "aegis-node-enroll/v1"
     const val PENDING_TTL_MS = 10 * 60_000L
 
     private val NODE_CRED_REGEX = Regex("^aaw_nod_[0-9a-f]{12}_[0-9a-f]{48}$")
@@ -84,15 +86,23 @@ internal object DevicePairing {
             "Invalid device public key"
         }
         val pubB64 = Base64.getEncoder().encodeToString(devicePub32)
-        val cleanLabel = label.trim().ifEmpty { "Android" }.take(40)
+        val cleanLabel = label
+            .replace(Regex("\\s+"), " ")
+            .replace(Regex("[<>\\u0000-\\u001f\\u007f]"), "")
+            .trim()
+            .ifEmpty { "Android" }
+            .take(80)
+        val redirectUri = "$safeOrigin$RETURN_PATH"
         fun q(v: String): String = URLEncoder.encode(v, Charsets.UTF_8.name())
-        return "$safeOrigin/device/connect" +
-            "?client=${q(CLIENT_ID)}" +
+        return "$safeOrigin$AUTHORIZE_PATH" +
+            "?response_type=code" +
+            "&client_id=${q(CLIENT_ID)}" +
+            "&redirect_uri=${q(redirectUri)}" +
+            "&code_challenge=${q(challenge)}" +
+            "&code_challenge_method=S256" +
             "&state=${q(state)}" +
-            "&challenge=${q(challenge)}" +
-            "&pub=${q(pubB64)}" +
-            "&platform=android" +
-            "&label=${q(cleanLabel)}"
+            "&device_public_key=${q(pubB64)}" +
+            "&device_label=${q(cleanLabel)}"
     }
 
     fun parseReturnLink(
@@ -123,6 +133,10 @@ internal object DevicePairing {
         }
 
         val params = parseQueryParams(parsed.rawQuery)
+        val iss = params["iss"]?.trim()?.takeIf { it.isNotEmpty() }
+        if (iss != null && iss != safeOrigin) {
+            throw DevicePairingException("RETURN_URI_INVALID")
+        }
         val state = params["state"]?.trim().orEmpty()
         if (state.isEmpty() || !MessageDigest.isEqual(
                 state.toByteArray(Charsets.UTF_8),
@@ -143,8 +157,8 @@ internal object DevicePairing {
         return ReturnLinkResult(code = code, state = state, errorCode = null)
     }
 
-    /** Exact signing message for POST /api/v2/hw/identity.device.exchange:
-     * `aegis-device-exchange/v1|origin|codeHash|pub|issued_at` */
+    /** Exact signing message for POST /oauth/token (node PoP with pairing code):
+     * `aegis-node-enroll/v1|<origin>|<sha256 hex of code>||<device_public_key as sent>|<device_issued_at>` */
     fun exchangeSigningMessage(
         origin: String,
         code: String,
@@ -157,7 +171,7 @@ internal object DevicePairing {
         require(issuedAtMs > 0L) { "Invalid timestamp" }
         val codeHashHex = sha256Hex(code.toByteArray(Charsets.UTF_8))
         val pubB64 = Base64.getEncoder().encodeToString(devicePub32)
-        return "$EXCHANGE_DOMAIN|$safeOrigin|$codeHashHex|$pubB64|$issuedAtMs".toByteArray(Charsets.UTF_8)
+        return "$EXCHANGE_DOMAIN|$safeOrigin|$codeHashHex||$pubB64|$issuedAtMs".toByteArray(Charsets.UTF_8)
     }
 
     fun sha256Hex(bytes: ByteArray): String {

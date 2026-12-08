@@ -19,12 +19,14 @@ class DevicePairingTest {
         val pkce = DevicePairing.generatePkceRequest(nowMs = 1_000_000L)
         assertEquals(DevicePairing.s256Challenge(pkce.verifier), pkce.challenge)
         val url = DevicePairing.buildConnectUrl(origin, pkce.state, pkce.challenge, samplePub, "Pixel 8")
-        assertTrue(url.startsWith("$origin/device/connect?"))
-        assertTrue(url.contains("client=aegis-node-android"))
-        assertTrue(url.contains("platform=android"))
+        assertTrue(url.startsWith("$origin/oauth/authorize?"))
+        assertTrue(url.contains("response_type=code"))
+        assertTrue(url.contains("client_id=aegisnode_android"))
+        assertTrue(url.contains("code_challenge=${pkce.challenge}"))
+        assertTrue(url.contains("code_challenge_method=S256"))
         assertTrue(url.contains("state=${pkce.state}"))
-        assertTrue(url.contains("challenge=${pkce.challenge}"))
-        assertTrue(url.contains("label=Pixel+8"))
+        assertTrue(url.contains("device_public_key="))
+        assertTrue(url.contains("device_label=Pixel+8"))
     }
 
     @Test
@@ -98,7 +100,7 @@ class DevicePairingTest {
         val expectedHash = DevicePairing.sha256Hex("pair_code_1".toByteArray(Charsets.UTF_8))
         val expectedPubB64 = Base64.getEncoder().encodeToString(rawPub)
         assertEquals(
-            "aegis-device-exchange/v1|$origin|$expectedHash|$expectedPubB64|1733660000000",
+            "aegis-node-enroll/v1|$origin|$expectedHash||$expectedPubB64|1733660000000",
             String(msg, Charsets.UTF_8)
         )
 

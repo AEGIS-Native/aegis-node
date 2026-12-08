@@ -5,6 +5,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.URI
 import java.net.URL
+import java.net.URLEncoder
 import java.util.UUID
 import javax.net.ssl.HttpsURLConnection
 import android.os.SystemClock
@@ -193,8 +194,9 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
     }
 
     /** One-flow device pairing exchange (Decision 29300):
-     * POST /api/v2/hw/identity.device.exchange {code, verifier, issued_at_ms, signature_b64}.
-     * Never logs request/response bodies or credentials. */
+     * POST <origin>/oauth/token (application/x-www-form-urlencoded):
+     * grant_type=authorization_code, client_id, code, redirect_uri, code_verifier,
+     * device_issued_at, device_signature. Never logs request/response bodies or credentials. */
     fun exchangeDevicePairing(
         code: String,
         verifier: String,
@@ -202,51 +204,75 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
         signatureB64: String
     ): PairedExchangeResult {
         require(code.isNotBlank() && verifier.isNotBlank() && signatureB64.isNotBlank())
-        val payload = JSONObject()
-            .put("code", code)
-            .put("verifier", verifier)
-            .put("issued_at_ms", issuedAtMs)
-            .put("signature_b64", signatureB64)
-        val envelope = JSONObject()
-            .put("schema_version", "aegis.hearthwork.v0")
-            .put("request_id", "req_" + UUID.randomUUID())
-            .put("idempotency_key", "idem_" + UUID.randomUUID())
-            .put("expected_revision", JSONObject.NULL)
-            .put("capability_requirements", JSONArray())
-            .put("payload", payload)
-        val bytes = envelope.toString().toByteArray(Charsets.UTF_8)
+        fun q(v: String): String = URLEncoder.encode(v, Charsets.UTF_8.name())
+        val formBody = "grant_type=authorization_code" +
+            "&client_id=${q(DevicePairing.CLIENT_ID)}" +
+            "&code=${q(code)}" +
+            "&redirect_uri=${q(origin + DevicePairing.RETURN_PATH)}" +
+            "&code_verifier=${q(verifier)}" +
+            "&device_issued_at=${q(issuedAtMs.toString())}" +
+            "&device_signature=${q(signatureB64)}"
+        val bytes = formBody.toByteArray(Charsets.UTF_8)
         var raw = ByteArray(0)
         return try {
-            val (status, resp) = postHttpsAllowError("$origin/api/v2/hw/identity.device.exchange", bytes)
+            val (status, resp) = postHttpsAllowError(
+                "$origin${DevicePairing.TOKEN_PATH}",
+                bytes,
+                contentType = "application/x-www-form-urlencoded"
+            )
             raw = resp
             val root = JSONObject(resp.toString(Charsets.UTF_8))
             val errObj = root.optJSONObject("error")
             val errCode = errObj?.optString("code", "")?.takeIf { it.isNotEmpty() }
                 ?: root.optString("error", "").takeIf { it.isNotEmpty() }
                 ?: root.optString("code", "").takeIf { it.isNotEmpty() }
-            if (status !in 200..299 || root.optBoolean("ok", true).not()) {
-                throw DevicePairingException(errCode ?: "DEVICE_PAIRING_FAILED")
+            if (status !in 200..299 || errCode != null || root.optBoolean("ok", true).not()) {
+                val desc = root.optString("error_description", "").lowercase(java.util.Locale.ROOT)
+                val mapped = when {
+                    desc.contains("expired") -> "DEVICE_CODE_EXPIRED"
+                    desc.contains("proof") || desc.contains("signature") || desc.contains("key") -> "DEVICE_PROOF_INVALID"
+                    desc.contains("max") && desc.contains("node") -> "MAX_NODES_REACHED"
+                    errCode == "invalid_grant" -> "DEVICE_CODE_INVALID"
+                    else -> errCode ?: "DEVICE_PAIRING_FAILED"
+                }
+                throw DevicePairingException(mapped)
             }
             val data = root.optJSONObject("data") ?: root
             val node = data.getJSONObject("node")
             val agent = data.getJSONObject("agent")
+            val nodeRec = data.optJSONObject("node_credential_record")
+            val agentRec = data.optJSONObject("agent_credential_record")
             val defaultExpires = data.optLong("expires_at_ms", data.optLong("expiresAt", 0L))
-            val nodeExpires = node.optLong("expires_at_ms", node.optLong("expiresAt", defaultExpires))
-            val agentExpires = agent.optLong("expires_at_ms", agent.optLong("expiresAt", defaultExpires))
+            val nodeExpires = nodeRec?.optLong("expires_at_ms", nodeRec.optLong("expiresAt", nodeRec.optLong("expires_at", defaultExpires)))
+                ?: node.optLong("expires_at_ms", node.optLong("expiresAt", defaultExpires))
+            val agentExpires = agentRec?.optLong("expires_at_ms", agentRec.optLong("expiresAt", agentRec.optLong("expires_at", defaultExpires)))
+                ?: agent.optLong("expires_at_ms", agent.optLong("expiresAt", defaultExpires))
+            val nodeCredId = nodeRec?.optString("credential_id", nodeRec.optString("credentialId", ""))
+                ?.takeIf { it.isNotEmpty() }
+                ?: node.optString("credential_id", data.optString("node_credential_id", ""))
+            val agentCredId = agentRec?.optString("credential_id", agentRec.optString("credentialId", ""))
+                ?.takeIf { it.isNotEmpty() }
+                ?: agent.optString("credential_id", data.optString("agent_credential_id", ""))
+            val nodeOwnerId = nodeRec?.optString("owner_id", nodeRec.optString("ownerId", ""))
+                ?.takeIf { it.isNotEmpty() }
+                ?: node.optString("owner_id", node.optString("ownerId", "")).takeIf { it.isNotEmpty() }
+                ?: data.optString("owner_id", "").takeIf { it.isNotEmpty() }
+            val agentOwnerId = agentRec?.optString("owner_id", agentRec.optString("ownerId", ""))
+                ?.takeIf { it.isNotEmpty() }
+                ?: agent.optString("owner_id", agent.optString("ownerId", "")).takeIf { it.isNotEmpty() }
+                ?: data.optString("owner_id", "").takeIf { it.isNotEmpty() }
             DevicePairing.validateExchangeFields(
                 nodeId = node.getString("node_id"),
                 nodeCredential = data.getString("node_credential"),
-                nodeCredentialId = node.optString("credential_id", data.optString("node_credential_id", "")),
+                nodeCredentialId = nodeCredId,
                 nodeExpiresAtMs = nodeExpires,
-                nodeOwnerId = node.optString("owner_id", "").takeIf { it.isNotEmpty() }
-                    ?: data.optString("owner_id", "").takeIf { it.isNotEmpty() },
+                nodeOwnerId = nodeOwnerId,
                 agentId = agent.getString("agent_id"),
                 agentHandle = agent.getString("handle"),
                 agentCredential = data.getString("agent_credential"),
-                agentCredentialId = agent.optString("credential_id", data.optString("agent_credential_id", "")),
+                agentCredentialId = agentCredId,
                 agentExpiresAtMs = agentExpires,
-                agentOwnerId = agent.optString("owner_id", "").takeIf { it.isNotEmpty() }
-                    ?: data.optString("owner_id", "").takeIf { it.isNotEmpty() }
+                agentOwnerId = agentOwnerId
             )
         } finally {
             bytes.fill(0)
@@ -262,19 +288,24 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
     )
 
     private fun postHttps(endpoint: String, credential: String?, bytes: ByteArray): ByteArray {
-        val (status, out) = postHttpsRaw(endpoint, credential, bytes, allowError = false)
+        val (status, out) = postHttpsRaw(endpoint, credential, bytes, allowError = false, contentType = "application/json")
         check(status in 200..299)
         return out
     }
 
-    private fun postHttpsAllowError(endpoint: String, bytes: ByteArray): Pair<Int, ByteArray> =
-        postHttpsRaw(endpoint, null, bytes, allowError = true)
+    private fun postHttpsAllowError(
+        endpoint: String,
+        bytes: ByteArray,
+        contentType: String = "application/json"
+    ): Pair<Int, ByteArray> =
+        postHttpsRaw(endpoint, null, bytes, allowError = true, contentType = contentType)
 
     private fun postHttpsRaw(
         endpoint: String,
         credential: String?,
         bytes: ByteArray,
-        allowError: Boolean
+        allowError: Boolean,
+        contentType: String
     ): Pair<Int, ByteArray> {
         var conn: HttpsURLConnection? = null
         try {
@@ -293,7 +324,7 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
             https.readTimeout = remaining()
             https.requestMethod = "POST"
             https.doOutput = true
-            https.setRequestProperty("Content-Type", "application/json")
+            https.setRequestProperty("Content-Type", contentType)
             if (credential != null) https.setRequestProperty("Authorization", "Bearer $credential")
             https.setRequestProperty("Cache-Control", "no-store")
             https.setRequestProperty("Accept-Encoding", "identity")
