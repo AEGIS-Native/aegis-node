@@ -124,6 +124,31 @@ pub fn execute_fixed_held(
         authority_deadline,30_000,clock,
         |attempt,now,deadline|run_fixed(native_dir,attempt,now,deadline,memory_bytes,safe))
 }
+/// Fixed provider for a personal-device wake with an already held claim.
+/// The common adapter establishes current authenticated scope, typed local
+/// consent and provider evidence BEFORE invoking the fixed worker.
+/// No app entry, automatic claim, network transport or new authority.
+pub fn execute_personal_fixed_held<T,A,S,P>(
+    session:&aegis_node_connect_adapter::ConnectSession<T>,
+    device:&mut CpuTimeDevice,key:&str,a:Attempt,
+    binding:aegis_node_connect_adapter::node_enrollment::EnrollmentBinding,
+    status:aegis_node_connect_adapter::node_enrollment::StatusEvidence,
+    local:A,consent:S,safety:P,consent_age_ms:u64,status_age_ms:u64,
+    evidence:Option<aegis_node_connect_adapter::personal_cpu::CpuWorkerEvidence>,
+    native_dir:&Path,memory_bytes:u64,
+)->Result<CpuProgress,aegis_node_connect_adapter::BridgeError>
+where T:aegis_node_connect_adapter::session_transport::SessionTransport,
+    A:aegis_node_connect_adapter::LocalAuthority,
+    S:aegis_node_connect_adapter::device_authority::DeviceConsentSource,
+    P:aegis_node_connect_adapter::platform_consent::PlatformSafetySource{
+    if guard_us(a.reservation.compute_units).is_none()||memory_bytes==0||
+        trusted_worker(native_dir).is_none(){return Err(RunError::NotStarted.into());}
+    aegis_node_connect_adapter::personal_execution::execute_personal_held(
+        session,device,key,a,binding,status,local,consent,safety,
+        consent_age_ms,status_age_ms,evidence,
+        |attempt,now,deadline,safe|run_fixed(native_dir,attempt,now,deadline,memory_bytes,safe))
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;

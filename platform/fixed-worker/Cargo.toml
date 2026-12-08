@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 aegis-node-core = { path = "../.." }
+aegis-node-connect-adapter = { path = "../../connect_adapter" }
 libc = "=0.2.186"
 sha2 = "=0.10.9"
 
