@@ -11,8 +11,10 @@ let package = Package(
     targets: [
         .systemLibrary(name: "AEGISNodeNative", path: "CBridge"),
         .target(name: "AEGISNodePlatform", dependencies: ["AEGISNodeNative"],
-                path: ".", exclude: ["CBridge", "tests"],
+                path: ".", exclude: ["CBridge", "tests", "LinkTests"],
                 sources: ["NodePlatform.swift", "NodeProofBridge.swift", "MacIdleCPU.swift", "MacResourceSafety.swift", "MacObservationBridge.swift"],
-                linkerSettings: [.linkedLibrary("aegis_node_connect_adapter")])
+                linkerSettings: [.linkedLibrary("aegis_node_connect_adapter")]),
+        .testTarget(name: "MacNativeLinkTests", dependencies: ["AEGISNodePlatform", "AEGISNodeNative"],
+                    path: "LinkTests")
     ]
 )
