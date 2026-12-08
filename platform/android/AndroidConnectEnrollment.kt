@@ -110,7 +110,7 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
     }
 
     /** Bridge SessionTransport ops (10..=16) to staging /api/v2/hw/<verb> using the sealed STANDARD agent credential. */
-    fun sessionOp(op: Int, requestBytes: ByteArray, agentCredential: String, agentId: String): ByteArray {
+    override fun sessionOp(op: Int, requestBytes: ByteArray, agentCredential: String, agentId: String): ByteArray {
         val input = JSONObject(requestBytes.toString(Charsets.UTF_8))
         val (verb, command, readOnly, payload) = when (op) {
             10 -> SessionCall(
