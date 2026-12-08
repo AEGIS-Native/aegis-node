@@ -213,7 +213,7 @@ class TrialActivity : Activity() {
         val limitsCard = makeCard("Background limits")
         val totalRamMiB = totalSystemRamMiB()
         val initialSample = AndroidResources.read(this)
-        val defaultBattery = (AndroidBackground.current(this)?.minimumBatteryPercent ?: 30).coerceIn(0, 100)
+        val defaultBattery = (AndroidBackground.current(this)?.minimumBattery ?: 30).coerceIn(0, 100)
         val defaultMemMiB = (AndroidBackground.current(this)?.minimumFreeMemory?.div(1048576L)
             ?: (totalRamMiB / 8L).coerceAtLeast(1L)).coerceIn(1L, totalRamMiB)
 
@@ -267,7 +267,7 @@ class TrialActivity : Activity() {
         }
         val saver = CheckBox(this).apply {
             text = "Allow observation in power saver"
-            isChecked = AndroidBackground.current(this@TrialActivity)?.allowInPowerSaver ?: false
+            isChecked = AndroidBackground.current(this@TrialActivity)?.allowPowerSaver ?: false
         }
         val actionRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
