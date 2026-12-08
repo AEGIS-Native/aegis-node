@@ -1,3 +1,5 @@
+import java.io.File
+
 plugins {
     id("com.android.application") version "8.7.3"
     id("org.jetbrains.kotlin.android") version "2.2.21"
@@ -7,7 +9,7 @@ require(selectedAbi in setOf("arm64-v8a", "x86_64"))
 val nativeDir = providers.gradleProperty("aegisNativeDir").orNull
     ?: error("Supply -PaegisNativeDir=<absolute directory of reviewed NDK output>")
 val nativeFile = file(nativeDir).resolve("libaegis_node_platform_jni.so")
-require(java.io.File(nativeDir).isAbsolute && nativeFile.isFile && nativeFile.length() > 0) {
+require(File(nativeDir).isAbsolute && nativeFile.isFile && nativeFile.length() > 0) {
     "Exact ABI-matching native library required"
 }
 val nativeSources by tasks.registering(Sync::class) {
