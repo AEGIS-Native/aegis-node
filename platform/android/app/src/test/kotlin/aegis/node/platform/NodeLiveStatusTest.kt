@@ -5,18 +5,28 @@ import org.junit.Test
 
 class NodeLiveStatusTest {
     @Test fun sliderValidationNamesFieldAndRange() {
-        assertNull(NodeLiveStatus.validateSliderLimits(40, 512, 4096))
-        val badBat = NodeLiveStatus.validateSliderLimits(101, 512, 4096)
+        assertNull(NodeLiveStatus.validateSliderLimits(40, 512, 4096, 10))
+        assertNull(NodeLiveStatus.validateSliderLimits(40, 512, 4096, 0))
+        assertNull(NodeLiveStatus.validateSliderLimits(40, 512, 4096, 60))
+        val badBat = NodeLiveStatus.validateSliderLimits(101, 512, 4096, 10)
         assertNotNull(badBat)
         assertTrue(badBat!!.contains("Battery") && badBat.contains("0–100%"))
 
-        val badMemZero = NodeLiveStatus.validateSliderLimits(40, 0, 4096)
+        val badMemZero = NodeLiveStatus.validateSliderLimits(40, 0, 4096, 10)
         assertNotNull(badMemZero)
         assertTrue(badMemZero!!.contains("Memory") && badMemZero.contains("1–4096 MiB"))
 
-        val badMemHigh = NodeLiveStatus.validateSliderLimits(40, 5000, 4096)
+        val badMemHigh = NodeLiveStatus.validateSliderLimits(40, 5000, 4096, 10)
         assertNotNull(badMemHigh)
         assertTrue(badMemHigh!!.contains("Memory") && badMemHigh.contains("1–4096 MiB"))
+
+        val badCpuLow = NodeLiveStatus.validateSliderLimits(40, 512, 4096, -1)
+        assertNotNull(badCpuLow)
+        assertTrue(badCpuLow!!.contains("CPU allowance") && badCpuLow.contains("0–60 min/day"))
+
+        val badCpuHigh = NodeLiveStatus.validateSliderLimits(40, 512, 4096, 61)
+        assertNotNull(badCpuHigh)
+        assertTrue(badCpuHigh!!.contains("CPU allowance") && badCpuHigh.contains("0–60 min/day"))
     }
 
     @Test fun pulseOnlyRunsForCheckingOrRunningWhenMotionEnabled() {

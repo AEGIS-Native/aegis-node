@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal object AndroidBackground {
     private const val JOB = 0x414547
     const val PERIOD_MS = 15L * 60 * 1000
-    private const val DAILY_CPU_LIMIT_US = 1_000_000L
+    const val DEFAULT_CPU_MINUTES_PER_DAY = 10
     private val lock = Any()
     private fun prefs(c: Context) = c.getSharedPreferences("background-observation-v1", Context.MODE_PRIVATE)
     private fun scheduler(c: Context) = c.getSystemService(JobScheduler::class.java)
@@ -30,18 +30,29 @@ internal object AndroidBackground {
             .takeIf { it.valid() }
     }
     fun current(c: Context): BackgroundPolicy? = synchronized(lock) { read(c) }
+    fun currentCpuMinutes(c: Context): Int = synchronized(lock) {
+        prefs(c).getInt("cpu_minutes", DEFAULT_CPU_MINUTES_PER_DAY).coerceIn(0, 60)
+    }
 
     /** Explicit UI consent; no defaults or automatic enable after install.
      * Schedule persisted work only after durable policy write succeeds. */
-    fun enable(c: Context, battery: Int, charging: Boolean, saver: Boolean, memory: Long): Boolean = synchronized(lock) {
+    fun enable(
+        c: Context,
+        battery: Int,
+        charging: Boolean,
+        saver: Boolean,
+        memory: Long,
+        cpuMinutes: Int = DEFAULT_CPU_MINUTES_PER_DAY
+    ): Boolean = synchronized(lock) {
         val p = prefs(c)
         val old = p.getLong("generation",0)
-        if (old < 0 || old >= Long.MAX_VALUE - 1) return@synchronized false
+        if (old < 0 || old >= Long.MAX_VALUE - 1 || cpuMinutes !in 0..60) return@synchronized false
         val policy = BackgroundPolicy(old + 1,battery,charging,saver,memory)
         if (!policy.valid()) return@synchronized false
         if (!p.edit().putBoolean("enabled",true).putLong("generation",policy.generation)
                 .putInt("battery",battery).putBoolean("charging",charging)
                 .putBoolean("saver",saver).putLong("memory",memory)
+                .putInt("cpu_minutes", cpuMinutes)
                 .putString("ui_state", NodeUiState.WAITING.name)
                 .remove("blocked_reason").remove("active_mission")
                 .remove("active_started_ms").remove("active_cpu_used_us").remove("active_cpu_reserved_us")
@@ -119,6 +130,7 @@ internal object AndroidBackground {
         val elapsedSec = if (state == NodeUiState.RUNNING && startedMs > 0L && nowMs >= startedMs) {
             (nowMs - startedMs) / 1000L
         } else 0L
+        val cpuAllowanceUs = p.getInt("cpu_minutes", DEFAULT_CPU_MINUTES_PER_DAY).coerceIn(0, 60).toLong() * 60_000_000L
         NodeLiveSnapshot(
             state = state,
             blockedReason = p.getString("blocked_reason", null),
@@ -127,7 +139,7 @@ internal object AndroidBackground {
             wakesToday = if (sameDay) p.getLong("wakes_today", 0L) else 0L,
             missionsDoneToday = if (sameDay) p.getLong("missions_today", 0L) else 0L,
             cpuUsedUsToday = if (sameDay) p.getLong("cpu_used_us_today", 0L) else 0L,
-            cpuLimitUsToday = DAILY_CPU_LIMIT_US,
+            cpuLimitUsToday = cpuAllowanceUs,
             activeMissionName = p.getString("active_mission", null),
             activeElapsedSec = elapsedSec,
             activeCpuUsedUs = p.getLong("active_cpu_used_us", 0L),
@@ -252,13 +264,14 @@ class NodeObservationJob : JobService() {
                 !stop.get() && AndroidBackground.current(c) == policy
             }
             val claimKey = "wake_" + java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+            val allocatedCpuUs = AndroidBackground.currentCpuMinutes(c).toLong() * 60_000_000L
             AndroidBackground.updateTurnState(
                 c,
                 NodeUiState.RUNNING,
                 missionName = claimKey,
                 startedMs = now,
                 cpuUsedUs = 0L,
-                cpuReservedUs = 1_000_000L
+                cpuReservedUs = allocatedCpuUs
             )
             val req = org.json.JSONObject()
                 .put("origin", ConnectCodeParser.STAGING_ORIGIN)
@@ -270,7 +283,7 @@ class NodeObservationJob : JobService() {
                 .put("claim_key", claimKey)
                 .put("consent_age_ms", 60_000L)
                 .put("status_age_ms", 60_000L)
-                .put("max_cpu_us", 1_000_000L)
+                .put("max_cpu_us", allocatedCpuUs)
                 .put("consent_checked_at_ms", sample.observedAtMs)
                 .put("consent_expires_at_ms", now + 300_000L)
                 .put("idle_cpu_us", 1_000_000L)
