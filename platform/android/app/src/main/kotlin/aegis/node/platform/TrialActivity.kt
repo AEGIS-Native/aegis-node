@@ -112,6 +112,7 @@ class TrialActivity : Activity() {
         topBar.addView(topStatusIcon)
         topBar.addView(topHubTitle)
         topBar.addView(topProductVersion)
+        val topBarBasePaddingTop = topBar.paddingTop
         rootContainer.addView(topBar)
 
         val scrollView = ScrollView(this).apply {
@@ -417,9 +418,24 @@ class TrialActivity : Activity() {
                 @Suppress("DEPRECATION")
                 insets.systemWindowInsetBottom
             }
-            scrollView.setPadding(0, 0, 0, bottomInset)
+            val barBottom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                insets.getInsets(WindowInsets.Type.systemBars()).bottom
+            } else {
+                @Suppress("DEPRECATION")
+                insets.systemWindowInsetBottom
+            }
+            val statusTop = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                insets.getInsets(WindowInsets.Type.statusBars()).top
+            } else {
+                @Suppress("DEPRECATION")
+                insets.systemWindowInsetTop
+            }
+            // targetSdk 35 is edge-to-edge (Founder 2793): the dark top bar grows by the status bar height so its text sits below the clock; the lower content clears the navigation bar or the keyboard
+            topBar.setPadding(topBar.paddingLeft, topBarBasePaddingTop + statusTop, topBar.paddingRight, topBar.paddingBottom)
+            scrollView.setPadding(0, 0, 0, maxOf(bottomInset, barBottom))
             insets
         }
+        rootContainer.requestApplyInsets()
 
         fun updateBadgeStyle(state: NodeUiState, blockedReason: String?) {
             stateBadge.text = NodeLiveStatus.badgeText(state, blockedReason)
@@ -714,8 +730,9 @@ class TrialActivity : Activity() {
                         } catch (_: Exception) {
                             showResult(enrollFeedback, "No browser app was found to open AEGIS Hub.")
                         }
-                    }.onFailure {
-                        showResult(enrollFeedback, "Could not start pairing on this device.")
+                    }.onFailure { e ->
+                        // the exact reason as a code only (class + short message of our own checks), never a secret
+                        showResult(enrollFeedback, "Could not start pairing on this device. (" + e.javaClass.simpleName + ": " + (e.message ?: "-").take(60) + ")")
                     }
                 }
             }

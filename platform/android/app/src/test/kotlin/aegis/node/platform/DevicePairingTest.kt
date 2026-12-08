@@ -279,4 +279,20 @@ class DevicePairingTest {
             assertArrayEquals(newTag, f("enrollment.intent").readBytes())
         } finally { dir.deleteRecursively() }
     }
+
+    @Test
+    fun aHalfMadeSlotMayBeResetButACommittedPairingNeverIs() {
+        val dir = java.nio.file.Files.createTempDirectory("slot").toFile()
+        try {
+            val bundle = java.io.File(dir, "paired_bundle"); val node = java.io.File(dir, "binding"); val agent = java.io.File(dir, "agent_credential")
+            java.io.File(dir, "initialized").writeText("x"); java.io.File(dir, "enrollment.intent").writeText("x"); java.io.File(dir, "paired_bundle.next").writeText("x")
+            assertTrue("an aborted first attempt (marker, intent, stale next) holds no pairing", DevicePairing.slotHoldsNoPairing(bundle, node, agent))
+            bundle.writeText("sealed")
+            assertFalse("a sealed paired bundle is never reset", DevicePairing.slotHoldsNoPairing(bundle, node, agent))
+            bundle.delete(); node.writeText("legacy")
+            assertFalse("a legacy node record is never reset", DevicePairing.slotHoldsNoPairing(bundle, node, agent))
+            node.delete(); agent.writeText("legacy")
+            assertFalse("a legacy agent record is never reset", DevicePairing.slotHoldsNoPairing(bundle, node, agent))
+        } finally { dir.deleteRecursively() }
+    }
 }

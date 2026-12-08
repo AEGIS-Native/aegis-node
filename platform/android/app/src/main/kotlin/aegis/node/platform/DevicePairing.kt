@@ -313,6 +313,10 @@ internal object DevicePairing {
         return did
     }
 
+    /** A slot may be reset for a new Connect only when NOTHING is committed in it (no paired bundle, no legacy node record, no legacy agent record); a half-made slot (marker, intent, stale .next) has nothing to lose. */
+    fun slotHoldsNoPairing(pairedBundle: File, legacyNode: File, legacyAgent: File): Boolean =
+        !pairedBundle.exists() && !legacyNode.exists() && !legacyAgent.exists()
+
     fun atomicMoveReplace(src: File, dst: File) {
         Files.move(src.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
     }

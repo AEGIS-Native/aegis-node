@@ -102,8 +102,27 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
     /** Returns the device's 32-byte Ed25519 public key, initializing the
      * AndroidKeyStore keypair once if not yet created. */
     fun ensureDevicePublicKey(): ByteArray {
-        val hasMarker = locked { marker.isFile }
-        return if (hasMarker) existingCrypto().publicKey() else initializeNew()
+        // A second Connect after an aborted first attempt (Founder 2793): the SAME unpaired device key is reused; only a half-made or unusable slot with NOTHING paired in it is reset once.
+        // A sealed paired bundle or a legacy node/agent record is never touched here (Connect refuses before this, ALREADY_PAIRED).
+        return try {
+            val hasMarker = locked { marker.isFile }
+            if (hasMarker) existingCrypto().publicKey() else initializeNew()
+        } catch (e: Exception) {
+            if (!resetUnpairedSlot()) throw e
+            initializeNew()
+        }
+    }
+
+    /** Removes a slot that holds NO committed pairing (no paired bundle, no legacy node or agent record): marker, intent, stale .next files and the two keystore aliases.
+     * Returns false and changes nothing when anything is committed. */
+    internal fun resetUnpairedSlot(): Boolean = locked {
+        if (!DevicePairing.slotHoldsNoPairing(pairedState, state, agentState)) return@locked false
+        val ks = store()
+        if (ks.containsAlias(keyAlias)) ks.deleteEntry(keyAlias)
+        if (ks.containsAlias(sealAlias)) ks.deleteEntry(sealAlias)
+        for (f in listOf(intent, next, agentNext, pairedNext, marker)) if (f.exists()) check(f.delete())
+        syncDir()
+        true
     }
 
     private fun sealingKey(): SecretKey {
