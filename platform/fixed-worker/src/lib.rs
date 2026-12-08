@@ -1,13 +1,20 @@
 //! Trusted fixed workload only. Same sha256-zero-16m-v1 as Linux resident.
 //! No external executable, mission-specified algorithm, shell, network,
 //! credentials, or child process. Never use this for arbitrary WASM/code.
-#![cfg(any(target_os="linux",target_os="android"))]
+#![cfg(any(target_os="linux",target_os="android",target_os="macos"))]
 use aegis_node_core::{Attempt,admission::{AdmissionGrant,ProfiledResources,JSON_SAFE_MAX},
     device::store::CpuTimeDevice,hub_binding::HubBinding,
     supervisor::RunError,cpu_supervisor::{self,CpuWorkerResult,CpuProgress}};
 use sha2::{Digest,Sha256};
 use std::{path::Path,os::unix::fs::MetadataExt,process::{Command,Stdio},time::{Duration,Instant}};
+#[cfg(any(target_os="linux",target_os="android"))]
 pub mod host_idle;
+#[cfg(target_os="macos")]
+mod macos_worker;
+#[cfg(any(target_os="macos",test))]
+pub mod macos_recovery;
+#[cfg(any(target_os="macos",test))]
+pub mod macos_turn;
 #[cfg(any(target_os="android", test))]
 pub mod android_turn_ffi;
 
@@ -27,7 +34,10 @@ static _REEXPORT_EXCHANGE_FFI: unsafe extern "C" fn(u32, *mut std::ffi::c_void, 
     aegis_node_connect_adapter::native_ffi::aegis_node_native_device_exchange_proof_v1;
 pub const WORKLOAD:&str="sha256-zero-16m-v1";
 const EXPECTED:&str="080acf35a507ac9849cfcba47dc2ad83e01b75663a516279c8b9d243b719643e";
+#[cfg(not(target_os="macos"))]
 const WORKER:&str="libaegis_node_cpu_worker.so";
+#[cfg(target_os="macos")]
+const WORKER:&str="aegis-node-cpu-worker";
 pub fn artifact()->String{format!("{WORKLOAD} SHA256={EXPECTED}")}
 fn hex(b:&[u8])->String{b.iter().map(|v|format!("{v:02x}")).collect::<String>()}
 fn guard_us(reserved:u64)->Option<u32>{
@@ -39,21 +49,25 @@ fn clock_us(t:libc::timeval)->Option<u64>{
     let s=u64::try_from(t.tv_sec).ok()?;let u=u64::try_from(t.tv_usec).ok()?;
     if u>=1_000_000{return None;}s.checked_mul(1_000_000)?.checked_add(u)
 }
-pub fn compute(deadline:Instant)->bool{
+pub fn compute(deadline:Instant)->bool{compute_checked(deadline,||true)}
+fn compute_checked(deadline:Instant,mut parent_live:impl FnMut()->bool)->bool{
     let mut h=Sha256::new();let block=[0u8;65536];
     for _ in 0..256{
-        if Instant::now()>=deadline{return false;}
+        if Instant::now()>=deadline||!parent_live(){return false;}
         h.update(std::hint::black_box(&block));
     }
-    Instant::now()<deadline&&hex(&h.finalize())==EXPECTED
+    Instant::now()<deadline&&parent_live()&&hex(&h.finalize())==EXPECTED
 }
 pub fn child(parent:u32,guard:u32,memory:u64,wall_ms:u64)->i32{
     if parent<2||guard==0||memory==0||wall_ms==0||wall_ms>60_000||
         unsafe{libc::geteuid()}==0{return 21;}
     // No workload before verifying parent lifetime and hard process limits.
+    #[cfg(any(target_os="linux",target_os="android"))]
     if unsafe{libc::prctl(libc::PR_SET_PDEATHSIG,libc::SIGKILL,0,0,0)}!=0||
         unsafe{libc::getppid()}!=parent as libc::pid_t||
         unsafe{libc::prctl(libc::PR_SET_NO_NEW_PRIVS,1,0,0,0)}!=0{return 22;}
+    #[cfg(target_os="macos")]
+    if !macos_worker::parent_live(parent){return 22;}
     macro_rules! limit{($resource:expr,$value:expr)=>{{
         let Ok(v)=libc::rlim_t::try_from($value)else{return 23;};
         if v==libc::RLIM_INFINITY{return 23;}
@@ -66,7 +80,11 @@ pub fn child(parent:u32,guard:u32,memory:u64,wall_ms:u64)->i32{
     limit!(libc::RLIMIT_CORE,0u64);
     limit!(libc::RLIMIT_CPU,u64::from(guard));
     limit!(libc::RLIMIT_AS,memory);
-    if compute(Instant::now()+Duration::from_millis(wall_ms)){0}else{24}
+    #[cfg(target_os="macos")]
+    let done=compute_checked(Instant::now()+Duration::from_millis(wall_ms),||macos_worker::parent_live(parent));
+    #[cfg(not(target_os="macos"))]
+    let done=compute(Instant::now()+Duration::from_millis(wall_ms));
+    if done{0}else{24}
 }
 /// Only the package manager's trusted nativeLibraryDir; reject paths that
 /// are symlinks or writable by the application uid. No copied executable
@@ -78,6 +96,8 @@ fn trusted_worker(dir:&Path)->Option<std::path::PathBuf>{
     let uid=unsafe{libc::geteuid()};
     if uid==0||!dm.is_dir()||dm.uid()==uid||dm.mode()&0o022!=0||
         !m.is_file()||m.uid()==uid||m.mode()&0o022!=0||m.mode()&0o111==0{return None;}
+    #[cfg(target_os="macos")]
+    if !macos_worker::trusted_ancestors(dir)||m.uid()!=0||m.mode()&0o6000!=0{return None;}
     Some(p)
 }
 /// Synchronous parent owns exact unreaped child, no other waiter. The fixed
@@ -105,7 +125,7 @@ fn run_bounded(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
         if rc==pid{
             let usage=unsafe{usage.assume_init()};
             let used=clock_us(usage.ru_utime).and_then(|u|u.checked_add(clock_us(usage.ru_stime)?));
-            let rss=u64::try_from(usage.ru_maxrss).ok().and_then(|v|v.checked_mul(1024));
+            let rss=rss_bytes(i64::try_from(usage.ru_maxrss).ok().unwrap_or(-1),cfg!(target_os="macos"));
             drop(child);
             if !killed&&Instant::now()<end&&safe()&&libc::WIFEXITED(status)&&libc::WEXITSTATUS(status)==0&&
                 used.is_some_and(|u|u>0&&u<=reserved)&&rss.is_some_and(|v|v>0&&v<=memory){
@@ -128,6 +148,11 @@ fn run_bounded(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+fn rss_bytes(raw:i64,darwin:bool)->Option<u64>{
+    let n=u64::try_from(raw).ok()?;
+    if darwin{Some(n)}else{n.checked_mul(1024)}
+}
+#[cfg(any(target_os="linux",target_os="android"))]
 fn run_fixed(dir:&Path,a:&Attempt,now:u64,deadline:u64,memory:u64,
     safe:impl FnMut()->bool)->CpuWorkerResult{
     if a.reservation.ai_tokens!=0{return CpuWorkerResult::ProvenStopped;}
@@ -249,6 +274,7 @@ pub fn probe_fixed_worker(dir:&Path,memory_bytes:u64,diagnostic_budget_cpu_us:u6
 /// with exact enrolled local authority and separately verified capacity.
 /// No direct JNI launch endpoint, no alternate allocation. Runtime must
 /// establish actual Android containment/measurement before supplying inputs.
+#[cfg(any(target_os="linux",target_os="android"))]
 pub fn execute_fixed_held(
     device:&mut CpuTimeDevice,key:&str,a:Attempt,binding:&HubBinding,grant:&AdmissionGrant,
     observed:ProfiledResources<'_>,enforced:ProfiledResources<'_>,authority_deadline:u64,
@@ -264,6 +290,7 @@ pub fn execute_fixed_held(
 /// The common adapter establishes current authenticated scope, typed local
 /// consent and provider evidence BEFORE invoking the fixed worker.
 /// No app entry, automatic claim, network transport or new authority.
+#[cfg(any(target_os="linux",target_os="android"))]
 pub fn execute_personal_fixed_held<T,A,S,P>(
     session:&aegis_node_connect_adapter::ConnectSession<T>,
     device:&mut CpuTimeDevice,key:&str,a:Attempt,
@@ -307,6 +334,15 @@ mod tests{
         assert!(!p.reusable(901_000,1001,86_400_001));
         p.last_projection_ms=901_000;assert!(!p.reusable(900_999,1,86_400_001));
         p.invalidate();assert!(!p.reusable(901_000,1,86_400_001));
+    }
+    #[test]fn rss_units_are_platform_specific(){
+        assert_eq!(rss_bytes(8192,true),Some(8192));
+        assert_eq!(rss_bytes(8192,false),Some(8_388_608));
+        assert_eq!(rss_bytes(-1,true),None);assert_eq!(rss_bytes(i64::MAX,false),None);
+    }
+    #[test]fn fixed_compute_stops_when_parent_check_fails(){
+        let mut n=0;assert!(!compute_checked(Instant::now()+Duration::from_secs(10),||{n+=1;n<2}));
+        assert_eq!(n,2);
     }
     #[test]fn guard_and_timeout(){
         assert_eq!(guard_us(1_999_999),None);assert_eq!(guard_us(2_000_000),Some(1));

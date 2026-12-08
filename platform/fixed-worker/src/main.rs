@@ -1,4 +1,4 @@
-#[cfg(any(target_os="linux",target_os="android"))]
+#[cfg(any(target_os="linux",target_os="android",target_os="macos"))]
 fn main(){
     let args:Vec<_>=std::env::args().collect();
     let rc=(||{
@@ -8,5 +8,5 @@ fn main(){
     })().unwrap_or(20);
     std::process::exit(rc);
 }
-#[cfg(not(any(target_os="linux",target_os="android")))]
+#[cfg(not(any(target_os="linux",target_os="android",target_os="macos")))]
 fn main(){std::process::exit(20);}
