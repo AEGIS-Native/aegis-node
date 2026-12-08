@@ -21,6 +21,10 @@ static _REEXPORT_ENROLL_FFI: (
     aegis_node_connect_adapter::android_enrollment_ffi::aegis_node_android_recover_v1,
     aegis_node_connect_adapter::native_ffi::aegis_node_native_enrollment_proof_v1,
 );
+// Keep the exchange proof available to the existing Android JNI linker.
+#[used]
+static _REEXPORT_EXCHANGE_FFI: unsafe extern "C" fn(u32, *mut std::ffi::c_void, Option<unsafe extern "C" fn(*mut std::ffi::c_void, u32, *const u8, usize, *mut u8, usize) -> i32>, *const u8, usize, *mut u8, usize) -> i32 =
+    aegis_node_connect_adapter::native_ffi::aegis_node_native_device_exchange_proof_v1;
 pub const WORKLOAD:&str="sha256-zero-16m-v1";
 const EXPECTED:&str="080acf35a507ac9849cfcba47dc2ad83e01b75663a516279c8b9d243b719643e";
 const WORKER:&str="libaegis_node_cpu_worker.so";

@@ -55,7 +55,10 @@ final class MacDeviceCrypto {
     func sha256(_ bytes: Data) -> Data { Data(SHA256.hash(data: bytes)) }
     func signEd25519(_ canonicalBytes: Data) throws -> Data {
         guard !canonicalBytes.isEmpty, canonicalBytes.count <= 4096 else { throw NodePlatformError.denied }
-        return try existing().signature(for: canonicalBytes)
+        let key = try existing()
+        let result = try key.signature(for: canonicalBytes)
+        guard key.publicKey.isValidSignature(result, for: canonicalBytes) else { throw NodePlatformError.denied }
+        return result
     }
 }
 

@@ -27,9 +27,7 @@ done:
     /* Leave pending exception to the original Java caller, never unwind Rust. */
     return rc;
 }
-JNIEXPORT jbyteArray JNICALL Java_aegis_node_platform_AndroidProofBridge_proof(
-    JNIEnv *e,jobject self,jobject key,jbyteArray request){
-    (void)self;
+static jbyteArray proof_impl(JNIEnv *e,jobject key,jbyteArray request,int exchange){
     if(!key||!request)return NULL;
     jsize n=(*e)->GetArrayLength(e,request);
     if(n<1||n>4096)return NULL;
@@ -45,7 +43,7 @@ JNIEXPORT jbyteArray JNICALL Java_aegis_node_platform_AndroidProofBridge_proof(
     uint8_t input[4096],out[512];
     (*e)->GetByteArrayRegion(e,request,0,n,(jbyte*)input);
     if((*e)->ExceptionCheck(e))goto failed;
-    int32_t size=aegis_node_native_enrollment_proof_v1(2,&c,crypto,input,(size_t)n,out,sizeof out);
+    int32_t size=exchange ? aegis_node_native_device_exchange_proof_v1(2,&c,crypto,input,(size_t)n,out,sizeof out) : aegis_node_native_enrollment_proof_v1(2,&c,crypto,input,(size_t)n,out,sizeof out);
     /* Do not log input or result. */
     memset(input,0,sizeof input);
     if(size<=0||size>512||(*e)->ExceptionCheck(e))goto failed;
@@ -56,4 +54,12 @@ JNIEXPORT jbyteArray JNICALL Java_aegis_node_platform_AndroidProofBridge_proof(
 failed:
     (*e)->DeleteLocalRef(e,cls);
     return NULL;
+}
+JNIEXPORT jbyteArray JNICALL Java_aegis_node_platform_AndroidProofBridge_proof(
+    JNIEnv *e,jobject self,jobject key,jbyteArray request){
+    (void)self;return proof_impl(e,key,request,0);
+}
+JNIEXPORT jbyteArray JNICALL Java_aegis_node_platform_AndroidProofBridge_exchangeProof(
+    JNIEnv *e,jobject self,jobject key,jbyteArray request){
+    (void)self;return proof_impl(e,key,request,1);
 }
