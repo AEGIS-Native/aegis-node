@@ -7,6 +7,7 @@ use aegis_node_core::{Attempt,admission::{AdmissionGrant,ProfiledResources,JSON_
     supervisor::RunError,cpu_supervisor::{self,CpuWorkerResult,CpuProgress}};
 use sha2::{Digest,Sha256};
 use std::{path::Path,os::unix::fs::MetadataExt,process::{Command,Stdio},time::{Duration,Instant}};
+pub mod host_idle;
 pub const WORKLOAD:&str="sha256-zero-16m-v1";
 const EXPECTED:&str="080acf35a507ac9849cfcba47dc2ad83e01b75663a516279c8b9d243b719643e";
 const WORKER:&str="libaegis_node_cpu_worker.so";
