@@ -192,6 +192,68 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
         }
     }
 
+    /** One-flow device pairing exchange (Decision 29300):
+     * POST /api/v2/hw/identity.device.exchange {code, verifier, issued_at_ms, signature_b64}.
+     * Never logs request/response bodies or credentials. */
+    fun exchangeDevicePairing(
+        code: String,
+        verifier: String,
+        issuedAtMs: Long,
+        signatureB64: String
+    ): PairedExchangeResult {
+        require(code.isNotBlank() && verifier.isNotBlank() && signatureB64.isNotBlank())
+        val payload = JSONObject()
+            .put("code", code)
+            .put("verifier", verifier)
+            .put("issued_at_ms", issuedAtMs)
+            .put("signature_b64", signatureB64)
+        val envelope = JSONObject()
+            .put("schema_version", "aegis.hearthwork.v0")
+            .put("request_id", "req_" + UUID.randomUUID())
+            .put("idempotency_key", "idem_" + UUID.randomUUID())
+            .put("expected_revision", JSONObject.NULL)
+            .put("capability_requirements", JSONArray())
+            .put("payload", payload)
+        val bytes = envelope.toString().toByteArray(Charsets.UTF_8)
+        var raw = ByteArray(0)
+        return try {
+            val (status, resp) = postHttpsAllowError("$origin/api/v2/hw/identity.device.exchange", bytes)
+            raw = resp
+            val root = JSONObject(resp.toString(Charsets.UTF_8))
+            val errObj = root.optJSONObject("error")
+            val errCode = errObj?.optString("code", "")?.takeIf { it.isNotEmpty() }
+                ?: root.optString("error", "").takeIf { it.isNotEmpty() }
+                ?: root.optString("code", "").takeIf { it.isNotEmpty() }
+            if (status !in 200..299 || root.optBoolean("ok", true).not()) {
+                throw DevicePairingException(errCode ?: "DEVICE_PAIRING_FAILED")
+            }
+            val data = root.optJSONObject("data") ?: root
+            val node = data.getJSONObject("node")
+            val agent = data.getJSONObject("agent")
+            val defaultExpires = data.optLong("expires_at_ms", data.optLong("expiresAt", 0L))
+            val nodeExpires = node.optLong("expires_at_ms", node.optLong("expiresAt", defaultExpires))
+            val agentExpires = agent.optLong("expires_at_ms", agent.optLong("expiresAt", defaultExpires))
+            DevicePairing.validateExchangeFields(
+                nodeId = node.getString("node_id"),
+                nodeCredential = data.getString("node_credential"),
+                nodeCredentialId = node.optString("credential_id", data.optString("node_credential_id", "")),
+                nodeExpiresAtMs = nodeExpires,
+                nodeOwnerId = node.optString("owner_id", "").takeIf { it.isNotEmpty() }
+                    ?: data.optString("owner_id", "").takeIf { it.isNotEmpty() },
+                agentId = agent.getString("agent_id"),
+                agentHandle = agent.getString("handle"),
+                agentCredential = data.getString("agent_credential"),
+                agentCredentialId = agent.optString("credential_id", data.optString("agent_credential_id", "")),
+                agentExpiresAtMs = agentExpires,
+                agentOwnerId = agent.optString("owner_id", "").takeIf { it.isNotEmpty() }
+                    ?: data.optString("owner_id", "").takeIf { it.isNotEmpty() }
+            )
+        } finally {
+            bytes.fill(0)
+            raw.fill(0)
+        }
+    }
+
     private data class SessionCall(
         val verb: String,
         val command: String,
@@ -200,6 +262,20 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
     )
 
     private fun postHttps(endpoint: String, credential: String?, bytes: ByteArray): ByteArray {
+        val (status, out) = postHttpsRaw(endpoint, credential, bytes, allowError = false)
+        check(status in 200..299)
+        return out
+    }
+
+    private fun postHttpsAllowError(endpoint: String, bytes: ByteArray): Pair<Int, ByteArray> =
+        postHttpsRaw(endpoint, null, bytes, allowError = true)
+
+    private fun postHttpsRaw(
+        endpoint: String,
+        credential: String?,
+        bytes: ByteArray,
+        allowError: Boolean
+    ): Pair<Int, ByteArray> {
         var conn: HttpsURLConnection? = null
         try {
             require(bytes.size in 1..16384)
@@ -226,13 +302,15 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
             https.readTimeout = remaining()
             val status = https.responseCode
             remaining()
-            check(status in 200..299 && https.url.toExternalForm() == endpoint)
+            check(https.url.toExternalForm() == endpoint)
+            if (!allowError) check(status in 200..299)
+            val stream = if (status in 200..299) https.inputStream else https.errorStream
             val out = ByteArrayOutputStream()
-            https.inputStream.use { stream ->
+            stream?.use { s ->
                 val chunk = ByteArray(4096)
                 while (true) {
                     https.readTimeout = remaining()
-                    val n = stream.read(chunk)
+                    val n = s.read(chunk)
                     remaining()
                     if (n < 0) break
                     check(n > 0 && out.size() + n <= 16384)
@@ -240,7 +318,9 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
                 }
                 chunk.fill(0)
             }
-            return out.toByteArray().also { require(it.isNotEmpty()) }
+            val result = out.toByteArray()
+            if (!allowError) require(result.isNotEmpty())
+            return status to result
         } finally {
             conn?.disconnect()
         }

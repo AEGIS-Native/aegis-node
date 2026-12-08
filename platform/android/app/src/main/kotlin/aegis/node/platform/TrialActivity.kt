@@ -4,9 +4,11 @@ import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.ActivityManager
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -28,22 +30,27 @@ import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
+import java.util.Base64
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 
 /** Trial app host with AEGIS Hub top bar, live Status card, slider-based
- * Background limits card, IME-safe Staging enrollment card, and visible
- * immediate feedback on every action. */
+ * Background limits card, one-flow browser pairing card (Decision 29300),
+ * and visible immediate feedback on every action. */
 class TrialActivity : Activity() {
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val uiHandler = Handler(Looper.getMainLooper())
     private var pulseAnimator: ObjectAnimator? = null
     private var tickerActive = false
     private var refreshUi: (() -> Unit)? = null
+    private var handleReturnUri: ((String) -> Unit)? = null
 
     private val tickRunnable = object : Runnable {
         override fun run() {
@@ -322,14 +329,43 @@ class TrialActivity : Activity() {
         limitsCard.addView(limitsFeedback)
         body.addView(limitsCard)
 
-        // Card 3: Staging Enrollment (two independent codes + Done closes keyboard + scroll into view)
-        val enrollCard = makeCard("Enrollment (Staging only)")
+        // Card 3: One-flow Staging Pairing (Decision 29300) + hidden manual fallback
+        val enrollCard = makeCard("Connect to AEGIS Hub")
+        val pairedStatusText = TextView(this).apply {
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#132238"))
+            setPadding(0, 0, 0, dp(4))
+        }
+        enrollCard.addView(pairedStatusText)
         enrollCard.addView(TextView(this).apply {
-            text = "Origin: ${ConnectCodeParser.STAGING_ORIGIN}"
+            text = "Staging: ${ConnectCodeParser.STAGING_ORIGIN}"
             textSize = 12f
             setTextColor(Color.parseColor("#556781"))
             setPadding(0, 0, 0, dp(8))
         })
+
+        val connectBtn = Button(this).apply {
+            text = "Connect to AEGIS Hub"
+        }
+        val enrollFeedback = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#4C5C77"))
+            setPadding(0, dp(6), 0, 0)
+        }
+        enrollCard.addView(connectBtn)
+        enrollCard.addView(enrollFeedback)
+
+        val fallbackToggle = TextView(this).apply {
+            text = "Use manual Connect codes (fallback)"
+            textSize = 12f
+            setTextColor(Color.parseColor("#2B59C3"))
+            setPadding(0, dp(10), 0, dp(4))
+        }
+        val manualBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
 
         fun makeInput(hintText: String, secret: Boolean): EditText = EditText(this).apply {
             hint = hintText
@@ -363,17 +399,16 @@ class TrialActivity : Activity() {
         val nodeCodeInput = makeInput("NODE Connect code (aaw_cc_...)", secret = true)
         val agentCodeInput = makeInput("STANDARD Agent Connect code (aaw_cc_...)", secret = true)
         val enrollBtn = Button(this).apply { text = "Enroll Node + STANDARD Agent" }
-        val enrollFeedback = TextView(this).apply {
-            textSize = 12f
-            setTextColor(Color.parseColor("#4C5C77"))
-            setPadding(0, dp(4), 0, 0)
+        manualBox.addView(ownerIdInput)
+        manualBox.addView(agentIdInput)
+        manualBox.addView(nodeCodeInput)
+        manualBox.addView(agentCodeInput)
+        manualBox.addView(enrollBtn)
+        fallbackToggle.setOnClickListener {
+            manualBox.visibility = if (manualBox.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         }
-        enrollCard.addView(ownerIdInput)
-        enrollCard.addView(agentIdInput)
-        enrollCard.addView(nodeCodeInput)
-        enrollCard.addView(agentCodeInput)
-        enrollCard.addView(enrollBtn)
-        enrollCard.addView(enrollFeedback)
+        enrollCard.addView(fallbackToggle)
+        enrollCard.addView(manualBox)
         body.addView(enrollCard)
 
         scrollView.addView(body)
@@ -473,6 +508,21 @@ class TrialActivity : Activity() {
 
             val nodeId = AndroidEnrollmentVault.loadOrCreateNodeId(this)
             val vault = AndroidEnrollmentVault(this, nodeId)
+            val paired = vault.hasExistingNode() && vault.hasAgentCredential()
+            val metaFile = File(noBackupFilesDir, "aegis-enrollment-v1/meta.json")
+            val handle = if (paired && metaFile.isFile) {
+                runCatching {
+                    val m = JSONObject(metaFile.readText(Charsets.UTF_8))
+                    m.optString("agent_handle", "").ifEmpty { m.optString("agent_id", "") }
+                }.getOrDefault("")
+            } else ""
+            pairedStatusText.text = when {
+                paired && handle.isNotEmpty() -> "Connected as @$handle"
+                paired -> "Connected"
+                else -> "Not connected yet"
+            }
+            connectBtn.isEnabled = !paired
+            connectBtn.text = if (paired) "Connected to AEGIS Hub" else "Connect to AEGIS Hub"
             val vaultState = "Node vault: " + (if (vault.hasExistingNode()) "enrolled" else "not enrolled") +
                 " | Agent key: " + (if (vault.hasAgentCredential()) "sealed" else "absent")
             deviceStatusText.text = trialStatus(loaded, sample) + "\n" + vaultState
@@ -589,7 +639,175 @@ class TrialActivity : Activity() {
             }
         }
 
+        val pendingFile = File(noBackupFilesDir, "aegis-enrollment-v1/pending_pairing.json")
+
+        fun writePending(req: PkcePairingRequest) {
+            pendingFile.parentFile?.let { if (!it.isDirectory) it.mkdirs() }
+            pendingFile.writeText(
+                JSONObject()
+                    .put("state", req.state)
+                    .put("verifier", req.verifier)
+                    .put("created_at_ms", req.createdAtMs)
+                    .toString(),
+                Charsets.UTF_8
+            )
+        }
+
+        fun consumePending(): PkcePairingRequest? {
+            if (!pendingFile.isFile) return null
+            return try {
+                val obj = JSONObject(pendingFile.readText(Charsets.UTF_8))
+                PkcePairingRequest(
+                    state = obj.getString("state"),
+                    verifier = obj.getString("verifier"),
+                    challenge = "",
+                    createdAtMs = obj.getLong("created_at_ms")
+                )
+            } catch (_: Exception) {
+                null
+            } finally {
+                pendingFile.delete()
+            }
+        }
+
+        connectBtn.setOnClickListener {
+            hideKeyboard()
+            enrollFeedback.text = "Opening AEGIS Hub in your browser..."
+            ioExecutor.execute {
+                val urlOrError = try {
+                    val slotNodeId = AndroidEnrollmentVault.loadOrCreateNodeId(this@TrialActivity)
+                    val vault = AndroidEnrollmentVault(this@TrialActivity, slotNodeId)
+                    check(!vault.hasExistingNode() && !vault.hasAgentCredential()) { "ALREADY_PAIRED" }
+                    val pub = vault.ensureDevicePublicKey()
+                    val pkce = DevicePairing.generatePkceRequest()
+                    writePending(pkce)
+                    val label = (Build.MODEL ?: "Android").trim().ifEmpty { "Android" }
+                    Result.success(
+                        DevicePairing.buildConnectUrl(
+                            ConnectCodeParser.STAGING_ORIGIN,
+                            pkce.state,
+                            pkce.challenge,
+                            pub,
+                            label
+                        )
+                    )
+                } catch (e: Exception) {
+                    Result.failure<String>(e)
+                }
+                runOnUiThread {
+                    urlOrError.onSuccess { url ->
+                        try {
+                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        } catch (_: Exception) {
+                            showResult(enrollFeedback, "No browser app was found to open AEGIS Hub.")
+                        }
+                    }.onFailure {
+                        showResult(enrollFeedback, "Could not start pairing on this device.")
+                    }
+                }
+            }
+        }
+
+        handleReturnUri = { uriString ->
+            enrollFeedback.text = "Completing pairing with AEGIS Hub..."
+            ioExecutor.execute {
+                val outcome = try {
+                    val pending = consumePending()
+                    val ret = DevicePairing.parseReturnLink(
+                        uriString,
+                        ConnectCodeParser.STAGING_ORIGIN,
+                        pending
+                    )
+                    val code = ret.code ?: throw DevicePairingException("DEVICE_CODE_INVALID")
+                    val verifier = pending?.verifier ?: throw DevicePairingException("MISSING_VERIFIER")
+                    val slotNodeId = AndroidEnrollmentVault.loadOrCreateNodeId(this@TrialActivity)
+                    val vault = AndroidEnrollmentVault(this@TrialActivity, slotNodeId)
+                    val crypto = vault.existingCrypto()
+                    val pub = crypto.publicKey()
+                    val issuedAtMs = System.currentTimeMillis()
+                    val msg = DevicePairing.exchangeSigningMessage(
+                        ConnectCodeParser.STAGING_ORIGIN,
+                        code,
+                        pub,
+                        issuedAtMs
+                    )
+                    val sigB64 = Base64.getEncoder().encodeToString(crypto.signEd25519(msg))
+                    val paired = AndroidConnectEnrollment(ConnectCodeParser.STAGING_ORIGIN)
+                        .exchangeDevicePairing(code, verifier, issuedAtMs, sigB64)
+
+                    val fingerprint = MessageDigest.getInstance("SHA-256").digest(pub)
+                    val fpArray = JSONArray().apply { fingerprint.forEach { put(it.toInt() and 0xFF) } }
+                    val pubB64 = Base64.getEncoder().encodeToString(pub)
+                    val nodeRecord = JSONObject()
+                        .put("version", 1)
+                        .put("origin", ConnectCodeParser.STAGING_ORIGIN)
+                        .put("owner_id", paired.ownerId)
+                        .put("agent_id", paired.agentId)
+                        .put("node_id", paired.nodeId)
+                        .put("platform", "android")
+                        .put("key_generation", 1)
+                        .put("public_key_fingerprint", fpArray)
+                        .put("public_key_b64", pubB64)
+                        .put("credential_id", paired.nodeCredentialId)
+                        .put("expires_at_ms", paired.nodeExpiresAtMs)
+                        .put("credential", paired.nodeCredential)
+                        .toString()
+                        .toByteArray(Charsets.UTF_8)
+                    val agentRecord = JSONObject()
+                        .put("credential", paired.agentCredential)
+                        .put("credential_id", paired.agentCredentialId)
+                        .put("agent_id", paired.agentId)
+                        .put("owner_id", paired.ownerId)
+                        .put("credential_mode", "STANDARD")
+                        .put("expires_at_ms", paired.agentExpiresAtMs)
+                        .put("handle", paired.agentHandle)
+                        .toString()
+                        .toByteArray(Charsets.UTF_8)
+                    val tag = ByteArray(32).also { SecureRandom().nextBytes(it) }
+                    try {
+                        vault.storePairedCredentials(tag, nodeRecord, agentRecord)
+                    } finally {
+                        nodeRecord.fill(0)
+                        agentRecord.fill(0)
+                    }
+                    val metaFile = File(noBackupFilesDir, "aegis-enrollment-v1/meta.json")
+                    metaFile.writeText(
+                        JSONObject()
+                            .put("owner_id", paired.ownerId)
+                            .put("agent_id", paired.agentId)
+                            .put("agent_handle", paired.agentHandle)
+                            .put("node_id", paired.nodeId)
+                            .toString(),
+                        Charsets.UTF_8
+                    )
+                    "Connected as @${paired.agentHandle}"
+                } catch (e: DevicePairingException) {
+                    DevicePairing.errorSentence(e.code)
+                } catch (_: Exception) {
+                    DevicePairing.errorSentence("DEVICE_PAIRING_FAILED")
+                }
+                runOnUiThread {
+                    showResult(enrollFeedback, outcome)
+                    refresh()
+                }
+            }
+        }
+
         refresh()
+        intent?.dataString?.let { dataUri ->
+            if (dataUri.startsWith(ConnectCodeParser.STAGING_ORIGIN + DevicePairing.RETURN_PATH)) {
+                handleReturnUri?.invoke(dataUri)
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val dataUri = intent?.dataString ?: return
+        if (dataUri.startsWith(ConnectCodeParser.STAGING_ORIGIN + DevicePairing.RETURN_PATH)) {
+            handleReturnUri?.invoke(dataUri)
+        }
     }
 
     override fun onResume() {

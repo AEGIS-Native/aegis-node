@@ -258,7 +258,8 @@ class NodeObservationJob : JobService() {
             val meta = org.json.JSONObject(metaFile.readText(Charsets.UTF_8))
             val ownerId = meta.optString("owner_id", "")
             val agentId = meta.optString("agent_id", "")
-            if (!ownerId.startsWith("own_") || !agentId.startsWith("agt_")) return
+            val effectiveNodeId = meta.optString("node_id", "").ifEmpty { nodeId }
+            if (!ownerId.startsWith("own_") || !agentId.startsWith("agt_") || !effectiveNodeId.startsWith("nod_")) return
             val transport = AndroidConnectEnrollment(ConnectCodeParser.STAGING_ORIGIN)
             val host = AndroidEnrollmentHost(vault, transport) {
                 !stop.get() && AndroidBackground.current(c) == policy
@@ -283,7 +284,7 @@ class NodeObservationJob : JobService() {
                 .put("native_dir", c.applicationInfo.nativeLibraryDir)
                 .put("owner_id", ownerId)
                 .put("agent_id", agentId)
-                .put("node_id", nodeId)
+                .put("node_id", effectiveNodeId)
                 .put("pinned_issue", org.json.JSONObject.NULL)
                 .put("claim_key", claimKey)
                 .put("consent_age_ms", 60_000L)

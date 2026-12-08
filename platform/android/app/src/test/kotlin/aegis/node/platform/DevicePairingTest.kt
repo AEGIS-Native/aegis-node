@@ -1,0 +1,177 @@
+package aegis.node.platform
+
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import java.security.KeyPairGenerator
+import java.security.Signature
+import java.util.Base64
+
+class DevicePairingTest {
+    private val origin = ConnectCodeParser.STAGING_ORIGIN
+    private val samplePub = ByteArray(32) { (it + 1).toByte() }
+
+    @Test
+    fun pkceAndConnectUrlMatchContract() {
+        val pkce = DevicePairing.generatePkceRequest(nowMs = 1_000_000L)
+        assertEquals(DevicePairing.s256Challenge(pkce.verifier), pkce.challenge)
+        val url = DevicePairing.buildConnectUrl(origin, pkce.state, pkce.challenge, samplePub, "Pixel 8")
+        assertTrue(url.startsWith("$origin/device/connect?"))
+        assertTrue(url.contains("client=aegis-node-android"))
+        assertTrue(url.contains("platform=android"))
+        assertTrue(url.contains("state=${pkce.state}"))
+        assertTrue(url.contains("challenge=${pkce.challenge}"))
+        assertTrue(url.contains("label=Pixel+8"))
+    }
+
+    @Test
+    fun stateMismatchFailsClosed() {
+        val pkce = DevicePairing.generatePkceRequest(nowMs = 1_000_000L)
+        try {
+            DevicePairing.parseReturnLink(
+                "$origin/device/return?code=abc123&state=wrong-state",
+                origin,
+                pkce,
+                nowMs = 1_005_000L
+            )
+            fail("Expected STATE_MISMATCH")
+        } catch (e: DevicePairingException) {
+            assertEquals("STATE_MISMATCH", e.code)
+        }
+    }
+
+    @Test
+    fun missingVerifierFailsClosed() {
+        try {
+            DevicePairing.parseReturnLink(
+                "$origin/device/return?code=abc123&state=s1",
+                origin,
+                null,
+                nowMs = 1_005_000L
+            )
+            fail("Expected MISSING_VERIFIER")
+        } catch (e: DevicePairingException) {
+            assertEquals("MISSING_VERIFIER", e.code)
+        }
+    }
+
+    @Test
+    fun nonStagingReturnUriAndConsentDeniedFailClosed() {
+        val pkce = DevicePairing.generatePkceRequest(nowMs = 1_000_000L)
+        try {
+            DevicePairing.parseReturnLink(
+                "https://evil.example/device/return?code=abc&state=${pkce.state}",
+                origin,
+                pkce,
+                nowMs = 1_005_000L
+            )
+            fail("Expected RETURN_URI_INVALID")
+        } catch (e: DevicePairingException) {
+            assertEquals("RETURN_URI_INVALID", e.code)
+        }
+
+        try {
+            DevicePairing.parseReturnLink(
+                "$origin/device/return?error=CONSENT_DENIED&state=${pkce.state}",
+                origin,
+                pkce,
+                nowMs = 1_005_000L
+            )
+            fail("Expected CONSENT_DENIED")
+        } catch (e: DevicePairingException) {
+            assertEquals("CONSENT_DENIED", e.code)
+        }
+    }
+
+    @Test
+    fun exchangeSigningMessageAndEd25519SignatureVerifyAndRejectWrongKey() {
+        val kpg = KeyPairGenerator.getInstance("Ed25519")
+        val kp = kpg.generateKeyPair()
+        val otherKp = kpg.generateKeyPair()
+        // X.509 Ed25519 SubjectPublicKeyInfo ends with the 32-byte raw public key
+        val encoded = kp.public.encoded
+        val rawPub = encoded.copyOfRange(encoded.size - 32, encoded.size)
+        val msg = DevicePairing.exchangeSigningMessage(origin, "pair_code_1", rawPub, 1_733_660_000_000L)
+        val expectedHash = DevicePairing.sha256Hex("pair_code_1".toByteArray(Charsets.UTF_8))
+        val expectedPubB64 = Base64.getEncoder().encodeToString(rawPub)
+        assertEquals(
+            "aegis-device-exchange/v1|$origin|$expectedHash|$expectedPubB64|1733660000000",
+            String(msg, Charsets.UTF_8)
+        )
+
+        val signer = Signature.getInstance("Ed25519")
+        signer.initSign(kp.private)
+        signer.update(msg)
+        val sig = signer.sign()
+
+        val verifier = Signature.getInstance("Ed25519")
+        verifier.initVerify(kp.public)
+        verifier.update(msg)
+        assertTrue(verifier.verify(sig))
+
+        val wrongVerifier = Signature.getInstance("Ed25519")
+        wrongVerifier.initVerify(otherKp.public)
+        wrongVerifier.update(msg)
+        assertFalse(wrongVerifier.verify(sig))
+    }
+
+    @Test
+    fun bothOrNeitherRollsBackFirstWriteWhenSecondFails() {
+        val store = linkedMapOf<String, String>()
+        try {
+            DevicePairing.commitBothOrNeither(
+                writeFirst = {
+                    store["node"] = "secret_node_cred"
+                    "node"
+                },
+                writeSecond = {
+                    throw IllegalStateException("disk full on agent write")
+                },
+                rollbackFirst = { key ->
+                    store.remove(key)
+                }
+            )
+            fail("Expected rollback exception")
+        } catch (_: IllegalStateException) {
+            assertTrue("Both credentials must be absent on partial failure", store.isEmpty())
+        }
+    }
+
+    @Test
+    fun exchangeValidationAndErrorSentences() {
+        val nodeCred = "aaw_nod_0123456789ab_" + "a".repeat(48)
+        val agentCred = "aaw_std_" + "b".repeat(48)
+        val res = DevicePairing.validateExchangeFields(
+            nodeId = "nod_0123456789abcdef",
+            nodeCredential = nodeCred,
+            nodeCredentialId = "nodcred_1",
+            nodeExpiresAtMs = 9_999_999_999_999L,
+            nodeOwnerId = "own_1234",
+            agentId = "agt_5678",
+            agentHandle = "@worker1",
+            agentCredential = agentCred,
+            agentCredentialId = "cred_2",
+            agentExpiresAtMs = 9_999_999_999_999L,
+            agentOwnerId = "own_1234",
+            nowMs = 1_000_000L
+        )
+        assertEquals("worker1", res.agentHandle)
+        assertArrayEquals(nodeCred.toByteArray(), res.nodeCredential.toByteArray())
+
+        for (code in listOf(
+            "DEVICE_CODE_INVALID",
+            "DEVICE_CODE_EXPIRED",
+            "DEVICE_PROOF_INVALID",
+            "MAX_NODES_REACHED",
+            "AGENT_NOT_YOURS",
+            "CONSENT_DENIED"
+        )) {
+            val s = DevicePairing.errorSentence(code)
+            assertFalse("Error sentence must not leak raw code $code", s.contains(code))
+            assertTrue(s.endsWith("."))
+        }
+    }
+}

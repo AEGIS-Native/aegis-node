@@ -96,6 +96,13 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
         AndroidExistingDeviceCrypto(keyAlias).also { it.publicKey() }
     }
 
+    /** Returns the device's 32-byte Ed25519 public key, initializing the
+     * AndroidKeyStore keypair once if not yet created. */
+    fun ensureDevicePublicKey(): ByteArray {
+        val hasMarker = locked { marker.isFile }
+        return if (hasMarker) existingCrypto().publicKey() else initializeNew()
+    }
+
     private fun sealingKey(): SecretKey {
         check(marker.isFile)
         return store().getKey(sealAlias, null) as? SecretKey
@@ -204,6 +211,68 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
         cipher.updateAAD(agentAad)
         cipher.updateAAD(intentTag())
         cipher.doFinal(bytes, 13, bytes.size - 13).also { require(it.size in 1..16384) }
+    }
+
+    /** Atomically reserve intent and seal BOTH node and agent credentials,
+     * rolling back if either fails so never only one half is stored. */
+    fun storePairedCredentials(tag: ByteArray, nodeRecord: ByteArray, agentRecord: ByteArray) = locked {
+        require(tag.size == 32 && tag.any { it.toInt() != 0 })
+        require(nodeRecord.size in 1..16384 && agentRecord.size in 1..16384)
+        check(marker.isFile && !state.exists() && !next.exists() && !agentState.exists() && !agentNext.exists())
+        val key = sealingKey()
+        AndroidExistingDeviceCrypto(keyAlias).publicKey()
+
+        val nodeCipher = Cipher.getInstance("AES/GCM/NoPadding")
+        nodeCipher.init(Cipher.ENCRYPT_MODE, key)
+        nodeCipher.updateAAD(aad)
+        nodeCipher.updateAAD(tag)
+        val nodeEnc = nodeCipher.doFinal(nodeRecord)
+        val nodeIv = nodeCipher.iv
+        check(nodeIv.size == 12)
+
+        val agentCipher = Cipher.getInstance("AES/GCM/NoPadding")
+        agentCipher.init(Cipher.ENCRYPT_MODE, key)
+        agentCipher.updateAAD(agentAad)
+        agentCipher.updateAAD(tag)
+        val agentEnc = agentCipher.doFinal(agentRecord)
+        val agentIv = agentCipher.iv
+        check(agentIv.size == 12)
+
+        if (!intent.exists()) {
+            check(intent.createNewFile())
+            FileOutputStream(intent).use { f -> f.write(tag); f.fd.sync() }
+        } else {
+            check(MessageDigest.isEqual(tag, intentTag()))
+        }
+
+        try {
+            check(next.createNewFile())
+            FileOutputStream(next).use { f ->
+                f.write(byteArrayOf(1)); f.write(nodeIv); f.write(nodeEnc); f.fd.sync()
+            }
+            check(agentNext.createNewFile())
+            FileOutputStream(agentNext).use { f ->
+                f.write(byteArrayOf(1)); f.write(agentIv); f.write(agentEnc); f.fd.sync()
+            }
+            DevicePairing.commitBothOrNeither(
+                writeFirst = {
+                    Os.rename(next.absolutePath, state.absolutePath)
+                    state
+                },
+                writeSecond = {
+                    Os.rename(agentNext.absolutePath, agentState.absolutePath)
+                    syncDir()
+                },
+                rollbackFirst = { committed ->
+                    committed.delete()
+                    syncDir()
+                }
+            )
+        } catch (t: Throwable) {
+            next.delete()
+            agentNext.delete()
+            throw t
+        }
     }
 
     companion object {

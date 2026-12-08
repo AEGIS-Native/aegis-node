@@ -9,10 +9,19 @@
         <service android:name=".NodeObservationJob" android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE"/>
         <activity android:name=".TrialActivity" android:exported="true"
+            android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="https"
+                    android:host="ai-agent-world-staging.tradefabric-ops.workers.dev"
+                    android:path="/device/return"/>
             </intent-filter>
         </activity>
     </application>
