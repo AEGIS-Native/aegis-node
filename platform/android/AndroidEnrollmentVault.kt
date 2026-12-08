@@ -1,0 +1,128 @@
+package aegis.node.platform
+
+import android.content.Context
+import android.os.Build
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.system.Os
+import android.system.OsConstants
+import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.security.SecureRandom
+import java.security.spec.ECGenParameterSpec
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/** Private, non-backed-up, single enrollment slot. No UI entry point.
+ * The trusted host must invoke creation only after explicit owner consent;
+ * an interrupted creation remains occupied and requires reconciliation.
+ * This does not validate a Hub response or create execution permission. */
+internal class AndroidEnrollmentVault(context: Context, private val nodeId: String) {
+    init { require(nodeId.matches(Regex("nod_[0-9a-f]{16}"))) }
+    private val dir = File(context.noBackupFilesDir, "aegis-enrollment-v1")
+    private val marker = File(dir, "initialized")
+    private val state = File(dir, "binding")
+    private val next = File(dir, "binding.next")
+    private val lock = File(dir, "lock")
+    private val keyAlias = "aegis.node.v1.$nodeId.sign"
+    private val sealAlias = "aegis.node.v1.$nodeId.seal"
+    private val aad = "aegis-enrollment/v1|$nodeId".toByteArray(Charsets.UTF_8)
+
+    private fun store(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    private fun syncDir() {
+        val fd = Os.open(dir.absolutePath, OsConstants.O_RDONLY or OsConstants.O_DIRECTORY, 0)
+        try { Os.fsync(fd) } finally { Os.close(fd) }
+    }
+    private fun <T> locked(block: () -> T): T {
+        check(dir.isDirectory || dir.mkdir())
+        // One app-private process lock plus an OS file lock across processes.
+        synchronized(processLock) {
+            RandomAccessFile(lock, "rw").use { f ->
+                f.channel.tryLock()?.use { return block() }
+                error("Enrollment slot busy")
+            }
+        }
+    }
+
+    /** Explicit fresh initialization, never a restart/retry fallback.
+     * Android 13+ device/provider support must be tested on device.
+     * Do not delete a partially created key or silently rotate it. */
+    fun initializeNew(): ByteArray = locked {
+        check(Build.VERSION.SDK_INT >= 33)
+        val ks = store()
+        check(!marker.exists() && !state.exists() && !next.exists())
+        check(!ks.containsAlias(keyAlias) && !ks.containsAlias(sealAlias))
+        check(marker.createNewFile())
+        FileOutputStream(marker).use { it.fd.sync() }
+        syncDir()
+        val generator = KeyPairGenerator.getInstance("EC", "AndroidKeyStore")
+        generator.initialize(KeyGenParameterSpec.Builder(keyAlias, KeyProperties.PURPOSE_SIGN)
+            .setAlgorithmParameterSpec(ECGenParameterSpec("ed25519"))
+            .setDigests(KeyProperties.DIGEST_NONE)
+            .build())
+        generator.generateKeyPair()
+        val seal = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        seal.init(KeyGenParameterSpec.Builder(sealAlias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setKeySize(256)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setRandomizedEncryptionRequired(true).build())
+        seal.generateKey()
+        val key = AndroidExistingDeviceCrypto(keyAlias)
+        val challenge = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        key.signEd25519(challenge)
+        key.publicKey()
+    }
+
+    private fun sealingKey(): SecretKey {
+        check(marker.isFile)
+        return store().getKey(sealAlias, null) as? SecretKey
+            ?: error("Enrollment sealing key unavailable")
+    }
+
+    /** Called only by a trusted adapter after the existing Rust
+     * accept_fresh_enrollment validator has accepted the authenticated
+     * response. The opaque bytes contain binding AND bearer together.
+     * No raw response, secret, or encrypted bytes are logged. */
+    fun storeValidatedNew(record: ByteArray) = locked {
+        require(record.size in 1..16384)
+        check(!state.exists() && !next.exists())
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, sealingKey())
+        cipher.updateAAD(aad)
+        val encrypted = cipher.doFinal(record)
+        val iv = cipher.iv
+        check(iv.size == 12)
+        check(next.createNewFile())
+        FileOutputStream(next).use { f ->
+            f.write(byteArrayOf(1))
+            f.write(iv)
+            f.write(encrypted)
+            f.fd.sync()
+        }
+        check(!state.exists())
+        Os.rename(next.absolutePath, state.absolutePath)
+        syncDir()
+    }
+
+    /** Existing sealed record only; no new key or auto-enrollment.
+     * The caller must revalidate the binding, current local key, Hub status
+     * and owner consent before using the record for any operation. */
+    fun readExisting(): ByteArray = locked {
+        check(!next.exists() && state.isFile && state.length() in 30L..16413L)
+        val bytes = state.readBytes()
+        check(bytes[0].toInt() == 1)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, sealingKey(), GCMParameterSpec(128, bytes.copyOfRange(1, 13)))
+        cipher.updateAAD(aad)
+        cipher.doFinal(bytes, 13, bytes.size - 13).also { require(it.size in 1..16384) }
+    }
+
+    companion object { private val processLock = Any() }
+}
