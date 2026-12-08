@@ -27,7 +27,7 @@ fn hex(bytes:&[u8])->String{
 }
 // RFC4648 standard padded encoding, only used on fixed-size public proof
 // fields. No custom hash or signature implementation.
-fn base64(bytes:&[u8])->String{
+pub(super) fn base64(bytes:&[u8])->String{
     const A:&[u8;64]=b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out=String::with_capacity(((bytes.len()+2)/3)*4);
     for c in bytes.chunks(3){
@@ -44,7 +44,7 @@ fn base64(bytes:&[u8])->String{
 // First-network HTTPS origins only: trusted canonical DNS/IPv4 host with
 // optional non-default port. Reject delimiters, path, userinfo, ambiguity.
 // This is a syntax fence; transport MUST verify TLS and the pinned origin.
-fn origin_ok(origin:&str)->bool{
+pub(super) fn origin_ok(origin:&str)->bool{
     if origin.len()>256{return false;}
     let Some(authority)=origin.strip_prefix("https://") else{return false;};
     let (host,port)=match authority.split_once(':'){
