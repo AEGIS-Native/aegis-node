@@ -6,6 +6,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 import java.security.KeyPairGenerator
 import java.security.Signature
 import java.util.Base64
@@ -121,24 +123,66 @@ class DevicePairingTest {
     }
 
     @Test
-    fun bothOrNeitherRollsBackFirstWriteWhenSecondFails() {
-        val store = linkedMapOf<String, String>()
+    fun crashAtomicPairBundleProcessDeathStagesAndLegacyPreservation() {
+        val dir = Files.createTempDirectory("aegis-pair-vault-test").toFile()
         try {
-            DevicePairing.commitBothOrNeither(
-                writeFirst = {
-                    store["node"] = "secret_node_cred"
-                    "node"
-                },
-                writeSecond = {
-                    throw IllegalStateException("disk full on agent write")
-                },
-                rollbackFirst = { key ->
-                    store.remove(key)
-                }
+            val paired = File(dir, "paired_bundle")
+            val pairedNext = File(dir, "paired_bundle.next")
+            val legacyNode = File(dir, "binding")
+            val legacyNodeNext = File(dir, "binding.next")
+            val legacyAgent = File(dir, "agent_credential")
+            val legacyAgentNext = File(dir, "agent_credential.next")
+            val marker = File(dir, "initialized")
+            val intent = File(dir, "enrollment.intent")
+
+            val nodeBytes = """{"node_id":"nod_1"}""".toByteArray(Charsets.UTF_8)
+            val agentBytes = """{"agent_id":"agt_1"}""".toByteArray(Charsets.UTF_8)
+            val encoded = DevicePairing.encodePairedBundle(nodeBytes, agentBytes)
+
+            // Stage 1: process death while paired_bundle.next exists (before atomic rename) -> neither visible
+            pairedNext.writeBytes(encoded)
+            assertEquals(
+                false to false,
+                DevicePairing.hasAtomicOrLegacyPair(
+                    paired, pairedNext, legacyNode, legacyNodeNext, legacyAgent, legacyAgentNext, marker, intent
+                )
             )
-            fail("Expected rollback exception")
-        } catch (_: IllegalStateException) {
-            assertTrue("Both credentials must be absent on partial failure", store.isEmpty())
+
+            // Stage 2: atomic rename completes -> both visible together and decode identically
+            DevicePairing.atomicMoveReplace(pairedNext, paired)
+            assertEquals(
+                true to true,
+                DevicePairing.hasAtomicOrLegacyPair(
+                    paired, pairedNext, legacyNode, legacyNodeNext, legacyAgent, legacyAgentNext, marker, intent
+                )
+            )
+            val (decNode, decAgent) = DevicePairing.decodePairedBundle(paired.readBytes())
+            assertArrayEquals(nodeBytes, decNode)
+            assertArrayEquals(agentBytes, decAgent)
+
+            // Stage 3: legacy enrollment preserved when paired_bundle absent
+            paired.delete()
+            marker.writeText("1")
+            intent.writeText("tag")
+            legacyNode.writeBytes(nodeBytes)
+            legacyAgent.writeBytes(agentBytes)
+            assertEquals(
+                true to true,
+                DevicePairing.hasAtomicOrLegacyPair(
+                    paired, pairedNext, legacyNode, legacyNodeNext, legacyAgent, legacyAgentNext, marker, intent
+                )
+            )
+
+            // Stage 4: any .next file present fails closed
+            legacyAgentNext.writeBytes(agentBytes)
+            assertEquals(
+                false to false,
+                DevicePairing.hasAtomicOrLegacyPair(
+                    paired, pairedNext, legacyNode, legacyNodeNext, legacyAgent, legacyAgentNext, marker, intent
+                )
+            )
+        } finally {
+            dir.deleteRecursively()
         }
     }
 

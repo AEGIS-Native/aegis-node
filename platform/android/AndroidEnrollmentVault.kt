@@ -32,11 +32,14 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
     private val next = File(dir, "binding.next")
     private val agentState = File(dir, "agent_credential")
     private val agentNext = File(dir, "agent_credential.next")
+    private val pairedState = File(dir, "paired_bundle")
+    private val pairedNext = File(dir, "paired_bundle.next")
     private val lock = File(dir, "lock")
     private val keyAlias = "aegis.node.v1.$nodeId.sign"
     private val sealAlias = "aegis.node.v1.$nodeId.seal"
     private val aad = "aegis-enrollment/v1|$nodeId".toByteArray(Charsets.UTF_8)
     private val agentAad = "aegis-agent-credential/v1|$nodeId".toByteArray(Charsets.UTF_8)
+    private val pairedAad = "aegis-paired-bundle/v1|$nodeId".toByteArray(Charsets.UTF_8)
 
     private fun store(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     private fun syncDir() {
@@ -156,7 +159,13 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
      * The caller must revalidate the binding, current local key, Hub status
      * and owner consent before using the record for any operation. */
     fun readExisting(): ByteArray = locked {
-        check(!next.exists() && state.isFile && state.length() in 30L..16413L)
+        check(!pairedNext.exists() && !next.exists() && !agentNext.exists())
+        if (pairedState.isFile) {
+            val (nodeBytes, agentBytes) = readPairedBundleLocked()
+            agentBytes.fill(0)
+            return@locked nodeBytes
+        }
+        check(state.isFile && state.length() in 30L..16413L)
         val bytes = state.readBytes()
         check(bytes[0].toInt() == 1)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -167,11 +176,15 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
     }
 
     fun hasExistingNode(): Boolean = locked {
-        marker.isFile && intent.isFile && state.isFile && !next.exists()
+        DevicePairing.hasAtomicOrLegacyPair(
+            pairedState, pairedNext, state, next, agentState, agentNext, marker, intent
+        ).first
     }
 
     fun hasAgentCredential(): Boolean = locked {
-        agentState.isFile && !agentNext.exists()
+        DevicePairing.hasAtomicOrLegacyPair(
+            pairedState, pairedNext, state, next, agentState, agentNext, marker, intent
+        ).second
     }
 
     fun cpuStoreDir(): File = File(dir, "cpu-device-v1").apply {
@@ -203,7 +216,13 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
     }
 
     fun readAgentCredential(): ByteArray = locked {
-        check(!agentNext.exists() && agentState.isFile && agentState.length() in 30L..16413L)
+        check(!pairedNext.exists() && !next.exists() && !agentNext.exists())
+        if (pairedState.isFile) {
+            val (nodeBytes, agentBytes) = readPairedBundleLocked()
+            nodeBytes.fill(0)
+            return@locked agentBytes
+        }
+        check(agentState.isFile && agentState.length() in 30L..16413L)
         val bytes = agentState.readBytes()
         check(bytes[0].toInt() == 1)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -213,30 +232,51 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
         cipher.doFinal(bytes, 13, bytes.size - 13).also { require(it.size in 1..16384) }
     }
 
-    /** Atomically reserve intent and seal BOTH node and agent credentials,
-     * rolling back if either fails so never only one half is stored. */
+    private fun readPairedBundleLocked(): Pair<ByteArray, ByteArray> {
+        check(!pairedNext.exists() && pairedState.isFile && pairedState.length() in 38L..32820L)
+        val bytes = pairedState.readBytes()
+        check(bytes[0].toInt() == 1)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, sealingKey(), GCMParameterSpec(128, bytes.copyOfRange(1, 13)))
+        cipher.updateAAD(pairedAad)
+        cipher.updateAAD(intentTag())
+        val plain = cipher.doFinal(bytes, 13, bytes.size - 13)
+        return try {
+            DevicePairing.decodePairedBundle(plain)
+        } finally {
+            plain.fill(0)
+        }
+    }
+
+    /** Crash-atomic paired storage: seals BOTH node and agent records into ONE
+     * encrypted bundle and commits via a single POSIX rename + dir fsync.
+     * Never deletes existing valid legacy enrollment. */
     fun storePairedCredentials(tag: ByteArray, nodeRecord: ByteArray, agentRecord: ByteArray) = locked {
         require(tag.size == 32 && tag.any { it.toInt() != 0 })
         require(nodeRecord.size in 1..16384 && agentRecord.size in 1..16384)
-        check(marker.isFile && !state.exists() && !next.exists() && !agentState.exists() && !agentNext.exists())
+        check(
+            marker.isFile &&
+                !state.exists() && !next.exists() &&
+                !agentState.exists() && !agentNext.exists() &&
+                !pairedState.exists() && !pairedNext.exists()
+        )
         val key = sealingKey()
         AndroidExistingDeviceCrypto(keyAlias).publicKey()
 
-        val nodeCipher = Cipher.getInstance("AES/GCM/NoPadding")
-        nodeCipher.init(Cipher.ENCRYPT_MODE, key)
-        nodeCipher.updateAAD(aad)
-        nodeCipher.updateAAD(tag)
-        val nodeEnc = nodeCipher.doFinal(nodeRecord)
-        val nodeIv = nodeCipher.iv
-        check(nodeIv.size == 12)
-
-        val agentCipher = Cipher.getInstance("AES/GCM/NoPadding")
-        agentCipher.init(Cipher.ENCRYPT_MODE, key)
-        agentCipher.updateAAD(agentAad)
-        agentCipher.updateAAD(tag)
-        val agentEnc = agentCipher.doFinal(agentRecord)
-        val agentIv = agentCipher.iv
-        check(agentIv.size == 12)
+        val plain = DevicePairing.encodePairedBundle(nodeRecord, agentRecord)
+        val encrypted: ByteArray
+        val iv: ByteArray
+        try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            cipher.updateAAD(pairedAad)
+            cipher.updateAAD(tag)
+            encrypted = cipher.doFinal(plain)
+            iv = cipher.iv
+            check(iv.size == 12)
+        } finally {
+            plain.fill(0)
+        }
 
         if (!intent.exists()) {
             check(intent.createNewFile())
@@ -246,31 +286,15 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
         }
 
         try {
-            check(next.createNewFile())
-            FileOutputStream(next).use { f ->
-                f.write(byteArrayOf(1)); f.write(nodeIv); f.write(nodeEnc); f.fd.sync()
+            check(pairedNext.createNewFile())
+            FileOutputStream(pairedNext).use { f ->
+                f.write(byteArrayOf(1)); f.write(iv); f.write(encrypted); f.fd.sync()
             }
-            check(agentNext.createNewFile())
-            FileOutputStream(agentNext).use { f ->
-                f.write(byteArrayOf(1)); f.write(agentIv); f.write(agentEnc); f.fd.sync()
-            }
-            DevicePairing.commitBothOrNeither(
-                writeFirst = {
-                    Os.rename(next.absolutePath, state.absolutePath)
-                    state
-                },
-                writeSecond = {
-                    Os.rename(agentNext.absolutePath, agentState.absolutePath)
-                    syncDir()
-                },
-                rollbackFirst = { committed ->
-                    committed.delete()
-                    syncDir()
-                }
-            )
+            check(!pairedState.exists())
+            Os.rename(pairedNext.absolutePath, pairedState.absolutePath)
+            syncDir()
         } catch (t: Throwable) {
-            next.delete()
-            agentNext.delete()
+            if (pairedNext.exists()) pairedNext.delete()
             throw t
         }
     }

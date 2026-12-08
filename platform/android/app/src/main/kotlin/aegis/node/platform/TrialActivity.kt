@@ -649,6 +649,8 @@ class TrialActivity : Activity() {
                     .put("state", req.state)
                     .put("verifier", req.verifier)
                     .put("created_at_ms", req.createdAtMs)
+                    .put("origin", req.origin)
+                    .put("device_pub_b64", req.devicePubB64)
                     .toString(),
                 Charsets.UTF_8
             )
@@ -662,7 +664,9 @@ class TrialActivity : Activity() {
                     state = obj.getString("state"),
                     verifier = obj.getString("verifier"),
                     challenge = "",
-                    createdAtMs = obj.getLong("created_at_ms")
+                    createdAtMs = obj.getLong("created_at_ms"),
+                    origin = obj.getString("origin"),
+                    devicePubB64 = obj.getString("device_pub_b64")
                 )
             } catch (_: Exception) {
                 null
@@ -680,7 +684,10 @@ class TrialActivity : Activity() {
                     val vault = AndroidEnrollmentVault(this@TrialActivity, slotNodeId)
                     check(!vault.hasExistingNode() && !vault.hasAgentCredential()) { "ALREADY_PAIRED" }
                     val pub = vault.ensureDevicePublicKey()
-                    val pkce = DevicePairing.generatePkceRequest()
+                    val pkce = DevicePairing.generatePkceRequest(
+                        origin = ConnectCodeParser.STAGING_ORIGIN,
+                        devicePub32 = pub
+                    )
                     writePending(pkce)
                     val label = (Build.MODEL ?: "Android").trim().ifEmpty { "Android" }
                     Result.success(
@@ -721,24 +728,34 @@ class TrialActivity : Activity() {
                     )
                     val code = ret.code ?: throw DevicePairingException("DEVICE_CODE_INVALID")
                     val verifier = pending?.verifier ?: throw DevicePairingException("MISSING_VERIFIER")
+                    if (pending.origin != ConnectCodeParser.STAGING_ORIGIN) {
+                        throw DevicePairingException("RETURN_URI_INVALID")
+                    }
                     val slotNodeId = AndroidEnrollmentVault.loadOrCreateNodeId(this@TrialActivity)
                     val vault = AndroidEnrollmentVault(this@TrialActivity, slotNodeId)
                     val crypto = vault.existingCrypto()
                     val pub = crypto.publicKey()
+                    val pubB64 = Base64.getEncoder().encodeToString(pub)
+                    if (pending.devicePubB64.isEmpty() || !MessageDigest.isEqual(
+                            pending.devicePubB64.toByteArray(Charsets.UTF_8),
+                            pubB64.toByteArray(Charsets.UTF_8)
+                        )
+                    ) {
+                        throw DevicePairingException("DEVICE_PROOF_INVALID")
+                    }
                     val issuedAtMs = System.currentTimeMillis()
                     val msg = DevicePairing.exchangeSigningMessage(
-                        ConnectCodeParser.STAGING_ORIGIN,
+                        pending.origin,
                         code,
                         pub,
                         issuedAtMs
                     )
                     val sigB64 = Base64.getEncoder().encodeToString(crypto.signEd25519(msg))
-                    val paired = AndroidConnectEnrollment(ConnectCodeParser.STAGING_ORIGIN)
+                    val paired = AndroidConnectEnrollment(pending.origin)
                         .exchangeDevicePairing(code, verifier, issuedAtMs, sigB64)
 
                     val fingerprint = MessageDigest.getInstance("SHA-256").digest(pub)
                     val fpArray = JSONArray().apply { fingerprint.forEach { put(it.toInt() and 0xFF) } }
-                    val pubB64 = Base64.getEncoder().encodeToString(pub)
                     val nodeRecord = JSONObject()
                         .put("version", 1)
                         .put("origin", ConnectCodeParser.STAGING_ORIGIN)

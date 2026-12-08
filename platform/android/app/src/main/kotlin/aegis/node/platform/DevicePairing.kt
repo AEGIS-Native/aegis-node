@@ -1,8 +1,12 @@
 package aegis.node.platform
 
+import java.io.File
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.nio.ByteBuffer
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
@@ -11,7 +15,9 @@ internal data class PkcePairingRequest(
     val state: String,
     val verifier: String,
     val challenge: String,
-    val createdAtMs: Long
+    val createdAtMs: Long,
+    val origin: String = ConnectCodeParser.STAGING_ORIGIN,
+    val devicePubB64: String = ""
 )
 
 internal data class ReturnLinkResult(
@@ -52,18 +58,27 @@ internal object DevicePairing {
 
     fun generatePkceRequest(
         nowMs: Long = System.currentTimeMillis(),
+        origin: String = ConnectCodeParser.STAGING_ORIGIN,
+        devicePub32: ByteArray? = null,
         rng: SecureRandom = SecureRandom()
     ): PkcePairingRequest {
+        val safeOrigin = ConnectCodeParser.requireStagingOrigin(origin)
         val verifierBytes = ByteArray(32).also { rng.nextBytes(it) }
         val stateBytes = ByteArray(24).also { rng.nextBytes(it) }
         val verifier = Base64.getUrlEncoder().withoutPadding().encodeToString(verifierBytes)
         val state = Base64.getUrlEncoder().withoutPadding().encodeToString(stateBytes)
         val challenge = s256Challenge(verifier)
+        val pubB64 = devicePub32?.let {
+            require(it.size == 32 && it.any { b -> b.toInt() != 0 }) { "Invalid device public key" }
+            Base64.getEncoder().encodeToString(it)
+        } ?: ""
         return PkcePairingRequest(
             state = state,
             verifier = verifier,
             challenge = challenge,
-            createdAtMs = nowMs
+            createdAtMs = nowMs,
+            origin = safeOrigin,
+            devicePubB64 = pubB64
         )
     }
 
@@ -235,20 +250,57 @@ internal object DevicePairing {
         )
     }
 
-    /** Executes two storage writes with rollback if the second fails, enforcing
-     * both-or-neither persistence even across partial I/O failure. */
-    fun <T> commitBothOrNeither(
-        writeFirst: () -> T,
-        writeSecond: () -> Unit,
-        rollbackFirst: (T) -> Unit
-    ) {
-        val firstToken = writeFirst()
-        try {
-            writeSecond()
-        } catch (t: Throwable) {
-            runCatching { rollbackFirst(firstToken) }
-            throw t
+    /** Length-prefixed atomic pair bundle encoding:
+     * [4B nodeLen][nodeBytes][4B agentLen][agentBytes]. */
+    fun encodePairedBundle(nodeRecord: ByteArray, agentRecord: ByteArray): ByteArray {
+        require(nodeRecord.size in 1..16384 && agentRecord.size in 1..16384)
+        val buf = ByteBuffer.allocate(8 + nodeRecord.size + agentRecord.size)
+        buf.putInt(nodeRecord.size)
+        buf.put(nodeRecord)
+        buf.putInt(agentRecord.size)
+        buf.put(agentRecord)
+        return buf.array()
+    }
+
+    fun decodePairedBundle(bundle: ByteArray): Pair<ByteArray, ByteArray> {
+        require(bundle.size in 10..32776)
+        val buf = ByteBuffer.wrap(bundle)
+        val nodeLen = buf.int
+        require(nodeLen in 1..16384 && buf.remaining() >= nodeLen + 4)
+        val nodeBytes = ByteArray(nodeLen)
+        buf.get(nodeBytes)
+        val agentLen = buf.int
+        require(agentLen in 1..16384 && buf.remaining() == agentLen)
+        val agentBytes = ByteArray(agentLen)
+        buf.get(agentBytes)
+        return nodeBytes to agentBytes
+    }
+
+    /** Crash-atomic visibility gate for a paired bundle vs legacy dual-file slots.
+     * Any pending .next file fails closed so partial writes are never visible. */
+    fun hasAtomicOrLegacyPair(
+        pairedBundle: File,
+        pairedNext: File,
+        legacyNode: File,
+        legacyNodeNext: File,
+        legacyAgent: File,
+        legacyAgentNext: File,
+        marker: File,
+        intent: File
+    ): Pair<Boolean, Boolean> {
+        if (pairedNext.exists() || legacyNodeNext.exists() || legacyAgentNext.exists()) {
+            return false to false
         }
+        if (pairedBundle.isFile) {
+            return true to true
+        }
+        val hasNode = marker.isFile && intent.isFile && legacyNode.isFile
+        val hasAgent = legacyAgent.isFile
+        return hasNode to hasAgent
+    }
+
+    fun atomicMoveReplace(src: File, dst: File) {
+        Files.move(src.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
     }
 
     fun errorSentence(code: String): String = when (code.trim().uppercase()) {
