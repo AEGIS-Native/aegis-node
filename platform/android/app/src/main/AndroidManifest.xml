@@ -1,9 +1,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- No network, storage, background execution, notification or wake permission. -->
+    <!-- Required only for OS-persisted opt-in diagnostic JobScheduler jobs. No network or wake-lock permission. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <application android:label="AEGIS Node — Trial"
         android:allowBackup="false" android:usesCleartextTraffic="false"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:supportsRtl="true">
+        <service android:name=".NodeObservationJob" android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE"/>
         <activity android:name=".TrialActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
