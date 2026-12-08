@@ -248,6 +248,15 @@ fn open_existing_or_create_uninitialized(
         return CpuTimeDevice::open(store_path).map_err(|_| ());
     }
     if !store_path.exists() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(store_path)
+                .map_err(|_| ())?;
+        }
+        #[cfg(not(unix))]
         std::fs::create_dir(store_path).map_err(|_| ())?;
     }
     CpuTimeDevice::create(
