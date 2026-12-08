@@ -1,0 +1,16 @@
+[package]
+name = "aegis-node-fixed-worker"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+aegis-node-core = { path = "../.." }
+libc = "=0.2.186"
+sha2 = "=0.10.9"
+
+[[bin]]
+name = "aegis-node-cpu-worker"
+path = "src/main.rs"

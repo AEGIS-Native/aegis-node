@@ -9,6 +9,8 @@ require(selectedAbi in setOf("arm64-v8a", "x86_64"))
 val nativeDir = providers.gradleProperty("aegisNativeDir").orNull
     ?: error("Supply -PaegisNativeDir=<absolute directory of reviewed NDK output>")
 val nativeFile = file(nativeDir).resolve("libaegis_node_platform_jni.so")
+val workerFile = file(nativeDir).resolve("libaegis_node_cpu_worker.so")
+require(workerFile.isFile && workerFile.length() > 0) { "Exact fixed native worker required" }
 require(File(nativeDir).isAbsolute && nativeFile.isFile && nativeFile.length() > 0) {
     "Exact ABI-matching native library required"
 }
@@ -17,7 +19,7 @@ val nativeSources by tasks.registering(Sync::class) {
     into(layout.buildDirectory.dir("generated/aegisNativeSources"))
 }
 val nativeLibraries by tasks.registering(Sync::class) {
-    from(nativeFile) { into(selectedAbi) }
+    from(nativeFile, workerFile) { into(selectedAbi) }
     into(layout.buildDirectory.dir("generated/aegisJniLibs"))
 }
 android {
@@ -39,6 +41,8 @@ android {
             isMinifyEnabled = false
         }
     }
+    // The fixed executable must be extracted by the package manager, not copied to writable app data.
+    packaging { jniLibs { useLegacyPackaging = true; keepDebugSymbols += "**/libaegis_node_cpu_worker.so" } }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

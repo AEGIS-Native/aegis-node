@@ -1,0 +1,12 @@
+#[cfg(any(target_os="linux",target_os="android"))]
+fn main(){
+    let args:Vec<_>=std::env::args().collect();
+    let rc=(||{
+        if args.len()!=5{return None;}
+        Some(aegis_node_fixed_worker::child(args[1].parse().ok()?,args[2].parse().ok()?,
+            args[3].parse().ok()?,args[4].parse().ok()?))
+    })().unwrap_or(20);
+    std::process::exit(rc);
+}
+#[cfg(not(any(target_os="linux",target_os="android")))]
+fn main(){std::process::exit(20);}
