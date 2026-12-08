@@ -69,3 +69,102 @@ where T:SessionTransport,A:LocalAuthority,S:DeviceConsentSource,P:PlatformSafety
     // with separately refreshed authority. Never derive new retry keys here.
     Ok(result)
 }
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use crate::device_authority::{DeviceIdentity,DeviceConsent};
+    use crate::platform_consent::PlatformSafety;
+    use aegis_node_core::{Budget,Scope,admission::{AdmissionGrant,Availability,Observation,Resources,ProfiledResources},
+        connect_transport::{ConnectReply,TransportError},device::ClaimHold};
+    use std::{cell::Cell,path::PathBuf,os::unix::fs::DirBuilderExt,sync::atomic::{AtomicU64,Ordering}};
+    static SEQ:AtomicU64=AtomicU64::new(0);
+    struct Temp(PathBuf);
+    impl Temp{fn new()->Self{
+        let p=std::env::temp_dir().join(format!("aegis-personal-held-{}-{}",std::process::id(),SEQ.fetch_add(1,Ordering::Relaxed)));
+        std::fs::DirBuilder::new().mode(0o700).create(&p).unwrap();Self(p)
+    }}
+    impl Drop for Temp{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    struct Local(AdmissionGrant);
+    impl LocalAuthority for Local{
+        fn now_ms(&mut self)->u64{110}
+        fn current(&mut self,_:&Attempt)->Option<AdmissionGrant>{None}
+        fn current_cpu_time(&mut self,_:&Attempt)->Option<AdmissionGrant>{Some(self.0.clone())}
+    }
+    struct Consent(DeviceConsent);
+    impl DeviceConsentSource for Consent{
+        fn current(&mut self,_:&str)->Option<DeviceConsent>{None}
+        fn current_cpu_time(&mut self,_:&str)->Option<DeviceConsent>{Some(self.0.clone())}
+    }
+    struct Safety<'a>(&'a Cell<bool>);
+    impl PlatformSafetySource for Safety<'_>{
+        fn current(&mut self)->Option<(PlatformSafety,u64)>{
+            Some((PlatformSafety{platform:Platform::Android,observed_at_ms:100,valid_until_ms:200,
+                execution_allowed:Some(true),owner_priority_clear:Some(true),power_thermal_safe:Some(true),
+                local_stop_clear:Some(self.0.get())},110))
+        }
+    }
+    struct Wire<'a>(&'a Cell<u32>);
+    impl SessionTransport for Wire<'_>{
+        fn binding(&self,issue:&str)->Result<ConnectReply,TransportError>{
+            assert_eq!(issue,"m");self.0.set(self.0.get()+1);
+            Ok(ConnectReply{exit:0,envelope:serde_json::json!({"ok":true,"contract":1,"command":"execution-binding",
+                "as":"agent","data":{"issue_id":"m","agent_id":"agent","lease_id":"lease","policy_revision":1,
+                "required":{"compute_units":20,"ai_tokens":0,"profile":"cpu_time_us_v1"},
+                "checked_at":100,"expires_at":500}}).to_string()})
+        }
+    }
+    fn budget(n:u64)->Budget{Budget{compute_units:n,ai_tokens:0}}
+    fn fixture(dir:&Temp)->(CpuTimeDevice,Attempt,EnrollmentBinding,Local,Consent,CpuWorkerEvidence){
+        let scope=Scope{mission:"m".into(),agent:"agent".into(),node:"node".into(),lease:"lease".into(),epoch:1,expires_at_ms:500};
+        let a=Attempt{scope:scope.clone(),id:1,reservation:budget(20)};
+        let id=DeviceIdentity{origin:"https://hub.example".into(),owner:"owner".into(),agent:Some("agent".into()),
+            node:"node".into(),key_generation:1,public_key_fingerprint:[1;32]};
+        let b=EnrollmentBinding{identity:id.clone(),platform:Platform::Android,credential_id:"fixture".into(),
+            public_key_b64:"fixture".into(),expires_at_ms:500};
+        let l=Local(AdmissionGrant{scope,policy_revision:1,required:budget(20),owner_limit:budget(100),allowed:true,expires_at_ms:400});
+        let c=Consent(DeviceConsent{identity:id,authorized_agent:"agent".into(),enabled:true,checked_at_ms:100,expires_at_ms:300,limit:budget(100)});
+        let e=CpuWorkerEvidence{platform:Platform::Android,observed_at_ms:100,valid_until_ms:200,
+            idle_cpu_us:100,enforced_cpu_us:100,single_process_contained:true,memory_limit_enforced:true,exact_stop_reap_supported:true};
+        let p=|budget|ProfiledBudget{profile:CPU_TIME_US_V1,budget};
+        let mut d=CpuTimeDevice::create(&dir.0,"node".into(),p(budget(100)),100,500,10).unwrap();
+        let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:Resources{
+            compute:Some(Observation{availability:Availability::Available(100),observed_at_ms:100,expires_at_ms:200}),ai:None}};
+        d.hold_claim(ClaimHold{key:"task-1".into(),mission:"m".into(),agent:"agent".into(),policy_revision:1,required:budget(20)},
+            p(budget(20)),p(budget(100)),sample,sample,101).unwrap();
+        (d,a,b,l,c,e)
+    }
+    fn status()->StatusEvidence{StatusEvidence{checked_at_ms:100,expires_at_ms:300}}
+    #[test]fn missing_provider_or_stop_never_reads_mission_or_debits(){
+        for case in 0..3{
+            let t=Temp::new();let(mut d,a,b,l,c,e)=fixture(&t);
+            let reads=Cell::new(0);let stop=Cell::new(case!=1);
+            let s=ConnectSession::with_transport(Wire(&reads),"agent".into(),100).unwrap();
+            let st=if case==2{StatusEvidence{checked_at_ms:1,expires_at_ms:110}}else{status()};
+            assert!(execute_personal_held(&s,&mut d,"task-1",a,b,st,l,c,Safety(&stop),100,100,
+                if case==0{None}else{Some(e)},|_,_,_,_|panic!("must not execute")).is_err());
+            assert_eq!(reads.get(),0);assert_eq!(d.remaining_cpu_us(),100);assert!(d.pending_claim().is_some());
+        }
+    }
+    #[test]fn one_held_turn_persists_candidate_and_charge(){
+        let t=Temp::new();let(mut d,a,b,l,c,e)=fixture(&t);
+        let reads=Cell::new(0);let stop=Cell::new(true);
+        let s=ConnectSession::with_transport(Wire(&reads),"agent".into(),100).unwrap();
+        let r=execute_personal_held(&s,&mut d,"task-1",a,b,status(),l,c,Safety(&stop),100,100,Some(e),
+            |_,start,end,safe|{assert_eq!((start,end),(110,200));assert!(safe());
+                CpuWorkerResult::Completed{digest:[2;32],used_cpu_us:7}}).unwrap();
+        let CpuProgress::Candidate(c)=r else{panic!("candidate expected")};
+        assert_eq!(reads.get(),1);assert_eq!(d.remaining_cpu_us(),80);
+        drop(d);let d=CpuTimeDevice::open(&t.0).unwrap();
+        assert_eq!(d.candidate("lease").unwrap(),Some((c,7)));
+    }
+    #[test]fn pause_during_execution_preserves_charge_and_no_candidate(){
+        let t=Temp::new();let(mut d,a,b,l,c,e)=fixture(&t);
+        let reads=Cell::new(0);let stop=Cell::new(true);
+        let s=ConnectSession::with_transport(Wire(&reads),"agent".into(),100).unwrap();
+        let r=execute_personal_held(&s,&mut d,"task-1",a,b,status(),l,c,Safety(&stop),100,100,Some(e),
+            |_,_,_,safe|{assert!(safe());stop.set(false);assert!(!safe());CpuWorkerResult::ProvenStopped}).unwrap();
+        assert_eq!(r,CpuProgress::Interrupted);assert_eq!(d.remaining_cpu_us(),80);
+        assert!(d.candidate("lease").unwrap().is_none());assert!(d.unresolved().is_empty());
+    }
+}
