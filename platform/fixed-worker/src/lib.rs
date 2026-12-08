@@ -66,21 +66,21 @@ fn trusted_worker(dir:&Path)->Option<std::path::PathBuf>{
 /// Synchronous parent owns exact unreaped child, no other waiter. The fixed
 /// executable sets/reads limits before work; wait4 measures the actual child.
 /// If Android denies exec, limits, or wait semantics, do NOT claim capacity.
-fn run_fixed(dir:&Path,a:&Attempt,now:u64,deadline:u64,memory:u64,
-    mut safe:impl FnMut()->bool)->CpuWorkerResult{
+fn run_bounded(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
+    mut safe:impl FnMut()->bool)->(CpuWorkerResult,bool){
     use CpuWorkerResult::*;
-    let Some(guard)=guard_us(a.reservation.compute_units)else{return ProvenStopped;};
+    let Some(guard)=guard_us(reserved)else{return (ProvenStopped,false);};
     let wall=deadline.saturating_sub(now).min(60_000);
-    let Some(path)=trusted_worker(dir)else{return ProvenStopped;};
-    if a.reservation.ai_tokens!=0||wall==0||memory==0||!safe(){return ProvenStopped;}
+    let Some(path)=trusted_worker(dir)else{return (ProvenStopped,false);};
+    if wall==0||memory==0||!safe(){return (ProvenStopped,false);}
     let end=Instant::now()+Duration::from_millis(wall);
     let Ok(child)=Command::new(path)
         .args([std::process::id().to_string(),guard.to_string(),memory.to_string(),wall.to_string()])
         .env_clear().stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
-        else{return Uncertain;};
+        else{return (Uncertain,false);};
     let pid=child.id() as libc::pid_t;
     // Child handle is retained; only this function waits on its PID.
-    let mut killed=false;let mut stop_by=None;
+    let mut killed=false;let mut kill_sent=false;let mut stop_by=None;
     loop{
         let mut status=0;
         let mut usage=std::mem::MaybeUninit::<libc::rusage>::zeroed();
@@ -91,25 +91,70 @@ fn run_fixed(dir:&Path,a:&Attempt,now:u64,deadline:u64,memory:u64,
             let rss=u64::try_from(usage.ru_maxrss).ok().and_then(|v|v.checked_mul(1024));
             drop(child);
             if !killed&&Instant::now()<end&&safe()&&libc::WIFEXITED(status)&&libc::WEXITSTATUS(status)==0&&
-                used.is_some_and(|u|u>0&&u<=a.reservation.compute_units)&&rss.is_some_and(|v|v>0&&v<=memory){
-                return Completed{digest:Sha256::digest(artifact().as_bytes()).into(),used_cpu_us:used.unwrap()};
+                used.is_some_and(|u|u>0&&u<=reserved)&&rss.is_some_and(|v|v>0&&v<=memory){
+                return (Completed{digest:Sha256::digest(artifact().as_bytes()).into(),used_cpu_us:used.unwrap()},false);
             }
-            return ProvenStopped;
+            let stop_reaped=kill_sent&&libc::WIFSIGNALED(status)&&libc::WTERMSIG(status)==libc::SIGKILL;
+            return (ProvenStopped,stop_reaped);
         }
         if rc<0{
-            if std::io::Error::last_os_error().raw_os_error()!=Some(libc::EINTR){return Uncertain;}
+            if std::io::Error::last_os_error().raw_os_error()!=Some(libc::EINTR){return (Uncertain,false);}
         }else if rc==0&&!killed&&(Instant::now()>=end||!safe()){
             // Exact child is still unreaped; never signal a recovered bare PID.
             if unsafe{libc::kill(pid,libc::SIGKILL)}!=0{
                 // It may have exited in the interim; only wait for reap.
-                if std::io::Error::last_os_error().raw_os_error()!=Some(libc::ESRCH){return Uncertain;}
-            }
+                if std::io::Error::last_os_error().raw_os_error()!=Some(libc::ESRCH){return (Uncertain,false);}
+            }else{kill_sent=true;}
             killed=true;stop_by=Some(Instant::now()+Duration::from_secs(2));
         }
-        if stop_by.is_some_and(|t|Instant::now()>=t){return Uncertain;}
+        if stop_by.is_some_and(|t|Instant::now()>=t){return (Uncertain,false);}
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+fn run_fixed(dir:&Path,a:&Attempt,now:u64,deadline:u64,memory:u64,
+    safe:impl FnMut()->bool)->CpuWorkerResult{
+    if a.reservation.ai_tokens!=0{return CpuWorkerResult::ProvenStopped;}
+    run_bounded(dir,a.reservation.compute_units,now,deadline,memory,safe).0
+}
+
+/// Local, explicit, one-shot diagnostic. Not a mission, grant, capacity
+/// offer, JNI entry point or replacement for the existing durable supervisor.
+/// Only the trusted owner host may call this after explicit local diagnostic
+/// consent and a separate bounded local allocation. No automatic startup,
+/// retry, credential or network use. The same packaged fixed executable,
+/// limit readback and exact child wait path used by missions is exercised.
+#[derive(Debug)]
+pub struct FixedWorkerProbe{
+    measured_cpu_us:u64,
+    memory_bytes:u64,
+}
+impl FixedWorkerProbe{
+    pub fn measured_cpu_us(&self)->u64{self.measured_cpu_us}
+    pub fn memory_bytes(&self)->u64{self.memory_bytes}
+    // Only the exact tested 1-second guard plus 1-second reserved margin.
+    // This diagnostic does not prove higher limits or available idle CPU.
+    pub fn tested_reservation_cpu_us(&self)->u64{2_000_000}
+}
+pub fn probe_fixed_worker(dir:&Path,memory_bytes:u64,diagnostic_budget_cpu_us:u64,
+    mut safe:impl FnMut()->bool)->Option<FixedWorkerProbe>{
+    // Two independent runs, at most 2M reserved microseconds apiece.
+    // Host must reserve this local diagnostic allocation before calling.
+    const CAP:u64=2_000_000;
+    if diagnostic_budget_cpu_us<2*CAP||memory_bytes==0||!safe(){return None;}
+    let (done,_)=run_bounded(dir,CAP,1,5001,memory_bytes,||safe());
+    let CpuWorkerResult::Completed{used_cpu_us,..}=done else{return None;};
+    if !safe(){return None;}
+    // Intentionally stop the second child as soon as the exact parent wait
+    // loop starts. Mere normal exit or an already-exited child is not
+    // stop/reap evidence; the parent's SIGKILL and wait status must agree.
+    let mut before_spawn=true;
+    let (stopped,reaped)=run_bounded(dir,CAP,1,5001,memory_bytes,||{
+        let permit=before_spawn&&safe();before_spawn=false;permit
+    });
+    if !matches!(stopped,CpuWorkerResult::ProvenStopped)||!reaped||!safe(){return None;}
+    Some(FixedWorkerProbe{measured_cpu_us:used_cpu_us,memory_bytes})
+}
+
 /// Trusted owner composition only. Call from existing profiled claim flow
 /// with exact enrolled local authority and separately verified capacity.
 /// No direct JNI launch endpoint, no alternate allocation. Runtime must
@@ -154,6 +199,13 @@ where T:aegis_node_connect_adapter::session_transport::SessionTransport,
 mod tests{
     use super::*;
     #[test]fn same_fixed_digest_as_linux(){assert!(compute(Instant::now()+Duration::from_secs(10)));}
+    #[test]fn diagnostic_cannot_start_without_explicit_budget_or_consent(){
+        let missing=Path::new("/nonexistent-aegis-test-worker");
+        assert!(probe_fixed_worker(missing,16*1024*1024,3_999_999,
+            ||panic!("budget must deny before callback")).is_none());
+        assert!(probe_fixed_worker(missing,16*1024*1024,4_000_000,||false).is_none());
+        assert!(probe_fixed_worker(missing,16*1024*1024,4_000_000,||true).is_none());
+    }
     #[test]fn guard_and_timeout(){
         assert_eq!(guard_us(1_999_999),None);assert_eq!(guard_us(2_000_000),Some(1));
         assert_eq!(guard_us(JSON_SAFE_MAX+1),None);assert!(!compute(Instant::now()));
