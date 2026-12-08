@@ -22,29 +22,44 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
             u.host == u.host.lowercase(java.util.Locale.ROOT))
     }
 
-    override fun dispatch(originAndPayload: ByteArray): ByteArray {
+    override fun dispatch(originAndPayload: ByteArray): ByteArray = request(originAndPayload, false)
+    override fun status(originAndPayload: ByteArray): ByteArray = request(originAndPayload, true)
+
+    private fun request(originAndPayload: ByteArray, readOnly: Boolean): ByteArray {
         var body: ByteArray? = null
         var conn: HttpsURLConnection? = null
         try {
             require(originAndPayload.size in 1..4096)
             val input = JSONObject(originAndPayload.toString(Charsets.UTF_8))
             require(input.length() == 2 && input.getString("origin") == origin)
-            val payload = input.getJSONObject("payload")
-            val fields = setOf("connect_code","node_id","agent_id","label","platform",
-                "public_key_b64","signature_b64","issued_at_ms")
-            require(payload.length() == fields.size && fields.all { payload.has(it) } &&
-                payload.getString("platform") == "android")
+            val supplied = input.getJSONObject("payload")
+            val credential: String?
+            val payload: JSONObject
+            if (readOnly) {
+                require(supplied.length() == 1)
+                credential = supplied.getString("credential")
+                require(credential.matches(Regex("aaw_nod_[0-9a-f]{12}_[0-9a-f]{48}")))
+                payload = JSONObject()
+            } else {
+                credential = null
+                val fields = setOf("connect_code","node_id","agent_id","label","platform",
+                    "public_key_b64","signature_b64","issued_at_ms")
+                require(supplied.length() == fields.size && fields.all { supplied.has(it) } &&
+                    supplied.getString("platform") == "android")
+                payload = supplied
+            }
             val envelope = JSONObject()
                 .put("schema_version", "aegis.hearthwork.v0")
                 .put("request_id", "req_" + UUID.randomUUID())
-                .put("idempotency_key", "idem_" + UUID.randomUUID())
+                .put("idempotency_key", if (readOnly) JSONObject.NULL else "idem_" + UUID.randomUUID())
                 .put("expected_revision", JSONObject.NULL)
                 .put("capability_requirements", JSONArray())
                 .put("payload", payload)
             val bytes = envelope.toString().toByteArray(Charsets.UTF_8)
             body = bytes
             require(bytes.size in 1..16384)
-            val endpoint = "$origin/api/v2/hw/identity.node.enroll"
+            val verb = if (readOnly) "identity.node.status" else "identity.node.enroll"
+            val endpoint = "$origin/api/v2/hw/$verb"
             val deadline = SystemClock.elapsedRealtime() + 15000L
             fun remaining(): Int {
                 val ms = deadline - SystemClock.elapsedRealtime()
@@ -60,6 +75,7 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
             https.requestMethod = "POST"
             https.doOutput = true
             https.setRequestProperty("Content-Type", "application/json")
+            if (credential != null) https.setRequestProperty("Authorization", "Bearer $credential")
             https.setRequestProperty("Cache-Control", "no-store")
             https.setRequestProperty("Accept-Encoding", "identity")
             // Fixed streaming mode prevents redirect/auth replay by the

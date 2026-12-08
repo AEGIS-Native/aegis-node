@@ -97,6 +97,41 @@ pub unsafe extern "C" fn aegis_node_android_enroll_v1(
     bytes.fill(0);
     if matches!(r,Ok(Ok(()))){0}else{-1}
 }
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecoveryRequest{origin:String,owner_id:String,agent_id:Option<String>,node_id:String}
+fn recover(host:Host,request:&[u8])->Result<(),()>{
+    let r:RecoveryRequest=serde_json::from_slice(request).map_err(|_|())?;
+    let selection=crate::personal_recovery::PersonalRecovery{origin:&r.origin,owner_id:&r.owner_id,
+        agent_id:r.agent_id.as_deref(),node_id:&r.node_id};
+    let mut crypto=NativeDeviceCrypto::bind(host,Platform::Android)?;
+    let mut record=host.op(8,&[],16384)?;
+    let result=crate::personal_recovery::recover_personal(&record,Platform::Android,&selection,&mut crypto,
+        ||host.fixed(7,&[],8).ok().and_then(|b|b.try_into().ok()).map(u64::from_le_bytes).unwrap_or(0),
+        |origin,payload|{
+            let mut bytes=serde_json::to_vec(&serde_json::json!({
+                "origin":origin,"payload":serde_json::from_slice::<serde_json::Value>(payload).map_err(|_|())?
+            })).map_err(|_|())?;
+            let result=host.op(9,&bytes,16384);bytes.fill(0);
+            let mut raw=result?;let data=checked_data(&raw);raw.fill(0);data
+        });
+    record.fill(0);
+    result.map(|_|()).map_err(|_|())
+}
+/// Read-only recovery. No bearer or execution authority is returned.
+/// # Safety
+/// Same synchronous callback and valid buffer contract as enrollment.
+#[no_mangle]
+pub unsafe extern "C" fn aegis_node_android_recover_v1(
+    context:*mut c_void,call:Option<Call>,request:*const u8,n:usize
+)->i32{
+    if !cfg!(any(target_os="android",test))||context.is_null()||request.is_null()||
+        !(1..=4096).contains(&n){return -1;}
+    let Some(call)=call else{return -1;};
+    let bytes=unsafe{std::slice::from_raw_parts(request,n)};
+    if matches!(catch_unwind(AssertUnwindSafe(||recover(Host{context,call},bytes))),Ok(Ok(()))){0}else{-1}
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;

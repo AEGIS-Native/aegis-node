@@ -7,8 +7,9 @@ import java.nio.ByteOrder
  * Implementations must use identity.node.enroll, return the complete
  * existing response envelope for Rust verification and exact HTTPS origin, bound response/time, and never
  * retry an uncertain mutation. No raw receipt or credential may be logged. */
-internal fun interface AndroidEnrollmentTransport {
+internal interface AndroidEnrollmentTransport {
     fun dispatch(originAndPayload: ByteArray): ByteArray
+    fun status(originAndPayload: ByteArray): ByteArray
 }
 
 /** In-process callback composition. No public Activity entry point.
@@ -39,9 +40,18 @@ internal class AndroidEnrollmentHost(
             ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
                 .putLong(System.currentTimeMillis()).array()
         }
+        8 -> { require(data.isEmpty()); vault.readExisting() }
+        9 -> transport.status(data)
         else -> error("Unsupported native operation")
     }
     private external fun enroll(request: ByteArray): Int
+    private external fun recover(request: ByteArray): Int
+    /** Read-only observation; never reconstruct a worker or local grant. */
+    fun recoverStatus(request: ByteArray) = synchronized(lock) {
+        require(request.size in 1..4096)
+        check(AndroidProofBridge.libraryLoaded())
+        check(recover(request) == 0) { "Node status unverified" }
+    }
     /** Success is durable enrollment only, not permission to execute.
      * Failure is uncertain and must be reconciled by the owner. */
     fun enrollOnce(request: ByteArray) = synchronized(lock) {
