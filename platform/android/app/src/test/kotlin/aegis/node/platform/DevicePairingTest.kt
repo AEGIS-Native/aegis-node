@@ -220,4 +220,17 @@ class DevicePairingTest {
             assertTrue(s.endsWith("."))
         }
     }
+
+    // SHARED TEST VECTOR with the Hub (aegis-hub tests/device-pairing.test.mjs "shared vector"): the same literal on both sides, so a drift in either repo goes red.
+    @Test
+    fun sharedVectorMatchesHubEnrollMessage() {
+        val code = "devc_" + "ab".repeat(32)
+        val pub = ByteArray(32) { (it + 1).toByte() }
+        assertEquals("AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=", Base64.getEncoder().encodeToString(pub))
+        assertEquals("937cb2f2d19f598a073f4d4eabd2f5aa2b44b803ae647b9ea2d5530fca8834de", DevicePairing.sha256Hex(code.toByteArray(Charsets.UTF_8)))
+        assertEquals(
+            "aegis-node-enroll/v1|https://ai-agent-world-staging.tradefabric-ops.workers.dev|937cb2f2d19f598a073f4d4eabd2f5aa2b44b803ae647b9ea2d5530fca8834de||AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=|1796738000000",
+            String(DevicePairing.exchangeSigningMessage(ConnectCodeParser.STAGING_ORIGIN, code, pub, 1_796_738_000_000L), Charsets.UTF_8)
+        )
+    }
 }
