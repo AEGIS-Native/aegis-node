@@ -23,6 +23,8 @@ macos)
   swift build --package-path "$root/platform/macos" --scratch-path "$out/swift" -c release -Xlinker "-L$(dirname "$archive")"
   cargo build --offline --locked --manifest-path "$root/platform/fixed-worker/Cargo.toml" --target "$target" --release --bin aegis-node-cpu-worker
   test -s "$CARGO_TARGET_DIR/$target/release/aegis-node-cpu-worker"
+  cargo build --offline --locked --manifest-path "$root/platform/fixed-worker/Cargo.toml" --target "$target" --release --bin aegis-node-mac-status
+  test -s "$CARGO_TARGET_DIR/$target/release/aegis-node-mac-status"
   # Compile only; no installation, launch, entitlements, or worker proof inferred.
   ;;
 android)
