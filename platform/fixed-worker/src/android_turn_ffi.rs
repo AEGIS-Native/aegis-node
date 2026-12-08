@@ -5,9 +5,10 @@
 use crate::{artifact, execute_personal_fixed_held, probe_fixed_worker, FixedWorkerProbe, ProbeOutcome};
 use aegis_node_connect_adapter::{
     android_turn_wire::{make_consent, recover_binding, Call, Host, HostLocal, HostSafety, TurnRequest},
-    node_enrollment::EnrollmentBinding,
+    node_enrollment::{EnrollmentBinding, StatusEvidence},
     personal_cpu::CpuSupply,
-    personal_execution, personal_receipt_recovery, ConnectSession,
+    personal_execution, personal_receipt_recovery, ConnectSession, CpuTimeClaimReceipt,
+    CpuTimeClaimedLease, CpuTimeOpportunity,
 };
 use aegis_node_core::{
     admission::{AdmissionGrant, ProfiledBudget, CPU_TIME_US_V1},
@@ -33,12 +34,22 @@ fn invalidate_probe() {
     }
 }
 
+enum PendingOutcome {
+    Clear,
+    ResumeHeld {
+        lease: CpuTimeClaimedLease,
+        claim_key: String,
+        policy_revision: u64,
+        required_cpu_us: u64,
+    },
+}
+
 fn reconcile_existing_device(
     device: &CpuTimeDevice,
     supply: CpuSupply,
     session: &ConnectSession<Host>,
     binding: &EnrollmentBinding,
-) -> Result<(), ()> {
+) -> Result<PendingOutcome, ()> {
     if !supply.matches_device(device) {
         return Err(());
     }
@@ -51,10 +62,174 @@ fn reconcile_existing_device(
         }
         return Err(());
     }
-    if device.pending_claim().is_some() {
-        return Err(());
+    if let Some(hold) = device.pending_claim() {
+        let original = CpuTimeOpportunity::restore_cpu_time_intent(
+            hold.mission.clone(),
+            "reconcile".into(),
+            hold.policy_revision,
+            hold.required.compute_units,
+            CPU_TIME_US_V1,
+        )
+        .map_err(|_| ())?;
+        return match personal_receipt_recovery::recover_personal_claim(session, device, &original, binding) {
+            Ok(CpuTimeClaimReceipt::Claimed(lease)) => Ok(PendingOutcome::ResumeHeld {
+                lease,
+                claim_key: hold.key.clone(),
+                policy_revision: hold.policy_revision,
+                required_cpu_us: hold.required.compute_units,
+            }),
+            _ => Err(()),
+        };
     }
-    Ok(())
+    Ok(PendingOutcome::Clear)
+}
+
+fn acquire_or_probe(
+    host: Host,
+    native_dir: &Path,
+    memory_bytes: u64,
+    diagnostic_budget_cpu_us: u64,
+    supply: CpuSupply,
+) -> Result<FixedWorkerProbe, ()> {
+    let mut guard = PROBE_CACHE.lock().map_err(|_| ())?;
+    let reusable = match guard.take() {
+        Some(mut cached) => {
+            if cached
+                .android_evidence(native_dir, memory_bytes, 2_000_000, supply, host.clock_ms())
+                .is_some()
+            {
+                Some(cached)
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
+    match reusable {
+        Some(cached) => Ok(cached),
+        None => {
+            let ProbeOutcome::Verified(fresh) = probe_fixed_worker(
+                native_dir,
+                memory_bytes,
+                diagnostic_budget_cpu_us,
+                || host.clock_ms(),
+                || host.stop_clear(),
+            ) else {
+                return Err(());
+            };
+            Ok(fresh)
+        }
+    }
+}
+
+fn execute_and_dispatch(
+    host: Host,
+    r: &TurnRequest,
+    supply: CpuSupply,
+    binding: EnrollmentBinding,
+    status: StatusEvidence,
+    session: &ConnectSession<Host>,
+    device: &mut CpuTimeDevice,
+    mut probe: FixedWorkerProbe,
+    lease: &CpuTimeClaimedLease,
+    claim_key: &str,
+    policy_revision: u64,
+    required_cpu_us: u64,
+) -> Result<i32, ()> {
+    let native_dir = Path::new(&r.native_dir);
+    let consent = make_consent(host, &binding, r);
+    let safety = HostSafety {
+        host,
+        observed_at_ms: r.consent_checked_at_ms,
+        valid_until_ms: r.consent_expires_at_ms,
+    };
+    let attempt = Attempt {
+        scope: Scope {
+            mission: lease.issue_id().to_string(),
+            agent: lease.agent_id().to_string(),
+            node: r.node_id.clone(),
+            lease: lease.lease_id().to_string(),
+            epoch: 1,
+            expires_at_ms: lease.expires_at_ms(),
+        },
+        id: 1,
+        reservation: Budget {
+            compute_units: required_cpu_us,
+            ai_tokens: 0,
+        },
+    };
+    let grant = AdmissionGrant {
+        scope: attempt.scope.clone(),
+        policy_revision,
+        required: attempt.reservation,
+        owner_limit: Budget {
+            compute_units: r.per_day_cpu_us,
+            ai_tokens: 0,
+        },
+        allowed: true,
+        expires_at_ms: attempt.scope.expires_at_ms,
+    };
+    let local = HostLocal {
+        host,
+        grant: grant.clone(),
+    };
+
+    let exec_now = host.clock_ms();
+    let exec_evidence = probe.android_evidence(native_dir, r.memory_bytes, required_cpu_us, supply, exec_now);
+    let progress = match execute_personal_fixed_held(
+        session,
+        device,
+        claim_key,
+        attempt,
+        binding.clone(),
+        status.clone(),
+        local,
+        consent.clone(),
+        safety,
+        r.consent_age_ms,
+        r.status_age_ms,
+        exec_evidence,
+        native_dir,
+        r.memory_bytes,
+    ) {
+        Ok(p) => p,
+        Err(_) => {
+            probe.invalidate();
+            return Err(());
+        }
+    };
+
+    let CpuProgress::Candidate(candidate) = progress else {
+        probe.invalidate();
+        return Err(());
+    };
+
+    let content = artifact();
+    let local_dispatch = HostLocal { host, grant };
+    let dispatched = personal_execution::dispatch_personal_candidate(
+        session,
+        device,
+        &candidate,
+        claim_key,
+        &content,
+        &[],
+        binding,
+        status,
+        local_dispatch,
+        consent,
+        safety,
+        r.consent_age_ms,
+        r.status_age_ms,
+    );
+    if dispatched.is_ok() {
+        if let Ok(mut guard) = PROBE_CACHE.lock() {
+            *guard = Some(probe);
+        }
+        Ok(0)
+    } else {
+        probe.invalidate();
+        Err(())
+    }
 }
 
 fn open_existing_or_create_uninitialized(
@@ -111,51 +286,54 @@ fn run_turn(host: Host, raw: &[u8]) -> Result<i32, ()> {
     )?;
     let session = ConnectSession::with_transport(host, r.agent_id.clone(), MAX_AGE_MS).map_err(|_| ())?;
 
-    if reconcile_existing_device(&device, supply, &session, &binding).is_err() || !host.stop_clear() {
-        invalidate_probe();
-        return Err(());
-    }
-
-    // Reuse process-local probe within immutable day/worker metadata; re-probe if absent or invalidated.
-    let mut probe = {
-        let mut guard = PROBE_CACHE.lock().map_err(|_| ())?;
-        let reusable = match guard.take() {
-            Some(mut cached) => {
-                if cached
-                    .android_evidence(native_dir, r.memory_bytes, 2_000_000, supply, host.clock_ms())
-                    .is_some()
-                {
-                    Some(cached)
-                } else {
-                    None
-                }
-            }
-            None => None,
-        };
-        match reusable {
-            Some(cached) => cached,
-            None => {
-                let ProbeOutcome::Verified(fresh) = probe_fixed_worker(
-                    native_dir,
-                    r.memory_bytes,
-                    r.diagnostic_budget_cpu_us,
-                    || host.clock_ms(),
-                    || host.stop_clear(),
-                ) else {
-                    return Err(());
-                };
-                fresh
-            }
-        }
-    };
-
-    let page = match session.discover_cpu_time(1, None) {
-        Ok(p) => p,
-        Err(_) => {
-            probe.invalidate();
+    let pending = match reconcile_existing_device(&device, supply, &session, &binding) {
+        Ok(p) if host.stop_clear() => p,
+        _ => {
+            invalidate_probe();
             return Err(());
         }
     };
+
+    if let PendingOutcome::ResumeHeld {
+        lease,
+        claim_key,
+        policy_revision,
+        required_cpu_us,
+    } = pending
+    {
+        let mut probe = acquire_or_probe(
+            host,
+            native_dir,
+            r.memory_bytes,
+            r.diagnostic_budget_cpu_us,
+            supply,
+        )?;
+        let now = host.clock_ms();
+        if probe
+            .android_evidence(native_dir, r.memory_bytes, required_cpu_us, supply, now)
+            .is_none()
+        {
+            probe.invalidate();
+            return Err(());
+        }
+        return execute_and_dispatch(
+            host,
+            &r,
+            supply,
+            binding,
+            status,
+            &session,
+            &mut device,
+            probe,
+            &lease,
+            &claim_key,
+            policy_revision,
+            required_cpu_us,
+        );
+    }
+
+    // Discover BEFORE probing: never run fixed-worker probe when no mission is available.
+    let page = session.discover_cpu_time(1, None).map_err(|_| ())?;
     let selected = match r.pinned_issue.as_deref().filter(|s| !s.is_empty()) {
         Some(issue) => page
             .opportunities
@@ -167,12 +345,17 @@ fn run_turn(host: Host, raw: &[u8]) -> Result<i32, ()> {
             .find(|o| !o.parallel() && o.required_cpu_us() > 0),
     };
     let Some(selected) = selected else {
-        if let Ok(mut guard) = PROBE_CACHE.lock() {
-            *guard = Some(probe);
-        }
         return Ok(1);
     };
     let issue_id = selected.issue_id().to_string();
+
+    let mut probe = acquire_or_probe(
+        host,
+        native_dir,
+        r.memory_bytes,
+        r.diagnostic_budget_cpu_us,
+        supply,
+    )?;
 
     let now = host.clock_ms();
     let Some(_) = probe.android_evidence(native_dir, r.memory_bytes, selected.required_cpu_us(), supply, now) else {
@@ -194,7 +377,7 @@ fn run_turn(host: Host, raw: &[u8]) -> Result<i32, ()> {
         &r.claim_key,
         &binding,
         &status,
-        consent.clone(),
+        consent,
         safety,
         r.consent_age_ms,
         r.status_age_ms,
@@ -204,95 +387,24 @@ fn run_turn(host: Host, raw: &[u8]) -> Result<i32, ()> {
         },
         || host.clock_ms(),
     )
-    .map_err(|_| ())?;
+    .map_err(|_| {
+        probe.invalidate();
+    })?;
 
-    let attempt = Attempt {
-        scope: Scope {
-            mission: lease.issue_id().to_string(),
-            agent: lease.agent_id().to_string(),
-            node: r.node_id.clone(),
-            lease: lease.lease_id().to_string(),
-            epoch: 1,
-            expires_at_ms: lease.expires_at_ms(),
-        },
-        id: 1,
-        reservation: Budget {
-            compute_units: selected.required_cpu_us(),
-            ai_tokens: 0,
-        },
-    };
-    let grant = AdmissionGrant {
-        scope: attempt.scope.clone(),
-        policy_revision: selected.policy_revision(),
-        required: attempt.reservation,
-        owner_limit: Budget {
-            compute_units: r.per_day_cpu_us,
-            ai_tokens: 0,
-        },
-        allowed: true,
-        expires_at_ms: attempt.scope.expires_at_ms,
-    };
-    let local = HostLocal {
+    execute_and_dispatch(
         host,
-        grant: grant.clone(),
-    };
-
-    let exec_now = host.clock_ms();
-    let exec_evidence = probe.android_evidence(
-        native_dir,
-        r.memory_bytes,
-        selected.required_cpu_us(),
+        &r,
         supply,
-        exec_now,
-    );
-    let progress = execute_personal_fixed_held(
-        &session,
-        &mut device,
-        &r.claim_key,
-        attempt,
-        binding.clone(),
-        status.clone(),
-        local,
-        consent.clone(),
-        safety,
-        r.consent_age_ms,
-        r.status_age_ms,
-        exec_evidence,
-        native_dir,
-        r.memory_bytes,
-    )
-    .map_err(|_| ())?;
-
-    let CpuProgress::Candidate(candidate) = progress else {
-        return Err(());
-    };
-
-    let content = artifact();
-    let local_dispatch = HostLocal { host, grant };
-    let dispatched = personal_execution::dispatch_personal_candidate(
-        &session,
-        &device,
-        &candidate,
-        &r.claim_key,
-        &content,
-        &[],
         binding,
         status,
-        local_dispatch,
-        consent,
-        safety,
-        r.consent_age_ms,
-        r.status_age_ms,
-    );
-    if dispatched.is_ok() {
-        if let Ok(mut guard) = PROBE_CACHE.lock() {
-            *guard = Some(probe);
-        }
-        Ok(0)
-    } else {
-        probe.invalidate();
-        Err(())
-    }
+        &session,
+        &mut device,
+        probe,
+        &lease,
+        &r.claim_key,
+        selected.policy_revision(),
+        selected.required_cpu_us(),
+    )
 }
 
 /// # Safety
@@ -550,6 +662,183 @@ mod tests {
             day_end_ms: 86_400_100,
         };
         assert!(reconcile_existing_device(&device, supply, &session, &binding).is_err());
-        assert!(host_state.borrow().ops.is_empty());
+        // Must have attempted op 13 (claim receipt recovery), never op 12 (new claim) or op 10 (discover).
+        assert_eq!(host_state.borrow().ops, vec![13]);
+    }
+
+    #[test]
+    fn no_probe_when_nothing_discovered() {
+        unsafe extern "C" fn empty_discover_cb(
+            ctx: *mut c_void,
+            op: u32,
+            _input: *const u8,
+            _len: usize,
+            out: *mut u8,
+            cap: usize,
+        ) -> i32 {
+            let state = unsafe { &mut *(ctx as *mut RefCell<MockHost>) };
+            state.borrow_mut().ops.push(op);
+            let write_bytes = |bytes: &[u8]| -> i32 {
+                if bytes.len() > cap {
+                    return -1;
+                }
+                unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
+                bytes.len() as i32
+            };
+            match op {
+                1 => write_bytes(&[1u8; 32]),
+                2 => write_bytes(&[2u8; 32]),
+                7 => write_bytes(&150u64.to_le_bytes()),
+                8 => {
+                    let rec = format!(
+                        r#"{{"version":1,"origin":"{STAGING_ORIGIN}","owner_id":"own_1111111111111111","agent_id":"agt_2222222222222222","node_id":"nod_1111111111111111","platform":"android","key_generation":1,"public_key_fingerprint":[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2],"public_key_b64":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=","credential_id":"nodcred_3333333333333333","expires_at_ms":86400100,"credential":"aaw_nod_111111111111_222222222222222222222222222222222222222222222222"}}"#
+                    );
+                    write_bytes(rec.as_bytes())
+                }
+                9 => {
+                    let status = r#"{"schema_version":"aegis.hearthwork.v0","status":"OK","observed_at_utc":"2026-12-08T00:00:00Z","provenance":{"source_of_truth":"c05_do","authoritative_ref":"fixture"},"error":null,"data":{"node":{"node_id":"nod_1111111111111111","owner_id":"own_1111111111111111","agent_id":"agt_2222222222222222","label":"Android","platform":"android","public_key_b64":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=","public_fingerprint":"sha256:0202020202020202020202020202020202020202020202020202020202020202","key_generation":1,"status":"active","credential_id":"nodcred_3333333333333333","created_at":1,"updated_at":1,"rotated_at":null,"revoked_at":null},"credential_record":{"credential_id":"nodcred_3333333333333333","node_id":"nod_1111111111111111","owner_id":"own_1111111111111111","agent_id":"agt_2222222222222222","key_prefix":"aaw_nod_111111111111","key_generation":1,"public_key_b64":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=","public_fingerprint":"sha256:0202020202020202020202020202020202020202020202020202020202020202","issued_at":1,"expires_at":86400100,"revoked_at":null,"status":"ACTIVE"}}}"#;
+                    write_bytes(status.as_bytes())
+                }
+                10 => {
+                    let reply = r#"{"exit":0,"envelope":"{\"ok\":true,\"contract\":1,\"command\":\"resources\",\"as\":\"agt_2222222222222222\",\"notice\":\"n\",\"data\":{\"issue_ids\":[],\"count\":0,\"opportunities\":[],\"searched\":{\"scanned\":0,\"partial\":false,\"index_ready\":true,\"ordered_by\":\"issue id\"},\"next_cursor\":null}}"}"#;
+                    write_bytes(reply.as_bytes())
+                }
+                17 => 0,
+                _ => -1,
+            }
+        }
+        let dir = Temp::new();
+        let req = format!(
+            r#"{{"origin":"{STAGING_ORIGIN}","store_dir":"{}/store","native_dir":"/nonexistent-probe-not-called","owner_id":"own_1111111111111111","agent_id":"agt_2222222222222222","node_id":"nod_1111111111111111","pinned_issue":null,"claim_key":"claim_key_1","consent_age_ms":1000,"status_age_ms":1000,"memory_bytes":16777216,"diagnostic_budget_cpu_us":4000000,"per_wake_cpu_us":2000000,"per_day_cpu_us":600000000,"day_start_ms":100,"day_end_ms":86400100,"consent_checked_at_ms":140,"consent_expires_at_ms":500}}"#,
+            dir.0.to_str().unwrap()
+        );
+        let host = RefCell::new(MockHost { stop_clear: true, ops: vec![] });
+        let rc = unsafe {
+            aegis_node_android_background_turn_v1(
+                (&host as *const RefCell<MockHost>).cast_mut().cast(),
+                Some(empty_discover_cb),
+                req.as_ptr(),
+                req.len(),
+            )
+        };
+        // Returns 1 (no eligible mission) without failing on /nonexistent-probe-not-called, proving probe was NOT run.
+        assert_eq!(rc, 1, "ops={:?}", host.borrow().ops);
+        assert!(host.borrow().ops.contains(&10));
+    }
+
+    #[test]
+    fn restart_with_pending_hold_resumes_receipt_and_never_starts_second_claim() {
+        use aegis_node_connect_adapter::{
+            device_authority::DeviceIdentity,
+            node_enrollment::Platform,
+        };
+        use aegis_node_core::{
+            admission::{Availability, Observation, ProfiledResources, Resources},
+            device::ClaimHold,
+        };
+        unsafe extern "C" fn receipt_claimed_cb(
+            ctx: *mut c_void,
+            op: u32,
+            _input: *const u8,
+            _len: usize,
+            out: *mut u8,
+            cap: usize,
+        ) -> i32 {
+            let state = unsafe { &mut *(ctx as *mut RefCell<MockHost>) };
+            state.borrow_mut().ops.push(op);
+            let write_bytes = |bytes: &[u8]| -> i32 {
+                if bytes.len() > cap {
+                    return -1;
+                }
+                unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
+                bytes.len() as i32
+            };
+            match op {
+                13 => {
+                    let reply = r#"{"exit":0,"envelope":"{\"ok\":true,\"contract\":1,\"command\":\"claim-receipt\",\"as\":\"agt_1\",\"data\":{\"status\":\"CLAIMED\",\"issue_id\":\"iss_1\",\"agent_id\":\"agt_1\",\"lease_id\":\"lea_orig\",\"expires_at\":500,\"resource_profile\":\"cpu_time_us_v1\"}}"}"#;
+                    write_bytes(reply.as_bytes())
+                }
+                _ => -1,
+            }
+        }
+        let dir = Temp::new();
+        let store = dir.0.join("store");
+        let mut device = open_existing_or_create_uninitialized(
+            &store,
+            "nod_1111111111111111",
+            600_000_000,
+            100,
+            86_400_100,
+        )
+        .unwrap();
+        let owner = ProfiledBudget {
+            profile: CPU_TIME_US_V1,
+            budget: Budget { compute_units: 600_000_000, ai_tokens: 0 },
+        };
+        let req = ProfiledBudget {
+            profile: CPU_TIME_US_V1,
+            budget: Budget { compute_units: 2_000_000, ai_tokens: 0 },
+        };
+        let obs = ProfiledResources {
+            profile: CPU_TIME_US_V1,
+            resources: Resources {
+                compute: Some(Observation {
+                    availability: Availability::Available(600_000_000),
+                    observed_at_ms: 100,
+                    expires_at_ms: 86_400_100,
+                }),
+                ai: None,
+            },
+        };
+        device
+            .hold_claim(
+                ClaimHold {
+                    key: "orig_key_1".into(),
+                    mission: "iss_1".into(),
+                    agent: "agt_1".into(),
+                    policy_revision: 1,
+                    required: req.budget,
+                },
+                req,
+                owner,
+                obs,
+                obs,
+                110,
+            )
+            .unwrap();
+        let host_state = RefCell::new(MockHost { stop_clear: true, ops: vec![] });
+        let host = Host {
+            context: (&host_state as *const RefCell<MockHost>).cast_mut().cast(),
+            call: receipt_claimed_cb,
+        };
+        let session = ConnectSession::with_transport(host, "agt_1".into(), MAX_AGE_MS).unwrap();
+        let binding = EnrollmentBinding {
+            identity: DeviceIdentity {
+                origin: STAGING_ORIGIN.into(),
+                owner: "own_1".into(),
+                agent: Some("agt_1".into()),
+                node: "nod_1111111111111111".into(),
+                key_generation: 1,
+                public_key_fingerprint: [1; 32],
+            },
+            platform: Platform::Android,
+            credential_id: "ncr_1".into(),
+            public_key_b64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+            expires_at_ms: 86_400_100,
+        };
+        let supply = CpuSupply::OwnerAllocated {
+            per_wake_cpu_us: 2_000_000,
+            per_day_cpu_us: 600_000_000,
+            day_start_ms: 100,
+            day_end_ms: 86_400_100,
+        };
+        match reconcile_existing_device(&device, supply, &session, &binding) {
+            Ok(PendingOutcome::ResumeHeld { lease, claim_key, .. }) => {
+                assert_eq!(lease.lease_id(), "lea_orig");
+                assert_eq!(claim_key, "orig_key_1");
+            }
+            _ => panic!("expected ResumeHeld with original lease and key"),
+        }
+        assert_eq!(host_state.borrow().ops, vec![13]);
     }
 }
