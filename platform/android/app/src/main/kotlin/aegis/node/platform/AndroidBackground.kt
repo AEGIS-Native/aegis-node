@@ -16,10 +16,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  * reservation and check stop/local policy on every bounded step. */
 internal object AndroidBackground {
     private const val JOB = 0x414547
-    private const val PERIOD_MS = 15L * 60 * 1000
+    const val PERIOD_MS = 15L * 60 * 1000
+    private const val DAILY_CPU_LIMIT_US = 1_000_000L
     private val lock = Any()
     private fun prefs(c: Context) = c.getSharedPreferences("background-observation-v1", Context.MODE_PRIVATE)
     private fun scheduler(c: Context) = c.getSystemService(JobScheduler::class.java)
+    private fun todayKey(nowMs: Long): Long = nowMs / 86_400_000L
     private fun read(c: Context): BackgroundPolicy? {
         val p = prefs(c)
         if (!p.getBoolean("enabled", false)) return null
@@ -40,6 +42,9 @@ internal object AndroidBackground {
         if (!p.edit().putBoolean("enabled",true).putLong("generation",policy.generation)
                 .putInt("battery",battery).putBoolean("charging",charging)
                 .putBoolean("saver",saver).putLong("memory",memory)
+                .putString("ui_state", NodeUiState.WAITING.name)
+                .remove("blocked_reason").remove("active_mission")
+                .remove("active_started_ms").remove("active_cpu_used_us").remove("active_cpu_reserved_us")
                 .remove("last_time").remove("last_result").remove("count").commit()) return@synchronized false
         val job = JobInfo.Builder(JOB,ComponentName(c,NodeObservationJob::class.java))
             .setPersisted(true).setPeriodic(PERIOD_MS)
@@ -48,15 +53,86 @@ internal object AndroidBackground {
         val scheduled = try { scheduler(c)?.schedule(job) == JobScheduler.RESULT_SUCCESS } catch (_: Exception) { false }
         if (!scheduled) {
             // Disable before returning; never treat an unscheduled job as active.
-            p.edit().putBoolean("enabled",false).commit()
+            p.edit().putBoolean("enabled",false).putString("ui_state", NodeUiState.BLOCKED.name)
+                .putString("blocked_reason", "JobScheduler refused").commit()
             scheduler(c)?.cancel(JOB)
         }
         scheduled
     }
     fun pause(c: Context): Boolean = synchronized(lock) {
-        val committed = prefs(c).edit().putBoolean("enabled",false).commit()
+        val committed = prefs(c).edit().putBoolean("enabled",false)
+            .putString("ui_state", NodeUiState.PAUSED.name)
+            .remove("active_mission").remove("active_started_ms")
+            .commit()
         scheduler(c)?.cancel(JOB)
         committed
+    }
+    fun updateTurnState(
+        c: Context,
+        state: NodeUiState,
+        blockedReason: String? = null,
+        missionName: String? = null,
+        startedMs: Long = 0L,
+        cpuUsedUs: Long = 0L,
+        cpuReservedUs: Long = 0L,
+        incrementMission: Boolean = false
+    ) = synchronized(lock) {
+        val p = prefs(c)
+        val now = System.currentTimeMillis()
+        val day = todayKey(now)
+        val storedDay = p.getLong("day_key", -1L)
+        val baseMissions = if (storedDay == day) p.getLong("missions_today", 0L) else 0L
+        val baseCpu = if (storedDay == day) p.getLong("cpu_used_us_today", 0L) else 0L
+        val baseWakes = if (storedDay == day) p.getLong("wakes_today", 0L) else 0L
+        p.edit()
+            .putLong("day_key", day)
+            .putLong("wakes_today", baseWakes)
+            .putLong("missions_today", baseMissions + if (incrementMission) 1L else 0L)
+            .putLong("cpu_used_us_today", baseCpu + cpuUsedUs)
+            .putString("ui_state", state.name)
+            .apply {
+                if (blockedReason != null) putString("blocked_reason", blockedReason) else remove("blocked_reason")
+                if (missionName != null) putString("active_mission", missionName) else remove("active_mission")
+            }
+            .putLong("active_started_ms", startedMs)
+            .putLong("active_cpu_used_us", cpuUsedUs)
+            .putLong("active_cpu_reserved_us", cpuReservedUs)
+            .commit()
+    }
+    fun readSnapshot(c: Context, nowMs: Long = System.currentTimeMillis()): NodeLiveSnapshot = synchronized(lock) {
+        val p = prefs(c)
+        val configured = read(c)
+        val rawState = p.getString("ui_state", null)?.let {
+            runCatching { NodeUiState.valueOf(it) }.getOrNull()
+        }
+        val state = when {
+            rawState == NodeUiState.PAUSED -> NodeUiState.PAUSED
+            configured == null && rawState == NodeUiState.BLOCKED -> NodeUiState.BLOCKED
+            configured == null -> NodeUiState.OFF
+            rawState != null -> rawState
+            else -> NodeUiState.WAITING
+        }
+        val day = todayKey(nowMs)
+        val sameDay = p.getLong("day_key", -1L) == day
+        val lastWakeMs = p.getLong("last_time", 0L)
+        val startedMs = p.getLong("active_started_ms", 0L)
+        val elapsedSec = if (state == NodeUiState.RUNNING && startedMs > 0L && nowMs >= startedMs) {
+            (nowMs - startedMs) / 1000L
+        } else 0L
+        NodeLiveSnapshot(
+            state = state,
+            blockedReason = p.getString("blocked_reason", null),
+            lastWakeMs = lastWakeMs,
+            nextWakeMinutes = null,
+            wakesToday = if (sameDay) p.getLong("wakes_today", 0L) else 0L,
+            missionsDoneToday = if (sameDay) p.getLong("missions_today", 0L) else 0L,
+            cpuUsedUsToday = if (sameDay) p.getLong("cpu_used_us_today", 0L) else 0L,
+            cpuLimitUsToday = DAILY_CPU_LIMIT_US,
+            activeMissionName = p.getString("active_mission", null),
+            activeElapsedSec = elapsedSec,
+            activeCpuUsedUs = p.getLong("active_cpu_used_us", 0L),
+            activeCpuReservedUs = p.getLong("active_cpu_reserved_us", 0L)
+        )
     }
     fun record(c: Context, expected: BackgroundPolicy, sample: AndroidResourceSample?, stopped: AtomicBoolean) = synchronized(lock) {
         if (stopped.get() || read(c) != expected) return@synchronized
@@ -65,10 +141,17 @@ internal object AndroidBackground {
         val last = p.getLong("last_time",0)
         if (now <= last || now <= 0) return@synchronized
         val count = p.getLong("count",0).coerceIn(0,Long.MAX_VALUE-1)
+        val day = todayKey(now)
+        val wakesToday = if (p.getLong("day_key", -1L) == day) p.getLong("wakes_today", 0L) else 0L
         val observation = observeBackground(expected,sample,now)
+        val nextUiState = if (observation == BackgroundObservation.SAFE_OBSERVED) NodeUiState.CHECKING else NodeUiState.BLOCKED
+        val reason = if (observation == BackgroundObservation.SAFE_OBSERVED) null else observation.name.lowercase()
         // Bounded aggregate only. No observation history, identity, task or secret.
         p.edit().putLong("last_time",now).putString("last_result",observation.name)
-            .putLong("count",count+1).commit()
+            .putLong("count",count+1).putLong("day_key", day).putLong("wakes_today", wakesToday + 1L)
+            .putString("ui_state", nextUiState.name)
+            .apply { if (reason != null) putString("blocked_reason", reason) else remove("blocked_reason") }
+            .commit()
     }
     fun status(c: Context): String = synchronized(lock) {
         val p = prefs(c)
@@ -151,9 +234,15 @@ class NodeObservationJob : JobService() {
         try {
             val nodeId = AndroidEnrollmentVault.loadOrCreateNodeId(c)
             val vault = AndroidEnrollmentVault(c, nodeId)
-            if (!vault.hasExistingNode() || !vault.hasAgentCredential()) return
+            if (!vault.hasExistingNode() || !vault.hasAgentCredential()) {
+                AndroidBackground.updateTurnState(c, NodeUiState.BLOCKED, "Enrollment incomplete")
+                return
+            }
             val metaFile = java.io.File(c.noBackupFilesDir, "aegis-enrollment-v1/meta.json")
-            if (!metaFile.isFile) return
+            if (!metaFile.isFile) {
+                AndroidBackground.updateTurnState(c, NodeUiState.BLOCKED, "Missing owner/agent binding")
+                return
+            }
             val meta = org.json.JSONObject(metaFile.readText(Charsets.UTF_8))
             val ownerId = meta.optString("owner_id", "")
             val agentId = meta.optString("agent_id", "")
@@ -162,6 +251,15 @@ class NodeObservationJob : JobService() {
             val host = AndroidEnrollmentHost(vault, transport) {
                 !stop.get() && AndroidBackground.current(c) == policy
             }
+            val claimKey = "wake_" + java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+            AndroidBackground.updateTurnState(
+                c,
+                NodeUiState.RUNNING,
+                missionName = claimKey,
+                startedMs = now,
+                cpuUsedUs = 0L,
+                cpuReservedUs = 1_000_000L
+            )
             val req = org.json.JSONObject()
                 .put("origin", ConnectCodeParser.STAGING_ORIGIN)
                 .put("store_dir", vault.cpuStoreDir().absolutePath)
@@ -169,7 +267,7 @@ class NodeObservationJob : JobService() {
                 .put("agent_id", agentId)
                 .put("node_id", nodeId)
                 .put("pinned_issue", org.json.JSONObject.NULL)
-                .put("claim_key", "wake_" + java.util.UUID.randomUUID().toString().replace("-", "").take(16))
+                .put("claim_key", claimKey)
                 .put("consent_age_ms", 60_000L)
                 .put("status_age_ms", 60_000L)
                 .put("max_cpu_us", 1_000_000L)
@@ -179,9 +277,23 @@ class NodeObservationJob : JobService() {
                 .put("enforced_cpu_us", 1_000_000L)
                 .toString()
                 .toByteArray(Charsets.UTF_8)
-            host.runBackgroundTurn(req)
+            val rc = host.runBackgroundTurn(req)
+            when (rc) {
+                0 -> AndroidBackground.updateTurnState(
+                    c,
+                    NodeUiState.SUBMITTED,
+                    cpuUsedUs = 1L,
+                    incrementMission = true
+                )
+                1 -> AndroidBackground.updateTurnState(c, NodeUiState.WAITING)
+                else -> AndroidBackground.updateTurnState(c, NodeUiState.BLOCKED, "Turn refused")
+            }
         } catch (_: Exception) {
-            // Fail closed on any refusal, pause, or network error; never retry in same wake.
+            if (AndroidBackground.current(c) == null) {
+                AndroidBackground.updateTurnState(c, NodeUiState.PAUSED)
+            } else {
+                AndroidBackground.updateTurnState(c, NodeUiState.WAITING)
+            }
         }
     }
 }
