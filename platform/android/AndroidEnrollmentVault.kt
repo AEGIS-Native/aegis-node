@@ -10,6 +10,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.security.KeyPairGenerator
+import java.security.MessageDigest
 import java.security.KeyStore
 import java.security.SecureRandom
 import java.security.spec.ECGenParameterSpec
@@ -26,6 +27,7 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
     init { require(nodeId.matches(Regex("nod_[0-9a-f]{16}"))) }
     private val dir = File(context.noBackupFilesDir, "aegis-enrollment-v1")
     private val marker = File(dir, "initialized")
+    private val intent = File(dir, "enrollment.intent")
     private val state = File(dir, "binding")
     private val next = File(dir, "binding.next")
     private val lock = File(dir, "lock")
@@ -55,7 +57,7 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
     fun initializeNew(): ByteArray = locked {
         check(Build.VERSION.SDK_INT >= 33)
         val ks = store()
-        check(!marker.exists() && !state.exists() && !next.exists())
+        check(!marker.exists() && !intent.exists() && !state.exists() && !next.exists())
         check(!ks.containsAlias(keyAlias) && !ks.containsAlias(sealAlias))
         check(marker.createNewFile())
         FileOutputStream(marker).use { it.fd.sync() }
@@ -86,16 +88,34 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
             ?: error("Enrollment sealing key unavailable")
     }
 
+    /** Reserve exact public intent durably BEFORE any Connect mutation.
+     * Never remove this marker after failure or interruption. */
+    fun reserveEnrollment(tag: ByteArray) = locked {
+        require(tag.size == 32 && tag.any { it.toInt() != 0 })
+        check(marker.isFile && !intent.exists() && !state.exists() && !next.exists())
+        sealingKey()
+        AndroidExistingDeviceCrypto(keyAlias).publicKey()
+        check(intent.createNewFile())
+        FileOutputStream(intent).use { f -> f.write(tag); f.fd.sync() }
+        syncDir()
+    }
+    private fun intentTag(): ByteArray {
+        check(intent.isFile && intent.length() == 32L)
+        return intent.readBytes().also { check(it.size == 32 && it.any { b -> b.toInt() != 0 }) }
+    }
+
     /** Called only by a trusted adapter after the existing Rust
      * accept_fresh_enrollment validator has accepted the authenticated
      * response. The opaque bytes contain binding AND bearer together.
      * No raw response, secret, or encrypted bytes are logged. */
-    fun storeValidatedNew(record: ByteArray) = locked {
+    fun storeValidatedNew(tag: ByteArray, record: ByteArray) = locked {
+        require(tag.size == 32 && MessageDigest.isEqual(tag, intentTag()))
         require(record.size in 1..16384)
         check(!state.exists() && !next.exists())
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, sealingKey())
         cipher.updateAAD(aad)
+        cipher.updateAAD(tag)
         val encrypted = cipher.doFinal(record)
         val iv = cipher.iv
         check(iv.size == 12)
@@ -121,6 +141,7 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, sealingKey(), GCMParameterSpec(128, bytes.copyOfRange(1, 13)))
         cipher.updateAAD(aad)
+        cipher.updateAAD(intentTag())
         cipher.doFinal(bytes, 13, bytes.size - 13).also { require(it.size in 1..16384) }
     }
 
