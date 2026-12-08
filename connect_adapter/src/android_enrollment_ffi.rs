@@ -40,6 +40,27 @@ impl PersonalEnrollmentVault for Host{
 #[serde(deny_unknown_fields)]
 struct Request{origin:String,owner_id:String,agent_id:Option<String>,node_id:String,label:String,connect_code:String}
 
+// Same contract-v0 envelope and c05_do provenance checks as the existing
+// node-enrollment-pipe. The TLS callback must independently verify HTTP
+// success and origin; neither HTTP success nor this envelope grants work.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope {
+    schema_version:String,status:String,observed_at_utc:String,
+    provenance:Provenance,error:serde_json::Value,data:serde_json::Value,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Provenance{source_of_truth:String,authoritative_ref:String}
+fn checked_data(raw:&[u8])->Result<Vec<u8>,()>{
+    if raw.is_empty()||raw.len()>16384{return Err(());}
+    let r:Envelope=serde_json::from_slice(raw).map_err(|_|())?;
+    if r.schema_version!="aegis.hearthwork.v0"||r.status!="OK"||
+        r.observed_at_utc.is_empty()||r.provenance.source_of_truth!="c05_do"||
+        r.provenance.authoritative_ref.is_empty()||!r.error.is_null()||!r.data.is_object(){return Err(());}
+    serde_json::to_vec(&r.data).map_err(|_|())
+}
+
 fn execute(host:Host,request:&[u8])->Result<(),()>{
     let r:Request=serde_json::from_slice(request).map_err(|_|())?;
     let req=PersonalEnrollment{origin:&r.origin,owner_id:&r.owner_id,agent_id:r.agent_id.as_deref(),
@@ -55,7 +76,8 @@ fn execute(host:Host,request:&[u8])->Result<(),()>{
             let mut bytes=serde_json::to_vec(&serde_json::json!({
                 "origin":origin,"payload":serde_json::from_slice::<serde_json::Value>(payload).map_err(|_|())?
             })).map_err(|_|())?;
-            let result=host.op(5,&bytes,16384);bytes.fill(0);result
+            let result=host.op(5,&bytes,16384);bytes.fill(0);
+            let mut raw=result?;let data=checked_data(&raw);raw.fill(0);data
         }).map(|_|()).map_err(|_|())
 }
 /// 0 means verified enrollment record durably published; -1 means failure
@@ -86,6 +108,18 @@ mod tests{
             1|2|3=>{unsafe{std::ptr::write_bytes(out,op as u8,cap)};cap as i32}
             7=>{unsafe{std::ptr::copy_nonoverlapping(101u64.to_le_bytes().as_ptr(),out,8)};8}
             4=>0,5=>-1,_=>-1
+        }
+    }
+    #[test]fn rejects_non_authoritative_or_failed_envelopes(){
+        let v=serde_json::json!({"schema_version":"aegis.hearthwork.v0","status":"OK",
+            "observed_at_utc":"2026-12-08T00:00:00Z",
+            "provenance":{"source_of_truth":"c05_do","authoritative_ref":"fixture"},"error":null,"data":{"x":1}});
+        assert_eq!(checked_data(&serde_json::to_vec(&v).unwrap()).unwrap(),br#"{"x":1}"#);
+        for (k,bad) in [("status",serde_json::json!("QUEUED")),("error",serde_json::json!({"code":"UNAVAILABLE"})),
+            ("provenance",serde_json::json!({"source_of_truth":"github","authoritative_ref":"fixture"})),
+            ("data",serde_json::json!([])),("observed_at_utc",serde_json::json!(""))]{
+            let mut x=v.clone();x[k]=bad;
+            assert!(checked_data(&serde_json::to_vec(&x).unwrap()).is_err());
         }
     }
     #[test]fn callback_transport_failure_has_durable_reserve_before_dispatch(){

@@ -86,6 +86,13 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
         key.publicKey()
     }
 
+    // The signer must belong to this exact vault, never a caller-selected alias.
+    fun existingCrypto(): AndroidExistingDeviceCrypto = locked {
+        check(marker.isFile)
+        sealingKey()
+        AndroidExistingDeviceCrypto(keyAlias).also { it.publicKey() }
+    }
+
     private fun sealingKey(): SecretKey {
         check(marker.isFile)
         return store().getKey(sealAlias, null) as? SecretKey

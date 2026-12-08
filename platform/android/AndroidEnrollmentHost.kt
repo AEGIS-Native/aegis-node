@@ -4,8 +4,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /** Trusted, already pinned Connect transport boundary.
- * Implementations must use identity.node.enroll, verify the existing
- * success envelope and exact HTTPS origin, bound response/time, and never
+ * Implementations must use identity.node.enroll, return the complete
+ * existing response envelope for Rust verification and exact HTTPS origin, bound response/time, and never
  * retry an uncertain mutation. No raw receipt or credential may be logged. */
 internal fun interface AndroidEnrollmentTransport {
     fun dispatch(originAndPayload: ByteArray): ByteArray
@@ -15,11 +15,11 @@ internal fun interface AndroidEnrollmentTransport {
  * The approved installer supplies the existing key for this vault.
  * Do not expose this host to Intents, WebView, or mission content. */
 internal class AndroidEnrollmentHost(
-    private val key: AndroidExistingDeviceCrypto,
     private val vault: AndroidEnrollmentVault,
     private val transport: AndroidEnrollmentTransport
 ) {
     companion object { private val lock = Any() }
+    private val key = vault.existingCrypto()
     // Called synchronously by JNI. Return lengths are checked by C/Rust.
     fun operation(op: Int, data: ByteArray): ByteArray = when (op) {
         1 -> { require(data.isEmpty()); key.publicKey() }
