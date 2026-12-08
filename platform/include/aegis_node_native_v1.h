@@ -14,6 +14,10 @@ typedef int32_t (*aegis_node_crypto_callback_v1)(void *,uint32_t,const uint8_t *
  * Buffers are caller-owned and nonoverlapping. Callback/context live until
  * return, no exceptions/unwind or concurrent key rotation. No network I/O. */
 int32_t aegis_node_native_enrollment_proof_v1(uint32_t,void *,aegis_node_crypto_callback_v1,const uint8_t *,size_t,uint8_t *,size_t);
+/* Same synchronous contract as enrollment. JSON fields: origin,
+ * code_sha256_hex, expected_public_key_b64, issued_at_ms. No raw code.
+ * Returns public proof only, not an exchange or authorization. */
+int32_t aegis_node_native_device_exchange_proof_v1(uint32_t,void *,aegis_node_crypto_callback_v1,const uint8_t *,size_t,uint8_t *,size_t);
 #ifdef __cplusplus
 }
 #endif
