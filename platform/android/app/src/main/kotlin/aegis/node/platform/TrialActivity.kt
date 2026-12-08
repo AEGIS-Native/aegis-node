@@ -25,6 +25,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.SeekBar
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
@@ -216,9 +217,11 @@ class TrialActivity : Activity() {
         val defaultBattery = (AndroidBackground.current(this)?.minimumBattery ?: 30).coerceIn(0, 100)
         val defaultMemMiB = (AndroidBackground.current(this)?.minimumFreeMemory?.div(1048576L)
             ?: (totalRamMiB / 8L).coerceAtLeast(1L)).coerceIn(1L, totalRamMiB)
+        val defaultCpuMin = AndroidBackground.currentCpuMinutes(this)
 
         var selectedBattery = defaultBattery
         var selectedMemoryMiB = defaultMemMiB
+        var selectedCpuMinutes = defaultCpuMin
 
         val batteryLabel = TextView(this).apply {
             textSize = 13f
@@ -237,11 +240,21 @@ class TrialActivity : Activity() {
             max = totalRamMiB.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
             progress = selectedMemoryMiB.coerceAtMost(max.toLong()).toInt()
         }
+        val cpuLabel = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.parseColor("#233653"))
+            setPadding(0, dp(10), 0, 0)
+        }
+        val cpuSeek = SeekBar(this).apply {
+            max = 60
+            progress = selectedCpuMinutes
+        }
         fun updateSliderLabels(sample: AndroidResourceSample?) {
             val curBat = sample?.batteryPercent?.let { "$it%" } ?: "unknown"
             batteryLabel.text = "Minimum battery: $selectedBattery% / 100%  (Phone current: $curBat)"
             val curAvail = sample?.availableMemoryBytes?.let { "${it / 1048576L} MiB" } ?: "unknown"
             memoryLabel.text = "Minimum free memory: $selectedMemoryMiB MiB / $totalRamMiB MiB  (Currently available: $curAvail)"
+            cpuLabel.text = "CPU allowance: $selectedCpuMinutes min/day / 60 min/day (allocated)"
         }
         batterySeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -259,11 +272,20 @@ class TrialActivity : Activity() {
             override fun onStartTrackingTouch(sb: SeekBar?) {}
             override fun onStopTrackingTouch(sb: SeekBar?) {}
         })
+        cpuSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                selectedCpuMinutes = progress
+                updateSliderLabels(AndroidResources.read(this@TrialActivity))
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
         updateSliderLabels(initialSample)
 
-        val charging = CheckBox(this).apply {
-            text = "Require charging"
+        val charging = Switch(this).apply {
+            text = "Run only while charging"
             isChecked = AndroidBackground.current(this@TrialActivity)?.requireCharging ?: true
+            setPadding(0, dp(8), 0, dp(4))
         }
         val saver = CheckBox(this).apply {
             text = "Allow observation in power saver"
@@ -292,6 +314,8 @@ class TrialActivity : Activity() {
         limitsCard.addView(batterySeek)
         limitsCard.addView(memoryLabel)
         limitsCard.addView(memorySeek)
+        limitsCard.addView(cpuLabel)
+        limitsCard.addView(cpuSeek)
         limitsCard.addView(charging)
         limitsCard.addView(saver)
         limitsCard.addView(actionRow)
@@ -421,7 +445,16 @@ class TrialActivity : Activity() {
                 AndroidBackground.PERIOD_MS
             )
             wakeSummary.text = "Last wake: $lastWakeStr · $nextWakeStr"
-            countersText.text = "Today: ${snap.wakesToday} wakes · ${snap.missionsDoneToday} missions · CPU ${snap.cpuUsedUsToday}/${snap.cpuLimitUsToday} us"
+            val usedSec = snap.cpuUsedUsToday / 1_000_000.0
+            val limitMin = snap.cpuLimitUsToday / 60_000_000L
+            countersText.text = String.format(
+                Locale.US,
+                "Today: %d wakes · %d missions · Allocated CPU: %.1fs / %d min",
+                snap.wakesToday,
+                snap.missionsDoneToday,
+                usedSec,
+                limitMin
+            )
             cpuProgressBar.progress = if (snap.cpuLimitUsToday > 0L) {
                 ((snap.cpuUsedUsToday * 1000L) / snap.cpuLimitUsToday).toInt().coerceIn(0, 1000)
             } else 0
@@ -458,7 +491,7 @@ class TrialActivity : Activity() {
 
         enableBtn.setOnClickListener {
             hideKeyboard()
-            val err = NodeLiveStatus.validateSliderLimits(selectedBattery, selectedMemoryMiB, totalRamMiB)
+            val err = NodeLiveStatus.validateSliderLimits(selectedBattery, selectedMemoryMiB, totalRamMiB, selectedCpuMinutes)
             if (err != null) {
                 showResult(limitsFeedback, err)
                 refresh()
@@ -470,10 +503,11 @@ class TrialActivity : Activity() {
                 selectedBattery,
                 charging.isChecked,
                 saver.isChecked,
-                bytes
+                bytes,
+                selectedCpuMinutes
             )
             val msg = if (ok) {
-                "Scheduled (battery >= $selectedBattery%, free >= $selectedMemoryMiB MiB)"
+                "Scheduled (battery >= $selectedBattery%, free >= $selectedMemoryMiB MiB, allocated CPU $selectedCpuMinutes min/day)"
             } else {
                 "Scheduling refused by Android JobScheduler"
             }

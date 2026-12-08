@@ -26,13 +26,21 @@ internal data class NodeLiveSnapshot(
 )
 
 internal object NodeLiveStatus {
-    fun validateSliderLimits(batteryPercent: Int, memoryMiB: Long, totalRamMiB: Long): String? {
+    fun validateSliderLimits(
+        batteryPercent: Int,
+        memoryMiB: Long,
+        totalRamMiB: Long,
+        cpuMinutesPerDay: Int = 10
+    ): String? {
         if (batteryPercent !in 0..100) {
             return "Battery limit must be within 0–100%"
         }
         val maxMem = totalRamMiB.coerceAtLeast(1L)
         if (memoryMiB !in 1L..maxMem) {
             return "Memory limit must be within 1–$maxMem MiB"
+        }
+        if (cpuMinutesPerDay !in 0..60) {
+            return "CPU allowance must be within 0–60 min/day"
         }
         return null
     }
