@@ -9,9 +9,14 @@ use aegis_node_core::admission::JSON_SAFE_MAX;
 struct Sample{ticks:[u64;8],at:u64}
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub struct HostIdleObservation{
-    pub observed_at_ms:u64,
-    pub valid_until_ms:u64,
-    pub idle_cpu_us:u64,
+    observed_at_ms:u64,
+    valid_until_ms:u64,
+    idle_cpu_us:u64,
+}
+impl HostIdleObservation{
+    pub fn observed_at_ms(&self)->u64{self.observed_at_ms}
+    pub fn valid_until_ms(&self)->u64{self.valid_until_ms}
+    pub fn idle_cpu_us(&self)->u64{self.idle_cpu_us}
 }
 fn parse(raw:&str,at:u64)->Option<Sample>{
     if !(1..=JSON_SAFE_MAX).contains(&at){return None;}

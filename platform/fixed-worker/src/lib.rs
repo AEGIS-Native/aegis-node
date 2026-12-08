@@ -127,32 +127,79 @@ fn run_fixed(dir:&Path,a:&Attempt,now:u64,deadline:u64,memory:u64,
 pub struct FixedWorkerProbe{
     measured_cpu_us:u64,
     memory_bytes:u64,
+    worker_path:std::path::PathBuf,
+    worker_dev:u64,
+    worker_ino:u64,
+    verified_at_ms:u64,
+    verified_at:Instant,
+}
+#[derive(Debug)]
+pub enum ProbeOutcome{
+    Verified(FixedWorkerProbe),
+    Unavailable,
+    // Host must retain its unresolved diagnostic intent, prevent subsequent
+    // launch/admission and require positive stopped evidence. No retry.
+    Uncertain,
 }
 impl FixedWorkerProbe{
     pub fn measured_cpu_us(&self)->u64{self.measured_cpu_us}
     pub fn memory_bytes(&self)->u64{self.memory_bytes}
-    // Only the exact tested 1-second guard plus 1-second reserved margin.
-    // This diagnostic does not prove higher limits or available idle CPU.
     pub fn tested_reservation_cpu_us(&self)->u64{2_000_000}
+    /// Only a successful explicit diagnostic from this process and exact
+    /// package may be combined with a fresh physical idle sample. This is
+    /// provider evidence, not permission or a durable allocation. The
+    /// trusted host must still enforce consent and reconcile its journals.
+    #[cfg(target_os="android")]
+    pub fn android_evidence(&self,dir:&Path,memory_bytes:u64,required_cpu_us:u64,
+        sample:&host_idle::HostIdleObservation,now:u64)
+        ->Option<aegis_node_connect_adapter::personal_cpu::CpuWorkerEvidence>{
+        if required_cpu_us!=self.tested_reservation_cpu_us()||memory_bytes!=self.memory_bytes||
+            sample.observed_at_ms()<self.verified_at_ms||now<sample.observed_at_ms()||
+            now>=sample.valid_until_ms()||sample.idle_cpu_us()<required_cpu_us||
+            self.verified_at.elapsed()>=Duration::from_secs(60){return None;}
+        let worker=trusted_worker(dir)?;
+        let m=std::fs::metadata(&worker).ok()?;
+        if worker!=self.worker_path||m.dev()!=self.worker_dev||m.ino()!=self.worker_ino{return None;}
+        let end=sample.valid_until_ms().min(self.verified_at_ms.checked_add(60_000)?);
+        if now>=end{return None;}
+        Some(aegis_node_connect_adapter::personal_cpu::CpuWorkerEvidence{
+            platform:aegis_node_connect_adapter::node_enrollment::Platform::Android,
+            observed_at_ms:sample.observed_at_ms(),valid_until_ms:end,
+            idle_cpu_us:sample.idle_cpu_us(),enforced_cpu_us:required_cpu_us,
+            single_process_contained:true,memory_limit_enforced:true,exact_stop_reap_supported:true})
+    }
 }
 pub fn probe_fixed_worker(dir:&Path,memory_bytes:u64,diagnostic_budget_cpu_us:u64,
-    mut safe:impl FnMut()->bool)->Option<FixedWorkerProbe>{
-    // Two independent runs, at most 2M reserved microseconds apiece.
-    // Host must reserve this local diagnostic allocation before calling.
+    mut clock:impl FnMut()->u64,mut safe:impl FnMut()->bool)->ProbeOutcome{
+    use ProbeOutcome::*;
+    // Host must durably reserve a separate diagnostic allocation and fence
+    // unresolved diagnostic state before either run. Never auto-probe.
     const CAP:u64=2_000_000;
-    if diagnostic_budget_cpu_us<2*CAP||memory_bytes==0||!safe(){return None;}
+    if diagnostic_budget_cpu_us<2*CAP||memory_bytes==0||!safe(){return Unavailable;}
+    let Some(worker_path)=trusted_worker(dir)else{return Unavailable;};
+    let Ok(m)=std::fs::metadata(&worker_path)else{return Unavailable;};
+    let started=clock();
+    if !(1..=JSON_SAFE_MAX).contains(&started){return Unavailable;}
     let (done,_)=run_bounded(dir,CAP,1,5001,memory_bytes,||safe());
-    let CpuWorkerResult::Completed{used_cpu_us,..}=done else{return None;};
-    if !safe(){return None;}
-    // Intentionally stop the second child as soon as the exact parent wait
-    // loop starts. Mere normal exit or an already-exited child is not
-    // stop/reap evidence; the parent's SIGKILL and wait status must agree.
+    let used_cpu_us=match done{
+        CpuWorkerResult::Completed{used_cpu_us,..}=>used_cpu_us,
+        CpuWorkerResult::Uncertain=>return Uncertain,
+        CpuWorkerResult::ProvenStopped=>return Unavailable,
+    };
+    if !safe(){return Unavailable;}
     let mut before_spawn=true;
     let (stopped,reaped)=run_bounded(dir,CAP,1,5001,memory_bytes,||{
         let permit=before_spawn&&safe();before_spawn=false;permit
     });
-    if !matches!(stopped,CpuWorkerResult::ProvenStopped)||!reaped||!safe(){return None;}
-    Some(FixedWorkerProbe{measured_cpu_us:used_cpu_us,memory_bytes})
+    if matches!(stopped,CpuWorkerResult::Uncertain){return Uncertain;}
+    if !matches!(stopped,CpuWorkerResult::ProvenStopped)||!reaped||!safe(){return Unavailable;}
+    let at=clock();
+    if at<started||at>JSON_SAFE_MAX||at-started>20_000{return Unavailable;}
+    let Some(exact)=trusted_worker(dir)else{return Unavailable;};
+    let Ok(latest)=std::fs::metadata(&exact)else{return Unavailable;};
+    if exact!=worker_path||latest.dev()!=m.dev()||latest.ino()!=m.ino(){return Unavailable;}
+    Verified(FixedWorkerProbe{measured_cpu_us:used_cpu_us,memory_bytes,worker_path,
+        worker_dev:m.dev(),worker_ino:m.ino(),verified_at_ms:at,verified_at:Instant::now()})
 }
 
 /// Trusted owner composition only. Call from existing profiled claim flow
@@ -201,10 +248,10 @@ mod tests{
     #[test]fn same_fixed_digest_as_linux(){assert!(compute(Instant::now()+Duration::from_secs(10)));}
     #[test]fn diagnostic_cannot_start_without_explicit_budget_or_consent(){
         let missing=Path::new("/nonexistent-aegis-test-worker");
-        assert!(probe_fixed_worker(missing,16*1024*1024,3_999_999,
-            ||panic!("budget must deny before callback")).is_none());
-        assert!(probe_fixed_worker(missing,16*1024*1024,4_000_000,||false).is_none());
-        assert!(probe_fixed_worker(missing,16*1024*1024,4_000_000,||true).is_none());
+        assert!(matches!(probe_fixed_worker(missing,16*1024*1024,3_999_999,
+            ||1,||panic!("budget must deny before callback")),ProbeOutcome::Unavailable));
+        assert!(matches!(probe_fixed_worker(missing,16*1024*1024,4_000_000,||1,||false),ProbeOutcome::Unavailable));
+        assert!(matches!(probe_fixed_worker(missing,16*1024*1024,4_000_000,||1,||true),ProbeOutcome::Unavailable));
     }
     #[test]fn guard_and_timeout(){
         assert_eq!(guard_us(1_999_999),None);assert_eq!(guard_us(2_000_000),Some(1));
