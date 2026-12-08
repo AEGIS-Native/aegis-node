@@ -636,6 +636,20 @@ impl CpuTimeDevice{
             Some(c)=>Ok(Some((c,*self.0.cpu_usage.get(lease).ok_or(StoreError::Corrupt)?))),
         }
     }
+    /// Enumerate exact durable candidates for receipt reconciliation only.
+    /// Active/unreconciled workers are not candidates. This does not imply
+    /// submission, authority, or a positive historical receipt.
+    pub fn recovery_candidates(&self)->Result<Vec<Candidate>>{
+        self.0.ready()?;
+        let mut out=Vec::new();
+        for (lease,c) in &self.0.window.leases{
+            if c.candidate.is_none(){continue;}
+            let (candidate,used)=self.candidate(lease)?.ok_or(StoreError::Corrupt)?;
+            if used==0||used>candidate.attempt.reservation.compute_units{return Err(StoreError::Corrupt);}
+            out.push(candidate);
+        }
+        Ok(out)
+    }
     /// First typed publication uses the same exclusive state lock, private
     /// immutable spool, dual fresh-authorization check and original key.
     /// Refresh is a trusted CPU-profile binding/local authority adapter;
@@ -693,6 +707,7 @@ mod tests{
         let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:r};
         let h=ClaimHold{key:"task-1".into(),mission:"m".into(),agent:"a".into(),policy_revision:1,required:a.reservation};
         let mut s=CpuTimeDevice::create(&t.0,"node".into(),owner,100,1000,10).unwrap();
+        assert!(s.recovery_candidates().unwrap().is_empty());
         assert!(s.hold_claim(h.clone(),ProfiledBudget{profile:"legacy",..required},owner,sample,sample,101).is_err());
         s.hold_claim(h.clone(),required,owner,sample,sample,101).unwrap();drop(s);
         assert!(fs::read(t.0.join("device.state")).unwrap().starts_with(CPU_MAGIC));
@@ -706,7 +721,21 @@ mod tests{
         assert!(s.candidate("l").unwrap().is_none());
         let c=s.finish_after_reap(&a,[1;32],7,104).unwrap();drop(s);
         assert!(DurableDevice::open(&t.0).is_err());
-        let s=CpuTimeDevice::open(&t.0).unwrap();assert_eq!(s.candidate("l").unwrap(),Some((c.clone(),7)));
+        let mut s=CpuTimeDevice::open(&t.0).unwrap();assert_eq!(s.candidate("l").unwrap(),Some((c.clone(),7)));
+        let snapshot=fs::read(t.0.join("device.state")).unwrap();
+        assert_eq!(s.recovery_candidates().unwrap(),vec![c.clone()]);
+        assert_eq!(s.recovery_path(&c).unwrap(),None,"unpublished candidate remains visible, not a receipt");
+        assert_eq!(fs::read(t.0.join("device.state")).unwrap(),snapshot);
+        // A missing, zero or excessive usage record must never be mistaken
+        // for an empty recovery queue or a valid candidate.
+        s.0.cpu_usage.remove("l");
+        assert!(matches!(s.recovery_candidates(),Err(StoreError::Corrupt)));
+        for invalid in [0,21]{
+            s.0.cpu_usage.insert("l".into(),invalid);
+            assert!(matches!(s.recovery_candidates(),Err(StoreError::Corrupt)));
+        }
+        s.0.cpu_usage.insert("l".into(),7);
+        assert_eq!(s.recovery_candidates().unwrap(),vec![c.clone()]);
         assert_eq!(s.remaining_cpu_us(),80);assert!(s.pending_claim().is_none());
         let binding=crate::hub_binding::HubBinding{issue_id:"m".into(),agent_id:"a".into(),lease_id:"l".into(),
             policy_revision:1,required:a.reservation,checked_at_ms:104,expires_at_ms:a.scope.expires_at_ms};
@@ -726,6 +755,7 @@ mod tests{
         s.hold_claim(ClaimHold{key:"task-1".into(),mission:"m".into(),agent:"a".into(),policy_revision:1,required:a.reservation},required,owner,sample,sample,101).unwrap();
         s.begin_held_claim("task-1",a.clone(),&o,&g,required,owner,sample,sample,102).unwrap();drop(s);
         let mut s=CpuTimeDevice::open(&t.0).unwrap();assert_eq!(s.unresolved(),vec![a.clone()]);
+        assert!(matches!(s.recovery_candidates(),Err(StoreError::RecoveryRequired)));
         assert!(matches!(s.finish_after_reap(&a,[1;32],7,103),Err(StoreError::RecoveryRequired)));
         let mut wrong=a.clone();wrong.id=2;assert!(s.confirm_stopped(&wrong).is_err());
         s.confirm_stopped(&a).unwrap();assert!(s.unresolved().is_empty());assert_eq!(s.remaining_cpu_us(),80);
