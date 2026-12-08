@@ -21,6 +21,8 @@ pub mod personal_cpu;
 pub mod personal_enrollment;
 pub mod android_enrollment_ffi;
 pub mod personal_recovery;
+pub mod session_transport;
+use session_transport::SessionTransport;
 
 #[derive(Debug)]
 pub enum BridgeError{Transport(TransportError),Envelope,Store(StoreError),Runtime(RunError)}
@@ -174,9 +176,16 @@ fn read_deadline<A:LocalAuthority>(local:&A,grant:&AdmissionGrant,original:u64)-
     original.min(grant.expires_at_ms)
         .min(local.observation_valid_until_ms().unwrap_or(u64::MAX))
 }
-pub struct ConnectSession{transport:ConnectTransport,handle:String,max_age_ms:u64}
-impl ConnectSession{
+pub struct ConnectSession<T:SessionTransport=ConnectTransport>{transport:T,handle:String,max_age_ms:u64}
+impl ConnectSession<ConnectTransport>{
     pub fn new(transport:ConnectTransport,handle:String,max_age_ms:u64)->Result<Self,BridgeError>{
+        Self::with_transport(transport,handle,max_age_ms)
+    }
+}
+impl<T:SessionTransport> ConnectSession<T>{
+    /// Trusted platform transport only; existing validation and durable
+    /// claim/return paths remain shared. No new remote permission.
+    pub fn with_transport(transport:T,handle:String,max_age_ms:u64)->Result<Self,BridgeError>{
         if !safe_id(&handle)||max_age_ms==0||max_age_ms>60_000{return Err(BridgeError::Envelope)}
         Ok(Self{transport,handle,max_age_ms})
     }
@@ -507,7 +516,7 @@ impl CpuTimeClaimedLease{
 }
 #[derive(Debug,PartialEq,Eq)]
 pub enum CpuTimeClaimReceipt{Unknown,Claimed(CpuTimeClaimedLease)}
-impl ConnectSession{
+impl<T:SessionTransport> ConnectSession<T>{
     /// Owner explicitly pinned this exact issue. The authenticated Hub
     /// contract read enforces visibility; this read alone is not admission.
     pub fn read_cpu_time_exact(&self,issue:&str,agent:&str,origin:&str)->Result<CpuTimeOpportunity,BridgeError>{
