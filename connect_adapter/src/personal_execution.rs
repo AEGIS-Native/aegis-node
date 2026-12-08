@@ -4,14 +4,59 @@
 //! existing verifier, persisted local consent, and actual provider evidence.
 //! Never call from a public Activity/Intent or use a diagnostic sample as
 //! authority. Reuse the existing durable hold and exact Connect binding.
-use crate::{BridgeError,ConnectSession,LocalAuthority,ReturnState,session_transport::SessionTransport,
-    device_authority::{DeviceAuthority,DeviceConsentSource},
+use crate::{BridgeError,ConnectSession,LocalAuthority,ReturnState,CpuTimeOpportunity,CpuTimeClaimedLease,session_transport::SessionTransport,
+    device_authority::{DeviceAuthority,DeviceConsentSource,check_consent,verified_status_deadline},
     node_enrollment::{EnrollmentBinding,Platform,StatusEvidence},
     platform_consent::{PlatformConsent,PlatformSafetySource},
     personal_cpu::{cpu_inputs,CpuWorkerEvidence}};
-use aegis_node_core::{Attempt,Candidate,admission::{ProfiledBudget,CPU_TIME_US_V1},
-    cpu_supervisor::{self,CpuProgress,CpuWorkerResult},device::store::{CpuTimeDevice,ArtifactUse}};
+use aegis_node_core::{Attempt,Candidate,Budget,admission::{ProfiledBudget,CPU_TIME_US_V1,cpu_time_v1_inputs},
+    cpu_supervisor::{self,CpuProgress,CpuWorkerResult},device::{ClaimHold,store::{CpuTimeDevice,ArtifactUse}}};
 use std::cell::RefCell;
+
+/// One NEW owner-pinned CPU selection on a lawful personal-device wake.
+/// The trusted host must already have reconciled its prior claim/return
+/// journal, verified the independent STANDARD session against this binding,
+/// and obtained the exact typed opportunity through the existing Connect read.
+/// This function issues no identity or grant and does not discover work.
+/// Persist the hold before the single mutation. If anything is uncertain,
+/// preserve it for the existing receipt-only recovery; never send again.
+pub fn claim_personal_selected<T,S,P>(
+    session:&ConnectSession<T>,device:&mut CpuTimeDevice,selected:&CpuTimeOpportunity,
+    pinned_issue:&str,key:&str,binding:&EnrollmentBinding,status:&StatusEvidence,
+    consent:S,safety:P,consent_age_ms:u64,status_age_ms:u64,
+    mut evidence:impl FnMut()->Option<CpuWorkerEvidence>,mut clock:impl FnMut()->u64,
+)->Result<CpuTimeClaimedLease,BridgeError>
+where T:SessionTransport,S:DeviceConsentSource,P:PlatformSafetySource{
+    let deny=||BridgeError::Envelope;
+    let platform=binding.platform;
+    let agent=binding.identity.agent.as_deref().ok_or_else(deny)?;
+    if binding.identity.node!=device.node_id()||selected.issue_id()!=pinned_issue||
+        selected.parallel()||selected.required_cpu_us()==0||
+        device.pending_claim().is_some()||!device.unresolved().is_empty(){
+        return Err(deny());
+    }
+    let mut source=PlatformConsent::new(platform,consent,safety).ok_or_else(deny)?;
+    let required=ProfiledBudget{profile:CPU_TIME_US_V1,budget:Budget{compute_units:selected.required_cpu_us(),ai_tokens:0}};
+    let mut gate=||{
+        let c=source.current_cpu_time(agent)?;
+        let sample=evidence();
+        let now=clock();
+        let w=check_consent(&binding.identity,agent,&c,now,consent_age_ms)?;
+        verified_status_deadline(binding,status,status_age_ms,now)?;
+        if w.limit.ai_tokens!=0||!w.allows(required.budget){return None;}
+        let owner=ProfiledBudget{profile:CPU_TIME_US_V1,budget:w.limit};
+        let (observed,enforced)=cpu_inputs(platform,owner,sample,now)?;
+        cpu_time_v1_inputs(required,owner,observed,enforced,now).ok()?;
+        Some((owner,observed,enforced,now))
+    };
+    let (owner,observed,enforced,now)=gate().ok_or_else(deny)?;
+    if device.new_lease_slots(now)?==0{return Err(deny());}
+    device.hold_claim(ClaimHold{key:key.into(),mission:selected.issue_id().into(),agent:agent.into(),
+        policy_revision:selected.policy_revision(),required:required.budget},required,owner,observed,enforced,now)?;
+    // Storage may take time. Check current policy and measured resource
+    // evidence again after the durable write; an expired hold is not retried.
+    session.claim_cpu_time_selected_bound(selected,agent,&binding.identity.origin,key,|_|gate().is_some())
+}
 
 /// No operation until a current exact enrolled device AND typed local
 /// mission authority exist. The provider callback runs after durable debit.
@@ -169,6 +214,31 @@ mod tests{
         (d,a,b,l,c,e)
     }
     fn status()->StatusEvidence{StatusEvidence{checked_at_ms:100,expires_at_ms:300}}
+    #[test]fn personal_claim_hold_survives_uncertain_send_and_prevents_duplicate(){
+        struct ClaimWire<'a>(&'a Cell<u32>);
+        impl SessionTransport for ClaimWire<'_>{
+            fn claim_cpu_time_bound(&self,issue:&str,key:&str,agent:&str,origin:&str)->Result<ConnectReply,TransportError>{
+                assert_eq!((issue,key,agent,origin),("m","task-1","agent","https://hub.example"));
+                self.0.set(self.0.get()+1);
+                Err(TransportError::Configuration)
+            }
+        }
+        let t=Temp::new();let(_old,_a,b,_l,c,e)=fixture(&t);
+        let fresh=Temp::new();
+        let mut d=CpuTimeDevice::create(&fresh.0,"node".into(),ProfiledBudget{profile:CPU_TIME_US_V1,budget:budget(100)},100,500,10).unwrap();
+        let o=CpuTimeOpportunity::restore_cpu_time_intent("m".into(),"p".into(),1,20,CPU_TIME_US_V1).unwrap();
+        let sends=Cell::new(0);let stop=Cell::new(false);
+        let s=ConnectSession::with_transport(ClaimWire(&sends),"agent".into(),100).unwrap();
+        assert!(claim_personal_selected(&s,&mut d,&o,"m","task-1",&b,&status(),Consent(c.0.clone()),Safety(&stop),100,100,||Some(e),||110).is_err());
+        assert_eq!(sends.get(),0);assert!(d.pending_claim().is_none());
+        stop.set(true);
+        assert!(claim_personal_selected(&s,&mut d,&o,"m","task-1",&b,&status(),Consent(c.0.clone()),Safety(&stop),100,100,||Some(e),||110).is_err());
+        assert_eq!(sends.get(),1);assert_eq!(d.remaining_cpu_us(),100);
+        drop(d);let mut d=CpuTimeDevice::open(&fresh.0).unwrap();
+        assert_eq!(d.pending_claim().unwrap().key,"task-1");
+        assert!(claim_personal_selected(&s,&mut d,&o,"m","task-2",&b,&status(),c,Safety(&stop),100,100,||Some(e),||110).is_err());
+        assert_eq!(sends.get(),1);
+    }
     #[test]fn missing_provider_or_stop_never_reads_mission_or_debits(){
         for case in 0..3{
             let t=Temp::new();let(mut d,a,b,l,c,e)=fixture(&t);
