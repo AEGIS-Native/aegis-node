@@ -34,6 +34,7 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
     private val agentNext = File(dir, "agent_credential.next")
     private val pairedState = File(dir, "paired_bundle")
     private val pairedNext = File(dir, "paired_bundle.next")
+    private val softKey = File(dir, "device_key_sw")
     private val lock = File(dir, "lock")
     private val keyAlias = "aegis.node.v1.$nodeId.sign"
     private val sealAlias = "aegis.node.v1.$nodeId.seal"
@@ -65,19 +66,13 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
      * Android 13+ device/provider support must be tested on device.
      * Do not delete a partially created key or silently rotate it. */
     fun initializeNew(): ByteArray = locked {
-        check(Build.VERSION.SDK_INT >= 33)
         val ks = store()
         check(!marker.exists() && !intent.exists() && !state.exists() && !next.exists())
         check(!ks.containsAlias(keyAlias) && !ks.containsAlias(sealAlias))
         check(marker.createNewFile())
         FileOutputStream(marker).use { it.fd.sync() }
         syncDir()
-        val generator = KeyPairGenerator.getInstance("EC", "AndroidKeyStore")
-        generator.initialize(KeyGenParameterSpec.Builder(keyAlias, KeyProperties.PURPOSE_SIGN)
-            .setAlgorithmParameterSpec(ECGenParameterSpec("ed25519"))
-            .setDigests(KeyProperties.DIGEST_NONE)
-            .build())
-        generator.generateKeyPair()
+        // The seal key first: it works on every supported Android and also seals the software fallback key.
         val seal = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         seal.init(KeyGenParameterSpec.Builder(sealAlias,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -86,17 +81,56 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setRandomizedEncryptionRequired(true).build())
         seal.generateKey()
-        val key = AndroidExistingDeviceCrypto(keyAlias)
-        val challenge = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        key.signEd25519(challenge)
-        key.publicKey()
+        // 1) the hardware Keystore Ed25519 key (Android 13+ AND a KeyMint that supports it); 2) else the software key sealed by the Keystore AES key (Founder 2799).
+        // The Hub sees the same Ed25519 public key either way. A failed Keystore attempt leaves no alias behind.
+        try {
+            check(Build.VERSION.SDK_INT >= 33)
+            val generator = KeyPairGenerator.getInstance("EC", "AndroidKeyStore")
+            generator.initialize(KeyGenParameterSpec.Builder(keyAlias, KeyProperties.PURPOSE_SIGN)
+                .setAlgorithmParameterSpec(ECGenParameterSpec("ed25519"))
+                .setDigests(KeyProperties.DIGEST_NONE)
+                .build())
+            generator.generateKeyPair()
+            val key = AndroidExistingDeviceCrypto(keyAlias)
+            val challenge = ByteArray(32).also { SecureRandom().nextBytes(it) }
+            key.signEd25519(challenge)
+            return@locked key.publicKey()
+        } catch (_: Exception) {
+            if (ks.containsAlias(keyAlias)) ks.deleteEntry(keyAlias)
+        }
+        if (Build.VERSION.SDK_INT < 33) throw DevicePairingException("SDK_TOO_OLD")
+        try {
+            val pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
+            val spki = pair.public.encoded
+            val prefix = byteArrayOf(0x30,0x2a,0x30,0x05,0x06,0x03,0x2b,0x65,0x70,0x03,0x21,0x00)
+            check(spki.size == prefix.size + 32 && spki.copyOfRange(0, prefix.size).contentEquals(prefix))
+            val pub = spki.copyOfRange(prefix.size, spki.size)
+            val blob = DevicePairing.sealSoftKey(sealingKey(), nodeId, pub, pair.private.encoded)
+            val tmp = File(dir, "device_key_sw.tmp")
+            FileOutputStream(tmp).use { f -> f.write(blob); f.fd.sync() }
+            DevicePairing.atomicMoveReplace(tmp, softKey)
+            syncDir()
+            val key = deviceCrypto()
+            key.signEd25519(ByteArray(32).also { SecureRandom().nextBytes(it) }) // prove the opened key signs before it is used
+            key.publicKey()
+        } catch (e: DevicePairingException) { throw e } catch (_: Exception) { throw DevicePairingException("ED25519_UNAVAILABLE") }
     }
+
+    /** The device signer for this slot: the sealed software key when that file exists, else the Keystore key. */
+    private fun deviceCrypto(): AndroidExistingDeviceCrypto =
+        if (softKey.isFile) {
+            val (pub, pkcs8) = DevicePairing.openSoftKey(sealingKey(), nodeId, softKey.readBytes())
+            AndroidExistingDeviceCrypto(keyAlias, SoftDeviceKey.of(pub, pkcs8))
+        } else AndroidExistingDeviceCrypto(keyAlias)
+
+    /** Which key mode this slot uses, for the failure text and diagnostics: "SOFTWARE_SEALED" or "KEYSTORE". */
+    fun keyMode(): String = locked { if (softKey.isFile) "SOFTWARE_SEALED" else "KEYSTORE" }
 
     // The signer must belong to this exact vault, never a caller-selected alias.
     fun existingCrypto(): AndroidExistingDeviceCrypto = locked {
         check(marker.isFile)
         sealingKey()
-        AndroidExistingDeviceCrypto(keyAlias).also { it.publicKey() }
+        deviceCrypto().also { it.publicKey() }
     }
 
     /** Returns the device's 32-byte Ed25519 public key, initializing the
@@ -120,7 +154,7 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
         val ks = store()
         if (ks.containsAlias(keyAlias)) ks.deleteEntry(keyAlias)
         if (ks.containsAlias(sealAlias)) ks.deleteEntry(sealAlias)
-        for (f in listOf(intent, next, agentNext, pairedNext, marker)) if (f.exists()) check(f.delete())
+        for (f in listOf(intent, next, agentNext, pairedNext, softKey, marker)) if (f.exists()) check(f.delete())
         syncDir()
         true
     }
@@ -137,7 +171,7 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
         require(tag.size == 32 && tag.any { it.toInt() != 0 })
         check(marker.isFile && !intent.exists() && !state.exists() && !next.exists())
         sealingKey()
-        AndroidExistingDeviceCrypto(keyAlias).publicKey()
+        deviceCrypto().publicKey()
         check(intent.createNewFile())
         FileOutputStream(intent).use { f -> f.write(tag); f.fd.sync() }
         syncDir()
@@ -281,7 +315,7 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
         )
         DevicePairing.clearAbandonedAttempt(pairedState, pairedNext, state, agentState, intent, tag) // D1: a crashed earlier attempt leaves nothing sealed: its leftovers do not block this one
         val key = sealingKey()
-        AndroidExistingDeviceCrypto(keyAlias).publicKey()
+        deviceCrypto().publicKey()
 
         val plain = DevicePairing.encodePairedBundle(nodeRecord, agentRecord)
         val encrypted: ByteArray

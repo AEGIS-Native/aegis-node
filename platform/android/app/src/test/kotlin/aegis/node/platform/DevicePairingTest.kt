@@ -295,4 +295,36 @@ class DevicePairingTest {
             assertFalse("a legacy agent record is never reset", DevicePairing.slotHoldsNoPairing(bundle, node, agent))
         } finally { dir.deleteRecursively() }
     }
+
+    @Test
+    fun theSoftwareDeviceKeyIsSealedAndATamperedOrMovedBlobRefuses() {
+        val aes = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
+        val spki = pair.public.encoded
+        val pub = spki.copyOfRange(spki.size - 32, spki.size)
+        val blob = DevicePairing.sealSoftKey(aes, "nod_0123456789abcdef", pub, pair.private.encoded)
+        assertFalse("the private key is not in the blob in clear", String(blob, Charsets.ISO_8859_1).contains(String(pair.private.encoded, Charsets.ISO_8859_1)))
+        val (gotPub, gotPriv) = DevicePairing.openSoftKey(aes, "nod_0123456789abcdef", blob)
+        assertArrayEquals(pub, gotPub)
+        assertArrayEquals(pair.private.encoded, gotPriv)
+        // the opened key signs and the Hub's public key verifies it
+        val signer = java.security.Signature.getInstance("Ed25519")
+        signer.initSign(java.security.KeyFactory.getInstance("Ed25519").generatePrivate(java.security.spec.PKCS8EncodedKeySpec(gotPriv)))
+        signer.update("aegis".toByteArray()); val sig = signer.sign()
+        val verifier = java.security.Signature.getInstance("Ed25519"); verifier.initVerify(pair.public); verifier.update("aegis".toByteArray())
+        assertTrue(verifier.verify(sig))
+        // tamper, other slot, other seal key, wrong version, truncated: all refuse with the one code
+        val tampered = blob.copyOf().also { it[it.size - 1] = (it[it.size - 1].toInt() xor 1).toByte() }
+        val otherAes = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val v2 = blob.copyOf().also { it[0] = 2 }
+        for (bad in listOf(
+            { DevicePairing.openSoftKey(aes, "nod_0123456789abcdef", tampered) },
+            { DevicePairing.openSoftKey(aes, "nod_ffffffffffffffff", blob) },
+            { DevicePairing.openSoftKey(otherAes, "nod_0123456789abcdef", blob) },
+            { DevicePairing.openSoftKey(aes, "nod_0123456789abcdef", v2) },
+            { DevicePairing.openSoftKey(aes, "nod_0123456789abcdef", blob.copyOf(20)) }
+        )) {
+            try { bad(); fail("must refuse") } catch (e: DevicePairingException) { assertEquals("SOFT_KEY_REFUSED", e.code) }
+        }
+    }
 }

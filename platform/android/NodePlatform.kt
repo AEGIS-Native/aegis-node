@@ -66,7 +66,7 @@ object AndroidResources {
 // installed provider supports the precise Hub algorithm. Android API 33's
 // generic Ed25519 support does not guarantee AndroidKeyStore support.
 // No key creation, software export, fallback algorithm or automatic enrollment.
-class AndroidExistingDeviceCrypto(private val alias: String) {
+class AndroidExistingDeviceCrypto(private val alias: String, private val soft: SoftDeviceKey? = null) {
     private fun entry(): KeyStore.PrivateKeyEntry {
         require(alias.isNotBlank() && alias.length <= 128)
         check(Build.VERSION.SDK_INT >= 33)
@@ -76,6 +76,7 @@ class AndroidExistingDeviceCrypto(private val alias: String) {
             ?: throw IllegalStateException("Existing device key unavailable")
     }
     fun publicKey(): ByteArray {
+        if (soft != null) return soft.pub.copyOf()
         val encoded = entry().certificate.publicKey.encoded
         // Exact RFC 8410 Ed25519 SubjectPublicKeyInfo header; no tail-only parse.
         val prefix = byteArrayOf(0x30,0x2a,0x30,0x05,0x06,0x03,0x2b,0x65,0x70,0x03,0x21,0x00)
@@ -85,6 +86,7 @@ class AndroidExistingDeviceCrypto(private val alias: String) {
     fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
     fun signEd25519(canonicalBytes: ByteArray): ByteArray {
         require(canonicalBytes.size in 1..4096)
+        if (soft != null) return soft.sign(canonicalBytes)
         val e = entry()
         val signature = Signature.getInstance("Ed25519")
         signature.initSign(e.privateKey)
@@ -97,5 +99,23 @@ class AndroidExistingDeviceCrypto(private val alias: String) {
         verifier.update(canonicalBytes)
         require(verifier.verify(result))
         return result
+    }
+}
+
+/** The software fallback key, opened from the sealed blob for one operation (see DevicePairing.sealSoftKey). The private key lives only in memory here. */
+class SoftDeviceKey internal constructor(internal val pub: ByteArray, private val priv: java.security.PrivateKey) {
+    fun sign(canonicalBytes: ByteArray): ByteArray {
+        val signature = Signature.getInstance("Ed25519")
+        signature.initSign(priv)
+        signature.update(canonicalBytes)
+        val result = signature.sign()
+        require(result.size == 64 && result.any { it.toInt() != 0 })
+        return result
+    }
+    companion object {
+        internal fun of(pub: ByteArray, pkcs8: ByteArray): SoftDeviceKey {
+            val priv = java.security.KeyFactory.getInstance("Ed25519").generatePrivate(java.security.spec.PKCS8EncodedKeySpec(pkcs8))
+            return SoftDeviceKey(pub, priv)
+        }
     }
 }

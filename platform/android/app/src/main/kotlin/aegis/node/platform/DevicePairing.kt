@@ -317,6 +317,30 @@ internal object DevicePairing {
     fun slotHoldsNoPairing(pairedBundle: File, legacyNode: File, legacyAgent: File): Boolean =
         !pairedBundle.exists() && !legacyNode.exists() && !legacyAgent.exists()
 
+    /** Software device key fallback (Founder 2799: the phone's Keystore has no Ed25519): the key is made by the platform's Ed25519 provider (Android 13+) and kept ONLY as an AES-256-GCM blob sealed by the AndroidKeyStore seal key.
+     * Blob = version(1) | iv(12) | AES-GCM(pub32 | pkcs8 private); the node id is the AAD, so a blob moved to another slot or edited refuses. Never on disk in clear, never logged. */
+    private val SOFT_AAD_PREFIX = "aegis-device-key-soft/v1|".toByteArray(Charsets.UTF_8)
+    fun sealSoftKey(seal: javax.crypto.SecretKey, nodeId: String, pub: ByteArray, pkcs8: ByteArray): ByteArray {
+        require(pub.size == 32 && pkcs8.size in 16..128)
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, seal)
+        cipher.updateAAD(SOFT_AAD_PREFIX + nodeId.toByteArray(Charsets.UTF_8))
+        val enc = cipher.doFinal(pub + pkcs8)
+        check(cipher.iv.size == 12)
+        return byteArrayOf(1) + cipher.iv + enc
+    }
+    /** Returns (pub32, pkcs8) or throws DevicePairingException("SOFT_KEY_REFUSED") on a wrong version, a tampered blob or a wrong slot. */
+    fun openSoftKey(seal: javax.crypto.SecretKey, nodeId: String, blob: ByteArray): Pair<ByteArray, ByteArray> {
+        try {
+            if (blob.size < 13 + 16 + 32 + 16 || blob[0].toInt() != 1) throw DevicePairingException("SOFT_KEY_REFUSED")
+            val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(javax.crypto.Cipher.DECRYPT_MODE, seal, javax.crypto.spec.GCMParameterSpec(128, blob.copyOfRange(1, 13)))
+            cipher.updateAAD(SOFT_AAD_PREFIX + nodeId.toByteArray(Charsets.UTF_8))
+            val plain = cipher.doFinal(blob, 13, blob.size - 13)
+            return plain.copyOfRange(0, 32) to plain.copyOfRange(32, plain.size)
+        } catch (e: DevicePairingException) { throw e } catch (e: Exception) { throw DevicePairingException("SOFT_KEY_REFUSED") }
+    }
+
     fun atomicMoveReplace(src: File, dst: File) {
         Files.move(src.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
     }
