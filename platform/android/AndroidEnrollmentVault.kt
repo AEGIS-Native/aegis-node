@@ -30,10 +30,13 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
     private val intent = File(dir, "enrollment.intent")
     private val state = File(dir, "binding")
     private val next = File(dir, "binding.next")
+    private val agentState = File(dir, "agent_credential")
+    private val agentNext = File(dir, "agent_credential.next")
     private val lock = File(dir, "lock")
     private val keyAlias = "aegis.node.v1.$nodeId.sign"
     private val sealAlias = "aegis.node.v1.$nodeId.seal"
     private val aad = "aegis-enrollment/v1|$nodeId".toByteArray(Charsets.UTF_8)
+    private val agentAad = "aegis-agent-credential/v1|$nodeId".toByteArray(Charsets.UTF_8)
 
     private fun store(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     private fun syncDir() {
@@ -156,5 +159,69 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
         cipher.doFinal(bytes, 13, bytes.size - 13).also { require(it.size in 1..16384) }
     }
 
-    companion object { private val processLock = Any() }
+    fun hasExistingNode(): Boolean = locked {
+        marker.isFile && intent.isFile && state.isFile && !next.exists()
+    }
+
+    fun hasAgentCredential(): Boolean = locked {
+        agentState.isFile && !agentNext.exists()
+    }
+
+    fun cpuStoreDir(): File = File(dir, "cpu-device-v1").apply {
+        if (!isDirectory) check(mkdirs())
+    }
+
+    /** Seal the independent STANDARD agent credential in noBackupFilesDir via AndroidKeyStore AES-GCM.
+     * Never written to logs, SharedPreferences, or backups. */
+    fun storeAgentCredential(record: ByteArray) = locked {
+        require(record.size in 1..16384)
+        check(state.isFile && !agentState.exists() && !agentNext.exists())
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, sealingKey())
+        cipher.updateAAD(agentAad)
+        cipher.updateAAD(intentTag())
+        val encrypted = cipher.doFinal(record)
+        val iv = cipher.iv
+        check(iv.size == 12)
+        check(agentNext.createNewFile())
+        FileOutputStream(agentNext).use { f ->
+            f.write(byteArrayOf(1))
+            f.write(iv)
+            f.write(encrypted)
+            f.fd.sync()
+        }
+        check(!agentState.exists())
+        Os.rename(agentNext.absolutePath, agentState.absolutePath)
+        syncDir()
+    }
+
+    fun readAgentCredential(): ByteArray = locked {
+        check(!agentNext.exists() && agentState.isFile && agentState.length() in 30L..16413L)
+        val bytes = agentState.readBytes()
+        check(bytes[0].toInt() == 1)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, sealingKey(), GCMParameterSpec(128, bytes.copyOfRange(1, 13)))
+        cipher.updateAAD(agentAad)
+        cipher.updateAAD(intentTag())
+        cipher.doFinal(bytes, 13, bytes.size - 13).also { require(it.size in 1..16384) }
+    }
+
+    companion object {
+        private val processLock = Any()
+
+        fun loadOrCreateNodeId(context: Context): String {
+            val dir = File(context.noBackupFilesDir, "aegis-enrollment-v1")
+            if (!dir.isDirectory) check(dir.mkdirs())
+            val file = File(dir, "node_id")
+            if (file.isFile) {
+                val existing = file.readText(Charsets.UTF_8).trim()
+                if (existing.matches(Regex("nod_[0-9a-f]{16}"))) return existing
+            }
+            val bytes = ByteArray(8)
+            SecureRandom().nextBytes(bytes)
+            val generated = "nod_" + bytes.joinToString("") { "%02x".format(it) }
+            file.writeText(generated, Charsets.UTF_8)
+            return generated
+        }
+    }
 }

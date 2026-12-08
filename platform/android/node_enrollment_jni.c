@@ -5,6 +5,7 @@
 typedef int32_t (*enroll_callback)(void*,uint32_t,const uint8_t*,size_t,uint8_t*,size_t);
 extern int32_t aegis_node_android_enroll_v1(void*,enroll_callback,const uint8_t*,size_t);
 extern int32_t aegis_node_android_recover_v1(void*,enroll_callback,const uint8_t*,size_t);
+extern int32_t aegis_node_android_background_turn_v1(void*,enroll_callback,const uint8_t*,size_t);
 struct host { JNIEnv *env; jobject object; jmethodID op; };
 static int32_t dispatch(void *opaque,uint32_t op,const uint8_t *input,size_t len,uint8_t *out,size_t cap){
     struct host *h=opaque; JNIEnv *e=h->env;
@@ -37,7 +38,8 @@ static jint invoke(JNIEnv *e,jobject self,jbyteArray request,int recovery){
     uint8_t data[4096];
     (*e)->GetByteArrayRegion(e,request,0,len,(jbyte*)data);
     if((*e)->ExceptionCheck(e))return -1;
-    jint result=recovery?aegis_node_android_recover_v1(&h,dispatch,data,(size_t)len):
+    jint result=recovery==2?aegis_node_android_background_turn_v1(&h,dispatch,data,(size_t)len):
+        recovery?aegis_node_android_recover_v1(&h,dispatch,data,(size_t)len):
         aegis_node_android_enroll_v1(&h,dispatch,data,(size_t)len);
     memset(data,0,sizeof data);
     return result;
@@ -46,3 +48,5 @@ JNIEXPORT jint JNICALL Java_aegis_node_platform_AndroidEnrollmentHost_enroll(
     JNIEnv *e,jobject self,jbyteArray request){return invoke(e,self,request,0);}
 JNIEXPORT jint JNICALL Java_aegis_node_platform_AndroidEnrollmentHost_recover(
     JNIEnv *e,jobject self,jbyteArray request){return invoke(e,self,request,1);}
+JNIEXPORT jint JNICALL Java_aegis_node_platform_AndroidEnrollmentHost_backgroundTurn(
+    JNIEnv *e,jobject self,jbyteArray request){return invoke(e,self,request,2);}

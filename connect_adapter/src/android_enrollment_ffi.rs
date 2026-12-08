@@ -52,7 +52,7 @@ struct Envelope {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Provenance{source_of_truth:String,authoritative_ref:String}
-fn checked_data(raw:&[u8])->Result<Vec<u8>,()>{
+pub(crate) fn checked_data(raw:&[u8])->Result<Vec<u8>,()>{
     if raw.is_empty()||raw.len()>16384{return Err(());}
     let r:Envelope=serde_json::from_slice(raw).map_err(|_|())?;
     if r.schema_version!="aegis.hearthwork.v0"||r.status!="OK"||

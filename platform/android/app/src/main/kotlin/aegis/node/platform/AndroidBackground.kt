@@ -102,6 +102,12 @@ class NodeObservationJob : JobService() {
                 if (!run.stop.get()) {
                     val sample = AndroidResources.read(this)
                     AndroidBackground.record(this,policy,sample,run.stop)
+                    val now = System.currentTimeMillis()
+                    if (!run.stop.get() && AndroidBackground.current(this) == policy &&
+                        observeBackground(policy, sample, now) == BackgroundObservation.SAFE_OBSERVED &&
+                        sample != null) {
+                        runNativeTurnOnce(this, policy, sample, now, run.stop)
+                    }
                 }
             } finally {
                 // Future worker integration must finish stop/reap before
@@ -133,5 +139,49 @@ class NodeObservationJob : JobService() {
         active?.let { turns.stop(it.stop) }
         active = null
         super.onDestroy()
+    }
+
+    private fun runNativeTurnOnce(
+        c: Context,
+        policy: BackgroundPolicy,
+        sample: AndroidResourceSample,
+        now: Long,
+        stop: AtomicBoolean
+    ) {
+        try {
+            val nodeId = AndroidEnrollmentVault.loadOrCreateNodeId(c)
+            val vault = AndroidEnrollmentVault(c, nodeId)
+            if (!vault.hasExistingNode() || !vault.hasAgentCredential()) return
+            val metaFile = java.io.File(c.noBackupFilesDir, "aegis-enrollment-v1/meta.json")
+            if (!metaFile.isFile) return
+            val meta = org.json.JSONObject(metaFile.readText(Charsets.UTF_8))
+            val ownerId = meta.optString("owner_id", "")
+            val agentId = meta.optString("agent_id", "")
+            if (!ownerId.startsWith("own_") || !agentId.startsWith("agt_")) return
+            val transport = AndroidConnectEnrollment(ConnectCodeParser.STAGING_ORIGIN)
+            val host = AndroidEnrollmentHost(vault, transport) {
+                !stop.get() && AndroidBackground.current(c) == policy
+            }
+            val req = org.json.JSONObject()
+                .put("origin", ConnectCodeParser.STAGING_ORIGIN)
+                .put("store_dir", vault.cpuStoreDir().absolutePath)
+                .put("owner_id", ownerId)
+                .put("agent_id", agentId)
+                .put("node_id", nodeId)
+                .put("pinned_issue", org.json.JSONObject.NULL)
+                .put("claim_key", "wake_" + java.util.UUID.randomUUID().toString().replace("-", "").take(16))
+                .put("consent_age_ms", 60_000L)
+                .put("status_age_ms", 60_000L)
+                .put("max_cpu_us", 1_000_000L)
+                .put("consent_checked_at_ms", sample.observedAtMs)
+                .put("consent_expires_at_ms", now + 300_000L)
+                .put("idle_cpu_us", 1_000_000L)
+                .put("enforced_cpu_us", 1_000_000L)
+                .toString()
+                .toByteArray(Charsets.UTF_8)
+            host.runBackgroundTurn(req)
+        } catch (_: Exception) {
+            // Fail closed on any refusal, pause, or network error; never retry in same wake.
+        }
     }
 }

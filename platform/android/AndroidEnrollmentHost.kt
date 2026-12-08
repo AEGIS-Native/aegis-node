@@ -10,6 +10,8 @@ import java.nio.ByteOrder
 internal interface AndroidEnrollmentTransport {
     fun dispatch(originAndPayload: ByteArray): ByteArray
     fun status(originAndPayload: ByteArray): ByteArray
+    fun sessionOp(op: Int, requestBytes: ByteArray, agentCredential: String, agentId: String): ByteArray =
+        throw UnsupportedOperationException("SessionTransport op not supported")
 }
 
 /** In-process callback composition. No public Activity entry point.
@@ -17,7 +19,8 @@ internal interface AndroidEnrollmentTransport {
  * Do not expose this host to Intents, WebView, or mission content. */
 internal class AndroidEnrollmentHost(
     private val vault: AndroidEnrollmentVault,
-    private val transport: AndroidEnrollmentTransport
+    private val transport: AndroidEnrollmentTransport,
+    private val stopClear: () -> Boolean = { false }
 ) {
     companion object { private val lock = Any() }
     private val key = vault.existingCrypto()
@@ -42,10 +45,27 @@ internal class AndroidEnrollmentHost(
         }
         8 -> { require(data.isEmpty()); vault.readExisting() }
         9 -> transport.status(data)
+        in 10..16 -> {
+            val agentBytes = vault.readAgentCredential()
+            try {
+                val obj = org.json.JSONObject(agentBytes.toString(Charsets.UTF_8))
+                val cred = obj.getString("credential")
+                val agentId = obj.getString("agent_id")
+                transport.sessionOp(op, data, cred, agentId)
+            } finally {
+                agentBytes.fill(0)
+            }
+        }
+        17 -> {
+            require(data.isEmpty())
+            check(stopClear()) { "Paused or stopped" }
+            byteArrayOf()
+        }
         else -> error("Unsupported native operation")
     }
     private external fun enroll(request: ByteArray): Int
     private external fun recover(request: ByteArray): Int
+    private external fun backgroundTurn(request: ByteArray): Int
     /** Read-only observation; never reconstruct a worker or local grant. */
     fun recoverStatus(request: ByteArray) = synchronized(lock) {
         require(request.size in 1..4096)
@@ -59,5 +79,12 @@ internal class AndroidEnrollmentHost(
         check(AndroidProofBridge.libraryLoaded())
         try { check(enroll(request) == 0) { "Enrollment unverified; reconcile before any retry" } }
         finally { request.fill(0) }
+    }
+    /** Execute at most one bounded claim/execute/return turn per wake via native personal_execution. */
+    fun runBackgroundTurn(request: ByteArray): Int = synchronized(lock) {
+        require(request.size in 1..4096)
+        check(stopClear()) { "Paused or stopped" }
+        check(AndroidProofBridge.libraryLoaded())
+        backgroundTurn(request)
     }
 }

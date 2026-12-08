@@ -1,6 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Required only for OS-persisted opt-in diagnostic JobScheduler jobs. No network or wake-lock permission. -->
+    <!-- Required only for OS-persisted opt-in diagnostic JobScheduler jobs and staging HTTPS Connect calls. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application android:label="AEGIS Node — Trial"
         android:allowBackup="false" android:usesCleartextTraffic="false"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
