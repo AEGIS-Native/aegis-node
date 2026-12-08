@@ -2,9 +2,11 @@
 //! (`probe_fixed_worker` + `execute_personal_fixed_held` + `wait4`),
 //! decision 29042 `CpuSupply::OwnerAllocated`, fail-closed device open/create,
 //! and original receipt recovery.
-use crate::{artifact, execute_personal_fixed_held, probe_fixed_worker, ProbeOutcome};
+use crate::{artifact, execute_personal_fixed_held, probe_fixed_worker, FixedWorkerProbe, ProbeOutcome};
 use aegis_node_connect_adapter::{
     android_turn_wire::{make_consent, recover_binding, Call, Host, HostLocal, HostSafety, TurnRequest},
+    node_enrollment::EnrollmentBinding,
+    personal_cpu::CpuSupply,
     personal_execution, personal_receipt_recovery, ConnectSession,
 };
 use aegis_node_core::{
@@ -17,9 +19,43 @@ use std::{
     ffi::c_void,
     panic::{catch_unwind, AssertUnwindSafe},
     path::Path,
+    sync::Mutex,
 };
 
 const MAX_AGE_MS: u64 = 60_000;
+static PROBE_CACHE: Mutex<Option<FixedWorkerProbe>> = Mutex::new(None);
+
+fn invalidate_probe() {
+    if let Ok(mut guard) = PROBE_CACHE.lock() {
+        if let Some(mut p) = guard.take() {
+            p.invalidate();
+        }
+    }
+}
+
+fn reconcile_existing_device(
+    device: &CpuTimeDevice,
+    supply: CpuSupply,
+    session: &ConnectSession<Host>,
+    binding: &EnrollmentBinding,
+) -> Result<(), ()> {
+    if !supply.matches_device(device) {
+        return Err(());
+    }
+    let unresolved = device.unresolved();
+    if !unresolved.is_empty() {
+        for attempt in unresolved {
+            if let Ok(Some((candidate, _))) = device.candidate(&attempt.scope.lease) {
+                let _ = personal_receipt_recovery::recover_personal_return(session, device, &candidate, binding);
+            }
+        }
+        return Err(());
+    }
+    if device.pending_claim().is_some() {
+        return Err(());
+    }
+    Ok(())
+}
 
 fn open_existing_or_create_uninitialized(
     store_path: &Path,
@@ -28,9 +64,16 @@ fn open_existing_or_create_uninitialized(
     day_start_ms: u64,
     day_end_ms: u64,
 ) -> Result<CpuTimeDevice, ()> {
-    if store_path.exists() {
+    let has_entries = store_path.exists()
+        && std::fs::read_dir(store_path)
+            .map(|mut d| d.next().is_some())
+            .unwrap_or(true);
+    if has_entries {
         // Fail closed on any existing/corrupt/busy store: never fall back to create.
         return CpuTimeDevice::open(store_path).map_err(|_| ());
+    }
+    if !store_path.exists() {
+        std::fs::create_dir(store_path).map_err(|_| ())?;
     }
     CpuTimeDevice::create(
         store_path,
@@ -66,38 +109,53 @@ fn run_turn(host: Host, raw: &[u8]) -> Result<i32, ()> {
         r.day_start_ms,
         r.day_end_ms,
     )?;
-    if !supply.matches_device(&device) {
-        return Err(());
-    }
-
     let session = ConnectSession::with_transport(host, r.agent_id.clone(), MAX_AGE_MS).map_err(|_| ())?;
 
-    // Reconcile any unresolved return via original receipt recovery before any claim.
-    let unresolved = device.unresolved();
-    if !unresolved.is_empty() {
-        for attempt in unresolved {
-            if let Ok(Some((candidate, _))) = device.candidate(&attempt.scope.lease) {
-                let _ = personal_receipt_recovery::recover_personal_return(&session, &device, &candidate, &binding);
+    if reconcile_existing_device(&device, supply, &session, &binding).is_err() || !host.stop_clear() {
+        invalidate_probe();
+        return Err(());
+    }
+
+    // Reuse process-local probe within immutable day/worker metadata; re-probe if absent or invalidated.
+    let mut probe = {
+        let mut guard = PROBE_CACHE.lock().map_err(|_| ())?;
+        let reusable = match guard.take() {
+            Some(mut cached) => {
+                if cached
+                    .android_evidence(native_dir, r.memory_bytes, 2_000_000, supply, host.clock_ms())
+                    .is_some()
+                {
+                    Some(cached)
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
+        match reusable {
+            Some(cached) => cached,
+            None => {
+                let ProbeOutcome::Verified(fresh) = probe_fixed_worker(
+                    native_dir,
+                    r.memory_bytes,
+                    r.diagnostic_budget_cpu_us,
+                    || host.clock_ms(),
+                    || host.stop_clear(),
+                ) else {
+                    return Err(());
+                };
+                fresh
             }
         }
-        return Err(());
-    }
-    if device.pending_claim().is_some() || !host.stop_clear() {
-        return Err(());
-    }
-
-    // Genuine fixed-worker probe (no synthetic containment flags).
-    let ProbeOutcome::Verified(probe) = probe_fixed_worker(
-        native_dir,
-        r.memory_bytes,
-        r.diagnostic_budget_cpu_us,
-        || host.clock_ms(),
-        || host.stop_clear(),
-    ) else {
-        return Err(());
     };
 
-    let page = session.discover_cpu_time(1, None).map_err(|_| ())?;
+    let page = match session.discover_cpu_time(1, None) {
+        Ok(p) => p,
+        Err(_) => {
+            probe.invalidate();
+            return Err(());
+        }
+    };
     let selected = match r.pinned_issue.as_deref().filter(|s| !s.is_empty()) {
         Some(issue) => page
             .opportunities
@@ -109,14 +167,18 @@ fn run_turn(host: Host, raw: &[u8]) -> Result<i32, ()> {
             .find(|o| !o.parallel() && o.required_cpu_us() > 0),
     };
     let Some(selected) = selected else {
+        if let Ok(mut guard) = PROBE_CACHE.lock() {
+            *guard = Some(probe);
+        }
         return Ok(1);
     };
     let issue_id = selected.issue_id().to_string();
 
     let now = host.clock_ms();
-    let _ = probe
-        .android_evidence(native_dir, r.memory_bytes, selected.required_cpu_us(), supply, now)
-        .ok_or(())?;
+    let Some(_) = probe.android_evidence(native_dir, r.memory_bytes, selected.required_cpu_us(), supply, now) else {
+        probe.invalidate();
+        return Err(());
+    };
     let consent = make_consent(host, &binding, &r);
     let safety = HostSafety {
         host,
@@ -207,7 +269,7 @@ fn run_turn(host: Host, raw: &[u8]) -> Result<i32, ()> {
 
     let content = artifact();
     let local_dispatch = HostLocal { host, grant };
-    personal_execution::dispatch_personal_candidate(
+    let dispatched = personal_execution::dispatch_personal_candidate(
         &session,
         &device,
         &candidate,
@@ -221,10 +283,16 @@ fn run_turn(host: Host, raw: &[u8]) -> Result<i32, ()> {
         safety,
         r.consent_age_ms,
         r.status_age_ms,
-    )
-    .map_err(|_| ())?;
-
-    Ok(0)
+    );
+    if dispatched.is_ok() {
+        if let Ok(mut guard) = PROBE_CACHE.lock() {
+            *guard = Some(probe);
+        }
+        Ok(0)
+    } else {
+        probe.invalidate();
+        Err(())
+    }
 }
 
 /// # Safety
@@ -357,5 +425,131 @@ mod tests {
             86_400_100
         )
         .is_err());
+    }
+
+    #[test]
+    fn daily_allocation_window_mismatch_fails_closed() {
+        let dir = Temp::new();
+        let store = dir.0.join("store");
+        let device = open_existing_or_create_uninitialized(
+            &store,
+            "nod_1111111111111111",
+            600_000_000,
+            100,
+            86_400_100,
+        )
+        .unwrap();
+        let exact = CpuSupply::OwnerAllocated {
+            per_wake_cpu_us: 2_000_000,
+            per_day_cpu_us: 600_000_000,
+            day_start_ms: 100,
+            day_end_ms: 86_400_100,
+        };
+        assert!(exact.matches_device(&device));
+        let changed_window = CpuSupply::OwnerAllocated {
+            per_wake_cpu_us: 2_000_000,
+            per_day_cpu_us: 600_000_000,
+            day_start_ms: 101,
+            day_end_ms: 86_400_101,
+        };
+        assert!(!changed_window.matches_device(&device));
+        let changed_day_cap = CpuSupply::OwnerAllocated {
+            per_wake_cpu_us: 2_000_000,
+            per_day_cpu_us: 300_000_000,
+            day_start_ms: 100,
+            day_end_ms: 86_400_100,
+        };
+        assert!(!changed_day_cap.matches_device(&device));
+    }
+
+    #[test]
+    fn reconcile_existing_device_rejects_pending_hold_and_never_opens_new_claim() {
+        use aegis_node_connect_adapter::{
+            device_authority::DeviceIdentity,
+            node_enrollment::Platform,
+        };
+        use aegis_node_core::{
+            admission::{Availability, Observation, ProfiledResources, Resources},
+            device::ClaimHold,
+        };
+        let dir = Temp::new();
+        let store = dir.0.join("store");
+        let mut device = open_existing_or_create_uninitialized(
+            &store,
+            "nod_1111111111111111",
+            600_000_000,
+            100,
+            86_400_100,
+        )
+        .unwrap();
+        let owner = ProfiledBudget {
+            profile: CPU_TIME_US_V1,
+            budget: Budget {
+                compute_units: 600_000_000,
+                ai_tokens: 0,
+            },
+        };
+        let req = ProfiledBudget {
+            profile: CPU_TIME_US_V1,
+            budget: Budget {
+                compute_units: 2_000_000,
+                ai_tokens: 0,
+            },
+        };
+        let obs = ProfiledResources {
+            profile: CPU_TIME_US_V1,
+            resources: Resources {
+                compute: Some(Observation {
+                    availability: Availability::Available(600_000_000),
+                    observed_at_ms: 100,
+                    expires_at_ms: 86_400_100,
+                }),
+                ai: None,
+            },
+        };
+        device
+            .hold_claim(
+                ClaimHold {
+                    key: "orig_key_1".into(),
+                    mission: "iss_1".into(),
+                    agent: "agt_1".into(),
+                    policy_revision: 1,
+                    required: req.budget,
+                },
+                req,
+                owner,
+                obs,
+                obs,
+                110,
+            )
+            .unwrap();
+        let host_state = RefCell::new(MockHost { stop_clear: true, ops: vec![] });
+        let host = Host {
+            context: (&host_state as *const RefCell<MockHost>).cast_mut().cast(),
+            call: mock_cb,
+        };
+        let session = ConnectSession::with_transport(host, "agt_1".into(), MAX_AGE_MS).unwrap();
+        let binding = EnrollmentBinding {
+            identity: DeviceIdentity {
+                origin: STAGING_ORIGIN.into(),
+                owner: "own_1".into(),
+                agent: Some("agt_1".into()),
+                node: "nod_1111111111111111".into(),
+                key_generation: 1,
+                public_key_fingerprint: [1; 32],
+            },
+            platform: Platform::Android,
+            credential_id: "ncr_1".into(),
+            public_key_b64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+            expires_at_ms: 86_400_100,
+        };
+        let supply = CpuSupply::OwnerAllocated {
+            per_wake_cpu_us: 2_000_000,
+            per_day_cpu_us: 600_000_000,
+            day_start_ms: 100,
+            day_end_ms: 86_400_100,
+        };
+        assert!(reconcile_existing_device(&device, supply, &session, &binding).is_err());
+        assert!(host_state.borrow().ops.is_empty());
     }
 }
