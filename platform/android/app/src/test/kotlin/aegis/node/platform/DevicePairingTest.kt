@@ -233,4 +233,50 @@ class DevicePairingTest {
             String(DevicePairing.exchangeSigningMessage(ConnectCodeParser.STAGING_ORIGIN, code, pub, 1_796_738_000_000L), Charsets.UTF_8)
         )
     }
+
+    // D2 (DEEP audit): a lone legacy agent file is not a pairing and must not disable Connect
+    @Test
+    fun loneLegacyAgentFileDoesNotCountAsPaired() {
+        val dir = Files.createTempDirectory("pair-d2").toFile()
+        try {
+            fun f(n: String) = File(dir, n)
+            val agent = f("agent_credential").also { it.writeBytes(byteArrayOf(1)) }
+            val none = f("none")
+            val lone = DevicePairing.hasAtomicOrLegacyPair(f("paired_bundle"), f("paired_bundle.next"), f("binding"), none, agent, none, f("initialized"), f("enrollment.intent"))
+            assertEquals(false to false, lone)
+            f("initialized").writeBytes(byteArrayOf(1)); f("enrollment.intent").writeBytes(ByteArray(32) { 1 })
+            val gated = DevicePairing.hasAtomicOrLegacyPair(f("paired_bundle"), f("paired_bundle.next"), f("binding"), none, agent, none, f("initialized"), f("enrollment.intent"))
+            assertEquals(false to true, gated)
+        } finally { dir.deleteRecursively() }
+    }
+
+    // D1 (DEEP audit): a crash between the intent write and the commit rename must not make the slot unpairable
+    @Test
+    fun crashBeforeCommitLeavesNothingThatBlocksTheNextAttempt() {
+        val dir = Files.createTempDirectory("pair-d1").toFile()
+        try {
+            fun f(n: String) = File(dir, n)
+            val oldTag = ByteArray(32) { 7 }
+            val newTag = ByteArray(32) { 9 }
+            f("enrollment.intent").writeBytes(oldTag)
+            f("paired_bundle.next").writeBytes(byteArrayOf(1, 2, 3))
+            // the crash state reads as "not connected" (fail closed), so Connect stays enabled
+            assertEquals(false to false, DevicePairing.hasAtomicOrLegacyPair(f("paired_bundle"), f("paired_bundle.next"), f("binding"), f("binding.next"), f("agent_credential"), f("agent_credential.next"), f("initialized"), f("enrollment.intent")))
+            assertTrue(DevicePairing.clearAbandonedAttempt(f("paired_bundle"), f("paired_bundle.next"), f("binding"), f("agent_credential"), f("enrollment.intent"), newTag))
+            assertFalse(f("paired_bundle.next").exists())
+            assertArrayEquals(newTag, f("enrollment.intent").readBytes())
+            // nothing left to reconcile the second time
+            assertFalse(DevicePairing.clearAbandonedAttempt(f("paired_bundle"), f("paired_bundle.next"), f("binding"), f("agent_credential"), f("enrollment.intent"), newTag))
+            // a COMMITTED state is never touched, whatever tag is asked
+            f("paired_bundle").writeBytes(byteArrayOf(1))
+            f("paired_bundle.next").writeBytes(byteArrayOf(5))
+            assertFalse(DevicePairing.clearAbandonedAttempt(f("paired_bundle"), f("paired_bundle.next"), f("binding"), f("agent_credential"), f("enrollment.intent"), oldTag))
+            assertTrue(f("paired_bundle.next").exists())
+            assertArrayEquals(newTag, f("enrollment.intent").readBytes())
+            // a legacy binding is committed state too
+            f("paired_bundle").delete(); f("paired_bundle.next").delete(); f("binding").writeBytes(byteArrayOf(1))
+            assertFalse(DevicePairing.clearAbandonedAttempt(f("paired_bundle"), f("paired_bundle.next"), f("binding"), f("agent_credential"), f("enrollment.intent"), oldTag))
+            assertArrayEquals(newTag, f("enrollment.intent").readBytes())
+        } finally { dir.deleteRecursively() }
+    }
 }

@@ -258,8 +258,9 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
             marker.isFile &&
                 !state.exists() && !next.exists() &&
                 !agentState.exists() && !agentNext.exists() &&
-                !pairedState.exists() && !pairedNext.exists()
+                !pairedState.exists()
         )
+        DevicePairing.clearAbandonedAttempt(pairedState, pairedNext, state, agentState, intent, tag) // D1: a crashed earlier attempt leaves nothing sealed: its leftovers do not block this one
         val key = sealingKey()
         AndroidExistingDeviceCrypto(keyAlias).publicKey()
 

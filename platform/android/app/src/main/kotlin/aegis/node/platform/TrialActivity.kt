@@ -597,6 +597,11 @@ class TrialActivity : Activity() {
                 val outcome = try {
                     val nodeId = AndroidEnrollmentVault.loadOrCreateNodeId(this@TrialActivity)
                     val vault = AndroidEnrollmentVault(this@TrialActivity, nodeId)
+                    // DEEP audit: the manual fallback must never overwrite meta.json (the wake gate's owner and agent ids) of a phone that is already paired
+                    if (vault.hasExistingNode() && vault.hasAgentCredential()) {
+                        runOnUiThread { showResult(enrollFeedback, "This phone is already paired. Revoke its keys in Agents and keys before pairing again."); refresh() }
+                        return@execute
+                    }
                     if (!vault.hasExistingNode()) {
                         vault.initializeNew()
                     }

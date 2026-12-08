@@ -295,8 +295,22 @@ internal object DevicePairing {
             return true to true
         }
         val hasNode = marker.isFile && intent.isFile && legacyNode.isFile
-        val hasAgent = legacyAgent.isFile
+        val hasAgent = marker.isFile && intent.isFile && legacyAgent.isFile // D2 (DEEP audit): a lone legacy agent file is not a pairing: the same marker + intent gate as the node
         return hasNode to hasAgent
+    }
+
+    /** D1 (DEEP audit): a crash after enrollment.intent was written and before the commit rename leaves the old intent tag and paired_bundle.next behind with NOTHING sealed under them.
+     * The retry uses a new random tag, so without this the slot stays unpairable until clear-data. Only when nothing is committed (no paired bundle, no legacy node or agent record)
+     * the stale .next is removed and the intent is rewritten with the new tag (fsync). Committed state is never touched. Returns true when something was reconciled. */
+    fun clearAbandonedAttempt(pairedBundle: File, pairedNext: File, legacyNode: File, legacyAgent: File, intent: File, tag: ByteArray): Boolean {
+        if (pairedBundle.exists() || legacyNode.exists() || legacyAgent.exists()) return false
+        var did = false
+        if (pairedNext.exists()) { check(pairedNext.delete()); did = true }
+        if (intent.exists() && !MessageDigest.isEqual(intent.readBytes(), tag)) {
+            java.io.FileOutputStream(intent).use { f -> f.write(tag); f.fd.sync() }
+            did = true
+        }
+        return did
     }
 
     fun atomicMoveReplace(src: File, dst: File) {
@@ -308,6 +322,10 @@ internal object DevicePairing {
             "The pairing code was invalid. Please tap Connect to AEGIS Hub to try again."
         "DEVICE_CODE_EXPIRED" ->
             "The pairing code expired before it could be used. Please tap Connect to AEGIS Hub again."
+        "DEVICE_CODE_EXPIRED_OR_USED" ->
+            "The pairing code expired, was already used, or belongs to another device. Please tap Connect to AEGIS Hub again, and finish within a minute."
+        "DEVICE_CLOCK_SKEW" ->
+            "This phone's clock is more than five minutes off. Set the date and time to automatic, then tap Connect to AEGIS Hub again."
         "DEVICE_PROOF_INVALID" ->
             "Device key verification failed. Please tap Connect to AEGIS Hub to try again."
         "MAX_NODES_REACHED" ->

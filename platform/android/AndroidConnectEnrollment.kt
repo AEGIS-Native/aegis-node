@@ -229,10 +229,11 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
             if (status !in 200..299 || errCode != null || root.optBoolean("ok", true).not()) {
                 val desc = root.optString("error_description", "").lowercase(java.util.Locale.ROOT)
                 val mapped = when {
+                    desc.contains("stale") || desc.contains("clock") -> "DEVICE_CLOCK_SKEW"
                     desc.contains("expired") -> "DEVICE_CODE_EXPIRED"
                     desc.contains("proof") || desc.contains("signature") || desc.contains("key") -> "DEVICE_PROOF_INVALID"
                     desc.contains("max") && desc.contains("node") -> "MAX_NODES_REACHED"
-                    errCode == "invalid_grant" -> "DEVICE_CODE_INVALID"
+                    errCode == "invalid_grant" -> "DEVICE_CODE_EXPIRED_OR_USED" // the Hub says only invalid_grant for an expired (60 s), used or other-device code
                     else -> errCode ?: "DEVICE_PAIRING_FAILED"
                 }
                 throw DevicePairingException(mapped)
