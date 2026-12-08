@@ -4,13 +4,13 @@
 //! existing verifier, persisted local consent, and actual provider evidence.
 //! Never call from a public Activity/Intent or use a diagnostic sample as
 //! authority. Reuse the existing durable hold and exact Connect binding.
-use crate::{BridgeError,ConnectSession,LocalAuthority,session_transport::SessionTransport,
+use crate::{BridgeError,ConnectSession,LocalAuthority,ReturnState,session_transport::SessionTransport,
     device_authority::{DeviceAuthority,DeviceConsentSource},
     node_enrollment::{EnrollmentBinding,Platform,StatusEvidence},
     platform_consent::{PlatformConsent,PlatformSafetySource},
     personal_cpu::{cpu_inputs,CpuWorkerEvidence}};
-use aegis_node_core::{Attempt,admission::{ProfiledBudget,CPU_TIME_US_V1},
-    cpu_supervisor::{self,CpuProgress,CpuWorkerResult},device::store::CpuTimeDevice};
+use aegis_node_core::{Attempt,Candidate,admission::{ProfiledBudget,CPU_TIME_US_V1},
+    cpu_supervisor::{self,CpuProgress,CpuWorkerResult},device::store::{CpuTimeDevice,ArtifactUse}};
 use std::cell::RefCell;
 
 /// No operation until a current exact enrolled device AND typed local
@@ -68,6 +68,40 @@ where T:SessionTransport,A:LocalAuthority,S:DeviceConsentSource,P:PlatformSafety
     // Candidate is local only; submit via existing durable Connect return
     // with separately refreshed authority. Never derive new retry keys here.
     Ok(result)
+}
+
+/// Return the exact persisted personal-device candidate through the existing
+/// profiled Connect spool, using separately refreshed enrolled status and
+/// current platform consent. The origin is derived from the verified binding,
+/// never a mission string. An ambiguous prior send is recovery-only.
+pub fn dispatch_personal_candidate<T,A,S,P>(
+    session:&ConnectSession<T>,device:&CpuTimeDevice,candidate:&Candidate,key:&str,
+    content:&str,uses:&[ArtifactUse],binding:EnrollmentBinding,status:StatusEvidence,
+    local:A,consent:S,safety:P,consent_age_ms:u64,status_age_ms:u64,
+)->Result<ReturnState,BridgeError>
+where T:SessionTransport,A:LocalAuthority,S:DeviceConsentSource,P:PlatformSafetySource{
+    let deny=||BridgeError::Envelope;
+    let a=&candidate.attempt;
+    let platform=binding.platform;
+    if !matches!(platform,Platform::Android|Platform::Macos)||
+        binding.identity.node!=device.node_id()||binding.identity.node!=a.scope.node||
+        binding.identity.agent.as_deref()!=Some(a.scope.agent.as_str()){
+        return Err(deny());
+    }
+    if !device.unresolved().is_empty(){
+        return Err(aegis_node_core::supervisor::RunError::RecoveryRequired.into());
+    }
+    let (exact,_)=device.candidate(&a.scope.lease)?.ok_or_else(deny)?;
+    if &exact!=candidate{return Err(deny());}
+    let revision=candidate.policy_revision.ok_or_else(deny)?;
+    let source=PlatformConsent::new(platform,consent,safety).ok_or_else(deny)?;
+    let mut auth=DeviceAuthority::new_enrolled(local,source,binding.clone(),consent_age_ms,status_age_ms).ok_or_else(deny)?;
+    if !auth.update_verified_status(&binding,status){return Err(deny());}
+    // Reject disabled/stale/foreign state before even reading Hub. The
+    // existing dispatcher repeats local and remote checks around fsync.
+    let grant=auth.current_cpu_time(a).ok_or_else(deny)?;
+    if grant.policy_revision!=revision{return Err(deny());}
+    session.dispatch_cpu_time(device,candidate,&binding.identity.origin,key,content,uses,&mut auth)
 }
 
 #[cfg(test)]
@@ -157,6 +191,31 @@ mod tests{
         assert_eq!(reads.get(),1);assert_eq!(d.remaining_cpu_us(),80);
         drop(d);let d=CpuTimeDevice::open(&t.0).unwrap();
         assert_eq!(d.candidate("lease").unwrap(),Some((c,7)));
+    }
+    #[test]fn personal_return_denies_stale_paused_foreign_or_changed_candidate_before_wire(){
+        for case in 0..5{
+            let t=Temp::new();let(mut d,a,b,l,c,e)=fixture(&t);
+            let reads=Cell::new(0);let stop=Cell::new(true);
+            let s=ConnectSession::with_transport(Wire(&reads),"agent".into(),100).unwrap();
+            let r=execute_personal_held(&s,&mut d,"task-1",a,b.clone(),status(),
+                Local(l.0.clone()),Consent(c.0.clone()),Safety(&stop),100,100,Some(e),
+                |_,_,_,_|CpuWorkerResult::Completed{digest:[2;32],used_cpu_us:7}).unwrap();
+            let CpuProgress::Candidate(mut candidate)=r else{panic!("candidate expected")};
+            reads.set(0);
+            let mut bound=b;let mut local=l;let mut st=status();
+            match case{
+                0=>stop.set(false),
+                1=>st.expires_at_ms=110,
+                2=>bound.identity.agent=Some("other".into()),
+                3=>candidate.artifact_sha256=[3;32],
+                _=>local.0.policy_revision=2,
+            }
+            assert!(dispatch_personal_candidate(&s,&d,&candidate,"return-key-1","fixture",&[],
+                bound,st,local,c,Safety(&stop),100,100).is_err());
+            assert_eq!(reads.get(),0);
+            assert_eq!(d.remaining_cpu_us(),80);
+            assert!(d.candidate("lease").unwrap().is_some());
+        }
     }
     #[test]fn pause_during_execution_preserves_charge_and_no_candidate(){
         let t=Temp::new();let(mut d,a,b,l,c,e)=fixture(&t);
