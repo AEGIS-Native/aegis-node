@@ -1,0 +1,43 @@
+#include <jni.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+typedef int32_t (*enroll_callback)(void*,uint32_t,const uint8_t*,size_t,uint8_t*,size_t);
+extern int32_t aegis_node_android_enroll_v1(void*,enroll_callback,const uint8_t*,size_t);
+struct host { JNIEnv *env; jobject object; jmethodID op; };
+static int32_t dispatch(void *opaque,uint32_t op,const uint8_t *input,size_t len,uint8_t *out,size_t cap){
+    struct host *h=opaque; JNIEnv *e=h->env;
+    if(len>16416||cap>16384||(*e)->ExceptionCheck(e))return -1;
+    jbyteArray arg=(*e)->NewByteArray(e,(jsize)len), result=NULL;
+    int32_t rc=-1;
+    if(!arg||(*e)->ExceptionCheck(e))goto done;
+    if(len)(*e)->SetByteArrayRegion(e,arg,0,(jsize)len,(const jbyte*)input);
+    if((*e)->ExceptionCheck(e))goto done;
+    result=(jbyteArray)(*e)->CallObjectMethod(e,h->object,h->op,(jint)op,arg);
+    if(!result||(*e)->ExceptionCheck(e))goto done;
+    jsize size=(*e)->GetArrayLength(e,result);
+    if(size<0||(size_t)size>cap)goto done;
+    if(size)(*e)->GetByteArrayRegion(e,result,0,size,(jbyte*)out);
+    if(!(*e)->ExceptionCheck(e))rc=size;
+done:
+    if(result)(*e)->DeleteLocalRef(e,result);
+    if(arg)(*e)->DeleteLocalRef(e,arg);
+    return rc;
+}
+JNIEXPORT jint JNICALL Java_aegis_node_platform_AndroidEnrollmentHost_enroll(
+    JNIEnv *e,jobject self,jbyteArray request){
+    if(!request)return -1;
+    jsize len=(*e)->GetArrayLength(e,request);
+    if(len<1||len>4096)return -1;
+    jclass cls=(*e)->GetObjectClass(e,self);
+    if(!cls)return -1;
+    struct host h={.env=e,.object=self,.op=(*e)->GetMethodID(e,cls,"operation","(I[B)[B")};
+    (*e)->DeleteLocalRef(e,cls);
+    if(!h.op||(*e)->ExceptionCheck(e))return -1;
+    uint8_t data[4096];
+    (*e)->GetByteArrayRegion(e,request,0,len,(jbyte*)data);
+    if((*e)->ExceptionCheck(e))return -1;
+    jint result=aegis_node_android_enroll_v1(&h,dispatch,data,(size_t)len);
+    memset(data,0,sizeof data);
+    return result;
+}

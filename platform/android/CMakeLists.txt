@@ -8,7 +8,7 @@ if(NOT DEFINED AEGIS_NODE_RUST_ARCHIVE OR NOT IS_ABSOLUTE "${AEGIS_NODE_RUST_ARC
 endif()
 add_library(aegis_node_rust STATIC IMPORTED)
 set_target_properties(aegis_node_rust PROPERTIES IMPORTED_LOCATION "${AEGIS_NODE_RUST_ARCHIVE}")
-add_library(aegis_node_platform_jni SHARED node_proof_jni.c)
+add_library(aegis_node_platform_jni SHARED node_proof_jni.c node_enrollment_jni.c)
 target_compile_features(aegis_node_platform_jni PRIVATE c_std_11)
 target_compile_options(aegis_node_platform_jni PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(aegis_node_platform_jni PRIVATE aegis_node_rust log dl m)

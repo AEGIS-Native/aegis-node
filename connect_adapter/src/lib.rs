@@ -19,6 +19,7 @@ pub mod native_device_crypto;
 pub mod native_ffi;
 pub mod personal_cpu;
 pub mod personal_enrollment;
+pub mod android_enrollment_ffi;
 
 #[derive(Debug)]
 pub enum BridgeError{Transport(TransportError),Envelope,Store(StoreError),Runtime(RunError)}
