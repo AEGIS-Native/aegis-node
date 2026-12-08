@@ -1,0 +1,98 @@
+// Read-only Mac Terminal Node safety observations. Never grants work.
+import Foundation
+#if os(macOS)
+import Darwin
+import IOKit.ps
+#endif
+
+struct MacResourceSafety {
+    enum Power { case ac, battery }
+    struct Sample {
+        let power: Power
+        let batteryPercent: UInt64?
+        let freeBytes: UInt64
+        let thermalSafe: Bool
+        let lowPower: Bool
+        let observedAtMs: UInt64
+    }
+    struct Policy {
+        let requireAC: Bool
+        let minBatteryPercent: UInt64
+        let minFreeBytes: UInt64
+        let allowLowPower: Bool
+    }
+    static func conservativeFreeBytes(free: UInt64, speculative: UInt64,
+                                      pageSize: UInt64, physicalBytes: UInt64) -> UInt64? {
+        guard free >= speculative, pageSize > 0, physicalBytes > 0 else { return nil }
+        let (bytes, overflow) = (free - speculative).multipliedReportingOverflow(by: pageSize)
+        return !overflow && bytes <= physicalBytes ? bytes : nil
+    }
+    static func permits(_ s: Sample, _ p: Policy, nowMs: UInt64) -> Bool {
+        guard p.minBatteryPercent <= 100, p.minFreeBytes > 0,
+              s.observedAtMs > 0, nowMs >= s.observedAtMs,
+              nowMs - s.observedAtMs < 1000, s.thermalSafe,
+              p.allowLowPower || !s.lowPower,
+              s.freeBytes >= p.minFreeBytes else { return false }
+        if p.requireAC && s.power != .ac { return false }
+        if let battery = s.batteryPercent {
+            return battery <= 100 && battery >= p.minBatteryPercent
+        }
+        return s.power == .ac // Desktop with no reported internal battery.
+    }
+#if os(macOS)
+    private static func power() -> (Power, UInt64?)? {
+        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let source = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue(),
+              let list = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef]
+        else { return nil }
+        let state: Power
+        switch source as String {
+        case kIOPSACPowerValue: state = .ac
+        case kIOPSBatteryPowerValue: state = .battery
+        default: return nil // Unknown/UPS not treated as unlimited AC.
+        }
+        var percent: UInt64?
+        for item in list {
+            guard let d = IOPSGetPowerSourceDescription(info, item)?.takeUnretainedValue()
+                as? [String: Any], let type = d[kIOPSTransportTypeKey] as? String else { return nil }
+            if type != kIOPSInternalType { continue }
+            guard let cur = d[kIOPSCurrentCapacityKey] as? Int,
+                  let max = d[kIOPSMaxCapacityKey] as? Int,
+                  max > 0, cur >= 0, cur <= max, max <= 1_000_000_000 else { return nil }
+            let n = UInt64(cur) * 100 / UInt64(max)
+            percent = min(percent ?? n, n)
+        }
+        if state == .battery && percent == nil { return nil }
+        return (state, percent)
+    }
+    private static func freeBytes() -> UInt64? {
+        let host = mach_host_self()
+        defer { mach_port_deallocate(mach_task_self_, host) }
+        var page: vm_size_t = 0
+        guard host_page_size(host, &page) == KERN_SUCCESS else { return nil }
+        var stats = vm_statistics64_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size)
+        let expected = count
+        let rc = withUnsafeMutablePointer(to: &stats) { p in
+            p.withMemoryRebound(to: integer_t.self, capacity: Int(expected)) {
+                host_statistics64(host, HOST_VM_INFO64, $0, &count)
+            }
+        }
+        guard rc == KERN_SUCCESS, count == expected else { return nil }
+        return conservativeFreeBytes(free: UInt64(stats.free_count),
+            speculative: UInt64(stats.speculative_count), pageSize: UInt64(page),
+            physicalBytes: ProcessInfo.processInfo.physicalMemory)
+    }
+    @available(macOS 12.0, *)
+    static func observe() -> Sample? {
+        let started = DispatchTime.now().uptimeNanoseconds
+        guard let (source, battery) = power(), let free = freeBytes(),
+              let safety = MacPowerSample.read() else { return nil }
+        let end = DispatchTime.now().uptimeNanoseconds
+        guard end >= started, end - started < 500_000_000 else { return nil }
+        return Sample(power: source, batteryPercent: battery, freeBytes: free,
+            thermalSafe: safety.thermalSafe, lowPower: safety.lowPowerMode,
+            observedAtMs: safety.observedAtMs)
+    }
+#endif
+}
