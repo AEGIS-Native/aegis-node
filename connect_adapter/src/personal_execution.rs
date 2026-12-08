@@ -1,5 +1,5 @@
 //! One authorized personal-device CPU turn, reusable by a native wake host.
-//! No network implementation, key handling, new claim or scheduler.
+//! No new network implementation, key handling, claim protocol or scheduler.
 //! The trusted installer supplies a recovered binding/status from the
 //! existing verifier, persisted local consent, and actual provider evidence.
 //! Never call from a public Activity/Intent or use a diagnostic sample as
@@ -39,13 +39,14 @@ where T:SessionTransport,S:DeviceConsentSource,P:PlatformSafetySource{
     let required=ProfiledBudget{profile:CPU_TIME_US_V1,budget:Budget{compute_units:selected.required_cpu_us(),ai_tokens:0}};
     let mut gate=||{
         let c=source.current_cpu_time(agent)?;
-        let sample=evidence();
+        let sample=evidence()?;
         let now=clock();
+        if sample.idle_cpu_us<required.budget.compute_units||sample.enforced_cpu_us<required.budget.compute_units{return None;}
         let w=check_consent(&binding.identity,agent,&c,now,consent_age_ms)?;
         verified_status_deadline(binding,status,status_age_ms,now)?;
         if w.limit.ai_tokens!=0||!w.allows(required.budget){return None;}
         let owner=ProfiledBudget{profile:CPU_TIME_US_V1,budget:w.limit};
-        let (observed,enforced)=cpu_inputs(platform,owner,sample,now)?;
+        let (observed,enforced)=cpu_inputs(platform,owner,Some(sample),now)?;
         cpu_time_v1_inputs(required,owner,observed,enforced,now).ok()?;
         Some((owner,observed,enforced,now))
     };
@@ -55,7 +56,9 @@ where T:SessionTransport,S:DeviceConsentSource,P:PlatformSafetySource{
         policy_revision:selected.policy_revision(),required:required.budget},required,owner,observed,enforced,now)?;
     // Storage may take time. Check current policy and measured resource
     // evidence again after the durable write; an expired hold is not retried.
-    session.claim_cpu_time_selected_bound(selected,agent,&binding.identity.origin,key,|_|gate().is_some())
+    let expiry=device.expires_at_ms();
+    session.claim_cpu_time_selected_bound(selected,agent,&binding.identity.origin,key,|_|
+        gate().is_some_and(|(_,_,_,at)|at>=now&&at<expiry))
 }
 
 /// No operation until a current exact enrolled device AND typed local
@@ -238,6 +241,25 @@ mod tests{
         assert_eq!(d.pending_claim().unwrap().key,"task-1");
         assert!(claim_personal_selected(&s,&mut d,&o,"m","task-2",&b,&status(),c,Safety(&stop),100,100,||Some(e),||110).is_err());
         assert_eq!(sends.get(),1);
+    }
+    #[test]fn personal_claim_rechecks_capacity_after_hold_before_send(){
+        let t=Temp::new();let(_old,_a,b,_l,c,e)=fixture(&t);
+        let fresh=Temp::new();
+        let mut d=CpuTimeDevice::create(&fresh.0,"node".into(),ProfiledBudget{profile:CPU_TIME_US_V1,budget:budget(100)},100,500,10).unwrap();
+        let o=CpuTimeOpportunity::restore_cpu_time_intent("m".into(),"p".into(),1,20,CPU_TIME_US_V1).unwrap();
+        let reads=Cell::new(0);let stop=Cell::new(true);let samples=Cell::new(0);
+        struct NoClaim;
+        impl SessionTransport for NoClaim{
+            fn claim_cpu_time_bound(&self,_:&str,_:&str,_:&str,_:&str)->Result<ConnectReply,TransportError>{
+                panic!("must not send after capacity drops")
+            }
+        }
+        let s=ConnectSession::with_transport(NoClaim,"agent".into(),100).unwrap();
+        assert!(claim_personal_selected(&s,&mut d,&o,"m","task-1",&b,&status(),c,Safety(&stop),100,100,
+            ||{samples.set(samples.get()+1);Some(if samples.get()==1{e}else{CpuWorkerEvidence{idle_cpu_us:19,..e}})},
+            ||{reads.set(reads.get()+1);110}).is_err());
+        assert_eq!(samples.get(),2);assert_eq!(reads.get(),2);
+        assert!(d.pending_claim().is_some());assert_eq!(d.remaining_cpu_us(),100);
     }
     #[test]fn missing_provider_or_stop_never_reads_mission_or_debits(){
         for case in 0..3{
