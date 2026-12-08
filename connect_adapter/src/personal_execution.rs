@@ -117,7 +117,8 @@ where T:SessionTransport,A:LocalAuthority,S:DeviceConsentSource,P:PlatformSafety
                 now>=start&&now<end&&
                     auth.observation_valid_until_ms().is_some_and(|until|now<until)&&
                     current.is_some_and(|g|g.policy_revision==revision&&g.scope==a.scope&&
-                        g.required==a.reservation&&g.allowed&&g.expires_at_ms>now)
+                        g.required==a.reservation&&g.allowed&&g.expires_at_ms>now&&
+                        cpu_inputs(platform,p(g.owner_limit),Some(e),now).is_some())
             };
             if !safe(){return CpuWorkerResult::ProvenStopped;}
             execute(a,start,end,&mut safe)
@@ -303,6 +304,8 @@ mod tests{
         assert_eq!(reads.get(),1);assert_eq!(d.remaining_cpu_us(),80);
         drop(d);let d=CpuTimeDevice::open(&t.0).unwrap();
         assert_eq!(d.candidate("lease").unwrap(),Some((c,7)));
+        assert!(d.matches_allocated_day(100,500,100));
+        assert!(!d.matches_allocated_day(100,500,80));
     }
     #[test]fn personal_return_denies_stale_paused_foreign_or_changed_candidate_before_wire(){
         for case in 0..5{
