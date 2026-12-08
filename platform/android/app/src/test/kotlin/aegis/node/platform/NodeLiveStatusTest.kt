@@ -1,0 +1,58 @@
+package aegis.node.platform
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class NodeLiveStatusTest {
+    @Test fun sliderValidationNamesFieldAndRange() {
+        assertNull(NodeLiveStatus.validateSliderLimits(40, 512, 4096))
+        val badBat = NodeLiveStatus.validateSliderLimits(101, 512, 4096)
+        assertNotNull(badBat)
+        assertTrue(badBat!!.contains("Battery") && badBat.contains("0–100%"))
+
+        val badMemZero = NodeLiveStatus.validateSliderLimits(40, 0, 4096)
+        assertNotNull(badMemZero)
+        assertTrue(badMemZero!!.contains("Memory") && badMemZero.contains("1–4096 MiB"))
+
+        val badMemHigh = NodeLiveStatus.validateSliderLimits(40, 5000, 4096)
+        assertNotNull(badMemHigh)
+        assertTrue(badMemHigh!!.contains("Memory") && badMemHigh.contains("1–4096 MiB"))
+    }
+
+    @Test fun pulseOnlyRunsForCheckingOrRunningWhenMotionEnabled() {
+        assertTrue(NodeLiveStatus.shouldPulse(NodeUiState.CHECKING, 1.0f))
+        assertTrue(NodeLiveStatus.shouldPulse(NodeUiState.RUNNING, 1.0f))
+        assertFalse(NodeLiveStatus.shouldPulse(NodeUiState.CHECKING, 0.0f))
+        assertFalse(NodeLiveStatus.shouldPulse(NodeUiState.RUNNING, 0.0f))
+        for (s in listOf(
+            NodeUiState.OFF,
+            NodeUiState.WAITING,
+            NodeUiState.SUBMITTED,
+            NodeUiState.PAUSED,
+            NodeUiState.BLOCKED
+        )) {
+            assertFalse(NodeLiveStatus.shouldPulse(s, 1.0f))
+        }
+    }
+
+    @Test fun nextWakeFormatsMinutesAndInactiveStates() {
+        val period = 15 * 60_000L
+        assertEquals(
+            "Next wake: about 10 min, decided by Android",
+            NodeLiveStatus.formatNextWake(NodeUiState.WAITING, 1_000L, 1_000L + 5 * 60_000L, period)
+        )
+        assertEquals(
+            "Next wake: about 15 min, decided by Android",
+            NodeLiveStatus.formatNextWake(NodeUiState.WAITING, 0L, 1_000L, period)
+        )
+        assertEquals(
+            "Next wake: inactive",
+            NodeLiveStatus.formatNextWake(NodeUiState.PAUSED, 1_000L, 2_000L, period)
+        )
+    }
+
+    @Test fun blockedBadgeIncludesReason() {
+        assertEquals("Blocked: low battery", NodeLiveStatus.badgeText(NodeUiState.BLOCKED, "low battery"))
+        assertEquals("Waiting for next wake", NodeLiveStatus.badgeText(NodeUiState.WAITING, null))
+    }
+}
