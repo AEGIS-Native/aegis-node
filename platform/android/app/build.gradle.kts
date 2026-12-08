@@ -19,7 +19,7 @@ val nativeSources by tasks.registering(Sync::class) {
     into(layout.buildDirectory.dir("generated/aegisNativeSources"))
 }
 val nativeLibraries by tasks.registering(Sync::class) {
-    from(nativeFile, workerFile) { into(selectedAbi) }
+    from(listOf(nativeFile, workerFile)) { into(selectedAbi) }
     into(layout.buildDirectory.dir("generated/aegisJniLibs"))
 }
 android {
