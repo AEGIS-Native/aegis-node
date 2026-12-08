@@ -145,27 +145,29 @@ impl FixedWorkerProbe{
     pub fn measured_cpu_us(&self)->u64{self.measured_cpu_us}
     pub fn memory_bytes(&self)->u64{self.memory_bytes}
     pub fn tested_reservation_cpu_us(&self)->u64{2_000_000}
-    /// Only a successful explicit diagnostic from this process and exact
-    /// package may be combined with a fresh physical idle sample. This is
-    /// provider evidence, not permission or a durable allocation. The
-    /// trusted host must still enforce consent and reconcile its journals.
+    /// Decision 29042: no /proc/stat dependency on Android. Only a verified
+    /// packaged worker and the explicit immutable day/wake allocation.
+    /// The caller must enforce live OS safety/consent and the durable ledger.
     #[cfg(target_os="android")]
     pub fn android_evidence(&self,dir:&Path,memory_bytes:u64,required_cpu_us:u64,
-        sample:&host_idle::HostIdleObservation,now:u64)
+        supply:aegis_node_connect_adapter::personal_cpu::CpuSupply,now:u64)
         ->Option<aegis_node_connect_adapter::personal_cpu::CpuWorkerEvidence>{
+        use aegis_node_connect_adapter::personal_cpu::CpuSupply;
+        let CpuSupply::OwnerAllocated{per_wake_cpu_us,per_day_cpu_us,day_start_ms,day_end_ms}=supply else{return None;};
         if required_cpu_us!=self.tested_reservation_cpu_us()||memory_bytes!=self.memory_bytes||
-            sample.observed_at_ms()<self.verified_at_ms||now<sample.observed_at_ms()||
-            now>=sample.valid_until_ms()||sample.idle_cpu_us()<required_cpu_us||
+            per_wake_cpu_us<required_cpu_us||per_day_cpu_us<per_wake_cpu_us||per_day_cpu_us>JSON_SAFE_MAX||
+            day_start_ms==0||day_start_ms>now||now>=day_end_ms||day_end_ms>JSON_SAFE_MAX||
+            day_end_ms-day_start_ms>86_400_000||now<self.verified_at_ms||
             self.verified_at.elapsed()>=Duration::from_secs(60){return None;}
         let worker=trusted_worker(dir)?;
         let m=std::fs::metadata(&worker).ok()?;
         if worker!=self.worker_path||m.dev()!=self.worker_dev||m.ino()!=self.worker_ino{return None;}
-        let end=sample.valid_until_ms().min(self.verified_at_ms.checked_add(60_000)?);
+        let end=day_end_ms.min(self.verified_at_ms.checked_add(60_000)?);
         if now>=end{return None;}
         Some(aegis_node_connect_adapter::personal_cpu::CpuWorkerEvidence{
             platform:aegis_node_connect_adapter::node_enrollment::Platform::Android,
-            observed_at_ms:sample.observed_at_ms(),valid_until_ms:end,
-            idle_cpu_us:sample.idle_cpu_us(),enforced_cpu_us:required_cpu_us,
+            observed_at_ms:self.verified_at_ms,valid_until_ms:end,
+            supply,enforced_cpu_us:required_cpu_us,
             single_process_contained:true,memory_limit_enforced:true,exact_stop_reap_supported:true})
     }
 }

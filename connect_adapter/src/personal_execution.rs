@@ -37,11 +37,12 @@ where T:SessionTransport,S:DeviceConsentSource,P:PlatformSafetySource{
     }
     let mut source=PlatformConsent::new(platform,consent,safety).ok_or_else(deny)?;
     let required=ProfiledBudget{profile:CPU_TIME_US_V1,budget:Budget{compute_units:selected.required_cpu_us(),ai_tokens:0}};
+    let window_start=device.starts_at_ms();let window_end=device.expires_at_ms();
     let mut gate=||{
         let c=source.current_cpu_time(agent)?;
         let sample=evidence()?;
         let now=clock();
-        if sample.idle_cpu_us<required.budget.compute_units||sample.enforced_cpu_us<required.budget.compute_units{return None;}
+        if !sample.supports(required.budget.compute_units)||!sample.supply.matches_window(window_start,window_end){return None;}
         let w=check_consent(&binding.identity,agent,&c,now,consent_age_ms)?;
         verified_status_deadline(binding,status,status_age_ms,now)?;
         if w.limit.ai_tokens!=0||!w.allows(required.budget){return None;}
@@ -93,7 +94,9 @@ where T:SessionTransport,A:LocalAuthority,S:DeviceConsentSource,P:PlatformSafety
     if pre.policy_revision!=revision{return Err(deny());}
     let at=auth.now_ms();
     let p=|budget|ProfiledBudget{profile:CPU_TIME_US_V1,budget};
-    let _=cpu_inputs(platform,p(pre.owner_limit),worker_evidence,at).ok_or_else(deny)?;
+    let e=worker_evidence.ok_or_else(deny)?;
+    if !e.supports(attempt.reservation.compute_units)||!e.supply.matches_window(device.starts_at_ms(),device.expires_at_ms()){return Err(deny());}
+    let _=cpu_inputs(platform,p(pre.owner_limit),Some(e),at).ok_or_else(deny)?;
     let (remote,grant,now)=session.cpu_time_binding(&attempt,revision,&mut auth).ok_or_else(deny)?;
     let (observed,enforced)=cpu_inputs(platform,p(grant.owner_limit),worker_evidence,now).ok_or_else(deny)?;
     let deadline=auth.observation_valid_until_ms().ok_or_else(deny)?;
@@ -207,7 +210,8 @@ mod tests{
         let l=Local(AdmissionGrant{scope,policy_revision:1,required:budget(20),owner_limit:budget(100),allowed:true,expires_at_ms:400});
         let c=Consent(DeviceConsent{identity:id,authorized_agent:"agent".into(),enabled:true,checked_at_ms:100,expires_at_ms:300,limit:budget(100)});
         let e=CpuWorkerEvidence{platform:Platform::Android,observed_at_ms:100,valid_until_ms:200,
-            idle_cpu_us:100,enforced_cpu_us:100,single_process_contained:true,memory_limit_enforced:true,exact_stop_reap_supported:true};
+            supply:crate::personal_cpu::CpuSupply::OwnerAllocated{per_wake_cpu_us:100,per_day_cpu_us:100,day_start_ms:100,day_end_ms:500},
+            enforced_cpu_us:100,single_process_contained:true,memory_limit_enforced:true,exact_stop_reap_supported:true};
         let p=|budget|ProfiledBudget{profile:CPU_TIME_US_V1,budget};
         let mut d=CpuTimeDevice::create(&dir.0,"node".into(),p(budget(100)),100,500,10).unwrap();
         let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:Resources{
@@ -256,7 +260,7 @@ mod tests{
         }
         let s=ConnectSession::with_transport(NoClaim,"agent".into(),100).unwrap();
         assert!(claim_personal_selected(&s,&mut d,&o,"m","task-1",&b,&status(),c,Safety(&stop),100,100,
-            ||{samples.set(samples.get()+1);Some(if samples.get()==1{e}else{CpuWorkerEvidence{idle_cpu_us:19,..e}})},
+            ||{samples.set(samples.get()+1);Some(if samples.get()==1{e}else{CpuWorkerEvidence{enforced_cpu_us:19,..e}})},
             ||{reads.set(reads.get()+1);110}).is_err());
         assert_eq!(samples.get(),2);assert_eq!(reads.get(),2);
         assert!(d.pending_claim().is_some());assert_eq!(d.remaining_cpu_us(),100);

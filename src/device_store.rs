@@ -557,6 +557,7 @@ impl CpuTimeDevice{
     }
     pub fn open(dir:&Path)->Result<Self>{Ok(Self(DurableDevice::open_inner(dir,true)?))}
     pub fn remaining_cpu_us(&self)->u64{self.0.remaining().compute_units}
+    pub fn starts_at_ms(&self)->u64{self.0.window.starts_at_ms}
     pub fn node_id(&self)->&str{self.0.node_id()}
     pub fn expires_at_ms(&self)->u64{self.0.expires_at_ms()}
     pub fn new_lease_slots(&self,now:u64)->Result<usize>{self.0.new_lease_slots(now)}
