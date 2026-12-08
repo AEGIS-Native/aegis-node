@@ -18,6 +18,10 @@ int32_t aegis_node_native_enrollment_proof_v1(uint32_t,void *,aegis_node_crypto_
  * code_sha256_hex, expected_public_key_b64, issued_at_ms. No raw code.
  * Returns public proof only, not an exchange or authorization. */
 int32_t aegis_node_native_device_exchange_proof_v1(uint32_t,void *,aegis_node_crypto_callback_v1,const uint8_t *,size_t,uint8_t *,size_t);
+/* macOS in-process read-only OS observation. Flags 1=execution, 2=priority,
+ * 4=power/thermal/memory policy, 8=stop clear. Zero denies; nonzero is
+ * measured idle CPU microseconds only, not worker proof or permission. */
+uint64_t aegis_node_macos_observation_v1(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint32_t,uint64_t);
 #ifdef __cplusplus
 }
 #endif

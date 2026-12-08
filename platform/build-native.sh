@@ -20,8 +20,14 @@ macos)
   cargo rustc --offline --locked --manifest-path "$root/connect_adapter/Cargo.toml" --target "$target" --lib --release --crate-type staticlib
   archive="$CARGO_TARGET_DIR/$target/release/libaegis_node_connect_adapter.a"
   test -s "$archive"
-  swift build --package-path "$root/platform/macos" --scratch-path "$out/swift" -c release -Xlinker "-L$(dirname "$archive")"
-  # Compile/link only; no app, entitlements, installer or notarization inferred.
+  # A library-only swift build may not resolve the Rust symbols. Build and
+  # execute the linked XCTest on the same actual macOS SDK lane instead.
+  swift test --package-path "$root/platform/macos" --scratch-path "$out/swift" -c release -Xlinker "-L$(dirname "$archive")" --filter MacNativeLinkTests
+  cargo build --offline --locked --manifest-path "$root/platform/fixed-worker/Cargo.toml" --target "$target" --release --bin aegis-node-cpu-worker
+  test -s "$CARGO_TARGET_DIR/$target/release/aegis-node-cpu-worker"
+  cargo build --offline --locked --manifest-path "$root/platform/fixed-worker/Cargo.toml" --target "$target" --release --bin aegis-node-mac-status
+  test -s "$CARGO_TARGET_DIR/$target/release/aegis-node-mac-status"
+  # Synthetic ABI test only; no installation, activation, entitlements, or worker proof inferred.
   ;;
 android)
   : "${ANDROID_NDK_HOME:?approved existing NDK path required}"
