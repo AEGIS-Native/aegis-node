@@ -22,6 +22,7 @@ pub mod personal_enrollment;
 pub mod android_enrollment_ffi;
 pub mod personal_recovery;
 pub mod session_transport;
+pub mod personal_execution;
 use session_transport::SessionTransport;
 
 #[derive(Debug)]
@@ -189,6 +190,7 @@ impl<T:SessionTransport> ConnectSession<T>{
         if !safe_id(&handle)||max_age_ms==0||max_age_ms>60_000{return Err(BridgeError::Envelope)}
         Ok(Self{transport,handle,max_age_ms})
     }
+    pub(crate) fn max_age_ms_for_platform(&self)->u64{self.max_age_ms}
     fn refresh<A:LocalAuthority>(&self,a:&Attempt,revision:u64,local:&mut A)->Option<(HubBinding,AdmissionGrant,u64)>{
         // Read the independent local authority AFTER the bounded network read.
         let reply=self.transport.binding(&a.scope.mission).ok()?;
