@@ -743,14 +743,18 @@ class TrialActivity : Activity() {
                     ) {
                         throw DevicePairingException("DEVICE_PROOF_INVALID")
                     }
-                    val issuedAtMs = System.currentTimeMillis()
-                    val msg = DevicePairing.exchangeSigningMessage(
-                        pending.origin,
-                        code,
-                        pub,
-                        issuedAtMs
-                    )
-                    val sigB64 = Base64.getEncoder().encodeToString(crypto.signEd25519(msg))
+                    // The signature comes from the shared native proof (AKI d916b31): the exact Hub NE9 bytes, bound to the
+                    // original pending origin and device key; no raw code or verifier crosses the proof ABI.
+                    val requestedAtMs = System.currentTimeMillis()
+                    val proofRequest = JSONObject()
+                        .put("origin", pending.origin)
+                        .put("code_sha256_hex", DevicePairing.sha256Hex(code.toByteArray(Charsets.UTF_8)))
+                        .put("expected_public_key_b64", pending.devicePubB64)
+                        .put("issued_at_ms", requestedAtMs)
+                        .toString().toByteArray(Charsets.UTF_8)
+                    val proof = JSONObject(String(AndroidProofBridge.deviceExchangeProof(crypto, proofRequest), Charsets.UTF_8))
+                    val issuedAtMs = proof.getLong("issued_at_ms")
+                    val sigB64 = proof.getString("signature_b64")
                     val paired = AndroidConnectEnrollment(pending.origin)
                         .exchangeDevicePairing(code, verifier, issuedAtMs, sigB64)
 
