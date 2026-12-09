@@ -1,0 +1,59 @@
+name: ci-quest-mac
+# ATLAS MAIL-53EF9160 (12-09): QUEST compile loop for the Mac pairing app on the GitHub-hosted macOS runner. Mirror only; the native bare repo stays the source.
+# Same steps as REX's mac-gate for the Swift part (Rust static library, swift build, swift test), plus the app package script. Included minutes only, no secrets.
+on:
+  push:
+    branches: ['ci/quest-mac-**']
+concurrency: { group: ci-quest-mac, cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: toolchains
+        run: |
+          uname -a; sw_vers; xcodebuild -version || true; swift --version; rustc --version; cargo --version
+      - name: rust static library for the Swift link
+        run: |
+          cd connect_adapter
+          cargo rustc --locked --release --crate-type staticlib 2>&1 | tail -20
+          ls -la target/release/*.a
+      - name: swift build (all targets)
+        id: build
+        continue-on-error: true
+        run: swift build --package-path platform/macos -Xlinker -L"$PWD/connect_adapter/target/release" 2>&1 | tee /tmp/build.log; exit ${PIPESTATUS[0]}
+      - name: swift test
+        id: test
+        continue-on-error: true
+        run: swift test --package-path platform/macos -Xlinker -L"$PWD/connect_adapter/target/release" 2>&1 | tee /tmp/test.log; exit ${PIPESTATUS[0]}
+      - name: package the app (TEST-ONLY)
+        id: pkg
+        continue-on-error: true
+        run: bash platform/macos/package-app.sh "$RUNNER_TEMP/app" 2>&1 | tee /tmp/pkg.log; exit ${PIPESTATUS[0]}
+      - name: smoke: launch the bundle for 3 seconds (it must not crash)
+        id: smoke
+        continue-on-error: true
+        run: |
+          app="$RUNNER_TEMP/app/AegisNode.app/Contents/MacOS/AEGISNodeMac"
+          test -x "$app"
+          "$app" & pid=$!; sleep 3
+          if kill -0 $pid 2>/dev/null; then echo "SMOKE: app still running after 3 s"; kill $pid; else wait $pid; echo "SMOKE: app exited early rc=$?"; exit 1; fi
+      - name: summary
+        if: always()
+        run: |
+          echo "build=${{ steps.build.outcome }} test=${{ steps.test.outcome }} pkg=${{ steps.pkg.outcome }} smoke=${{ steps.smoke.outcome }}"
+          echo "== errors"; grep -E "error:" /tmp/build.log /tmp/test.log /tmp/pkg.log | head -40 || true
+          echo "== tests"; grep -E "Executed|passed|failed|skipped|DATA_PROTECTION" /tmp/test.log | tail -30 || true
+          echo "== package"; tail -6 /tmp/pkg.log || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: aegis-node-mac-app-TEST-ONLY
+          path: |
+            ${{ runner.temp }}/app/*.zip
+            /tmp/build.log
+            /tmp/test.log
+            /tmp/pkg.log
+          retention-days: 7
