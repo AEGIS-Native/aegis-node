@@ -189,6 +189,24 @@ mod native{
             &mut crypto,clock,crate::windows_https::dispatch_status,issue)
     }
 
+    pub(crate) fn recover_claim<T>(selection:Selection<'_>,receipt_dir:&Path,
+        key_dir:&Path,slot_tag:&[u8;32],clock:T,
+        installation:&aegis_node_core::device::windows_runtime::InstallationGuard)
+        ->Result<crate::claim_receipt::ClaimReceipt,EnrollError>
+    where T:FnMut()->u64{
+        if receipt_dir==key_dir{return Err(EnrollError::Invalid);}
+        let mut crypto=bind_existing(key_dir,slot_tag)?;
+        let (_,_,receipt)=windows_pairing::recover_native_read(receipt_dir,ORIGIN,selection.owner,selection.agent,
+            &mut crypto,clock,crate::windows_https::dispatch_status,|r,bearer|{
+                installation.with_original_claim(&r.binding.identity.node,selection.agent,|hold|{
+                    let raw=crate::windows_https::dispatch_claim_receipt(ORIGIN,bearer,hold)
+                        .map_err(|_|EnrollError::Uncertain)?;
+                    crate::claim_receipt::parse_cpu_claim_data(&raw,hold).map_err(|_|EnrollError::Invalid)
+                }).ok_or(EnrollError::Invalid)?
+            })?;
+        Ok(receipt)
+    }
+
     #[cfg(test)]
     mod protected_binding_tests{
         use super::*;
@@ -210,7 +228,7 @@ mod native{
 
 // Internal trusted host entry points; no public remote or CLI signer API.
 #[cfg(windows)]
-pub(crate) use native::{pair_native,recover_native,recover_selected};
+pub(crate) use native::{pair_native,recover_native,recover_selected,recover_claim};
 
 #[cfg(test)]
 mod tests{

@@ -10,6 +10,7 @@ use aegis_node_core::device::windows_runtime::{inspect_installed_worker,WorkerIn
 use std::path::PathBuf;
 pub use crate::windows_cancel::PairCancellation;
 pub use crate::exact_cpu_contract::ExactCpuSelection;
+pub use crate::claim_receipt::ClaimReceipt;
 pub use aegis_node_core::device::windows_runtime::InstallStage;
 
 pub struct WindowsInstallation{
@@ -165,6 +166,13 @@ impl WindowsHost{
     pub fn recover_and_inspect(&mut self,clock:impl FnMut()->u64,
         status_max_age_ms:u64)->Result<HostInspection,HostError>{
         self.inspect_selected(None,clock,status_max_age_ms)
+    }
+    /// Explicit historical lookup, with no remote mutation and no
+    /// locally synthesized receipt. UNKNOWN leaves the original hold.
+    pub fn recover_claim_receipt(&mut self,clock:impl FnMut()->u64)->Result<ClaimReceipt,HostError>{
+        let i=&self.installation;
+        windows_browser::recover_claim(self.selection(),&i.receipt_dir,&i.key_dir,
+            &i.slot_tag,clock,&self._guard).map_err(|_|HostError::StatusUnverified)
     }
     /// One owner-pinned read-only mission selection. No claim or execution.
     pub fn inspect_selected(&mut self,issue:Option<&str>,mut clock:impl FnMut()->u64,

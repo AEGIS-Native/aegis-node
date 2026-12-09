@@ -107,7 +107,7 @@ mod windows{
     pub fn run()->i32{
         let args:Vec<_>=std::env::args_os().skip(1).collect();
         let Some(command)=args.first().and_then(|a|a.to_str())else{return usage();};
-        if !matches!(command,"pair"|"install-pair"|"resume-pair"|"status"|"install-check"|"turn-preflight"){return usage();}
+        if !matches!(command,"pair"|"install-pair"|"resume-pair"|"status"|"install-check"|"turn-preflight"|"recover-claim"){return usage();}
         let allocation=if matches!(command,"install-pair"|"resume-pair"){
             if args.len()!=13{return usage();}
             let parsed=(||Some(InitialCpuAllocation{cpu_us:args[10].to_str()?.parse().ok()?,
@@ -127,6 +127,17 @@ mod windows{
             return 0;
         }
         if matches!(command,"pair"|"install-pair"|"resume-pair"){return pair(host,allocation,command=="resume-pair");}
+        if command=="recover-claim"{
+            return match host.recover_claim_receipt(now){
+                Ok(aegis_node_connect_adapter::windows_host::ClaimReceipt::Unknown)=>{
+                    println!("claim_receipt=unknown original_hold_retained=true execution_enabled=false");3
+                },
+                Ok(aegis_node_connect_adapter::windows_host::ClaimReceipt::Claimed(_))=>{
+                    println!("claim_receipt=verified original_hold_retained=true execution_enabled=false");0
+                },
+                Err(_)=>{eprintln!("claim_receipt_unverified original_hold_retained=true execution_enabled=false");1}
+            };
+        }
         // Fresh node state and installed worker/ledger, never claim or
         // submit. No IDs, filesystem paths, slot tags or credentials printed.
         match host.inspect_selected(issue,now,20_000){
@@ -142,7 +153,7 @@ mod windows{
         }
     }
     fn usage()->i32{
-        eprintln!("TEST ONLY: aegis-node-windows-host <install-check|install-pair|resume-pair|pair|status|turn-preflight> <key-dir> <receipt-dir> <ledger-dir> <worker-dir> <slot-tag-hex> <worker-sha256> <owner-id> <agent-id> <label> [issue-id for turn-preflight | cpu-us expiry-ms max-leases for install-pair/resume-pair]");
+        eprintln!("TEST ONLY: aegis-node-windows-host <install-check|install-pair|resume-pair|pair|status|turn-preflight|recover-claim> <key-dir> <receipt-dir> <ledger-dir> <worker-dir> <slot-tag-hex> <worker-sha256> <owner-id> <agent-id> <label> [issue-id for turn-preflight | cpu-us expiry-ms max-leases for install-pair/resume-pair]");
         2
     }
     #[cfg(test)]mod tests{

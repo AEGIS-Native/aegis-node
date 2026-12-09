@@ -131,6 +131,24 @@ pub struct RecoveryInspection{
     pub candidates:usize,
 }
 impl InstallationGuard{
+    /// Run one read-only historical lookup against the original hold under
+    /// the exclusive device lock. No mutation, retry, charge or refund.
+    /// The callback is the trusted native Connect adapter.
+    pub fn with_original_claim<R>(&self,node:&str,agent:&str,
+        read:impl FnOnce(&super::ClaimHold)->R)->Option<R>{
+        if node.is_empty()||agent.is_empty(){return None;}
+        let files=super::windows_snapshot::SnapshotFiles::acquire_private_installer_directory(&self.ledger,false).ok()?;
+        let (window,usage)=files.inspect_recovery(true).ok()?;
+        if window.node_id()!=node||window.leases.values().any(|c|
+            c.active.is_some()||c.scope.agent!=agent||c.scope.node!=node){
+            return None;
+        }
+        // Serial device recovery: do not conceal a pending candidate.
+        if !super::snapshot::cpu_recovery_candidates(&window,&usage).ok()?.is_empty(){return None;}
+        let hold=window.pending_claim()?;
+        if hold.agent!=agent||hold.required.ai_tokens!=0||hold.required.compute_units==0{return None;}
+        Some(read(hold))
+    }
     pub fn inspect_original_recovery(&self,node:&str,agent:&str)->Option<RecoveryInspection>{
         if node.is_empty()||agent.is_empty(){return None;}
         let files=super::windows_snapshot::SnapshotFiles::acquire_private_installer_directory(&self.ledger,false).ok()?;
