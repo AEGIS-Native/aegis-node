@@ -65,11 +65,11 @@ internal class AndroidEnrollmentHost(
             byteArrayOf()
         }
         18 -> {
-            require(data.size == 8 && completedCpuUs == null)
-            val measured = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).long
-            require(measured > 0)
-            completedCpuUs = measured
-            byteArrayOf()
+            // A nonempty reply is refused by native's zero-capacity callback.
+            // Do not throw through JNI after a successful remote mutation.
+            val measured = if (data.size == 8) ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).long else 0L
+            if (measured <= 0 || completedCpuUs != null) byteArrayOf(1)
+            else { completedCpuUs = measured; byteArrayOf() }
         }
         else -> error("Unsupported native operation")
     }
