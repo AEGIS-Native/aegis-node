@@ -202,6 +202,41 @@ pub(crate) fn reopen_native<C:DeviceCrypto>(dir:&std::path::Path,origin:&str,own
     }).map_err(|_|EnrollError::Uncertain)?
 }
 
+// Fresh node status from the original sealed dual receipt. This does not
+// establish agent credential status, local consent or permission to execute.
+// No token returned; only the exact authenticated status operation receives
+// the original node bearer through the existing common status verifier.
+fn recover_saved_status<C,F,T>(record:&[u8],origin:&str,owner:&str,agent:&str,
+    crypto:&mut C,mut clock:T,dispatch:F)->Result<(PairingReceipt,node_enrollment::StatusEvidence),EnrollError>
+where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64{
+    let started=clock();
+    let receipt=inspect_saved(record,origin,owner,agent,crypto,started)?;
+    let public=crypto.public_key().map_err(|_|EnrollError::Uncertain)?;
+    let saved:SavedRecord=serde_json::from_slice(record).map_err(|_|EnrollError::Uncertain)?;
+    let bearer=saved.oauth.get("node_credential").and_then(Value::as_str).ok_or(EnrollError::Uncertain)?;
+    let evidence=crate::personal_recovery::verify_existing_status(&receipt.binding,bearer,public,
+        started,crypto,&mut clock,dispatch)?;
+    let now=clock();
+    if now<evidence.checked_at_ms||now>=evidence.expires_at_ms||now>=receipt.agent_expires_at_ms||
+        now-evidence.checked_at_ms>=20_000{return Err(EnrollError::Uncertain);}
+    Ok((receipt,evidence))
+}
+
+#[cfg(windows)]
+pub(crate) fn recover_native_status<C,F,T>(dir:&std::path::Path,origin:&str,owner:&str,agent:&str,
+    crypto:&mut C,clock:T,dispatch:F)->Result<(PairingReceipt,node_enrollment::StatusEvidence),EnrollError>
+where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64{
+    if !node_pop::origin_ok(origin)||!node_enrollment::id(owner,"own_")||
+        !node_enrollment::id(agent,"agt_"){return Err(EnrollError::Invalid);}
+    let key=crypto.public_key().map_err(|_|EnrollError::Invalid)?;
+    if key==[0;32]{return Err(EnrollError::Invalid);}
+    let tag=pair_tag(crypto,origin,&node_pop::base64(&key))?;
+    aegis_node_core::device::windows_credential::CredentialVault::inspect_existing(dir,&tag,|record|{
+        if crypto.public_key().map_err(|_|EnrollError::Uncertain)?!=key{return Err(EnrollError::Uncertain);}
+        recover_saved_status(record,origin,owner,agent,crypto,clock,dispatch)
+    }).map_err(|_|EnrollError::Uncertain)?
+}
+
 #[cfg(windows)]
 pub(crate) struct NativeVault<'a>{
     pub dir:&'a std::path::Path,
@@ -294,6 +329,28 @@ mod tests{
         saved["public_key_b64"]=json!(PK);
         saved["oauth"]["agent_credential_record"]["revokedAt"]=json!(120);
         assert!(inspect_saved(&serde_json::to_vec(&saved).unwrap(),origin,OWNER,AGENT,&mut Crypto,150).is_err());
+    }
+    #[test]fn recovery_requires_fresh_exact_remote_node_status(){
+        let mut v=Vault::default();run(&mut v,STATE,response()).unwrap();
+        let bytes=v.record.as_ref().unwrap();let origin=pending().origin;
+        let r=response();let status=json!({"node":r["node"],"credential_record":r["node_credential_record"]});
+        let (receipt,evidence)=recover_saved_status(bytes,origin,OWNER,AGENT,&mut Crypto,||150,|o,body|{
+            assert_eq!(o,origin);
+            let payload:Value=serde_json::from_slice(body).unwrap();
+            assert_eq!(payload["credential"],r["node_credential"]);
+            assert_eq!(payload.as_object().unwrap().len(),1);
+            Ok(serde_json::to_vec(&status).unwrap())
+        }).unwrap();
+        assert_eq!(receipt.binding.identity.node,NODE);
+        assert_eq!(evidence.checked_at_ms,150);
+        assert!(recover_saved_status(bytes,origin,OWNER,"agt_ffffffffffffffff",&mut Crypto,||150,
+            |_,_|panic!("wrong local binding must deny")).is_err());
+        let mut revoked=status.clone();revoked["node"]["status"]=json!("revoked");
+        assert!(recover_saved_status(bytes,origin,OWNER,AGENT,&mut Crypto,||150,
+            |_,_|Ok(serde_json::to_vec(&revoked).unwrap())).is_err());
+        let mut changed=status;changed["credential_record"]["key_prefix"]=json!("aaw_nod_ffffffffffff");
+        assert!(recover_saved_status(bytes,origin,OWNER,AGENT,&mut Crypto,||150,
+            |_,_|Ok(serde_json::to_vec(&changed).unwrap())).is_err());
     }
     #[test]fn callback_mismatch_never_reserves(){
         let mut v=Vault::default();assert!(run(&mut v,"wrong",response()).is_err());assert!(!v.reserved);

@@ -75,11 +75,25 @@ mod native{
     // In-process trusted composition only. Not a command-line entry point.
     // Caller supplies independently verified signer; the Windows UI must
     // handle cancellation and foreground restoration. Fixed HTTPS only.
-    pub(crate) fn pair_native<C,T>(selection:Selection<'_>,dir:&std::path::Path,
-        crypto:&mut C,clock:T)->Result<PairingReceipt,EnrollError>
-    where C:DeviceCrypto,T:FnMut()->u64{
+    pub(crate) fn pair_native<N,T>(selection:Selection<'_>,dir:&std::path::Path,
+        native:N,clock:T)->Result<PairingReceipt,EnrollError>
+    where N:crate::native_device_crypto::NativeKeyOps,T:FnMut()->u64{
+        let mut crypto=crate::native_device_crypto::NativeDeviceCrypto::bind(native,node_enrollment::Platform::Windows)
+            .map_err(|_|EnrollError::Invalid)?;
         let mut vault=windows_pairing::NativeVault::new(dir);
-        pair(selection,&mut vault,crypto,random,open_browser,clock,crate::windows_https::dispatch)
+        pair(selection,&mut vault,&mut crypto,random,open_browser,clock,crate::windows_https::dispatch)
+    }
+
+    // Same fixed origin and pinned native signer as fresh pairing. The host
+    // supplies the existing authenticated Connect status dispatcher. Never
+    // fall back to pairing on recovery failure or return a work grant.
+    pub(crate) fn recover_native<N,F,T>(selection:Selection<'_>,dir:&std::path::Path,
+        native:N,clock:T,dispatch:F)->Result<(PairingReceipt,node_enrollment::StatusEvidence),EnrollError>
+    where N:crate::native_device_crypto::NativeKeyOps,T:FnMut()->u64,
+        F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>{
+        let mut crypto=crate::native_device_crypto::NativeDeviceCrypto::bind(native,node_enrollment::Platform::Windows)
+            .map_err(|_|EnrollError::Invalid)?;
+        windows_pairing::recover_native_status(dir,ORIGIN,selection.owner,selection.agent,&mut crypto,clock,dispatch)
     }
 }
 
