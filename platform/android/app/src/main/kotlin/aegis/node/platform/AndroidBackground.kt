@@ -299,12 +299,12 @@ class NodeObservationJob : JobService() {
                 .put("consent_expires_at_ms", now + 300_000L)
                 .toString()
                 .toByteArray(Charsets.UTF_8)
-            val rc = host.runBackgroundTurn(req)
-            when (rc) {
+            val result = host.runBackgroundTurn(req)
+            when (result.code) {
                 0 -> AndroidBackground.updateTurnState(
                     c,
                     NodeUiState.SUBMITTED,
-                    cpuUsedUs = 1L,
+                    cpuUsedUs = checkNotNull(result.submittedCpuUs),
                     incrementMission = true
                 )
                 1 -> AndroidBackground.updateTurnState(c, NodeUiState.WAITING)

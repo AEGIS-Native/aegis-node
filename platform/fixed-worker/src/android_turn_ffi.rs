@@ -204,6 +204,20 @@ fn execute_and_dispatch(
         return Err(());
     };
 
+    // The existing durable CPU candidate carries the exact wait4 measurement.
+    // Project only the matching candidate; never infer usage from the reservation.
+    let (stored, used_cpu_us) = device.candidate(&candidate.attempt.scope.lease)
+        .map_err(|_| ())?.ok_or(())?;
+    if stored != candidate || used_cpu_us == 0 || used_cpu_us > candidate.attempt.reservation.compute_units {
+        probe.invalidate();
+        return Err(());
+    }
+    // Inform the synchronous host before dispatch. The host publishes it as a
+    // submitted-turn metric only when this call returns successful dispatch.
+    if host.op(18, &used_cpu_us.to_le_bytes(), 0).is_err() {
+        probe.invalidate();
+        return Err(());
+    }
     let content = artifact();
     let local_dispatch = HostLocal { host, grant };
     let dispatched = personal_execution::dispatch_personal_candidate(

@@ -24,6 +24,8 @@ internal class AndroidEnrollmentHost(
 ) {
     companion object { private val lock = Any() }
     private val key = vault.existingCrypto()
+    private var measuredCpuUs: Long? = null
+    internal data class TurnResult(val code: Int, val submittedCpuUs: Long?)
     // Called synchronously by JNI. Return lengths are checked by C/Rust.
     fun operation(op: Int, data: ByteArray): ByteArray = when (op) {
         1 -> { require(data.isEmpty()); key.publicKey() }
@@ -61,6 +63,11 @@ internal class AndroidEnrollmentHost(
             check(stopClear()) { "Paused or stopped" }
             byteArrayOf()
         }
+        18 -> {
+            check(measuredCpuUs == null) { "Duplicate CPU observation" }
+            measuredCpuUs = decodeMeasuredCpuUs(data)
+            byteArrayOf()
+        }
         else -> error("Unsupported native operation")
     }
     private external fun enroll(request: ByteArray): Int
@@ -81,10 +88,25 @@ internal class AndroidEnrollmentHost(
         finally { request.fill(0) }
     }
     /** Execute at most one bounded claim/execute/return turn per wake via native personal_execution. */
-    fun runBackgroundTurn(request: ByteArray): Int = synchronized(lock) {
+    fun runBackgroundTurn(request: ByteArray): TurnResult = synchronized(lock) {
         require(request.size in 1..4096)
         check(stopClear()) { "Paused or stopped" }
         check(AndroidProofBridge.libraryLoaded())
-        backgroundTurn(request)
+        measuredCpuUs = null
+        try {
+            val rc = backgroundTurn(request)
+            // A successful return without the matching CPU measurement is a
+            // protocol fault, not a zero-usage success or a retry invitation.
+            if (rc == 0 && measuredCpuUs == null) TurnResult(-1, null)
+            else TurnResult(rc, if (rc == 0) measuredCpuUs else null)
+        } finally { measuredCpuUs = null }
+    }
+}
+
+/** Wire projection only. The native durable candidate remains authoritative. */
+internal fun decodeMeasuredCpuUs(data: ByteArray): Long {
+    require(data.size == 8)
+    return ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).long.also {
+        require(it in 1..9007199254740991L)
     }
 }
