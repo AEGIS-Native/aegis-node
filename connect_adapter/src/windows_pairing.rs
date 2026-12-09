@@ -68,14 +68,17 @@ pub(crate) struct PairingReceipt{
 }
 struct Wipe(Vec<u8>);
 impl Drop for Wipe{fn drop(&mut self){for b in &mut self.0{unsafe{std::ptr::write_volatile(b,0);}}}}
-fn validate(raw:&[u8],p:&Pending<'_>,proof:&node_pop::Proof,now:u64)->Result<PairingReceipt,EnrollError>{
+// Both fresh exchange and sealed receipt inspection share these checks.
+// Only a fresh exchange carries a fresh proof and a one-use intent.
+fn validate(raw:&[u8],origin:&str,owner:&str,agent:&str,public:&str,fingerprint:[u8;32],
+    proof:Option<&node_pop::Proof>,now:u64)->Result<PairingReceipt,EnrollError>{
     let deny=EnrollError::Uncertain;
     if raw.is_empty()||raw.len()>12_000{return Err(deny);}
     let r:Reply=serde_json::from_slice(raw).map_err(|_|EnrollError::Uncertain)?;
     let a=&r.agent_credential_record;
-    if r.token_type!="Bearer"||r.agent.agent_id!=p.agent||r.agent.handle.is_empty()||
+    if r.token_type!="Bearer"||r.agent.agent_id!=agent||r.agent.handle.is_empty()||
         r.agent.handle.len()>256||r.agent.handle.chars().any(char::is_control)||
-        !scopes(&r.agent_scopes)||!scopes(&a.scopes)||a.agent_id!=p.agent||a.owner_id!=p.owner||
+        !scopes(&r.agent_scopes)||!scopes(&a.scopes)||a.agent_id!=agent||a.owner_id!=owner||
         !node_enrollment::id(&a.credential_id,"cred_")||a.status!="ACTIVE"||a.credential_mode!="STANDARD"||
         a.revoked_at.is_some()||a.rotated_from_credential_id.is_some()||
         a.issued_at==0||a.issued_at>now||a.expires_at<=now||a.expires_at>JSON_SAFE_MAX||
@@ -83,16 +86,22 @@ fn validate(raw:&[u8],p:&Pending<'_>,proof:&node_pop::Proof,now:u64)->Result<Pai
         return Err(deny);
     }
     let node=r.node.get("node_id").and_then(Value::as_str).ok_or(EnrollError::Uncertain)?;
-    let expected=DeviceIdentity{origin:p.origin.into(),owner:p.owner.into(),agent:Some(p.agent.into()),
-        node:node.into(),key_generation:1,public_key_fingerprint:proof.public_key_fingerprint};
+    let expected=DeviceIdentity{origin:origin.into(),owner:owner.into(),agent:Some(agent.into()),
+        node:node.into(),key_generation:1,public_key_fingerprint:fingerprint};
     // Adapt the exact OAuth envelope to the existing NE9 receipt validator;
     // it checks tenant, node, key, platform, status, time and bearer prefix.
     let adapted=Wipe(serde_json::to_vec(&json!({"node":r.node,"credential":r.node_credential,
-        "credential_record":r.node_credential_record,"bound_tenant":p.owner})).map_err(|_|EnrollError::Uncertain)?);
-    let mut checked=Checked(false);
-    let binding=node_enrollment::accept_fresh_enrollment(&adapted.0,&expected,proof,Platform::Windows,now,&mut checked)
-        .map_err(|_|EnrollError::Uncertain)?;
-    if !checked.0{return Err(deny);}
+        "credential_record":r.node_credential_record,"bound_tenant":owner})).map_err(|_|EnrollError::Uncertain)?);
+    let binding=if let Some(proof)=proof{
+        let mut checked=Checked(false);
+        let binding=node_enrollment::accept_fresh_enrollment(&adapted.0,&expected,proof,Platform::Windows,now,&mut checked)
+            .map_err(|_|EnrollError::Uncertain)?;
+        if !checked.0{return Err(deny);}
+        binding
+    }else{
+        node_enrollment::inspect_saved_enrollment(&adapted.0,&expected,public,Platform::Windows,now)
+            .map_err(|_|EnrollError::Uncertain)?
+    };
     Ok(PairingReceipt{binding,agent_credential_id:a.credential_id.clone(),agent_expires_at_ms:a.expires_at})
 }
 /// Dispatch once to the exact pinned origin + /oauth/token. Host must use
@@ -117,8 +126,7 @@ where V:PersonalEnrollmentVault,C:DeviceCrypto,T:FnMut()->u64,
         .map_err(|_|EnrollError::Invalid)?;
     // Permanent intent for this exact origin/key; no secret code or verifier
     // persisted. A failed/uncertain exchange cannot be silently repeated.
-    let tag=crypto.sha256(format!("aegis-node/windows/pair/v1|{}|{}",p.origin,p.public_key_b64).as_bytes())
-        .map_err(|_|EnrollError::Invalid)?;
+    let tag=pair_tag(crypto,p.origin,p.public_key_b64)?;
     if tag==[0;32]||hash==[0;32]{return Err(invalid);}
     vault.reserve(&tag)?;
     let started=clock();
@@ -134,7 +142,8 @@ where V:PersonalEnrollmentVault,C:DeviceCrypto,T:FnMut()->u64,
         node_pop::base64(&crypto.public_key().map_err(|_|EnrollError::Uncertain)?)!=p.public_key_b64{
         return Err(EnrollError::Uncertain);
     }
-    let result=validate(&raw.0,p,&proof,now)?;
+    let result=validate(&raw.0,p.origin,p.owner,p.agent,p.public_key_b64,
+        proof.public_key_fingerprint,Some(&proof),now)?;
     // Store the original validated dual-credential receipt, not a new token
     // schema for execution. Key and origin are bound by the protected tag.
     let record=Wipe(serde_json::to_vec(&json!({"version":1,"origin":p.origin,
@@ -142,6 +151,55 @@ where V:PersonalEnrollmentVault,C:DeviceCrypto,T:FnMut()->u64,
             .map_err(|_|EnrollError::Uncertain)?})).map_err(|_|EnrollError::Uncertain)?);
     vault.publish(&tag,&record.0)?;
     Ok(result)
+}
+
+fn pair_tag<C:DeviceCrypto>(crypto:&mut C,origin:&str,public:&str)->Result<[u8;32],EnrollError>{
+    let tag=crypto.sha256(format!("aegis-node/windows/pair/v1|{origin}|{public}").as_bytes())
+        .map_err(|_|EnrollError::Invalid)?;
+    if tag==[0;32]{return Err(EnrollError::Invalid);}Ok(tag)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedRecord{version:u32,origin:String,public_key_b64:String,oauth:Value}
+
+// Return metadata only; no synthetic fresh proof, token export, new pairing,
+// status evidence or execution permission. The caller supplies trusted local
+// selection and the actual pinned signer, not identity taken from the receipt.
+fn inspect_saved<C:DeviceCrypto>(record:&[u8],origin:&str,owner:&str,agent:&str,
+    crypto:&mut C,now:u64)->Result<PairingReceipt,EnrollError>{
+    let deny=EnrollError::Uncertain;
+    if record.is_empty()||record.len()>16_384||!node_pop::origin_ok(origin)||
+        !node_enrollment::id(owner,"own_")||!node_enrollment::id(agent,"agt_"){
+        return Err(deny);
+    }
+    let key=crypto.public_key().map_err(|_|EnrollError::Uncertain)?;
+    if key==[0;32]{return Err(deny);}
+    let public=node_pop::base64(&key);
+    let fp=crypto.sha256(&key).map_err(|_|EnrollError::Uncertain)?;
+    let saved:SavedRecord=serde_json::from_slice(record).map_err(|_|EnrollError::Uncertain)?;
+    if saved.version!=1||saved.origin!=origin||saved.public_key_b64!=public||fp==[0;32]{
+        return Err(deny);
+    }
+    let raw=Wipe(serde_json::to_vec(&saved.oauth).map_err(|_|EnrollError::Uncertain)?);
+    let receipt=validate(&raw.0,origin,owner,agent,&public,fp,None,now)?;
+    if crypto.public_key().map_err(|_|EnrollError::Uncertain)?!=key{return Err(deny);}
+    Ok(receipt)
+}
+
+#[cfg(windows)]
+pub(crate) fn reopen_native<C:DeviceCrypto>(dir:&std::path::Path,origin:&str,owner:&str,agent:&str,
+    crypto:&mut C,now:u64)->Result<PairingReceipt,EnrollError>{
+    if !node_pop::origin_ok(origin)||!node_enrollment::id(owner,"own_")||
+        !node_enrollment::id(agent,"agt_"){return Err(EnrollError::Invalid);}
+    let key=crypto.public_key().map_err(|_|EnrollError::Invalid)?;
+    if key==[0;32]{return Err(EnrollError::Invalid);}
+    let public=node_pop::base64(&key);
+    let tag=pair_tag(crypto,origin,&public)?;
+    aegis_node_core::device::windows_credential::CredentialVault::inspect_existing(dir,&tag,|record|{
+        if crypto.public_key().map_err(|_|EnrollError::Uncertain)?!=key{return Err(EnrollError::Uncertain);}
+        inspect_saved(record,origin,owner,agent,crypto,now)
+    }).map_err(|_|EnrollError::Uncertain)?
 }
 
 #[cfg(windows)]
@@ -218,6 +276,24 @@ mod tests{
         assert_eq!(r.agent_expires_at_ms,200);
         let saved:Value=serde_json::from_slice(v.record.as_ref().unwrap()).unwrap();
         assert_eq!(saved["oauth"],response());assert!(run(&mut v,STATE,response()).is_err());
+    }
+    #[test]fn saved_receipt_is_inspection_only_and_denies_wrong_binding_or_expiry(){
+        let mut v=Vault::default();
+        run(&mut v,STATE,response()).unwrap();
+        let bytes=v.record.as_ref().unwrap();
+        let origin=pending().origin;
+        let r=inspect_saved(bytes,origin,OWNER,AGENT,&mut Crypto,150).unwrap();
+        assert_eq!(r.binding.identity.node,NODE);
+        assert!(inspect_saved(bytes,origin,OWNER,AGENT,&mut Crypto,200).is_err());
+        assert!(inspect_saved(bytes,"https://other.example",OWNER,AGENT,&mut Crypto,150).is_err());
+        assert!(inspect_saved(bytes,origin,"own_ffffffffffffffff",AGENT,&mut Crypto,150).is_err());
+        assert!(inspect_saved(bytes,origin,OWNER,"agt_ffffffffffffffff",&mut Crypto,150).is_err());
+        let mut saved:Value=serde_json::from_slice(bytes).unwrap();
+        saved["public_key_b64"]=json!("wrong");
+        assert!(inspect_saved(&serde_json::to_vec(&saved).unwrap(),origin,OWNER,AGENT,&mut Crypto,150).is_err());
+        saved["public_key_b64"]=json!(PK);
+        saved["oauth"]["agent_credential_record"]["revokedAt"]=json!(120);
+        assert!(inspect_saved(&serde_json::to_vec(&saved).unwrap(),origin,OWNER,AGENT,&mut Crypto,150).is_err());
     }
     #[test]fn callback_mismatch_never_reserves(){
         let mut v=Vault::default();assert!(run(&mut v,"wrong",response()).is_err());assert!(!v.reserved);

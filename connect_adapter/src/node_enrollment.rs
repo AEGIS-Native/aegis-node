@@ -106,12 +106,29 @@ fn fingerprint(b:[u8;32])->String{
 pub fn accept_fresh_enrollment<S:EnrollmentStore>(
     raw_data:&[u8],expected:&DeviceIdentity,proof:&super::node_pop::Proof,platform:Platform,now_ms:u64,store:&mut S,
 )->Result<EnrollmentBinding,EnrollmentError>{
+    if proof.public_key_fingerprint!=expected.public_key_fingerprint||
+        proof.issued_at_ms==0||proof.issued_at_ms>now_ms||
+        now_ms-proof.issued_at_ms>300_000{return Err(EnrollmentError::Invalid);}
+    let (binding,bearer)=validate_initial_record(raw_data,expected,&proof.public_key_b64,platform,now_ms)?;
+    store.store_new(&binding,&bearer).map_err(|_|EnrollmentError::Store)?;
+    Ok(binding)
+}
+
+// Read-only inspection of a previously sealed initial enrollment receipt.
+// This is NOT a fresh enrollment proof, authenticated status, or work grant.
+// Caller must verify the actual current key and independently pin the origin,
+// owner and agent; fresh remote status is still required for execution.
+pub(crate) fn inspect_saved_enrollment(raw_data:&[u8],expected:&DeviceIdentity,public_key_b64:&str,
+    platform:Platform,now_ms:u64)->Result<EnrollmentBinding,EnrollmentError>{
+    validate_initial_record(raw_data,expected,public_key_b64,platform,now_ms).map(|(binding,_)|binding)
+}
+
+fn validate_initial_record(raw_data:&[u8],expected:&DeviceIdentity,public_key_b64:&str,
+    platform:Platform,now_ms:u64)->Result<(EnrollmentBinding,String),EnrollmentError>{
     let deny=EnrollmentError::Invalid;
     if raw_data.len()>16384||now_ms==0||now_ms>JSON_SAFE_MAX||
         expected.key_generation!=1||expected.public_key_fingerprint==[0;32]||
-        proof.public_key_fingerprint!=expected.public_key_fingerprint||
-        proof.public_key_b64.len()!=44||proof.issued_at_ms==0||proof.issued_at_ms>now_ms||
-        now_ms-proof.issued_at_ms>300_000||
+        public_key_b64.len()!=44||
         !id(&expected.owner,"own_")||!id(&expected.node,"nod_")||
         expected.agent.as_ref().is_some_and(|a|!id(a,"agt_"))||
         !expected.origin.starts_with("https://")||expected.origin.len()>256{return Err(deny);}
@@ -121,7 +138,7 @@ pub fn accept_fresh_enrollment<S:EnrollmentStore>(
     if d.bound_tenant!=expected.owner||n.owner_id!=expected.owner||r.owner_id!=expected.owner||
         n.node_id!=expected.node||r.node_id!=expected.node||
         n.agent_id!=expected.agent||r.agent_id!=expected.agent||
-        n.platform!=platform.wire()||n.public_key_b64!=proof.public_key_b64||r.public_key_b64!=proof.public_key_b64||
+        n.platform!=platform.wire()||n.public_key_b64!=public_key_b64||r.public_key_b64!=public_key_b64||
         n.public_fingerprint!=fp||r.public_fingerprint!=fp||
         n.key_generation!=1||r.key_generation!=1||n.status!="active"||r.status!="ACTIVE"||
         n.revoked_at.is_some()||r.revoked_at.is_some()||n.rotated_at.is_some()||
@@ -137,9 +154,8 @@ pub fn accept_fresh_enrollment<S:EnrollmentStore>(
     let body=d.credential.strip_prefix(&r.key_prefix).and_then(|s|s.strip_prefix('_')).ok_or(EnrollmentError::Invalid)?;
     if body.len()!=48||!body.bytes().all(lower_hex){return Err(EnrollmentError::Invalid);}
     let binding=EnrollmentBinding{identity:expected.clone(),platform,credential_id:n.credential_id.clone(),
-        public_key_b64:proof.public_key_b64.clone(),expires_at_ms:r.expires_at};
-    store.store_new(&binding,&d.credential).map_err(|_|EnrollmentError::Store)?;
-    Ok(binding)
+        public_key_b64:public_key_b64.to_owned(),expires_at_ms:r.expires_at};
+    Ok((binding,d.credential))
 }
 
 #[cfg(test)]
