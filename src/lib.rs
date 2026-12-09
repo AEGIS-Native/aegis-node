@@ -8,6 +8,8 @@ pub mod windows_observation;
 pub mod hub_binding;
 pub mod device;
 pub mod worker_contract;
+#[cfg(any(windows, test))]
+mod windows_job;
 #[cfg(unix)]
 pub mod supervisor;
 #[cfg(unix)]
