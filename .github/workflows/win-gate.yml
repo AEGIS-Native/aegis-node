@@ -1,0 +1,33 @@
+name: win-gate
+# ATLAS MAIL-B05EFB35 / AKI MAIL-12A42429 (12-09): ONE Windows gate on the exact integrated stack a1fe4d5c: cargo test of the aegis-node ROOT workspace on windows-latest of the commit BELOW this CI head (REX). The job CONCLUSION follows the cargo exit code (a failing test fails the job); --nocapture prints the windows_job diagnostics. No signing, no secrets.
+on:
+  push:
+    branches: ['rex/ci-win-**']
+permissions: { contents: read }
+jobs:
+  win:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 2 }
+      - name: environment
+        run: |
+          echo "ci head: $(git rev-parse HEAD)  source (parent): $(git rev-parse HEAD^)"
+          systeminfo | head -4 || true; rustc --version; cargo --version
+      - name: cargo test (root workspace, locked, nocapture)
+        id: t
+        continue-on-error: true
+        run: |
+          set +e
+          cargo test --locked -- --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/win_test.log"
+          rc=${PIPESTATUS[0]}; echo "CARGO_RC=$rc" | tee -a "$RUNNER_TEMP/win_test.log"; echo "cargo_rc=$rc" >> "$GITHUB_OUTPUT"; exit $rc
+      - name: summary
+        if: always()
+        run: |
+          echo "test_step=${{ steps.t.outcome }} cargo_rc=${{ steps.t.outputs.cargo_rc }}"
+          grep -E "^test result|error(\[E[0-9]+\])?:|running [0-9]+ tests|FAILED|panicked|CARGO_RC|windows_[a-z_]+::|drain|left:|right:|total_processes|active_processes" "$RUNNER_TEMP/win_test.log" | head -90 || true
+      - name: the job follows the cargo exit code
+        if: steps.t.outcome != 'success'
+        run: exit 1
