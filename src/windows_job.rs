@@ -331,6 +331,7 @@ pub(crate) mod native {
                 return self.finish(None,reserved);
             }
             if self.resume().is_err(){return CpuWorkerResult::Uncertain;}
+            let mut last_used=0;
             loop{
                 match self.wait(0){
                     Ok(true)=>{
@@ -343,6 +344,8 @@ pub(crate) mod native {
                 let a=match self.job.accounting(){Ok(a)=>a,Err(_)=>return CpuWorkerResult::Uncertain};
                 if a.total_processes!=1||a.active_processes>1{return CpuWorkerResult::Uncertain;}
                 let Some(used)=combined_cpu_us(a)else{return CpuWorkerResult::Uncertain;};
+                if used<last_used{return CpuWorkerResult::Uncertain;}
+                last_used=used;
                 if used>=stop||std::time::Instant::now()>=end||!safe(){
                     if self.job.request_stop().is_err()&&!matches!(self.wait(0),Ok(true)){
                         return CpuWorkerResult::Uncertain;
@@ -387,6 +390,9 @@ pub(crate) mod native {
             assert_eq!(std::hint::black_box(20u64)+22,42);
         }
         fn fixture()->SuspendedWorker{
+            fixture_in(JobGuard::new(128*1024*1024).unwrap())
+        }
+        fn fixture_in(job:JobGuard)->SuspendedWorker{
             use std::os::windows::ffi::OsStrExt;
             let image=std::env::current_exe().unwrap();
             let path=image.as_os_str().encode_wide().collect::<Vec<_>>();
@@ -398,7 +404,7 @@ pub(crate) mod native {
             let root=std::env::var_os("SystemRoot").unwrap();
             let mut env="SystemRoot=".encode_utf16().collect::<Vec<_>>();
             env.extend(root.encode_wide());env.extend([0,0]);
-            SuspendedWorker::create(JobGuard::new(128*1024*1024).unwrap(),&image,command,env).unwrap()
+            SuspendedWorker::create(job,&image,command,env).unwrap()
         }
         #[test] fn actual_process_born_in_job_and_drained(){
             let child=fixture();
@@ -416,6 +422,16 @@ pub(crate) mod native {
             child.job.request_stop().unwrap();
             assert!(child.wait(10_000).unwrap());
             assert!(matches!(child.finish(None,1_000_000),CpuWorkerResult::ProvenStopped));
+        }
+        #[test] fn guarded_monitor_denies_before_resume_and_proves_stop(){
+            let worker=fixture_in(JobGuard::guarded(128*1024*1024,2_000_000).unwrap());
+            assert!(matches!(worker.run_guarded(2_000_000,5000,[1;32],||false),
+                CpuWorkerResult::ProvenStopped));
+        }
+        #[test] fn guarded_monitor_runs_only_contained_fixture(){
+            let worker=fixture_in(JobGuard::guarded(128*1024*1024,2_000_000).unwrap());
+            let result=worker.run_guarded(2_000_000,5000,[1;32],||true);
+            assert!(matches!(result,CpuWorkerResult::Completed{..}|CpuWorkerResult::ProvenStopped));
         }
         #[test] fn guarded_job_has_user_time_limit_before_birth(){
             assert!(JobGuard::guarded(128*1024*1024,1_999_999).is_err());
