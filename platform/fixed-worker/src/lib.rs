@@ -15,7 +15,9 @@ mod macos_worker;
 pub mod macos_recovery;
 #[cfg(any(target_os="macos",test))]
 pub mod macos_turn;
-#[cfg(any(target_os="android", test))]
+// Android FFI uses the Linux/Android worker implementation. Keep its
+// host-side tests on Linux; never compile that path on macOS, even in tests.
+#[cfg(any(target_os="android", all(test, target_os="linux")))]
 pub mod android_turn_ffi;
 
 #[used]
