@@ -7,6 +7,7 @@ pub mod storage_writer;
 pub mod windows_observation;
 pub mod hub_binding;
 pub mod device;
+pub mod worker_contract;
 #[cfg(unix)]
 pub mod supervisor;
 #[cfg(unix)]

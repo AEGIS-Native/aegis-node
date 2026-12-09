@@ -5,11 +5,7 @@
 use crate::{Attempt,Candidate,admission::{AdmissionGrant,ProfiledBudget,ProfiledResources,CPU_TIME_US_V1},
     device::store::CpuTimeDevice,hub_binding::HubBinding,supervisor::RunError};
 
-pub enum CpuWorkerResult{
-    Completed{digest:[u8;32],used_cpu_us:u64},
-    ProvenStopped,
-    Uncertain,
-}
+pub use crate::worker_contract::CpuWorkerResult;
 #[derive(Debug,PartialEq,Eq)]
 pub enum CpuProgress{Interrupted,Candidate(Candidate),Uncertain}
 
