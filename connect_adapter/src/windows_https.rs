@@ -32,10 +32,12 @@ struct StatusInput<'a>{#[serde(borrow)]credential:&'a str}
 fn status_input<'a>(origin:&str,payload:&'a [u8])->Result<&'a str,()>{
     if origin!=ORIGIN||payload.is_empty()||payload.len()>1024{return Err(());}
     let r:StatusInput<'_>=serde_json::from_slice(payload).map_err(|_|())?;
-    let s=r.credential.strip_prefix("aaw_nod_").ok_or(())?;
-    let (a,b)=s.split_once('_').ok_or(())?;
-    if a.len()!=12||b.len()!=48||!a.bytes().chain(b.bytes()).all(crate::node_enrollment::lower_hex){return Err(());}
+    if !valid_bearer(r.credential,"aaw_nod_"){return Err(());}
     Ok(r.credential)
+}
+fn valid_bearer(credential:&str,kind:&str)->bool{
+    credential.strip_prefix(kind).and_then(|s|s.split_once('_')).is_some_and(|(a,b)|
+        a.len()==12&&b.len()==48&&a.bytes().chain(b.bytes()).all(crate::node_enrollment::lower_hex))
 }
 fn status_body(request_id:&str)->Result<Body,()>{
     if request_id.len()!=68||!request_id.strip_prefix("req_").is_some_and(|s|s.bytes().all(crate::node_enrollment::lower_hex)){return Err(());}
@@ -91,26 +93,34 @@ mod native{
     struct Header(Vec<u16>);
     impl Drop for Header{fn drop(&mut self){for n in &mut self.0{unsafe{std::ptr::write_volatile(n,0);}}}}
     #[derive(Clone,Copy)]
-    enum Endpoint{Token,NodeStatus}
+    enum Endpoint{Token,NodeStatus,AgentSettings}
     impl Endpoint{
-        fn path(&self)->&'static str{match self{Self::Token=>"/oauth/token",Self::NodeStatus=>"/api/v2/hw/identity.node.status"}}
-        fn content_type(&self)->&'static str{match self{Self::Token=>"application/x-www-form-urlencoded",Self::NodeStatus=>"application/json"}}
+        fn path(&self)->&'static str{match self{Self::Token=>"/oauth/token",Self::NodeStatus=>"/api/v2/hw/identity.node.status",Self::AgentSettings=>"/api/v2/hw/agent.settings.get"}}
+        fn content_type(&self)->&'static str{match self{Self::Token=>"application/x-www-form-urlencoded",Self::NodeStatus|Self::AgentSettings=>"application/json"}}
     }
     pub(crate) fn dispatch(origin:&str,fields:&[(&str,&str)])->Result<Vec<u8>,()>{
         post(Endpoint::Token,form(origin,fields)?,None)
     }
     pub(crate) fn dispatch_status(origin:&str,payload:&[u8])->Result<Vec<u8>,()>{
-        let credential=status_input(origin,payload)?;
+        read_contract(Endpoint::NodeStatus,status_input(origin,payload)?)
+    }
+    // Existing Connect identity-check uses this exact read with the
+    // STANDARD agent's bearer. No caller-supplied route or agent payload.
+    pub(crate) fn dispatch_agent_settings(origin:&str,credential:&str)->Result<Vec<u8>,()>{
+        if origin!=ORIGIN||!valid_bearer(credential,"aaw_agt_"){return Err(());}
+        read_contract(Endpoint::AgentSettings,credential)
+    }
+    fn read_contract(endpoint:Endpoint,credential:&str)->Result<Vec<u8>,()>{
         #[link(name="bcrypt")]
         extern "system"{fn BCryptGenRandom(algorithm:*mut c_void,buffer:*mut u8,length:u32,flags:u32)->i32;}
         let mut nonce=[0u8;32];
         if unsafe{BCryptGenRandom(ptr::null_mut(),nonce.as_mut_ptr(),32,2)}!=0||nonce==[0;32]{return Err(());}
         let id=format!("req_{}",nonce.iter().map(|b|format!("{b:02x}")).collect::<String>());
-        let raw=Body(post(Endpoint::NodeStatus,status_body(&id)?,Some(credential))?);
+        let raw=Body(post(endpoint,status_body(&id)?,Some(credential))?);
         status_data(&raw.0)
     }
     fn post(endpoint:Endpoint,mut body:Body,bearer:Option<&str>)->Result<Vec<u8>,()>{
-        if matches!(endpoint,Endpoint::NodeStatus)!=bearer.is_some(){return Err(());}
+        if (!matches!(endpoint,Endpoint::Token))!=bearer.is_some(){return Err(());}
         let start=Instant::now();
         let agent=wide("AegisNode-Windows/0.1");
         // Explicit direct HTTPS only. Enterprise proxy support is a separate
@@ -164,7 +174,7 @@ mod native{
     }
 }
 #[cfg(windows)]
-pub(crate) use native::{dispatch,dispatch_status};
+pub(crate) use native::{dispatch,dispatch_status,dispatch_agent_settings};
 #[cfg(test)]
 mod tests{
     use super::*;

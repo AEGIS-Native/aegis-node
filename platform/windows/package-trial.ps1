@@ -14,19 +14,19 @@ $dirty = & git -C $root status --porcelain --untracked-files=normal
 if ($LASTEXITCODE -ne 0 -or $dirty) { throw 'Clean checkout required' }
 $out = [IO.Path]::GetFullPath($OutDir)
 if (Test-Path -LiteralPath $out) { throw 'Output must be absent; no overwrite' }
-# Build only the existing locked binaries; no third lock graph.
+# Build only the existing locked binaries, in fresh explicit target dirs.
+New-Item -ItemType Directory -Path $out -ErrorAction Stop | Out-Null
 $adapter = Join-Path $root 'connect_adapter/Cargo.toml'
 $worker = Join-Path $root 'platform/fixed-worker/Cargo.toml'
-& cargo build --locked --offline --release --target $Target --manifest-path $adapter --bin aegis-node-windows-host
+$hostTarget = Join-Path $out 'build-host'
+$workerTarget = Join-Path $out 'build-worker'
+& cargo build --locked --offline --release --target $Target --target-dir $hostTarget --manifest-path $adapter --bin aegis-node-windows-host
 if ($LASTEXITCODE -ne 0) { throw 'Host build failed' }
-& cargo build --locked --offline --release --target $Target --manifest-path $worker --bin aegis-node-cpu-worker
+& cargo build --locked --offline --release --target $Target --target-dir $workerTarget --manifest-path $worker --bin aegis-node-cpu-worker
 if ($LASTEXITCODE -ne 0) { throw 'Worker build failed' }
-# Require the default manifest-local target dirs, never find a stale PATH binary.
-if ($env:CARGO_TARGET_DIR -or $env:CARGO_BUILD_TARGET_DIR) { throw 'Custom target dir unsupported' }
-$hostExe = Join-Path $root "connect_adapter/target/$Target/release/aegis-node-windows-host.exe"
-$workerExe = Join-Path $root "platform/fixed-worker/target/$Target/release/aegis-node-cpu-worker.exe"
+$hostExe = Join-Path $hostTarget "$Target/release/aegis-node-windows-host.exe"
+$workerExe = Join-Path $workerTarget "$Target/release/aegis-node-cpu-worker.exe"
 if (!(Test-Path -LiteralPath $hostExe -PathType Leaf) -or !(Test-Path -LiteralPath $workerExe -PathType Leaf)) { throw 'Exact build outputs missing' }
-New-Item -ItemType Directory -Path $out -ErrorAction Stop | Out-Null
 $stage = Join-Path $out 'AEGISNode-Windows-TEST-ONLY'
 New-Item -ItemType Directory -Path $stage | Out-Null
 Copy-Item -LiteralPath $hostExe -Destination $stage

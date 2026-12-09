@@ -222,9 +222,28 @@ where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64{
     Ok((receipt,evidence))
 }
 
+// Bind the independent STANDARD agent session to the same sealed receipt.
+// This is the existing Connect identity-check read, not a grant or a claim.
+fn attest_saved_agent<F>(record:&[u8],origin:&str,agent:&str,dispatch:F)->Result<(),EnrollError>
+where F:FnOnce(&str,&str)->Result<Vec<u8>,()>{
+    let saved:SavedRecord=serde_json::from_slice(record).map_err(|_|EnrollError::Uncertain)?;
+    let reply:Reply=serde_json::from_value(saved.oauth).map_err(|_|EnrollError::Uncertain)?;
+    if reply.agent.agent_id!=agent||reply.agent_credential_record.agent_id!=agent||
+        !token(&reply.agent_credential,"aaw_agt_",&reply.agent_credential_record.key_prefix){
+        return Err(EnrollError::Uncertain);
+    }
+    let raw=Wipe(dispatch(origin,&reply.agent_credential).map_err(|_|EnrollError::Uncertain)?);
+    let v:Value=serde_json::from_slice(&raw.0).map_err(|_|EnrollError::Uncertain)?;
+    if v["agent_id"].as_str()!=Some(agent)||
+        v["handle"].as_str()!=Some(reply.agent.handle.as_str()){
+        return Err(EnrollError::Uncertain);
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 pub(crate) fn recover_native_status<C,F,T>(dir:&std::path::Path,origin:&str,owner:&str,agent:&str,
-    crypto:&mut C,clock:T,dispatch:F)->Result<(PairingReceipt,node_enrollment::StatusEvidence),EnrollError>
+    crypto:&mut C,mut clock:T,dispatch:F)->Result<(PairingReceipt,node_enrollment::StatusEvidence),EnrollError>
 where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64{
     if !node_pop::origin_ok(origin)||!node_enrollment::id(owner,"own_")||
         !node_enrollment::id(agent,"agt_"){return Err(EnrollError::Invalid);}
@@ -233,7 +252,14 @@ where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64{
     let tag=pair_tag(crypto,origin,&node_pop::base64(&key))?;
     aegis_node_core::device::windows_credential::CredentialVault::inspect_existing(dir,&tag,|record|{
         if crypto.public_key().map_err(|_|EnrollError::Uncertain)?!=key{return Err(EnrollError::Uncertain);}
-        recover_saved_status(record,origin,owner,agent,crypto,clock,dispatch)
+        let (r,e)=recover_saved_status(record,origin,owner,agent,crypto,&mut clock,dispatch)?;
+        attest_saved_agent(record,origin,agent,crate::windows_https::dispatch_agent_settings)?;
+        let at=clock();
+        if at<e.checked_at_ms||at>=e.expires_at_ms||at>=r.agent_expires_at_ms||
+            at-e.checked_at_ms>=20_000||crypto.public_key().map_err(|_|EnrollError::Uncertain)?!=key{
+            return Err(EnrollError::Uncertain);
+        }
+        Ok((r,e))
     }).map_err(|_|EnrollError::Uncertain)?
 }
 
@@ -329,6 +355,17 @@ mod tests{
         saved["public_key_b64"]=json!(PK);
         saved["oauth"]["agent_credential_record"]["revokedAt"]=json!(120);
         assert!(inspect_saved(&serde_json::to_vec(&saved).unwrap(),origin,OWNER,AGENT,&mut Crypto,150).is_err());
+    }
+    #[test]fn agent_attestation_is_separate_and_bound_to_original_agent(){
+        let mut v=Vault::default();run(&mut v,STATE,response()).unwrap();
+        let bytes=v.record.as_ref().unwrap();let origin=pending().origin;
+        assert!(attest_saved_agent(bytes,origin,AGENT,|o,bearer|{
+            assert_eq!(o,origin);assert_eq!(Some(bearer),response()["agent_credential"].as_str());
+            Ok(serde_json::to_vec(&json!({"agent_id":AGENT,"handle":"winfixture"})).unwrap())
+        }).is_ok());
+        assert!(attest_saved_agent(bytes,origin,AGENT,|_,_|Ok(serde_json::to_vec(
+            &json!({"agent_id":"agt_ffffffffffffffff","handle":"winfixture"})).unwrap())).is_err());
+        assert!(attest_saved_agent(bytes,origin,AGENT,|_,_|Err(())).is_err());
     }
     #[test]fn recovery_requires_fresh_exact_remote_node_status(){
         let mut v=Vault::default();run(&mut v,STATE,response()).unwrap();
