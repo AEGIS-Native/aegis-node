@@ -18,6 +18,20 @@ class BackgroundPolicyTest {
             assertEquals(BackgroundObservation.RESTRICTED,observeBackground(p,s,1001))
         }
     }
+    @Test fun thermalSignalFallbackAndStricterGuardWin() {
+        val limits = ThermalLimits()
+        assertEquals(ThermalMode.NORMAL, thermalMode(null, 410, false, limits))
+        assertEquals(ThermalMode.NORMAL, thermalMode(-1, 410, false, limits))
+        assertEquals(ThermalMode.NORMAL, thermalMode(0, null, false, limits))
+        assertEquals(ThermalMode.UNAVAILABLE, thermalMode(null, null, false, limits))
+        assertEquals(ThermalMode.UNAVAILABLE, thermalMode(-1, Int.MIN_VALUE, false, limits))
+        assertEquals(ThermalMode.REDUCED, thermalMode(2, 410, false, limits))
+        assertEquals(ThermalMode.STOP, thermalMode(3, 410, false, limits))
+        assertEquals(ThermalMode.STOP, thermalMode(0, 450, false, limits))
+        assertEquals(ThermalMode.STOP, thermalMode(null, 450, false, limits))
+        assertEquals(ThermalMode.STOP, thermalMode(0, 410, true, limits))
+        assertEquals(ThermalMode.UNAVAILABLE, thermalMode(0, 410, false, ThermalLimits(460,420)))
+    }
     @Test fun missingStaleAndClockRegressionFailClosed() {
         assertEquals(BackgroundObservation.UNAVAILABLE,observeBackground(p,null,1001))
         assertEquals(BackgroundObservation.UNAVAILABLE,observeBackground(p,sample,6000))

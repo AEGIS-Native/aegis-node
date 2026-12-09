@@ -2,12 +2,28 @@ package aegis.node.platform
 
 import android.app.ActivityManager
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.Signature
+
+// Candidate defaults from NE-13 T2; validated before use. OEM/OS stricter signals win.
+internal data class ThermalLimits(val stopTenths: Int = 450, val resumeTenths: Int = 420, val stableMs: Long = 60_000) {
+    fun valid() = stopTenths in 1..450 && resumeTenths in 0 until stopTenths && stableMs >= 60_000
+}
+enum class ThermalMode { NORMAL, REDUCED, STOP, UNAVAILABLE }
+internal fun thermalMode(osStatus: Int?, batteryTenths: Int?, batteryOverheat: Boolean, limits: ThermalLimits): ThermalMode {
+    if (!limits.valid()) return ThermalMode.UNAVAILABLE
+    val status = osStatus?.takeIf { it in 0..6 }
+    val temp = batteryTenths?.takeIf { it in -400..1000 }
+    if (batteryOverheat || (status != null && status >= 3) || (temp != null && temp >= limits.stopTenths)) return ThermalMode.STOP
+    if (status == null && temp == null) return ThermalMode.UNAVAILABLE
+    return if (status == 2) ThermalMode.REDUCED else ThermalMode.NORMAL
+}
 
 // Read actual Android OS signals once on demand. No service, wake lock,
 // background permission request, polling, or inference of execution authority.
@@ -18,7 +34,8 @@ data class AndroidResourceSample(
     val thermalSafe: Boolean,
     val powerSaveMode: Boolean,
     val availableMemoryBytes: Long,
-    val lowMemory: Boolean
+    val lowMemory: Boolean,
+    val thermalMode: ThermalMode = if (thermalSafe) ThermalMode.NORMAL else ThermalMode.STOP
 ) {
     // Explicit installer limits only. Memory availability is advisory,
     // never an enforced limit or a CPU-time observation.
@@ -37,7 +54,6 @@ data class AndroidResourceSample(
 
 object AndroidResources {
     fun read(context: Context): AndroidResourceSample? {
-        if (Build.VERSION.SDK_INT < 29) return null
         return try {
             val now = System.currentTimeMillis()
             if (now !in 1..9007199254740991L) return null
@@ -46,18 +62,20 @@ object AndroidResources {
             val activity = context.getSystemService(ActivityManager::class.java) ?: return null
             val percent = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
             if (percent !in 0..100) return null
-            val thermal = when (power.currentThermalStatus) {
-                PowerManager.THERMAL_STATUS_NONE, PowerManager.THERMAL_STATUS_LIGHT -> true
-                PowerManager.THERMAL_STATUS_MODERATE, PowerManager.THERMAL_STATUS_SEVERE,
-                PowerManager.THERMAL_STATUS_CRITICAL, PowerManager.THERMAL_STATUS_EMERGENCY,
-                PowerManager.THERMAL_STATUS_SHUTDOWN -> false
-                else -> return null
-            }
+            val osStatus = if (Build.VERSION.SDK_INT >= 29) runCatching { power.currentThermalStatus }.getOrNull() else null
+            val batteryIntent = runCatching { context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }.getOrNull()
+            val batteryTenths = batteryIntent?.takeIf { it.hasExtra(BatteryManager.EXTRA_TEMPERATURE) }
+                ?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+            val overheat = batteryIntent?.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN) == BatteryManager.BATTERY_HEALTH_OVERHEAT
+            val mode = thermalMode(osStatus, batteryTenths, overheat, ThermalLimits())
+            // Legacy full-speed runner may only use NORMAL until the reduced-load
+            // worker path and hysteresis are connected; never silently run full speed when warm.
+            val thermal = mode == ThermalMode.NORMAL
             val mem = ActivityManager.MemoryInfo()
             activity.getMemoryInfo(mem)
             if (mem.availMem < 0 || mem.totalMem <= 0 || mem.availMem > mem.totalMem) return null
             AndroidResourceSample(now, percent, battery.isCharging, thermal,
-                power.isPowerSaveMode, mem.availMem, mem.lowMemory)
+                power.isPowerSaveMode, mem.availMem, mem.lowMemory, mode)
         } catch (_: Exception) { null }
     }
 }
