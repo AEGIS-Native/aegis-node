@@ -1,0 +1,29 @@
+name: win-gate
+# ATLAS MAIL-9BE35F2E (12-09): ONE bounded Windows gate (max 2 runs today, included minutes at 2x): cargo test of the aegis-node ROOT workspace on windows-latest of the commit BELOW this CI head, so the windows_* modules compile and their tests run (REX). No signing, no secrets.
+on:
+  push:
+    branches: ['rex/ci-win-**']
+permissions: { contents: read }
+jobs:
+  win:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 2 }
+      - name: environment
+        run: |
+          echo "ci head: $(git rev-parse HEAD)  source (parent): $(git rev-parse HEAD^)"
+          systeminfo | head -4 || true; rustc --version; cargo --version; rustup show active-toolchain || true
+      - name: cargo test (root workspace, locked)
+        id: t
+        continue-on-error: true
+        run: |
+          cargo test --locked 2>&1 | tee "$RUNNER_TEMP/win_test.log"; exit ${PIPESTATUS[0]}
+      - name: summary
+        if: always()
+        run: |
+          echo "test_step=${{ steps.t.outcome }}"
+          grep -E "^test result|error(\[E[0-9]+\])?:|warning: unused|running [0-9]+ tests|FAILED|panicked" "$RUNNER_TEMP/win_test.log" | head -60 || true
+          echo "windows tests listed:"; grep -E "windows_[a-z_]+::" "$RUNNER_TEMP/win_test.log" | head -40 || true
