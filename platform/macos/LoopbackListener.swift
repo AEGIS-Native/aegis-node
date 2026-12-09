@@ -10,6 +10,7 @@ final class LoopbackListener {
     private var waiter: CheckedContinuation<String, Error>?
     private var delivered: String?
     private var finished = false
+    private var armedState: String?
 
     /// Starts the listener; returns the port the OS gave (1024-65535).
     func start() async throws -> UInt16 {
@@ -37,6 +38,9 @@ final class LoopbackListener {
             }
         }
     }
+
+    /// The state of THIS pairing. A return with any other state (or none, or two) is answered 404 and does not end the wait.
+    func arm(state: String) { queue.async { self.armedState = state } }
 
     /// The request target ("/device/return?code=...") of the one valid return, or PairingError.expired after the timeout.
     func waitForReturn(timeout: TimeInterval) async throws -> String {
@@ -75,8 +79,10 @@ final class LoopbackListener {
             let hostOk = host == "127.0.0.1:" + String(self.port)
             let target = first.count == 3 && first[0] == "GET" ? first[1] : ""
             let path = target.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
-            let accept = hostOk && path == PairingCore.returnPath && !self.finished && self.delivered == nil
-            let body = accept ? "Connected. You can close this tab and go back to the Aegis node app." : "Not found."
+            let states = (URLComponents(string: "http://127.0.0.1" + target)?.queryItems ?? []).filter { $0.name == "state" }.map { $0.value ?? "" }
+            let stateOk = self.armedState != nil && states.count == 1 && PairingCore.sameText(states[0], self.armedState!)
+            let accept = hostOk && path == PairingCore.returnPath && stateOk && !self.finished && self.delivered == nil
+            let body = accept ? "Return received. Go back to the Aegis node app; it shows the result." : "Not found."
             let reply = "HTTP/1.1 " + (accept ? "200 OK" : "404 Not Found") + "\r\ncontent-type: text/plain; charset=utf-8\r\ncache-control: no-store\r\nreferrer-policy: no-referrer\r\nconnection: close\r\ncontent-length: " + String(body.utf8.count) + "\r\n\r\n" + body
             connection.send(content: Data(reply.utf8), completion: .contentProcessed { _ in connection.cancel() })
             if accept {

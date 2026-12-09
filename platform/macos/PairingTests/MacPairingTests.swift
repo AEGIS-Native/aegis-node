@@ -45,6 +45,8 @@ final class MacPairingTests: XCTestCase {
         fails("/device/return?state=state-abc", .codeInvalid)
         fails("/device/return?code=devc_short&state=state-abc", .codeInvalid)
         fails("/device/return?code=" + code + "&state=state-abc", .expired, at: p.createdAt.addingTimeInterval(601))
+        fails("/device/return?code=" + code + "&state=state-abc&state=state-abc", .returnInvalid)
+        fails("/device/return?code=" + code + "&code=" + code + "&state=state-abc", .returnInvalid)
     }
 
     func testExchangeBodyIsFormEncodedWithTheExactRedirect() {
@@ -112,12 +114,20 @@ final class MacPairingTests: XCTestCase {
     func testLoopbackListenerAnswersOnlyTheReturnPathOnceAndThenCloses() async throws {
         let listener = LoopbackListener()
         let port = try await listener.start()
+        listener.arm(state: "y")
         XCTAssertGreaterThanOrEqual(port, 1024)
         let other = try await get(port, "/favicon.ico")
         XCTAssertEqual(other.0, 404)
+        // a return with another state, no state or two states is NOT the answer: 404, and the wait goes on
+        for bad in ["/device/return?code=x&state=wrong", "/device/return?code=x", "/device/return?code=x&state=y&state=y", "/device/return?code=x&state=wrong&state=y"] {
+            let refused = try await get(port, bad)
+            XCTAssertEqual(refused.0, 404, bad)
+        }
         async let waited = listener.waitForReturn(timeout: 10)
         let ok = try await get(port, "/device/return?code=x&state=y")
         XCTAssertEqual(ok.0, 200)
+        XCTAssertFalse(ok.1.contains("Connected"), "the browser page must not claim success before the app has checked and saved")
+        XCTAssertTrue(ok.1.hasPrefix("Return received."))
         let returned = try await waited
         XCTAssertEqual(returned, "/device/return?code=x&state=y")
         try await Task.sleep(nanoseconds: 300_000_000)
@@ -127,6 +137,7 @@ final class MacPairingTests: XCTestCase {
     func testLoopbackListenerTimesOut() async throws {
         let listener = LoopbackListener()
         _ = try await listener.start()
+        listener.arm(state: "y")
         do { _ = try await listener.waitForReturn(timeout: 0.3); XCTFail("must time out") } catch { XCTAssertEqual(error as? PairingError, .expired) }
     }
 

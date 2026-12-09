@@ -6,6 +6,7 @@ set -euo pipefail
 [[ "$(uname -s)" = Darwin ]] || { echo "macOS host required" >&2; exit 2; }
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 out="${1:-$root/target/mac-app}"
+case "$out" in "$root"/target/*|"${RUNNER_TEMP:-/nonexistent}"/*|"${TMPDIR:-/nonexistent}"/*|/tmp/*) ;; *) echo "OUT_DIR must be under $root/target, a temp dir or RUNNER_TEMP (it is wiped): $out" >&2; exit 2;; esac
 arch="$(uname -m)"
 case "$arch" in arm64) target=aarch64-apple-darwin;; x86_64) target=x86_64-apple-darwin;; *) echo "unsupported arch $arch" >&2; exit 2;; esac
 rm -rf "$out"; mkdir -p "$out"

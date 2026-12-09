@@ -60,6 +60,9 @@ enum PairingCore {
         allowed.insert(charactersIn: "-._~")
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
     }
+    static func sameText(_ a: String, _ b: String) -> Bool {
+        a.utf8.count == b.utf8.count && zip(a.utf8, b.utf8).reduce(0) { $0 | ($1.0 ^ $1.1) } == 0
+    }
     static func cleanLabel(_ raw: String) -> String {
         let squeezed = raw.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
         let plain = String(squeezed.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7f && $0 != "<" && $0 != ">" })
@@ -86,10 +89,13 @@ enum PairingCore {
         guard let parts = URLComponents(string: "http://127.0.0.1" + target), parts.path == returnPath else { throw PairingError.returnInvalid }
         if now.timeIntervalSince(pending.createdAt) > pendingTTL || now < pending.createdAt { throw PairingError.expired }
         var params: [String: String] = [:]
-        for item in parts.queryItems ?? [] { params[item.name] = item.value ?? "" }
+        for item in parts.queryItems ?? [] {
+            if params[item.name] != nil { throw PairingError.returnInvalid } // a repeated parameter is refused, never last-wins
+            params[item.name] = item.value ?? ""
+        }
         if let iss = params["iss"], !iss.isEmpty, iss != origin { throw PairingError.returnInvalid }
         let state = params["state"] ?? ""
-        guard !state.isEmpty, state.utf8.count == pending.state.utf8.count, zip(state.utf8, pending.state.utf8).reduce(0, { $0 | ($1.0 ^ $1.1) }) == 0 else { throw PairingError.stateMismatch }
+        guard !state.isEmpty, sameText(state, pending.state) else { throw PairingError.stateMismatch }
         if let error = params["error"], !error.isEmpty { throw error == "access_denied" ? PairingError.consentDenied : PairingError.server(String(error.prefix(40))) }
         guard let code = params["code"], code.range(of: "^devc_[0-9a-f]{64}$", options: .regularExpression) != nil else { throw PairingError.codeInvalid }
         return code

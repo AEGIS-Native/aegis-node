@@ -36,10 +36,12 @@ final class PairingModel: ObservableObject {
             storageNote = prepared.storage.dataProtection ? "Key: protected app Keychain." : "Key: this Mac's login Keychain (test build, not the protected app Keychain)."
             let port = try await loopback.start()
             let pending = PairingCore.newPending(port: port, publicKey: prepared.publicKey)
+            loopback.arm(state: pending.state)
             let url = PairingCore.authorizeURL(pending, label: Host.current().localizedName ?? "Mac")
             guard NSWorkspace.shared.open(url) else { loopback.cancel(); throw PairingError.listener }
             let target = try await loopback.waitForReturn(timeout: PairingCore.pendingTTL)
             phase = .finishing
+            NSApp.activate(ignoringOtherApps: true) // bring this window back: the result is shown HERE, not in the browser tab
             let code = try PairingCore.parseReturn(target: target, pending: pending)
             let paired = try await exchange(code: code, pending: pending, storage: prepared.storage)
             try PairingStore.save(paired, storage: prepared.storage)
