@@ -116,6 +116,24 @@ impl WindowsCpuDevice{
     pub(super) fn release_proven_unstarted_claim(&mut self,key:&str,now:u64)->Result<()>{
         self.ready()?;let r=self.window.release_proven_unstarted_claim(key,now);self.commit(r)
     }
+    // Test-only first-return composition with the same fresh grant and
+    // exact candidate checks as Unix. Never called by the shipping host.
+    #[cfg(test)]
+    fn stage_fixed_return(&self,binding:&crate::hub_binding::HubBinding,grant:&AdmissionGrant,
+        origin:&str,handle:&str,retry_key:&str,now:u64,max_age_ms:u64)->Result<()>{
+        self.ready()?;
+        if now<self.window.last_now_ms||now>=self.window.expires_at_ms||
+            self.window.pending_claim().is_some()||self.window.leases.values().any(|c|c.active.is_some()){
+            return Err(StoreError::ReturnDenied);
+        }
+        let candidates=super::snapshot::cpu_recovery_candidates(&self.window,&self.usage)?;
+        let c=candidates.iter().find(|c|c.attempt.scope.lease==binding.lease_id).ok_or(StoreError::Missing)?;
+        let content=crate::worker_contract::fixed_artifact();
+        let digest=super::ed25519_seed::sha256(content.as_bytes());
+        binding.prepare_return(c,grant,digest,now,max_age_ms).map_err(|_|StoreError::ReturnDenied)?;
+        let bytes=super::return_journal::encode_return(binding,origin,handle,retry_key,&content,digest,true,&[])?;
+        self.files.stage_return(c,bytes.as_bytes())
+    }
     // Trusted caller must supply positive exact worker exit and Job drain.
     // No refund. Uncertain outcomes leave the original attempt fenced.
     pub(super) fn confirm_stopped(&mut self,a:&Attempt)->Result<()>{

@@ -184,16 +184,44 @@ impl SnapshotFiles {
         Ok(Self{dir:dir.to_owned(),_directories:directories,_lock:lock,volume,
             published:!fresh,loaded:false,poisoned:false})
     }
+    // No-clobber journal publication under the original exclusive lock.
+    // A partial staging record is fenced, never overwritten or deleted.
+    // Idempotent readback is allowed only for identical canonical bytes.
+    pub(super) fn publish_return_record(&self,name:&str,bytes:&[u8])->Result<()>{
+        if self.poisoned||!self.published||name.is_empty()||name.len()>256||
+            !name.starts_with("return-")||!name.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'))||
+            bytes.is_empty()||bytes.len()>262144{return Err(StoreError::ReturnDenied);}
+        let path=self.dir.join(name);
+        let next=self.dir.join(format!("{name}.next"));
+        if !absent(&next)?{return Err(StoreError::RecoveryRequired);}
+        let exact=|p:&Path|->Result<()>{
+            let mut f=pin_read_only_file(p,self.volume)?;
+            let mut raw=Vec::new();(&mut f).take(262145).read_to_end(&mut raw)?;
+            if raw!=bytes{return Err(StoreError::ReturnDenied);}Ok(())
+        };
+        if !absent(&path)?{return exact(&path);}
+        let mut f=file(&next,true,true,self.volume)?;
+        f.write_all(bytes)?;f.sync_all()?;drop(f);
+        publish_new(&next,&path)?;
+        exact(&path)
+    }
+    // First-submission storage primitive. Still not an authorization or
+    // dispatch. No production caller until independent Windows gates.
+    #[cfg(test)]
+    pub(super) fn stage_return(&self,c:&crate::Candidate,bytes:&[u8])->Result<()>{
+        let name=super::return_journal::return_name(c)?;
+        if !self.loaded||!absent(&self.dir.join(format!("{name}.intent")))?||
+            !absent(&self.dir.join(format!("{name}.receipt")))?{
+            return Err(StoreError::RecoveryRequired);
+        }
+        self.publish_return_record(&name,bytes)
+    }
     // Exact canonical spool/intent under the original lock. Never create,
     // repair, read a caller path, or follow a reparse/hardlink.
     pub(super) fn with_return_spool<T>(&self,c:&crate::Candidate,
         read:impl FnOnce(&[u8],&[u8])->T)->Result<Option<T>>{
-        let a=&c.attempt;let lease=&a.scope.lease;
-        if self.poisoned||!self.published||lease.is_empty()||lease.len()>128||
-            !lease.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-')){
-            return Err(StoreError::ReturnDenied);
-        }
-        let name=format!("return-{}-{}-{}.json",lease,a.scope.epoch,a.id);
+        if self.poisoned||!self.published{return Err(StoreError::ReturnDenied);}
+        let name=super::return_journal::return_name(c)?;
         let spool=self.dir.join(&name);let intent=self.dir.join(format!("{name}.intent"));
         let receipt=self.dir.join(format!("{name}.receipt"));
         if absent(&intent)?{

@@ -3,6 +3,9 @@
 #[cfg(any(unix, windows, test))]
 #[path = "device_snapshot.rs"]
 mod snapshot;
+#[cfg(any(unix,windows,test))]
+#[path = "return_journal.rs"]
+mod return_journal;
 #[cfg(windows)]
 #[path = "windows_snapshot.rs"]
 mod windows_snapshot;
