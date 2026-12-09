@@ -12,6 +12,9 @@ mod windows_acl;
 #[cfg(windows)]
 #[path = "windows_credential.rs"]
 pub mod windows_credential;
+#[cfg(windows)]
+#[path = "windows_key.rs"]
+pub mod windows_key;
 #[cfg(unix)]
 #[path = "device_store.rs"]
 pub mod store;
