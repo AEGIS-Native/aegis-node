@@ -1,0 +1,41 @@
+name: win-gate
+# (12-09) Windows stack gate on AKI newest tip 4f7247fc (ATLAS MAIL-676A1C33, AKI MAIL-6D4F46C9): cargo test of the ROOT workspace and of connect_adapter, each with its own cargo exit code; the job fails if either fails. No signing, no secrets, no real credentials.
+on:
+  push:
+    branches: ['rex/ci-win-**']
+permissions: { contents: read }
+jobs:
+  win:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 2 }
+      - name: environment
+        run: |
+          echo "ci head: $(git rev-parse HEAD)  source (parent): $(git rev-parse HEAD^)"
+          rustc --version; cargo --version
+      - name: cargo test root (locked, nocapture)
+        id: root
+        continue-on-error: true
+        run: |
+          set +e
+          cargo test --locked -- --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/root.log"
+          rc=${PIPESTATUS[0]}; echo "CARGO_RC_ROOT=$rc" | tee -a "$RUNNER_TEMP/root.log"; echo "cargo_rc=$rc" >> "$GITHUB_OUTPUT"; exit $rc
+      - name: cargo test connect_adapter (locked, nocapture)
+        id: adapter
+        continue-on-error: true
+        run: |
+          set +e
+          cd connect_adapter
+          cargo test --locked -- --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/adapter.log"
+          rc=${PIPESTATUS[0]}; echo "CARGO_RC_ADAPTER=$rc" | tee -a "$RUNNER_TEMP/adapter.log"; echo "cargo_rc=$rc" >> "$GITHUB_OUTPUT"; exit $rc
+      - name: summary
+        if: always()
+        run: |
+          echo "root=${{ steps.root.outcome }} rc=${{ steps.root.outputs.cargo_rc }} adapter=${{ steps.adapter.outcome }} rc=${{ steps.adapter.outputs.cargo_rc }}"
+          for f in root adapter; do echo "== $f"; grep -E "^test result|error(\[E[0-9]+\])?:|running [0-9]+ tests|FAILED|panicked|CARGO_RC|ignored|windows_pairing|windows_credential::tests|windows_job::native" "$RUNNER_TEMP/$f.log" | head -70 || true; done
+      - name: the job follows both cargo exit codes
+        if: steps.root.outcome != 'success' || steps.adapter.outcome != 'success'
+        run: exit 1
