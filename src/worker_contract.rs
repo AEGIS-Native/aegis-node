@@ -1,6 +1,9 @@
 //! Shared worker outcome contract. No platform runtime, launch, authority,
 //! or claim. Native implementations must prove the original stop semantics.
 use crate::{Attempt,Candidate};
+pub const FIXED_WORKLOAD:&str="sha256-zero-16m-v1";
+pub const FIXED_WORKLOAD_SHA256:&str="080acf35a507ac9849cfcba47dc2ad83e01b75663a516279c8b9d243b719643e";
+pub fn fixed_artifact()->String{format!("{FIXED_WORKLOAD} SHA256={FIXED_WORKLOAD_SHA256}")}
 /// Provider must distinguish a proven absence of execution from ambiguity.
 /// A transport timeout, lost acknowledgement or unknown process is Uncertain.
 pub enum Started<H>{Running(H),NotStarted,Uncertain}

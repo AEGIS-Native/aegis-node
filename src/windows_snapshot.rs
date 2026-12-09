@@ -69,6 +69,13 @@ pub(super) fn file(p:&Path,new:bool,write:bool,volume:u32)->Result<File>{
     verify_private_acl(&f,false)?;
     Ok(f)
 }
+// Loader-compatible read sharing only; refuse concurrent writes/deletes.
+pub(super) fn pin_read_only_file(p:&Path,volume:u32)->Result<File>{
+    let f=OpenOptions::new().read(true).share_mode(1).custom_flags(OPEN_REPARSE).open(p)?;
+    inspect(&f,false,Some(volume))?;
+    verify_private_acl(&f,false)?;
+    Ok(f)
+}
 // Same-directory no-replace publication for a fresh private record.
 // Not evidence of power-loss namespace durability.
 pub(super) fn publish_new(from:&Path,to:&Path)->Result<()>{

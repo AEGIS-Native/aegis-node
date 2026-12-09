@@ -381,6 +381,37 @@ pub(crate) mod native {
         }
     }
 
+    // A pinned release image and its directory handles stay alive for the
+    // entire invocation. Numeric arguments only; no mission text, shell,
+    // inherited handles or environment. Candidate path, NOT hard-cap proof.
+    pub(crate) fn run_fixed_candidate(image:crate::device::windows_fixed_image::PinnedFixedImage,
+        reserved:u64,wall_ms:u64,memory:u64,mut safe:impl FnMut()->bool)->CpuWorkerResult{
+        use std::os::windows::ffi::OsStrExt;
+        let Some(stop)=stop_at_cpu_us(reserved)else{return CpuWorkerResult::ProvenStopped;};
+        if !(1..=60_000).contains(&wall_ms)||!safe(){return CpuWorkerResult::ProvenStopped;}
+        let path=image.path().as_os_str().encode_wide().collect::<Vec<_>>();
+        if path.is_empty()||path.contains(&0)||path.contains(&34){return CpuWorkerResult::ProvenStopped;}
+        let mut command=vec![34u16];command.extend(path);
+        command.extend(format!("\" --aegis-fixed-v1 {stop} {wall_ms}").encode_utf16());command.push(0);
+        // SystemRoot is obtained from the OS, not inherited from the agent.
+        #[link(name="kernel32")]
+        extern "system"{fn GetSystemWindowsDirectoryW(buffer:*mut u16,size:u32)->u32;}
+        let mut root=[0u16;32768];
+        let n=unsafe{GetSystemWindowsDirectoryW(root.as_mut_ptr(),root.len() as u32)} as usize;
+        if n==0||n>=root.len()||root[..n].contains(&0){return CpuWorkerResult::ProvenStopped;}
+        let mut env="SystemRoot=".encode_utf16().collect::<Vec<_>>();env.extend_from_slice(&root[..n]);env.extend([0,0]);
+        let digest=match crate::device::windows_fixed_image::sha256(crate::worker_contract::fixed_artifact().as_bytes()){
+            Ok(v)=>v,Err(_)=>return CpuWorkerResult::ProvenStopped
+        };
+        let job=match JobGuard::guarded(memory,reserved){Ok(v)=>v,Err(_)=>return CpuWorkerResult::ProvenStopped};
+        let worker=match SuspendedWorker::create(job,image.path(),command,env){
+            Ok(v)=>v,Err(_)=>return CpuWorkerResult::Uncertain
+        };
+        let result=worker.run_guarded(reserved,wall_ms,digest,safe);
+        drop(image);
+        result
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;

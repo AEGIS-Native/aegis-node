@@ -18,6 +18,9 @@ pub mod windows_key;
 #[cfg(windows)]
 #[path = "windows_cpu_device.rs"]
 mod windows_cpu_device;
+#[cfg(windows)]
+#[path = "windows_fixed_image.rs"]
+pub(crate) mod windows_fixed_image;
 #[cfg(unix)]
 #[path = "device_store.rs"]
 pub mod store;
