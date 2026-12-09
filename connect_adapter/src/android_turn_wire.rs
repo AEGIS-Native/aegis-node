@@ -368,7 +368,9 @@ pub fn make_consent(host: Host, binding: &EnrollmentBinding, r: &TurnRequest) ->
             checked_at_ms: r.consent_checked_at_ms,
             expires_at_ms: r.consent_expires_at_ms,
             limit: Budget {
-                compute_units: r.per_wake_cpu_us,
+                // Cumulative owner allocation; actual worker admission still
+                // checks the independently verified per-workload enforcement.
+                compute_units: r.per_day_cpu_us,
                 ai_tokens: 0,
             },
         },

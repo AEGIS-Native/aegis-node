@@ -463,6 +463,21 @@ impl CpuTimeDevice{
     pub fn node_id(&self)->&str{self.0.node_id()}
     pub fn expires_at_ms(&self)->u64{self.0.expires_at_ms()}
     pub fn new_lease_slots(&self,now:u64)->Result<usize>{self.0.new_lease_slots(now)}
+    /// Grow the existing allocation's lease table by one, only for a new
+    /// locally admissible verified workload. No new budget, no tombstone
+    /// deletion, no slot release on revoke. The existing snapshot byte limit
+    /// remains the real storage guard (scope strings <=256 bytes each).
+    pub fn ensure_cpu_lease_slot(&mut self,required:u64,now:u64)->Result<()>{
+        self.0.ready()?;
+        let w=&self.0.window;
+        if required==0||required>w.remaining.compute_units||w.claim_hold.is_some()||
+            w.leases.values().any(|c|c.active.is_some()){return Err(StoreError::RecoveryRequired);}
+        if self.new_lease_slots(now)?>0{return Ok(());}
+        let bytes=encode(w,true,&self.0.cpu_usage)?;
+        if bytes.len().checked_add(4096).is_none_or(|n|n>MAX_BYTES){return Err(StoreError::Device(DeviceDeny::LeaseLimit));}
+        self.0.window.max_leases=w.max_leases.checked_add(1).ok_or(StoreError::Device(DeviceDeny::LeaseLimit))?;
+        self.0.persist()
+    }
     pub fn preview_cpu_us(&self,owner:ProfiledBudget<'_>,observed:ProfiledResources<'_>,
         enforced:ProfiledResources<'_>,now:u64)->Result<u64>{
         let minimum=ProfiledBudget{profile:CPU_TIME_US_V1,budget:crate::Budget{compute_units:1,ai_tokens:0}};
@@ -702,6 +717,24 @@ mod tests{
         assert_eq!(s.remaining(),b(100,100));drop(s);
         let s=DurableDevice::open(&t.0).unwrap();assert_eq!(s.pending_claim(),None);
         assert!(s.new_lease_slots(1001).is_err());
+    }
+    #[test] fn android_slot_growth_preserves_debit_and_replay_after_restart(){
+        let t=Temp::new();let(mut a,mut o,mut g,mut r)=fixture();
+        a.reservation=b(20,0);o.required=a.reservation;g.required=a.reservation;g.owner_limit=b(100,0);r.ai=None;
+        let p=|budget|ProfiledBudget{profile:CPU_TIME_US_V1,budget};
+        let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:r};
+        let mut s=CpuTimeDevice::create(&t.0,"node".into(),p(b(100,0)),100,1000,1).unwrap();
+        s.hold_claim(ClaimHold{key:"old".into(),mission:"m".into(),agent:"a".into(),policy_revision:1,required:a.reservation},p(a.reservation),p(b(100,0)),sample,sample,101).unwrap();
+        assert!(s.ensure_cpu_lease_slot(20,102).is_err());
+        s.begin_held_claim("old",a.clone(),&o,&g,p(a.reservation),p(b(100,0)),sample,sample,102).unwrap();
+        assert!(s.ensure_cpu_lease_slot(20,103).is_err());
+        let c=s.finish_after_reap(&a,[1;32],7,103).unwrap();
+        assert_eq!(s.new_lease_slots(104).unwrap(),0);
+        assert!(s.ensure_cpu_lease_slot(81,104).is_err());
+        s.ensure_cpu_lease_slot(20,104).unwrap();s.ensure_cpu_lease_slot(20,104).unwrap();
+        drop(s);let s=CpuTimeDevice::open(&t.0).unwrap();
+        assert_eq!(s.remaining_cpu_us(),80);assert_eq!(s.new_lease_slots(104).unwrap(),1);
+        assert_eq!(s.candidate("l").unwrap(),Some((c,7)));
     }
     #[test] fn reconciled_rollover_keeps_original_debit_snapshot_and_lease_tombstone(){
         let t=Temp::new();let(mut a,mut o,mut g,mut r)=fixture();

@@ -11,6 +11,8 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import java.util.concurrent.atomic.AtomicBoolean
@@ -76,7 +78,7 @@ internal object AndroidBackground {
         started
     }
     fun pause(c: Context): Boolean = synchronized(lock) {
-        turns.stopCurrent()
+        if (!turns.stopCurrent()) serviceActive=false
         val committed = prefs(c).edit().putBoolean("enabled",false)
             .putString("ui_state", NodeUiState.PAUSED.name)
             .remove("active_mission").remove("active_started_ms")
@@ -276,10 +278,14 @@ class NodeForegroundService : Service() {
             }
         } catch (_: Exception) { failure="Runtime stopped; reconcile before restart" }
         finally {
-            AndroidBackground.turns.release(run)
-            // Keep the service active flag until the native turn is finished.
-            AndroidBackground.serviceFinished(this,policy,failure)
-            stopSelf(startId)
+            // Serialize teardown with Activity Start on the main thread;
+            // don't let a new runner race an old service instance's stopSelf.
+            Handler(Looper.getMainLooper()).post {
+                AndroidBackground.turns.release(run)
+                token=null
+                stopSelf(startId)
+                AndroidBackground.serviceFinished(this,policy,failure)
+            }
         }
     }
     override fun onDestroy() {

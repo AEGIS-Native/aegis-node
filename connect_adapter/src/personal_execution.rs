@@ -53,6 +53,7 @@ where T:SessionTransport,S:DeviceConsentSource,P:PlatformSafetySource{
     };
     let (owner,observed,enforced,now,supply)=gate().ok_or_else(deny)?;
     if !supply.matches_device(device){return Err(deny());}
+    if platform==Platform::Android{device.ensure_cpu_lease_slot(required.budget.compute_units,now)?;}
     if device.new_lease_slots(now)?==0{return Err(deny());}
     device.hold_claim(ClaimHold{key:key.into(),mission:selected.issue_id().into(),agent:agent.into(),
         policy_revision:selected.policy_revision(),required:required.budget},required,owner,observed,enforced,now)?;
