@@ -1,0 +1,114 @@
+//! Source-only Windows installer/host composition. No service, daemon,
+//! scheduled task, public signer, remote claim or worker activation.
+//! The caller is the trusted owner application; paths/slot/hash/selection
+//! must originate in an independently verified installation, not a mission.
+use crate::{windows_browser::{self,Selection},personal_enrollment::EnrollError,
+    node_enrollment::{EnrollmentBinding,StatusEvidence},
+    device_authority::verified_status_deadline};
+use aegis_node_core::device::windows_runtime::{inspect_installed_worker,WorkerInspection};
+use std::path::PathBuf;
+
+pub struct WindowsInstallation{
+    pub key_dir:PathBuf,
+    pub receipt_dir:PathBuf,
+    pub ledger_dir:PathBuf,
+    pub worker_dir:PathBuf,
+    pub slot_tag:[u8;32],
+    pub worker_release_sha256:[u8;32],
+    pub owner:String,
+    pub agent:String,
+    pub label:String,
+}
+#[derive(Debug,PartialEq,Eq)]
+pub enum HostError{Configuration,PairingUnverified,StatusUnverified}
+#[derive(Debug)]
+pub struct HostInspection{
+    pub binding:EnrollmentBinding,
+    pub node_status:StatusEvidence,
+    pub agent_credential_id:String,
+    pub agent_expires_at_ms:u64,
+    pub worker:WorkerInspection,
+}
+impl HostInspection{
+    // No capability publication or worker launch until Hub accepts the
+    // bounded CPU semantics and independent installation/runtime gates pass.
+    pub const fn execution_enabled(&self)->bool{false}
+}
+pub struct WindowsHost{installation:WindowsInstallation}
+impl WindowsHost{
+    pub fn open_installation(installation:WindowsInstallation)->Result<Self,HostError>{
+        let dirs=[&installation.key_dir,&installation.receipt_dir,&installation.ledger_dir,&installation.worker_dir];
+        for (i,p) in dirs.iter().enumerate(){
+            if !p.is_absolute()||dirs.iter().skip(i+1).any(|q|p==q||p.starts_with(q)||q.starts_with(p)){
+                return Err(HostError::Configuration);
+            }
+        }
+        if installation.slot_tag==[0;32]||installation.worker_release_sha256==[0;32]||
+            !crate::node_enrollment::id(&installation.owner,"own_")||
+            !crate::node_enrollment::id(&installation.agent,"agt_")||
+            installation.label.trim().is_empty()||installation.label.encode_utf16().count()>80||
+            installation.label.chars().any(|c|c.is_control()||matches!(c,'<'|'>')){
+            return Err(HostError::Configuration);
+        }
+        // Opening is validation only, not provisioning or authorization.
+        // Existing native vault/ledger/image checks enforce actual NTFS
+        // identity, private ACLs, no-reparse and lock rules when accessed.
+        Ok(Self{installation})
+    }
+    fn selection(&self)->Selection<'_>{Selection{owner:&self.installation.owner,
+        agent:&self.installation.agent,label:&self.installation.label}}
+    /// Explicit interactive owner action on a host worker thread, not UI
+    /// event-loop thread. HWND must be the app's own top-level window.
+    /// Do not retry on failure: uncertain OAuth mutations require reconciliation.
+    /// This method never initializes or replaces an existing key or ledger.
+    pub fn pair_once(&mut self,window:usize,clock:impl FnMut()->u64)->Result<EnrollmentBinding,HostError>{
+        let i=&self.installation;
+        let receipt=windows_browser::pair_native(self.selection(),&i.receipt_dir,&i.key_dir,
+            &i.slot_tag,window as *mut std::ffi::c_void,clock).map_err(|_|HostError::PairingUnverified)?;
+        Ok(receipt.binding)
+    }
+    /// Fresh sealed receipt + exact remote node status, then inspect the
+    /// original CPU ledger and pinned Worker package. No implicit pairing,
+    /// claim, candidate submission, new allocation or recovery mutation.
+    /// A previous result must not be used as cached authority.
+    pub fn recover_and_inspect(&mut self,mut clock:impl FnMut()->u64,
+        status_max_age_ms:u64)->Result<HostInspection,HostError>{
+        let i=&self.installation;
+        let (r,e)=windows_browser::recover_native(self.selection(),&i.receipt_dir,&i.key_dir,
+            &i.slot_tag,&mut clock).map_err(|_|HostError::StatusUnverified)?;
+        let now=clock();
+        if verified_status_deadline(&r.binding,&e,status_max_age_ms,now).is_none()||
+            now>=r.agent_expires_at_ms{return Err(HostError::StatusUnverified);}
+        let worker=inspect_installed_worker(&i.ledger_dir,&i.worker_dir,&i.worker_release_sha256,
+            &r.binding.identity.node,now);
+        // Local inspection can block. Recheck original status evidence
+        // against the current clock before returning even diagnostics.
+        let finished=clock();
+        if finished<now||verified_status_deadline(&r.binding,&e,status_max_age_ms,finished).is_none()||
+            finished>=r.agent_expires_at_ms{return Err(HostError::StatusUnverified);}
+        Ok(HostInspection{binding:r.binding,node_status:e,agent_credential_id:r.agent_credential_id,
+            agent_expires_at_ms:r.agent_expires_at_ms,worker})
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn fixture()->WindowsInstallation{
+        let r=std::env::temp_dir().join("aegis-host-missing-fixture");
+        WindowsInstallation{key_dir:r.join("key"),receipt_dir:r.join("receipt"),ledger_dir:r.join("ledger"),
+            worker_dir:r.join("worker"),slot_tag:[1;32],worker_release_sha256:[2;32],
+            owner:"own_1111111111111111".into(),agent:"agt_2222222222222222".into(),label:"Windows test".into()}
+    }
+    #[test]fn invalid_installation_has_no_side_effects(){
+        let mut i=fixture();i.ledger_dir=i.receipt_dir.clone();
+        assert!(matches!(WindowsHost::open_installation(i),Err(HostError::Configuration)));
+        let mut i=fixture();i.worker_dir=i.key_dir.join("child");
+        assert!(matches!(WindowsHost::open_installation(i),Err(HostError::Configuration)));
+        let mut i=fixture();i.slot_tag=[0;32];
+        assert!(matches!(WindowsHost::open_installation(i),Err(HostError::Configuration)));
+    }
+    #[test]fn invalid_window_denies_before_pairing(){
+        let mut h=WindowsHost::open_installation(fixture()).unwrap();
+        assert!(matches!(h.pair_once(0,||panic!("must not read clock")),Err(HostError::PairingUnverified)));
+    }
+}

@@ -23,6 +23,8 @@ mod windows_loopback;
 mod windows_browser;
 #[cfg(any(windows,test))]
 mod windows_https;
+#[cfg(windows)]
+pub mod windows_host;
 
 #[cfg(unix)]
 pub mod personal_cpu;

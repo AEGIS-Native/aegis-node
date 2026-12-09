@@ -24,6 +24,9 @@ mod windows_cpu_device;
 #[cfg(windows)]
 #[path = "windows_fixed_image.rs"]
 pub(crate) mod windows_fixed_image;
+#[cfg(windows)]
+#[path = "windows_runtime.rs"]
+pub mod windows_runtime;
 #[cfg(unix)]
 #[path = "device_store.rs"]
 pub mod store;

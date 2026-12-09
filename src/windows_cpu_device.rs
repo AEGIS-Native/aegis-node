@@ -27,6 +27,19 @@ impl WindowsCpuDevice{
         let (window,usage)=files.load(true)?;
         Ok(Self{files,window,usage,poisoned:false})
     }
+    // Read-only inspection under the original exclusive snapshot lock.
+    pub(super) fn inspect_existing(&self,expected_node:&str,now:u64)->super::windows_runtime::WorkerInspection{
+        use super::windows_runtime::WorkerInspection::*;
+        if self.poisoned||self.window.pending_claim().is_some()||
+            self.window.leases.values().any(|c|c.active.is_some()){return RecoveryRequired;}
+        if self.window.node_id()!=expected_node{return WrongNode;}
+        if self.window.leases.values().any(|c|c.candidate.is_some()){return CandidatePending;}
+        if now==0||now<self.window.starts_at_ms||now<self.window.last_now_ms||
+            now>=self.window.expires_at_ms{return ClosedWindow;}
+        let remaining=self.window.remaining().compute_units;
+        if remaining==0{return NoCapacity;}
+        InspectedDisabled{remaining_cpu_us:remaining,expires_at_ms:self.window.expires_at_ms}
+    }
     fn ready(&self)->Result<()>{
         if self.poisoned{return Err(StoreError::Poisoned);}Ok(())
     }
@@ -168,6 +181,17 @@ mod tests{
         d.hold_claim(hold(),budget(20),budget(100),observed(100),observed(100),101).unwrap();
         d.begin_held_claim("task-1",a.clone(),&o,&g,budget(20),budget(100),observed(100),observed(100),102).unwrap();
         (d,a)
+    }
+    #[test]fn inspection_never_confuses_candidate_or_recovery_with_available_worker(){
+        use super::super::windows_runtime::WorkerInspection::*;
+        let t=Temp::new();let(mut d,a)=charged(&t.0);
+        assert_eq!(d.inspect_existing("node",103),RecoveryRequired);
+        d.settle_after_job(&a,CpuWorkerResult::Completed{digest:[1;32],used_cpu_us:7},102,700,103).unwrap();
+        assert_eq!(d.inspect_existing("node",104),CandidatePending);
+        drop(d);
+        let d=WindowsCpuDevice::open(&t.0).unwrap();
+        assert_eq!(d.inspect_existing("wrong",104),WrongNode);
+        assert_eq!(d.inspect_existing("node",104),CandidatePending);
     }
     #[test]fn job_uncertainty_preserves_charge_and_restart_fence(){
         let t=Temp::new();let(mut d,a)=charged(&t.0);
