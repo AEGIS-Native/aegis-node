@@ -397,10 +397,27 @@ impl CpuTimeDevice{
             w.remaining.compute_units>daily{return false;}
         match w.compute_sample.last{
             None=>w.claim_hold.is_none()&&w.remaining.compute_units==daily&&w.leases.values().all(|c|
-                c.scope.expires_at_ms<=start&&c.active.is_none()&&c.candidate.is_some()),
+                c.scope.expires_at_ms<=start&&Self::reconciled_terminal(c)),
             Some(o)=>o.availability==Availability::Available(daily)&&
                 w.compute_sample.remaining.is_some_and(|n|n<=daily),
         }
+    }
+    // CPU profile has no reopen-for-revision API. Ready with a retained
+    // begun attempt id is the existing durable proven-stop tombstone.
+    // Never infer a stop from expiry of an active or never-started lease.
+    fn proven_stopped(c:&Core)->bool{
+        c.phase==Phase::Ready&&c.last_id>0&&c.active.is_none()&&c.candidate.is_none()
+    }
+    fn reconciled_terminal(c:&Core)->bool{
+        c.active.is_none()&&((c.phase==Phase::Candidate&&c.candidate.is_some())||Self::proven_stopped(c))
+    }
+    /// Read only. An interrupted workload is not a new mission grant.
+    /// Retain its full reservation and wait until the original lease lapses.
+    pub fn has_unexpired_stopped_lease(&self,now:u64)->Result<bool>{
+        self.0.ready()?;
+        let w=&self.0.window;
+        if now<w.last_now_ms||now<w.starts_at_ms{return Err(StoreError::Device(DeviceDeny::ClockRegression));}
+        Ok(w.leases.values().any(|c|Self::proven_stopped(c)&&c.scope.expires_at_ms>now))
     }
     /// Same owner allocation, new nonoverlapping period, no historical work.
     /// The caller supplies fresh authorized policy and trusted time. A used
@@ -439,8 +456,8 @@ impl CpuTimeDevice{
         let deny=||StoreError::RecoveryRequired;
         if node!=w.node_id()||start<w.expires_at_ms||now<w.last_now_ms||start==0||start>now||now>=end||
             end>JSON_SAFE_MAX||end-start>86_400_000||daily==0||daily>JSON_SAFE_MAX||w.remaining.ai_tokens!=0||
-            w.claim_hold.is_some()||w.leases.is_empty()||w.leases.values().any(|c|c.active.is_some()||
-                c.scope.expires_at_ms>start||c.candidate.is_none()){return Err(deny());}
+            w.claim_hold.is_some()||w.leases.is_empty()||w.leases.values().any(|c|
+                c.scope.expires_at_ms>start||!Self::reconciled_terminal(c)){return Err(deny());}
         let old_cap=match w.compute_sample.last{
             Some(Observation{availability:Availability::Available(n),..})=>n,
             None if w.leases.values().all(|c|c.scope.expires_at_ms<=w.starts_at_ms)=>w.remaining.compute_units,
@@ -450,7 +467,8 @@ impl CpuTimeDevice{
         let current:Vec<_>=self.recovery_candidates()?.into_iter().filter(|c|c.attempt.scope.expires_at_ms>w.starts_at_ms).collect();
         if verified.len()!=current.len()||current.iter().any(|c|verified.iter().filter(|v|*v==c).count()!=1){return Err(deny());}
         for c in &current{if self.recovery_path(c)?.is_none(){return Err(deny());}}
-        let slots=w.max_leases.checked_add(current.len()).ok_or_else(deny)?;
+        let retired=w.leases.values().filter(|c|c.scope.expires_at_ms>w.starts_at_ms).count();
+        let slots=w.max_leases.checked_add(retired).ok_or_else(deny)?;
         let archive=self.0.dir.join(format!("cpu-window-{}-{}.state",w.starts_at_ms,w.expires_at_ms));
         let original=encode(w,true,&self.0.cpu_usage)?;
         let state=self.0.dir.join("device.state");
@@ -479,7 +497,7 @@ impl CpuTimeDevice{
         self.0.ready()?;
         let w=&self.0.window;
         if required==0||required>w.remaining.compute_units||w.claim_hold.is_some()||
-            w.leases.values().any(|c|c.active.is_some()){return Err(StoreError::RecoveryRequired);}
+            w.leases.values().any(|c|c.active.is_some())||self.has_unexpired_stopped_lease(now)?{return Err(StoreError::RecoveryRequired);}
         if self.new_lease_slots(now)?>0{return Ok(());}
         let bytes=encode(w,true,&self.0.cpu_usage)?;
         if bytes.len().checked_add(4096).is_none_or(|n|n>MAX_BYTES){return Err(StoreError::Device(DeviceDeny::LeaseLimit));}
@@ -830,6 +848,31 @@ mod tests{
         assert_eq!(s.remaining_cpu_us(),100);
         assert!(s.new_lease_slots(209).is_err());
         assert_eq!(s.new_lease_slots(210).unwrap(),8);
+    }
+    #[test] fn proven_stopped_lease_blocks_new_work_until_expiry_and_rolls_without_refund(){
+        let t=Temp::new();let(mut a,mut o,mut g,mut r)=fixture();
+        a.reservation=b(20,0);o.required=a.reservation;g.required=a.reservation;g.owner_limit=b(100,0);r.ai=None;
+        let p=|budget|ProfiledBudget{profile:CPU_TIME_US_V1,budget};
+        let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:r};
+        let mut s=CpuTimeDevice::create(&t.0,"node".into(),p(b(100,0)),100,1000,8).unwrap();
+        s.hold_claim(ClaimHold{key:"orig".into(),mission:"m".into(),agent:"a".into(),policy_revision:1,required:a.reservation},p(a.reservation),p(b(100,0)),sample,sample,101).unwrap();
+        s.begin_held_claim("orig",a.clone(),&o,&g,p(a.reservation),p(b(100,0)),sample,sample,102).unwrap();
+        assert!(s.renew_reconciled_allocation("node",1000,2000,100,1000,&[]).is_err());
+        s.confirm_stopped(&a).unwrap();
+        assert!(s.has_unexpired_stopped_lease(103).unwrap());
+        assert!(s.ensure_cpu_lease_slot(20,103).is_err());
+        assert_eq!(s.remaining_cpu_us(),80);
+        drop(s);let mut s=CpuTimeDevice::open(&t.0).unwrap();
+        assert!(s.has_unexpired_stopped_lease(999).unwrap());
+        assert!(!s.has_unexpired_stopped_lease(1000).unwrap());
+        let old=fs::read(t.0.join("device.state")).unwrap();
+        s.renew_reconciled_allocation("node",1000,2000,100,1000,&[]).unwrap();
+        drop(s);let s=CpuTimeDevice::open(&t.0).unwrap();
+        assert!(s.matches_allocated_day(1000,2000,100));
+        assert!(s.candidate("l").unwrap().is_none());
+        assert_eq!(s.remaining_cpu_us(),100);
+        assert_eq!(fs::read(t.0.join("cpu-window-100-1000.state")).unwrap(),old);
+        assert!(s.0.window.interrupted_attempt(&a));
     }
     #[test] fn fresh_owner_policy_changes_only_future_unused_period(){
         let t=Temp::new();

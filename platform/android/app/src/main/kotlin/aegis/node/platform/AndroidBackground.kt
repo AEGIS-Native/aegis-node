@@ -407,6 +407,12 @@ internal object AndroidNativeTurn {
                     if (measured!=null) NativeTurnOutcome.SUBMITTED else NativeTurnOutcome.REFUSED
                 }
                 1 -> { AndroidBackground.updateTurnState(c,policy,stop,NodeUiState.WAITING);NativeTurnOutcome.IDLE }
+                2 -> {
+                    // Exact proven stop, not a lost or ambiguous mutation.
+                    // Rust still fences the original unexpired lease/debit.
+                    AndroidBackground.updateTurnState(c,policy,stop,NodeUiState.WAITING)
+                    NativeTurnOutcome.IDLE
+                }
                 else -> { AndroidBackground.updateTurnState(c,policy,stop,NodeUiState.BLOCKED,"Turn refused");NativeTurnOutcome.REFUSED }
             }
         } catch (_: Exception) {

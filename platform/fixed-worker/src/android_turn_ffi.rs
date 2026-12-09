@@ -228,9 +228,14 @@ fn execute_and_dispatch(
         }
     };
 
-    let CpuProgress::Candidate(candidate) = progress else {
-        probe.invalidate();
-        return Err(());
+    let candidate=match progress{
+        CpuProgress::Candidate(candidate)=>candidate,
+        CpuProgress::Interrupted=>{
+            // Supervisor persisted exact stop/reap (or proven no launch).
+            // No candidate, return or new mutation. Keep original debit.
+            probe.invalidate();return Ok(2);
+        },
+        _=>{probe.invalidate();return Err(());}
     };
 
     // The existing durable snapshot commits the exact reaped CPU usage with
@@ -338,6 +343,11 @@ fn run_turn(host: Host, raw: &[u8]) -> Result<i32, ()> {
     // Historical positive receipts are checked before any new claim. Never
     // treat an unpublished or uncertain candidate as a finished turn.
     let verified=reconcile_completed_returns(host,&device,&session,&binding)?;
+    if device.has_unexpired_stopped_lease(host.clock_ms()).map_err(|_| ())?{
+        // The original remote lease may still be held. No new claim while
+        // it remains valid; let the service return to its idle/safety loop.
+        return Ok(2);
+    }
     // Nonoverlapping rollover only after authenticated binding recovery.
     // Reconcile exact old returns, not a new claim or a replacement key.
     if !supply.matches_device(&device) {
