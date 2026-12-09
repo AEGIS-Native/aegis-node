@@ -4,7 +4,7 @@
 //! No installer, automatic retries, service, task registration or execution.
 #[cfg(windows)]
 mod windows{
-    use aegis_node_connect_adapter::windows_host::{WindowsHost,WindowsInstallation,PairCancellation,HostError};
+    use aegis_node_connect_adapter::windows_host::{WindowsHost,WindowsInstallation,PairCancellation,HostError,InitialCpuAllocation};
     use std::{ffi::c_void,path::PathBuf,ptr,sync::mpsc,time::{Duration,SystemTime,UNIX_EPOCH}};
     type H=*mut c_void;
     #[repr(C)] struct Point{x:i32,y:i32}
@@ -43,14 +43,17 @@ mod windows{
     // This top-level window belongs to the host process (unlike a Windows
     // Terminal HWND). Keep message processing on the creating thread while
     // the existing bounded pairing transaction runs on a worker thread.
-    fn pair(mut host:WindowsHost)->i32{
+    fn pair(mut host:WindowsHost,allocation:Option<InitialCpuAllocation>)->i32{
+        let initial=allocation.is_some();
         let class=wide("STATIC");let title=wide("AEGIS Node - TEST ONLY");
         let hwnd=unsafe{CreateWindowExW(0,class.as_ptr(),title.as_ptr(),
             0x00C00000,100,100,460,140,ptr::null_mut(),ptr::null_mut(),
             GetModuleHandleW(ptr::null()),ptr::null_mut())};
         if hwnd.is_null(){return 1;}
         unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);}
-        let text=wide("Complete consent in the system browser. This window shows the result. No work will run.");
+        let text=wide(if initial{
+            "Create a new protected device identity and initial local CPU allocation, then authorize in the system browser. No work will run. A partial install is preserved."
+        }else{"Complete consent in the system browser. This window shows the result. No work will run."});
         if unsafe{MessageBoxW(hwnd,text.as_ptr(),title.as_ptr(),0x1|0x40)}!=1{
             unsafe{DestroyWindow(hwnd);}return 2;
         }
@@ -61,7 +64,10 @@ mod windows{
         let cancelling=wide("AEGIS Node - cancelling before exchange");
         unsafe{SetWindowTextW(hwnd,waiting.as_ptr());}
         let task=std::thread::spawn(move||{
-            let result=host.pair_cancellable(own,now,&worker_cancel).map(|_|());
+            let result=match allocation{
+                Some(a)=>host.install_and_pair(own,a,now,&worker_cancel),
+                None=>host.pair_cancellable(own,now,&worker_cancel).map(|_|())
+            };
             let _=send.send(result);
         });
         let result=loop{
@@ -85,7 +91,9 @@ mod windows{
         };
         let joined=task.join().is_ok();let ok=result.is_ok()&&joined;
         let cancelled=joined&&matches!(result,Err(HostError::Cancelled));
-        let message=wide(if ok{"Pairing saved. Run status to verify live node status. Execution disabled."}
+        let message=wide(if ok&&initial{"Initial device and ledger saved. Execution disabled."}
+            else if ok{"Pairing saved. Run status to verify live node status. Execution disabled."}
+            else if cancelled&&initial{"Cancelled before exchange. A protected device may already exist. Reconcile partial installation; do not repeat initialization."}
             else if cancelled{"Cancelled before token exchange. No local pairing receipt was created."}
             else{"Pairing unverified. Reconcile with your Commander before retrying."});
         let parent=if unsafe{IsWindow(hwnd)}!=0{hwnd}else{ptr::null_mut()};
@@ -96,18 +104,26 @@ mod windows{
     pub fn run()->i32{
         let args:Vec<_>=std::env::args_os().skip(1).collect();
         let Some(command)=args.first().and_then(|a|a.to_str())else{return usage();};
-        if !matches!(command,"pair"|"status"|"install-check"|"turn-preflight"){return usage();}
+        if !matches!(command,"pair"|"install-pair"|"status"|"install-check"|"turn-preflight"){return usage();}
+        let allocation=if command=="install-pair"{
+            if args.len()!=13{return usage();}
+            let parsed=(||Some(InitialCpuAllocation{cpu_us:args[10].to_str()?.parse().ok()?,
+                expires_at_ms:args[11].to_str()?.parse().ok()?,max_leases:args[12].to_str()?.parse().ok()?}))();
+            let Some(a)=parsed else{return usage();};
+            if !a.valid_at(now()){return usage();}
+            Some(a)
+        }else{None};
         let issue=if command=="turn-preflight"{
             if args.len()!=11{return usage();}
             match args[10].to_str(){Some(v)=>Some(v),None=>return usage()}
-        }else{if args.len()!=10{return usage();}None};
+        }else{if command!="install-pair"&&args.len()!=10{return usage();}None};
         let Some(i)=config(&args[1..10])else{return usage();};
         let Ok(mut host)=WindowsHost::open_installation(i)else{eprintln!("installation_unverified");return 1;};
         if command=="install-check"{
             println!("private_roots_and_worker_hash_verified=true execution_enabled=false");
             return 0;
         }
-        if command=="pair"{return pair(host);}
+        if matches!(command,"pair"|"install-pair"){return pair(host,allocation);}
         // Fresh node state and installed worker/ledger, never claim or
         // submit. No IDs, filesystem paths, slot tags or credentials printed.
         match host.inspect_selected(issue,now,20_000){
@@ -123,7 +139,7 @@ mod windows{
         }
     }
     fn usage()->i32{
-        eprintln!("TEST ONLY: aegis-node-windows-host <install-check|pair|status|turn-preflight> <key-dir> <receipt-dir> <ledger-dir> <worker-dir> <slot-tag-hex> <worker-sha256> <owner-id> <agent-id> <label> [issue-id for turn-preflight]");
+        eprintln!("TEST ONLY: aegis-node-windows-host <install-check|install-pair|pair|status|turn-preflight> <key-dir> <receipt-dir> <ledger-dir> <worker-dir> <slot-tag-hex> <worker-sha256> <owner-id> <agent-id> <label> [issue-id for turn-preflight | cpu-us expiry-ms max-leases for install-pair]");
         2
     }
     #[cfg(test)]mod tests{

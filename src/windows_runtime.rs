@@ -35,14 +35,30 @@ pub struct InstallationGuard{
     _roots:Vec<Vec<File>>,
     _image:PinnedFixedImage,
     ledger:std::path::PathBuf,
+    device:PathBuf,
+    receipt:PathBuf,
 }
 pub fn inspect_installation_roots(key:&Path,receipt:&Path,ledger:&Path,package:&Path,
     release_sha256:[u8;32])->Option<InstallationGuard>{
     let roots=super::windows_snapshot::distinct_private_roots(&[key,receipt,ledger,package]).ok()?;
     let image=PinnedFixedImage::open(package,release_sha256).ok()?;
-    Some(InstallationGuard{_roots:roots,_image:image,ledger:ledger.to_owned()})
+    Some(InstallationGuard{_roots:roots,_image:image,ledger:ledger.to_owned(),
+        device:key.to_owned(),receipt:receipt.to_owned()})
 }
 impl InstallationGuard{
+    /// Fresh installation only, using the existing DPAPI provider.
+    /// The three private data roots must be empty. The provider persists
+    /// its permanent intent before generating a seed. Never retry or
+    /// delete any record on failure.
+    pub fn initialize_fresh_device(&self,slot_tag:&[u8;32])->Option<[u8;32]>{
+        if *slot_tag==[0;32]||[&self.device,&self.receipt,&self.ledger].iter()
+            .any(|dir|!std::fs::read_dir(dir).is_ok_and(|mut it|it.next().is_none())){
+            return None;
+        }
+        let vault=super::windows_key::DeviceKeyVault::initialize(&self.device,slot_tag).ok()?;
+        let public=vault.public_key().ok()?;
+        (public!=[0;32]).then_some(public)
+    }
     /// Explicit first-install operation only. The owner application must
     /// independently authorize the allocation and freshly paired node.
     /// Never invoke on reopen failure. The original create-new lock and
