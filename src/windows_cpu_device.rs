@@ -116,6 +116,40 @@ mod tests{
             observed_at_ms:100,expires_at_ms:900}),ai:None}}}
     fn hold()->ClaimHold{ClaimHold{key:"task-1".into(),mission:"mission".into(),agent:"agent".into(),
         policy_revision:1,required:budget(20).budget}}
+    fn charged(dir:&Path)->(WindowsCpuDevice,Attempt){
+        let mut d=WindowsCpuDevice::create(dir,"node".into(),budget(100),100,1000,10).unwrap();
+        let scope=Scope{mission:"mission".into(),agent:"agent".into(),node:"node".into(),
+            lease:"lease".into(),epoch:1,expires_at_ms:800};
+        let a=Attempt{scope:scope.clone(),id:1,reservation:budget(20).budget};
+        let o=MissionOffer{mission:scope.mission.clone(),policy_revision:1,open:true,required:a.reservation};
+        let g=AdmissionGrant{scope,policy_revision:1,required:a.reservation,owner_limit:budget(100).budget,
+            allowed:true,expires_at_ms:700};
+        d.hold_claim(hold(),budget(20),budget(100),observed(100),observed(100),101).unwrap();
+        d.begin_held_claim("task-1",a.clone(),&o,&g,budget(20),budget(100),observed(100),observed(100),102).unwrap();
+        (d,a)
+    }
+    #[test]fn job_uncertainty_preserves_charge_and_restart_fence(){
+        let t=Temp::new();let(mut d,a)=charged(&t.0);
+        let mut wrong=a.clone();wrong.id+=1;
+        assert!(d.settle_after_job(&wrong,CpuWorkerResult::ProvenStopped,102,700,103).is_err());
+        assert_eq!(d.settle_after_job(&a,CpuWorkerResult::Uncertain,102,700,103).unwrap(),CpuProgress::Uncertain);
+        assert_eq!(d.window.remaining().compute_units,80);
+        drop(d);assert!(matches!(WindowsCpuDevice::open(&t.0),Err(StoreError::RecoveryRequired)));
+    }
+    #[test]fn job_completion_and_proven_stop_persist_without_refund(){
+        for late in [false,true]{
+            let t=Temp::new();let(mut d,a)=charged(&t.0);
+            let result=d.settle_after_job(&a,CpuWorkerResult::Completed{digest:[1;32],used_cpu_us:7},
+                102,700,if late{700}else{103}).unwrap();
+            if late{assert_eq!(result,CpuProgress::Interrupted);}
+            else{assert!(matches!(result,CpuProgress::Candidate(_)));}
+            assert_eq!(d.window.remaining().compute_units,80);
+            assert!(d.settle_after_job(&a,CpuWorkerResult::ProvenStopped,102,700,104).is_err());
+            drop(d);let d=WindowsCpuDevice::open(&t.0).unwrap();
+            assert_eq!(d.window.remaining().compute_units,80);
+            assert_eq!(d.usage.get("lease").copied(),if late{None}else{Some(7)});
+        }
+    }
     #[test]fn same_unit_hold_is_persisted_and_fenced_on_restart(){
         let t=Temp::new();
         let mut d=WindowsCpuDevice::create(&t.0,"node".into(),budget(100),100,1000,10).unwrap();
