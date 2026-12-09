@@ -215,12 +215,16 @@ class TrialActivity : Activity() {
         val limitsCard = makeCard("Background limits")
         val totalRamMiB = totalSystemRamMiB()
         val initialSample = AndroidResources.read(this)
-        val defaultBattery = (AndroidBackground.current(this)?.minimumBattery ?: 30).coerceIn(0, 100)
+        val defaultBattery = AndroidBackground.currentOwnerBattery(this)
         val defaultMemMiB = (AndroidBackground.current(this)?.minimumFreeMemory?.div(1048576L)
             ?: (totalRamMiB / 8L).coerceAtLeast(1L)).coerceIn(1L, totalRamMiB)
         val defaultCpuMin = AndroidBackground.currentCpuMinutes(this)
 
-        var selectedBattery = defaultBattery
+        var selectedBattery = if (defaultBattery==NO_OWNER_BATTERY_LIMIT) 30 else defaultBattery
+        val batteryCap = CheckBox(this).apply {
+            text = "Set optional minimum battery"
+            isChecked = defaultBattery!=NO_OWNER_BATTERY_LIMIT
+        }
         var selectedMemoryMiB = defaultMemMiB
         var selectedCpuMinutes = if (defaultCpuMin==ContinuousAllocation.NO_OWNER_CAP) 60 else defaultCpuMin
         val cpuCap = CheckBox(this).apply {
@@ -235,6 +239,7 @@ class TrialActivity : Activity() {
         val batterySeek = SeekBar(this).apply {
             max = 100
             progress = selectedBattery
+            isEnabled = batteryCap.isChecked
         }
         val memoryLabel = TextView(this).apply {
             textSize = 13f
@@ -257,7 +262,8 @@ class TrialActivity : Activity() {
         }
         fun updateSliderLabels(sample: AndroidResourceSample?) {
             val curBat = sample?.batteryPercent?.let { "$it%" } ?: "unknown"
-            batteryLabel.text = "Minimum battery: $selectedBattery% / 100%  (Phone current: $curBat)"
+            val extra = if (batteryCap.isChecked) "Owner minimum: $selectedBattery%" else "No extra owner minimum"
+            batteryLabel.text = "$extra · Phone: $curBat · Unplugged safety: stop 20%, resume 30%"
             val curAvail = sample?.availableMemoryBytes?.let { "${it / 1048576L} MiB" } ?: "unknown"
             memoryLabel.text = "Minimum free memory: $selectedMemoryMiB MiB / $totalRamMiB MiB  (Currently available: $curAvail)"
             cpuLabel.text = if (cpuCap.isChecked) "Owner CPU allowance: $selectedCpuMinutes min/day" else "No owner daily CPU cap"
@@ -286,6 +292,10 @@ class TrialActivity : Activity() {
             override fun onStartTrackingTouch(sb: SeekBar?) {}
             override fun onStopTrackingTouch(sb: SeekBar?) {}
         })
+        batteryCap.setOnCheckedChangeListener { _, checked ->
+            batterySeek.isEnabled=checked
+            updateSliderLabels(AndroidResources.read(this@TrialActivity))
+        }
         cpuCap.setOnCheckedChangeListener { _, checked ->
             cpuSeek.isEnabled=checked
             updateSliderLabels(AndroidResources.read(this@TrialActivity))
@@ -320,6 +330,7 @@ class TrialActivity : Activity() {
         }
         actionRow.addView(enableBtn)
         actionRow.addView(pauseBtn)
+        limitsCard.addView(batteryCap)
         limitsCard.addView(batteryLabel)
         limitsCard.addView(batterySeek)
         limitsCard.addView(memoryLabel)
@@ -557,7 +568,8 @@ class TrialActivity : Activity() {
         enableBtn.setOnClickListener {
             hideKeyboard()
             val cpuChoice=if (cpuCap.isChecked) selectedCpuMinutes else ContinuousAllocation.NO_OWNER_CAP
-            val err = NodeLiveStatus.validateSliderLimits(selectedBattery, selectedMemoryMiB, totalRamMiB, cpuChoice)
+            val batteryChoice=if (batteryCap.isChecked) selectedBattery else NO_OWNER_BATTERY_LIMIT
+            val err = NodeLiveStatus.validateSliderLimits(batteryChoice, selectedMemoryMiB, totalRamMiB, cpuChoice)
             if (err != null) {
                 showResult(limitsFeedback, err)
                 refresh()
@@ -571,14 +583,14 @@ class TrialActivity : Activity() {
             val bytes = selectedMemoryMiB * 1048576L
             val ok = AndroidBackground.enable(
                 this@TrialActivity,
-                selectedBattery,
+                batteryChoice,
                 charging.isChecked,
                 saver.isChecked,
                 bytes,
                 cpuChoice
             )
             val msg = if (ok) {
-                "Start requested (battery >= $selectedBattery%, free >= $selectedMemoryMiB MiB)"
+                "Start requested (device protection active, free >= $selectedMemoryMiB MiB)"
             } else {
                 "Foreground start refused; check Android settings"
             }

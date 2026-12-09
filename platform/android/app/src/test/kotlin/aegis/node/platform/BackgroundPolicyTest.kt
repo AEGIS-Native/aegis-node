@@ -43,6 +43,38 @@ class BackgroundPolicyTest {
         assertEquals(ThermalMode.STOP,g.update(0,410,false,130000)) // gap is not evidence
         assertEquals(ThermalMode.STOP,g.update(0,410,false,129999)) // clock regression
     }
+    @Test fun coldStartCannotBypassThermalRecovery() {
+        val g=ThermalRecovery()
+        for(t in 0L..59000L step 1000) assertEquals(ThermalMode.STOP,g.update(null,420,false,t))
+        assertEquals(ThermalMode.NORMAL,g.update(null,420,false,60000))
+        val restarted=ThermalRecovery()
+        assertEquals(ThermalMode.STOP,restarted.update(0,410,false,61000))
+        assertEquals(ThermalMode.STOP,restarted.update(0,410,false,121000))
+        for(t in 122000L..180000L step 1000) assertEquals(ThermalMode.STOP,restarted.update(0,410,false,t))
+        assertEquals(ThermalMode.NORMAL,restarted.update(0,410,false,181000))
+    }
+    @Test fun batteryFloorAndHysteresisAreIndependentOfOwnerThreshold() {
+        val g=BatteryRecovery()
+        assertFalse(g.update(29,false))
+        assertTrue(g.update(30,false))
+        assertTrue(g.update(21,false))
+        assertFalse(g.update(20,false))
+        assertFalse(g.update(29,false))
+        assertTrue(g.update(25,true))
+        assertFalse(g.update(25,false))
+        assertTrue(g.update(30,true))
+        assertTrue(g.update(29,false))
+        assertFalse(g.update(null,false))
+        assertFalse(g.update(29,false))
+        assertTrue(g.update(30,false))
+        val noExtra=p.copy(minimumBattery=NO_OWNER_BATTERY_LIMIT,requireCharging=false)
+        val safe=sample.copy(charging=false,batteryPercent=25,batterySafe=true)
+        assertTrue(noExtra.permits(safe,1001))
+        assertFalse(noExtra.permits(safe.copy(batterySafe=false),1001))
+        assertFalse(noExtra.permits(safe.copy(batteryPercent=20),1001))
+        assertFalse(noExtra.copy(minimumBattery=40).permits(safe,1001))
+        assertFalse(noExtra.copy(requireCharging=true).permits(safe,1001))
+    }
     @Test fun missingStaleAndClockRegressionFailClosed() {
         assertEquals(BackgroundObservation.UNAVAILABLE,observeBackground(p,null,1001))
         assertEquals(BackgroundObservation.UNAVAILABLE,observeBackground(p,sample,6000))

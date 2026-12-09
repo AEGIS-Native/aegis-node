@@ -8,6 +8,8 @@ class NodeLiveStatusTest {
         assertNull(NodeLiveStatus.validateSliderLimits(40, 512, 4096, 10))
         assertNull(NodeLiveStatus.validateSliderLimits(40, 512, 4096, 0))
         assertNull(NodeLiveStatus.validateSliderLimits(40, 512, 4096, 60))
+        assertNull(NodeLiveStatus.validateSliderLimits(NO_OWNER_BATTERY_LIMIT,512,4096,10))
+        assertNotNull(NodeLiveStatus.validateSliderLimits(-2,512,4096,10))
         val badBat = NodeLiveStatus.validateSliderLimits(101, 512, 4096, 10)
         assertNotNull(badBat)
         assertTrue(badBat!!.contains("Battery") && badBat.contains("0–100%"))

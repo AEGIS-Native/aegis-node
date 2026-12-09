@@ -32,8 +32,8 @@ internal object NodeLiveStatus {
         totalRamMiB: Long,
         cpuMinutesPerDay: Int = ContinuousAllocation.NO_OWNER_CAP
     ): String? {
-        if (batteryPercent !in 0..100) {
-            return "Battery limit must be within 0–100%"
+        if (!validOwnerBatteryLimit(batteryPercent)) {
+            return "Battery limit must be unset or within 0–100%"
         }
         val maxMem = totalRamMiB.coerceAtLeast(1L)
         if (memoryMiB !in 1L..maxMem) {

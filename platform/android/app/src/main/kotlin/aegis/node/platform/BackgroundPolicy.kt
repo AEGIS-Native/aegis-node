@@ -9,7 +9,7 @@ internal data class BackgroundPolicy(
     val allowPowerSaver: Boolean,
     val minimumFreeMemory: Long
 ) {
-    fun valid(): Boolean = generation > 0 && minimumBattery in 0..100 &&
+    fun valid(): Boolean = generation > 0 && validOwnerBatteryLimit(minimumBattery) &&
         minimumFreeMemory > 0
     fun permits(sample: AndroidResourceSample?, now: Long): Boolean =
         valid() && sample != null && now > 0 &&

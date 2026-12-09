@@ -32,11 +32,15 @@ internal object AndroidBackground {
     private fun read(c: Context): BackgroundPolicy? {
         val p = prefs(c)
         if (!p.getBoolean("enabled", false) || p.getString("runner",null)!="foreground-v1") return null
-        return BackgroundPolicy(p.getLong("generation",0),p.getInt("battery",-1),
+        return BackgroundPolicy(p.getLong("generation",0),p.getInt("battery",Int.MIN_VALUE),
             p.getBoolean("charging",true),p.getBoolean("saver",false),p.getLong("memory",0))
             .takeIf { it.valid() }
     }
     fun current(c: Context): BackgroundPolicy? = synchronized(lock) { read(c) }
+    fun currentOwnerBattery(c: Context): Int = synchronized(lock) {
+        // Preserve existing choice, including paused or legacy policy.
+        prefs(c).getInt("battery",NO_OWNER_BATTERY_LIMIT).takeIf { validOwnerBatteryLimit(it) } ?: 100
+    }
     fun currentCpuMinutes(c: Context): Int = synchronized(lock) {
         prefs(c).getInt("cpu_minutes", DEFAULT_CPU_MINUTES_PER_DAY).takeIf { ContinuousAllocation.valid(it) } ?: 0
     }
