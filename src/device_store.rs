@@ -531,6 +531,31 @@ impl CpuTimeDevice{
         if result.is_ok(){self.0.cpu_usage.insert(a.scope.lease.clone(),used_cpu_us);}
         self.0.commit(result)
     }
+    /// Android serial allocated supply only. Release *unused* local reservation
+    /// after exact successful worker reap, in the SAME atomic snapshot as its
+    /// candidate and actual usage. Never refund used CPU, an interrupted or
+    /// uncertain invocation, or the lease's own replay/attempt budget.
+    pub fn finish_after_reap_measured(&mut self,a:&Attempt,digest:[u8;32],used_cpu_us:u64,now:u64)->Result<Candidate>{
+        self.0.ready()?;
+        let deny=||StoreError::Device(DeviceDeny::ClaimMismatch);
+        if used_cpu_us==0||used_cpu_us>a.reservation.compute_units||a.reservation.ai_tokens!=0{return Err(deny());}
+        let w=&self.0.window;
+        if w.claim_hold.is_some()||w.leases.values().filter(|c|c.active.is_some()).count()!=1||
+            w.leases.get(&a.scope.lease).and_then(|c|c.active.as_ref())!=Some(a)||self.0.cpu_usage.contains_key(&a.scope.lease){return Err(deny());}
+        let (ceiling,left)=match (w.compute_sample.last,w.compute_sample.remaining){
+            (Some(Observation{availability:Availability::Available(n),..}),Some(left)) if left<=n&&left==w.remaining.compute_units=>(n,left),
+            _=>return Err(deny()),
+        };
+        let unused=a.reservation.compute_units-used_cpu_us;
+        let next=left.checked_add(unused).filter(|n|*n<=ceiling).ok_or_else(deny)?;
+        let result=self.0.window.finish(a,digest,now);
+        if result.is_ok(){
+            self.0.window.remaining.compute_units=next;
+            self.0.window.compute_sample.remaining=Some(next);
+            self.0.cpu_usage.insert(a.scope.lease.clone(),used_cpu_us);
+        }
+        self.0.commit(result)
+    }
     pub fn candidate(&self,lease:&str)->Result<Option<(Candidate,u64)>>{
         match self.0.candidate(lease)?{
             None=>Ok(None),
@@ -725,6 +750,25 @@ mod tests{
         assert_eq!(s.remaining(),b(100,100));drop(s);
         let s=DurableDevice::open(&t.0).unwrap();assert_eq!(s.pending_claim(),None);
         assert!(s.new_lease_slots(1001).is_err());
+    }
+    #[test] fn measured_settlement_releases_only_unused_reservation_once(){
+        let t=Temp::new();let(mut a,mut o,mut g,mut r)=fixture();
+        a.reservation=b(20,0);o.required=a.reservation;g.required=a.reservation;g.owner_limit=b(100,0);r.ai=None;
+        let p=|budget|ProfiledBudget{profile:CPU_TIME_US_V1,budget};
+        let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:r};
+        let mut s=CpuTimeDevice::create(&t.0,"node".into(),p(b(100,0)),100,1000,8).unwrap();
+        s.hold_claim(ClaimHold{key:"orig".into(),mission:"m".into(),agent:"a".into(),policy_revision:1,required:a.reservation},p(a.reservation),p(b(100,0)),sample,sample,101).unwrap();
+        s.begin_held_claim("orig",a.clone(),&o,&g,p(a.reservation),p(b(100,0)),sample,sample,102).unwrap();
+        assert_eq!(s.remaining_cpu_us(),80);
+        assert!(s.finish_after_reap_measured(&a,[1;32],21,103).is_err());
+        assert_eq!(s.remaining_cpu_us(),80);
+        let c=s.finish_after_reap_measured(&a,[1;32],7,104).unwrap();
+        assert_eq!(s.remaining_cpu_us(),93);
+        assert!(s.finish_after_reap_measured(&a,[1;32],7,105).is_err());
+        drop(s);let mut s=CpuTimeDevice::open(&t.0).unwrap();
+        assert_eq!(s.remaining_cpu_us(),93);assert_eq!(s.candidate("l").unwrap(),Some((c,7)));
+        assert!(s.finish_after_reap_measured(&a,[1;32],7,106).is_err());
+        assert_eq!(s.preview_cpu_us(p(b(100,0)),sample,sample,106).unwrap(),93);
     }
     #[test] fn android_slot_growth_preserves_debit_and_replay_after_restart(){
         let t=Temp::new();let(mut a,mut o,mut g,mut r)=fixture();

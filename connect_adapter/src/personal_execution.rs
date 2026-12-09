@@ -108,8 +108,8 @@ where T:SessionTransport,A:LocalAuthority,S:DeviceConsentSource,P:PlatformSafety
     let (observed,enforced)=cpu_inputs(platform,p(grant.owner_limit),worker_evidence,now).ok_or_else(deny)?;
     let deadline=auth.observation_valid_until_ms().ok_or_else(deny)?;
     let cell=RefCell::new(auth);
-    let result=cpu_supervisor::execute_held(device,key,attempt,&remote,&grant,observed,enforced,deadline,
-        session.max_age_ms_for_platform(),||cell.borrow_mut().now_ms(),
+    let result=cpu_supervisor::execute_held_accounted(device,key,attempt,&remote,&grant,observed,enforced,deadline,
+        session.max_age_ms_for_platform(),platform==Platform::Android,||cell.borrow_mut().now_ms(),
         |a,start,end|{
             let mut safe=||{
                 let mut auth=cell.borrow_mut();
@@ -302,7 +302,7 @@ mod tests{
             |_,start,end,safe|{assert_eq!((start,end),(110,200));assert!(safe());
                 CpuWorkerResult::Completed{digest:[2;32],used_cpu_us:7}}).unwrap();
         let CpuProgress::Candidate(c)=r else{panic!("candidate expected")};
-        assert_eq!(reads.get(),1);assert_eq!(d.remaining_cpu_us(),80);
+        assert_eq!(reads.get(),1);assert_eq!(d.remaining_cpu_us(),93);
         drop(d);let d=CpuTimeDevice::open(&t.0).unwrap();
         assert_eq!(d.candidate("lease").unwrap(),Some((c,7)));
         assert!(d.matches_allocated_day(100,500,100));
@@ -329,7 +329,7 @@ mod tests{
             assert!(dispatch_personal_candidate(&s,&d,&candidate,"return-key-1","fixture",&[],
                 bound,st,local,c,Safety(&stop),100,100).is_err());
             assert_eq!(reads.get(),0);
-            assert_eq!(d.remaining_cpu_us(),80);
+            assert_eq!(d.remaining_cpu_us(),93);
             assert!(d.candidate("lease").unwrap().is_some());
         }
     }

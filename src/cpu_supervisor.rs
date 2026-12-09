@@ -15,7 +15,17 @@ pub enum CpuProgress{Interrupted,Candidate(Candidate),Uncertain}
 pub fn execute_held(
     device:&mut CpuTimeDevice,key:&str,a:Attempt,binding:&HubBinding,local:&AdmissionGrant,
     observed:ProfiledResources<'_>,enforced:ProfiledResources<'_>,
-    authority_deadline:u64,max_age_ms:u64,mut clock:impl FnMut()->u64,
+    authority_deadline:u64,max_age_ms:u64,clock:impl FnMut()->u64,
+    execute:impl FnOnce(&Attempt,u64,u64)->CpuWorkerResult,
+)->Result<CpuProgress,RunError>{
+    execute_held_accounted(device,key,a,binding,local,observed,enforced,authority_deadline,max_age_ms,false,clock,execute)
+}
+/// Explicit trusted Android serial allocation settlement; existing callers
+/// retain conservative full-reservation accounting.
+pub fn execute_held_accounted(
+    device:&mut CpuTimeDevice,key:&str,a:Attempt,binding:&HubBinding,local:&AdmissionGrant,
+    observed:ProfiledResources<'_>,enforced:ProfiledResources<'_>,
+    authority_deadline:u64,max_age_ms:u64,measured_settlement:bool,mut clock:impl FnMut()->u64,
     execute:impl FnOnce(&Attempt,u64,u64)->CpuWorkerResult,
 )->Result<CpuProgress,RunError>{
     if !device.unresolved().is_empty(){return Err(RunError::RecoveryRequired);}
@@ -43,7 +53,9 @@ pub fn execute_held(
                 used_cpu_us>a.reservation.compute_units||digest==[0;32]{
                 device.confirm_stopped(&a)?;return Ok(CpuProgress::Interrupted);
             }
-            Ok(CpuProgress::Candidate(device.finish_after_reap(&a,digest,used_cpu_us,finished)?))
+            let candidate=if measured_settlement{device.finish_after_reap_measured(&a,digest,used_cpu_us,finished)?}
+                else{device.finish_after_reap(&a,digest,used_cpu_us,finished)?};
+            Ok(CpuProgress::Candidate(candidate))
         }
     }
 }
