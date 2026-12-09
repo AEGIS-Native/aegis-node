@@ -311,6 +311,13 @@ fn run_turn(host: Host, raw: &[u8]) -> Result<i32, ()> {
     )?;
     let session = ConnectSession::with_transport(host, r.agent_id.clone(), MAX_AGE_MS).map_err(|_| ())?;
 
+    // Renew only an untouched prior allocation after authenticated binding
+    // recovery. Used windows retain their original evidence and stay fenced.
+    if !supply.matches_device(&device) {
+        if !host.stop_clear() { return Err(()); }
+        device.renew_unused_allocation(&r.node_id, r.day_start_ms, r.day_end_ms,
+            r.per_day_cpu_us, host.clock_ms()).map_err(|_| ())?;
+    }
     let pending = match reconcile_existing_device(&device, supply, &session, &binding) {
         Ok(p) if host.stop_clear() => p,
         _ => {

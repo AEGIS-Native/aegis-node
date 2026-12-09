@@ -401,6 +401,25 @@ impl CpuTimeDevice{
                 w.compute_sample.remaining.is_some_and(|n|n<=daily),
         }
     }
+    /// Same owner allocation, new nonoverlapping period, no historical work.
+    /// The caller supplies fresh authorized policy and trusted time. A used
+    /// window requires receipt-aware reconciliation, never this shortcut.
+    /// The exclusive lock and atomic snapshot publication remain unchanged.
+    pub fn renew_unused_allocation(&mut self,node:&str,start:u64,end:u64,daily:u64,now:u64)->Result<()>{
+        self.0.ready()?;
+        let w=&self.0.window;
+        if node!=w.node_id()||start<w.expires_at_ms||now<w.last_now_ms||start==0||start>now||now>=end||
+            end>JSON_SAFE_MAX||end-start>86_400_000||daily==0||daily!=w.remaining.compute_units||
+            w.remaining.ai_tokens!=0||!w.leases.is_empty()||w.claim_hold.is_some()||
+            w.compute_sample.last.is_some()||w.compute_sample.remaining.is_some()||
+            w.ai_sample.last.is_some()||w.ai_sample.remaining.is_some()||!self.0.cpu_usage.is_empty(){
+            return Err(StoreError::Device(DeviceDeny::InvalidAllocation));
+        }
+        let mut next=DeviceWindow::new(node.to_owned(),w.remaining,start,end,w.max_leases).map_err(StoreError::Device)?;
+        next.last_now_ms=now;
+        self.0.window=next;
+        self.0.persist()
+    }
     pub fn node_id(&self)->&str{self.0.node_id()}
     pub fn expires_at_ms(&self)->u64{self.0.expires_at_ms()}
     pub fn new_lease_slots(&self,now:u64)->Result<usize>{self.0.new_lease_slots(now)}
@@ -643,6 +662,34 @@ mod tests{
         assert_eq!(s.remaining(),b(100,100));drop(s);
         let s=DurableDevice::open(&t.0).unwrap();assert_eq!(s.pending_claim(),None);
         assert!(s.new_lease_slots(1001).is_err());
+    }
+    #[test] fn untouched_window_renewal_is_atomic_and_preserves_allocation(){
+        let t=Temp::new();
+        let p=ProfiledBudget{profile:CPU_TIME_US_V1,budget:b(100,0)};
+        let mut s=CpuTimeDevice::create(&t.0,"node".into(),p,100,200,8).unwrap();
+        for (node,start,end,cap,now) in [("other",200,300,100,200),("node",199,300,100,200),("node",200,300,101,200),("node",200,300,100,199),("node",200,300,100,300)]{
+            assert!(s.renew_unused_allocation(node,start,end,cap,now).is_err());
+        }
+        assert!(s.matches_allocated_day(100,200,100));
+        s.renew_unused_allocation("node",200,300,100,210).unwrap();
+        drop(s);
+        let s=CpuTimeDevice::open(&t.0).unwrap();
+        assert!(s.matches_allocated_day(200,300,100));
+        assert_eq!(s.remaining_cpu_us(),100);
+        assert!(s.new_lease_slots(209).is_err());
+        assert_eq!(s.new_lease_slots(210).unwrap(),8);
+    }
+    #[test] fn previously_held_window_cannot_renew_even_after_proven_unstarted_release(){
+        let t=Temp::new();
+        let p=|n|ProfiledBudget{profile:CPU_TIME_US_V1,budget:b(n,0)};
+        let mut s=CpuTimeDevice::create(&t.0,"node".into(),p(100),100,200,8).unwrap();
+        let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:Resources{compute:Some(Observation{
+            availability:Availability::Available(100),observed_at_ms:100,expires_at_ms:200}),ai:None}};
+        s.hold_claim(ClaimHold{key:"old".into(),mission:"m".into(),agent:"a".into(),policy_revision:1,required:b(10,0)},p(10),p(100),sample,sample,101).unwrap();
+        assert!(s.renew_unused_allocation("node",200,300,100,200).is_err());
+        s.0.release_proven_unstarted_claim("old",102).unwrap();
+        assert!(s.renew_unused_allocation("node",200,300,100,200).is_err());
+        assert_eq!(s.remaining_cpu_us(),100);
     }
     #[test] fn new_lease_slots_are_durable_read_only_and_never_refunded(){
         let t=Temp::new();let(a,_,_,_)=fixture();
