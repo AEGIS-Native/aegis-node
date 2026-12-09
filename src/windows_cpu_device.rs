@@ -101,15 +101,23 @@ impl WindowsCpuDevice{
             p(grant.owner_limit),observed,enforced,now)?;
         // Recheck the deadline after persistence, before creating any process.
         let start=clock();
+        let mut last=start;
         let result=if start<now||start>=deadline||!safe(){
             CpuWorkerResult::ProvenStopped
         }else{
             crate::windows_job::native::run_fixed_candidate(image,a.reservation.compute_units,
                 deadline.saturating_sub(start).min(60_000),memory,qualification,start,||{
-                    let at=clock();at>=start&&at<deadline&&safe()
+                    let at=clock();
+                    if at<last||at>=deadline{return false;}
+                    last=at;safe()
                 })
         };
         let finished=clock();
+        // A regressed clock cannot produce a positive candidate, even
+        // after confirmed process exit. Preserve the original debit.
+        let result=if finished<last&&matches!(result,CpuWorkerResult::Completed{..}){
+            CpuWorkerResult::ProvenStopped
+        }else{result};
         self.settle_after_job(&a,result,now,deadline,finished)
     }
     // Exact external reconciliation only. No implicit release at expiry.
@@ -120,7 +128,7 @@ impl WindowsCpuDevice{
     // exact candidate checks as Unix. Never called by the shipping host.
     #[cfg(test)]
     fn stage_fixed_return(&self,binding:&crate::hub_binding::HubBinding,grant:&AdmissionGrant,
-        origin:&str,handle:&str,retry_key:&str,now:u64,max_age_ms:u64)->Result<()>{
+        origin:&str,handle:&str,retry_key:&str,now:u64,max_age_ms:u64)->Result<Vec<u8>>{
         self.ready()?;
         if now<self.window.last_now_ms||now>=self.window.expires_at_ms||
             self.window.pending_claim().is_some()||self.window.leases.values().any(|c|c.active.is_some()){
@@ -132,7 +140,27 @@ impl WindowsCpuDevice{
         let digest=super::ed25519_seed::sha256(content.as_bytes());
         binding.prepare_return(c,grant,digest,now,max_age_ms).map_err(|_|StoreError::ReturnDenied)?;
         let bytes=super::return_journal::encode_return(binding,origin,handle,retry_key,&content,digest,true,&[])?;
-        self.files.stage_return(c,bytes.as_bytes())
+        self.files.stage_return(c,bytes.as_bytes())?;
+        Ok(bytes.into_bytes())
+    }
+    // One original send reservation after a second independently refreshed
+    // binding/grant. No remote mutation in this fixture path.
+    #[cfg(test)]
+    fn reserve_fixed_return(&self,binding:&crate::hub_binding::HubBinding,grant:&AdmissionGrant,
+        origin:&str,handle:&str,retry_key:&str,raw:&[u8],now:u64,max_age_ms:u64)->Result<()>{
+        self.ready()?;
+        if now<self.window.last_now_ms||now>=self.window.expires_at_ms||
+            self.window.pending_claim().is_some()||self.window.leases.values().any(|c|c.active.is_some()){
+            return Err(StoreError::ReturnDenied);
+        }
+        let candidates=super::snapshot::cpu_recovery_candidates(&self.window,&self.usage)?;
+        let c=candidates.iter().find(|c|c.attempt.scope.lease==binding.lease_id).ok_or(StoreError::Missing)?;
+        let content=crate::worker_contract::fixed_artifact();
+        let digest=super::ed25519_seed::sha256(content.as_bytes());
+        binding.prepare_return(c,grant,digest,now,max_age_ms).map_err(|_|StoreError::ReturnDenied)?;
+        let expected=super::return_journal::encode_return(binding,origin,handle,retry_key,&content,digest,true,&[])?;
+        if expected.as_bytes()!=raw{return Err(StoreError::ReturnDenied);}
+        self.files.reserve_fixed_send(c,raw,retry_key)
     }
     // Trusted caller must supply positive exact worker exit and Job drain.
     // No refund. Uncertain outcomes leave the original attempt fenced.
@@ -199,6 +227,107 @@ mod tests{
         d.hold_claim(hold(),budget(20),budget(100),observed(100),observed(100),101).unwrap();
         d.begin_held_claim("task-1",a.clone(),&o,&g,budget(20),budget(100),observed(100),observed(100),102).unwrap();
         (d,a)
+    }
+    // Offline cross-layer regression using a synthetic worker outcome and
+    // independently supplied fixture Hub/local grant. No network or
+    // process launch. Covers immutable submission and restart readback.
+    #[test]fn fixed_turn_journal_preserves_original_debit_and_receipt(){
+        let t=Temp::new();let(mut d,a)=charged(&t.0);
+        let digest=super::super::ed25519_seed::sha256(crate::worker_contract::fixed_artifact().as_bytes());
+        let CpuProgress::Candidate(c)=d.settle_after_job(&a,CpuWorkerResult::Completed{digest,used_cpu_us:7},
+            102,700,103).unwrap()else{panic!("candidate required")};
+        let mut b=crate::hub_binding::HubBinding{issue_id:a.scope.mission.clone(),agent_id:a.scope.agent.clone(),
+            lease_id:a.scope.lease.clone(),policy_revision:1,required:a.reservation,checked_at_ms:103,expires_at_ms:800};
+        let mut g=AdmissionGrant{scope:a.scope.clone(),policy_revision:1,required:a.reservation,
+            owner_limit:budget(100).budget,allowed:true,expires_at_ms:700};
+        let origin="https://fixture.invalid";let handle="agent";let key="original-return";
+        g.allowed=false;
+        assert!(d.stage_fixed_return(&b,&g,origin,handle,key,104,30).is_err());
+        g.allowed=true;
+        let raw=d.stage_fixed_return(&b,&g,origin,handle,key,104,30).unwrap();
+        let name=super::super::return_journal::return_name(&c).unwrap();
+        assert_eq!(std::fs::read(t.0.join(&name)).unwrap(),raw);
+        assert!(d.files.with_return_spool(&c,|_,_|panic!("no original intent")).unwrap().is_none());
+        b.checked_at_ms=105;
+        assert!(d.reserve_fixed_return(&b,&g,origin,handle,"different-return",&raw,106,30).is_err());
+        d.reserve_fixed_return(&b,&g,origin,handle,key,&raw,106,30).unwrap();
+        assert!(d.reserve_fixed_return(&b,&g,origin,handle,key,&raw,107,30).is_err());
+        assert!(d.stage_fixed_return(&b,&g,origin,handle,key,107,30).is_err());
+        drop(d);
+        let d=WindowsCpuDevice::open(&t.0).unwrap();
+        assert_eq!(d.window.remaining().compute_units,80);
+        assert_eq!(d.usage.get("lease"),Some(&7));
+        d.files.with_return_spool(&c,|original,intent|{
+            assert_eq!(original,raw.as_slice());
+            assert_eq!(intent,super::super::return_journal::encode_send_intent(&raw,key).unwrap().as_bytes());
+            // Fixture of the already validated remote receipt, not an
+            // actual Hub reply or permission to award contribution.
+            let receipt=super::super::return_journal::encode_verified_receipt(&c,
+                super::super::ed25519_seed::sha256(original)).unwrap();
+            let path=format!("{name}.receipt");
+            d.files.publish_return_record(&path,receipt.as_bytes()).unwrap();
+            d.files.publish_return_record(&path,receipt.as_bytes()).unwrap();
+            assert!(d.files.publish_return_record(&path,b"conflict").is_err());
+        }).unwrap().unwrap();
+        drop(d);
+        let d=WindowsCpuDevice::open(&t.0).unwrap();
+        assert_eq!(d.window.remaining().compute_units,80);
+        assert_eq!(d.usage.get("lease"),Some(&7));
+        assert_eq!(super::super::snapshot::cpu_recovery_candidates(&d.window,&d.usage).unwrap(),vec![c]);
+    }
+
+    // This gate is deliberately ignored by the ordinary suite. The owner
+    // may run it only on an explicitly approved real Windows runner, with
+    // its independently measured qualification and verified trial package.
+    // It uses synthetic Hub/local grants: it cannot claim a live mission.
+    #[test]
+    #[ignore="requires approved Windows runner, measured qualification and exact Worker package"]
+    fn qualified_fixed_worker_full_local_turn(){
+        use std::time::{SystemTime,UNIX_EPOCH};
+        let clock=||u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis()).unwrap();
+        let n=|key:&str|std::env::var(key).expect("owner test setting").parse::<u64>().expect("integer");
+        let now=clock();
+        let q=crate::windows_job::CpuQualification{
+            rate_basis_points:u32::try_from(n("AEGIS_TRIAL_RATE_BP")).unwrap(),
+            processors:u32::try_from(n("AEGIS_TRIAL_PROCESSORS")).unwrap(),
+            observe_stop_us:n("AEGIS_TRIAL_OBSERVE_STOP_US"),
+            burst_accounting_us:n("AEGIS_TRIAL_BURST_US"),
+            measured_at_ms:n("AEGIS_TRIAL_MEASURED_AT_MS"),
+            expires_at_ms:n("AEGIS_TRIAL_EXPIRES_AT_MS"),
+        };
+        let reserved=n("AEGIS_TRIAL_RESERVED_CPU_US");
+        let end=now.checked_add(60_000).unwrap().min(q.expires_at_ms);
+        assert!(end>now&&q.stop_at(reserved,now).is_some());
+        let path=PathBuf::from(std::env::var_os("AEGIS_TRIAL_WORKER_DIR").expect("owner worker directory"));
+        let sha=std::env::var("AEGIS_TRIAL_WORKER_SHA256").expect("owner verified digest");
+        assert!(sha.len()==64&&sha.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f')));
+        let mut expected=[0u8;32];for (i,b) in expected.iter_mut().enumerate(){*b=u8::from_str_radix(&sha[i*2..i*2+2],16).unwrap();}
+        let image=super::super::windows_fixed_image::PinnedFixedImage::open(&path,expected).unwrap();
+        let t=Temp::new();
+        let mut d=WindowsCpuDevice::create(&t.0,"trial-node".into(),budget(reserved),now,end,1).unwrap();
+        let scope=Scope{mission:"trial-mission".into(),agent:"trial-agent".into(),node:"trial-node".into(),
+            lease:"trial-lease".into(),epoch:1,expires_at_ms:end};
+        let a=Attempt{scope:scope.clone(),id:1,reservation:budget(reserved).budget};
+        let g=AdmissionGrant{scope,policy_revision:1,required:a.reservation,owner_limit:a.reservation,allowed:true,expires_at_ms:end};
+        let mut b=crate::hub_binding::HubBinding{issue_id:a.scope.mission.clone(),agent_id:a.scope.agent.clone(),
+            lease_id:a.scope.lease.clone(),policy_revision:1,required:a.reservation,checked_at_ms:now,expires_at_ms:end};
+        let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:Resources{compute:Some(Observation{
+            availability:Availability::Available(reserved),observed_at_ms:now,expires_at_ms:end}),ai:None}};
+        let hold=ClaimHold{key:"trial-claim".into(),mission:a.scope.mission.clone(),agent:a.scope.agent.clone(),
+            policy_revision:1,required:a.reservation};
+        d.hold_claim(hold,budget(reserved),budget(reserved),sample,sample,clock()).unwrap();
+        let result=d.execute_fixed_held_candidate("trial-claim",a.clone(),&b,&g,sample,sample,
+            end,60_000,image,n("AEGIS_TRIAL_MEMORY_BYTES"),q,clock,||true).unwrap();
+        let CpuProgress::Candidate(c)=result else{panic!("qualified fixed worker did not complete")};
+        let at=clock();assert!(at<end);
+        b.checked_at_ms=at;
+        let raw=d.stage_fixed_return(&b,&g,"https://fixture.invalid","trial-agent","trial-return",at,60_000).unwrap();
+        d.reserve_fixed_return(&b,&g,"https://fixture.invalid","trial-agent","trial-return",&raw,clock(),60_000).unwrap();
+        drop(d);
+        let d=WindowsCpuDevice::open(&t.0).unwrap();
+        assert_eq!(d.window.remaining().compute_units,0);
+        assert!(d.usage.get(&c.attempt.scope.lease).is_some_and(|u|*u>0&&*u<=reserved));
+        assert!(d.files.with_return_spool(&c,|r,_|assert_eq!(r,raw.as_slice())).unwrap().is_some());
     }
     #[test]fn inspection_never_confuses_candidate_or_recovery_with_available_worker(){
         use super::super::windows_runtime::WorkerInspection::*;

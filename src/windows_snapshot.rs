@@ -239,6 +239,10 @@ impl SnapshotFiles {
         let name=super::return_journal::return_name(c)?;
         let spool=self.dir.join(&name);let intent=self.dir.join(format!("{name}.intent"));
         let receipt=self.dir.join(format!("{name}.receipt"));
+        // A partially published record is uncertainty, never UNKNOWN.
+        for suffix in [".next",".intent.next",".receipt.next"]{
+            if !absent(&self.dir.join(format!("{name}{suffix}")))?{return Err(StoreError::RecoveryRequired);}
+        }
         if absent(&intent)?{
             if !absent(&receipt)?{return Err(StoreError::RecoveryRequired);}
             return Ok(None);
