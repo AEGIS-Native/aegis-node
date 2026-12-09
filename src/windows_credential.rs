@@ -74,7 +74,7 @@ fn bounded(f:&mut File,max:usize)->Result<Vec<u8>>{
 // PersonalEnrollmentVault; no second identity or mutable token database.
 pub(super) struct CredentialVault{
     dir:PathBuf,_directories:Vec<File>,_lock:File,volume:u32,tag:[u8;32],
-    may_publish:bool,
+    may_publish:bool,read_allowed:bool,
 }
 impl CredentialVault{
     fn open(dir:&Path,tag:&[u8;32],fresh:bool)->Result<Self>{
@@ -95,7 +95,7 @@ impl CredentialVault{
             if bounded(&mut lock,32)?.as_slice()!=tag{return invalid();}
             if absent(&record)?||!absent(&staged)?{return Err(StoreError::RecoveryRequired);}
         }
-        Ok(Self{dir:dir.into(),_directories:directories,_lock:lock,volume,tag:*tag,may_publish:fresh})
+        Ok(Self{dir:dir.into(),_directories:directories,_lock:lock,volume,tag:*tag,may_publish:fresh,read_allowed:!fresh})
     }
     pub(super) fn reserve(dir:&Path,tag:&[u8;32])->Result<Self>{Self::open(dir,tag,true)}
     pub(super) fn reopen(dir:&Path,tag:&[u8;32])->Result<Self>{Self::open(dir,tag,false)}
@@ -117,12 +117,13 @@ impl CredentialVault{
         if bounded(&mut f,MAX_SEALED)?!=sealed{return invalid();}
         let checked=SecretRecord(protect(&sealed,tag,true)?);
         if checked.bytes()!=record{return invalid();}
+        self.read_allowed=true;
         Ok(())
     }
     // Does not certify the credential or a recovered binding. Caller must
     // use the existing authenticated receipt/status verifier and pinned key.
     pub(super) fn read_existing(&self)->Result<SecretRecord>{
-        if !absent(&self.dir.join("enrollment.next"))?{return Err(StoreError::RecoveryRequired);}
+        if !self.read_allowed||!absent(&self.dir.join("enrollment.next"))?{return Err(StoreError::RecoveryRequired);}
         let mut f=file(&self.dir.join("enrollment.sealed"),false,false,self.volume)?;
         let bytes=bounded(&mut f,MAX_SEALED)?;
         Ok(SecretRecord(protect(&bytes,&self.tag,true)?))
@@ -163,6 +164,15 @@ mod tests{
         assert!(CredentialVault::reopen(&t.0,&[8;32]).is_err());
         let v=CredentialVault::reopen(&t.0,&TAG).unwrap();
         assert_eq!(v.read_existing().unwrap().bytes(),FIXTURE);
+    }
+    #[test]fn failed_publish_denies_live_read_and_retry(){
+        let t=Temp::new();
+        let mut v=CredentialVault::reserve(&t.0,&TAG).unwrap();
+        assert!(v.read_existing().is_err());
+        assert!(v.publish(&[8;32],FIXTURE).is_err());
+        assert!(v.publish(&TAG,FIXTURE).is_err());
+        assert!(v.read_existing().is_err());
+        assert!(!t.0.join("enrollment.sealed").exists());
     }
     #[test]fn interrupted_reservation_never_reopens_as_fresh(){
         let t=Temp::new();
