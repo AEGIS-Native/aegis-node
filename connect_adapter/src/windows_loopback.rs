@@ -110,10 +110,14 @@ impl Listener{
     // Consumes listener. Invalid callbacks do not end pairing. All socket
     // reads are bounded by both a per-connection and overall deadline.
     pub(crate) fn wait(self,p:&Pending<'_>,ttl:Duration)->io::Result<Return>{
+        self.wait_cancel(p,ttl,||false)
+    }
+    pub(crate) fn wait_cancel(self,p:&Pending<'_>,ttl:Duration,mut cancelled:impl FnMut()->bool)->io::Result<Return>{
         if self.port!=p.port||!node_pop::origin_ok(p.origin)||!unreserved(p.state,24,128)||
             ttl.is_zero()||ttl>Duration::from_secs(600){return Err(invalid());}
         let end=Instant::now()+ttl;
         loop{
+            if cancelled(){return Err(io::Error::new(io::ErrorKind::Interrupted,"cancelled"));}
             if Instant::now()>=end{return Err(timeout());}
             match self.socket.accept(){
                 Ok((mut s,peer))=>{
@@ -121,6 +125,8 @@ impl Listener{
                     s.set_nonblocking(false)?;
                     let limit=end.min(Instant::now()+Duration::from_millis(750));
                     let result=read_head(&mut s,limit).ok().and_then(|h|parse(&h,self.port,p.state,p.origin));
+                    if cancelled(){respond(&mut s,false);return Err(io::Error::new(io::ErrorKind::Interrupted,"cancelled"));}
+                    if Instant::now()>=end{return Err(timeout());}
                     respond(&mut s,result.is_some());
                     match result{
                         Some(Callback::Code(r))=>return Ok(r),
@@ -169,6 +175,11 @@ mod tests{
             }
         });
         let r=l.wait(&pending(port),Duration::from_secs(3)).unwrap();assert_eq!(r.borrowed().state,STATE);t.join().unwrap();
+    }
+    #[test]fn cancelled_listener_returns_without_accepting(){
+        let l=Listener::bind().unwrap();let p=pending(l.port());
+        assert!(matches!(l.wait_cancel(&p,Duration::from_secs(3),||true),Err(e)
+            if e.kind()==io::ErrorKind::Interrupted));
     }
     #[test]fn actual_loopback_expires_without_callback(){
         let l=Listener::bind().unwrap();let p=pending(l.port());

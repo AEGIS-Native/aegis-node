@@ -7,6 +7,7 @@ use crate::{windows_browser::{self,Selection},personal_enrollment::EnrollError,
     device_authority::verified_status_deadline};
 use aegis_node_core::device::windows_runtime::{inspect_installed_worker,WorkerInspection};
 use std::path::PathBuf;
+pub use crate::windows_cancel::PairCancellation;
 
 pub struct WindowsInstallation{
     pub key_dir:PathBuf,
@@ -20,7 +21,7 @@ pub struct WindowsInstallation{
     pub label:String,
 }
 #[derive(Debug,PartialEq,Eq)]
-pub enum HostError{Configuration,PairingUnverified,StatusUnverified}
+pub enum HostError{Configuration,Cancelled,PairingUnverified,StatusUnverified}
 #[derive(Debug)]
 pub struct HostInspection{
     pub binding:EnrollmentBinding,
@@ -62,9 +63,15 @@ impl WindowsHost{
     /// Do not retry on failure: uncertain OAuth mutations require reconciliation.
     /// This method never initializes or replaces an existing key or ledger.
     pub fn pair_once(&mut self,window:usize,clock:impl FnMut()->u64)->Result<EnrollmentBinding,HostError>{
+        self.pair_cancellable(window,clock,&PairCancellation::new())
+    }
+    pub fn pair_cancellable(&mut self,window:usize,clock:impl FnMut()->u64,
+        cancel:&PairCancellation)->Result<EnrollmentBinding,HostError>{
+        if cancel.cancelled(){return Err(HostError::Cancelled);}
         let i=&self.installation;
         let receipt=windows_browser::pair_native(self.selection(),&i.receipt_dir,&i.key_dir,
-            &i.slot_tag,window as *mut std::ffi::c_void,clock).map_err(|_|HostError::PairingUnverified)?;
+            &i.slot_tag,window as *mut std::ffi::c_void,clock,cancel)
+            .map_err(|_|if cancel.cancelled(){HostError::Cancelled}else{HostError::PairingUnverified})?;
         Ok(receipt.binding)
     }
     /// Fresh sealed receipt + exact remote node status, then inspect the

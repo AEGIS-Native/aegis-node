@@ -22,6 +22,8 @@ mod windows_loopback;
 #[cfg(any(windows,test))]
 mod windows_browser;
 #[cfg(any(windows,test))]
+mod windows_cancel;
+#[cfg(any(windows,test))]
 mod windows_https;
 #[cfg(windows)]
 pub mod windows_host;

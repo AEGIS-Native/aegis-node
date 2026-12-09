@@ -7,6 +7,7 @@ use crate::{node_pop::{self,DeviceCrypto},node_enrollment,
     windows_loopback::{self,Listener},
     windows_pairing::{self,Pending,PairingReceipt}};
 use std::time::{Duration,Instant};
+use crate::windows_cancel::PairCancellation;
 
 const ORIGIN:&str="https://ai-agent-world-staging.tradefabric-ops.workers.dev";
 struct Secret(String);
@@ -23,14 +24,14 @@ pub(crate) fn pair<V,C,R,B,T,F>(selection:Selection<'_>,vault:&mut V,crypto:&mut
 where V:PersonalEnrollmentVault,C:DeviceCrypto,R:FnMut(&mut [u8])->Result<(),()>,
     B:FnOnce(&str)->Result<(),()>,T:FnMut()->u64,
     F:FnOnce(&str,&[(&str,&str)])->Result<Vec<u8>,()>{
-    pair_with_return(selection,vault,crypto,random,open_browser,clock,dispatch,||{})
+    pair_with_return(selection,vault,crypto,random,open_browser,clock,dispatch,||{},&PairCancellation::new())
 }
 fn pair_with_return<V,C,R,B,T,F,H>(selection:Selection<'_>,vault:&mut V,crypto:&mut C,
-    mut random:R,open_browser:B,mut clock:T,dispatch:F,on_return:H)->Result<PairingReceipt,EnrollError>
+    mut random:R,open_browser:B,mut clock:T,dispatch:F,on_return:H,cancel:&PairCancellation)->Result<PairingReceipt,EnrollError>
 where V:PersonalEnrollmentVault,C:DeviceCrypto,R:FnMut(&mut [u8])->Result<(),()>,
     B:FnOnce(&str)->Result<(),()>,T:FnMut()->u64,
     F:FnOnce(&str,&[(&str,&str)])->Result<Vec<u8>,()>,H:FnOnce(){
-    if !node_enrollment::id(selection.owner,"own_")||!node_enrollment::id(selection.agent,"agt_"){
+    if cancel.cancelled()||!node_enrollment::id(selection.owner,"own_")||!node_enrollment::id(selection.agent,"agt_"){
         return Err(EnrollError::Invalid);
     }
     let mut state=[0u8;32];let mut verifier=[0u8;32];
@@ -47,14 +48,19 @@ where V:PersonalEnrollmentVault,C:DeviceCrypto,R:FnMut(&mut [u8])->Result<(),()>
         public_key_b64:&public,created_at_ms:started,owner:selection.owner,agent:selection.agent};
     let url=Secret(windows_loopback::authorize_url(&p,selection.label,crypto).map_err(|_|EnrollError::Invalid)?);
     let end=Instant::now()+Duration::from_secs(600);
+    if cancel.cancelled(){return Err(EnrollError::Invalid);}
     open_browser(&url.0).map_err(|_|EnrollError::Invalid)?;
-    let returned=listener.wait(&p,end.saturating_duration_since(Instant::now()));
+    let returned=listener.wait_cancel(&p,end.saturating_duration_since(Instant::now()),||cancel.cancelled());
     // Valid consent return (including explicit denial) only. No focus
     // change on invalid, unsolicited or expired callbacks.
     if returned.is_ok()||returned.as_ref().err().is_some_and(|e|e.kind()==std::io::ErrorKind::PermissionDenied){
         on_return();
     }
     let returned=returned.map_err(|_|EnrollError::Invalid)?;
+    // Cancellation cannot win once the worker owns the exchange boundary.
+    // The existing durable intent and publish path must then finish even
+    // if the owner closes the UI. No silent retry.
+    if !cancel.begin_exchange(){return Err(EnrollError::Invalid);}
     windows_pairing::exchange(vault,&p,&returned.borrowed(),crypto,&mut clock,dispatch)
 }
 
@@ -152,13 +158,13 @@ mod native{
     // before the browser is opened. No auto-provision on pairing.
     // Windows UI cancellation/foreground restoration remain host gates.
     pub(crate) fn pair_native<T>(selection:Selection<'_>,receipt_dir:&Path,
-        key_dir:&Path,slot_tag:&[u8;32],window:*mut c_void,clock:T)->Result<PairingReceipt,EnrollError>
+        key_dir:&Path,slot_tag:&[u8;32],window:*mut c_void,clock:T,cancel:&PairCancellation)->Result<PairingReceipt,EnrollError>
     where T:FnMut()->u64{
-        if receipt_dir==key_dir||!own_window(window){return Err(EnrollError::Invalid);}
+        if cancel.cancelled()||receipt_dir==key_dir||!own_window(window){return Err(EnrollError::Invalid);}
         let mut crypto=bind_existing(key_dir,slot_tag)?;
         let mut vault=windows_pairing::NativeVault::new(receipt_dir);
         pair_with_return(selection,&mut vault,&mut crypto,random,open_browser,clock,
-            crate::windows_https::dispatch,||return_to_window(window))
+            crate::windows_https::dispatch,||return_to_window(window),cancel)
     }
 
     // Same exact protected slot and fixed origin as fresh pairing.
@@ -186,7 +192,7 @@ mod native{
             assert!(bind_existing(&keys,&[0;32]).is_err());
             assert!(bind_existing(&keys,&[1;32]).is_err());
             assert!(recover_native(selection(),&receipts,&keys,&[1;32],||panic!("no clock")).is_err());
-            assert!(pair_native(selection(),&receipts,&keys,&[1;32],ptr::null_mut(),||panic!("no clock")).is_err());
+            assert!(pair_native(selection(),&receipts,&keys,&[1;32],ptr::null_mut(),||panic!("no clock"),&PairCancellation::new()).is_err());
             assert!(!own_window(ptr::null_mut()));
             assert!(!root.exists());
         }
@@ -217,6 +223,12 @@ mod tests{
         assert!(r.is_err());
         let r=pair(selection(),&mut Vault,&mut Crypto,|out|{out.fill(7);Ok(())},|_|panic!("no browser"),||100,|_,_|panic!("no dispatch"));
         assert!(r.is_err());
+    }
+    #[test]fn pre_cancel_denies_before_random_browser_or_dispatch(){
+        let cancel=PairCancellation::new();assert!(cancel.cancel());
+        assert!(pair_with_return(selection(),&mut Vault,&mut Crypto,
+            |_|panic!("no rng"),|_|panic!("no browser"),||panic!("no clock"),
+            |_,_|panic!("no dispatch"),||panic!("no return"),&cancel).is_err());
     }
     #[test]fn browser_failure_never_reserves_or_dispatches(){
         let mut n=0;

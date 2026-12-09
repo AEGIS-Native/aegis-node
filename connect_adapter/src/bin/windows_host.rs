@@ -4,7 +4,7 @@
 //! No installer, automatic retries, service, task registration or execution.
 #[cfg(windows)]
 mod windows{
-    use aegis_node_connect_adapter::windows_host::{WindowsHost,WindowsInstallation};
+    use aegis_node_connect_adapter::windows_host::{WindowsHost,WindowsInstallation,PairCancellation,HostError};
     use std::{ffi::c_void,path::PathBuf,ptr,sync::mpsc,time::{Duration,SystemTime,UNIX_EPOCH}};
     type H=*mut c_void;
     #[repr(C)] struct Point{x:i32,y:i32}
@@ -14,6 +14,8 @@ mod windows{
         fn CreateWindowExW(ex:u32,class:*const u16,name:*const u16,style:u32,
             x:i32,y:i32,w:i32,h:i32,parent:H,menu:H,instance:H,param:H)->H;
         fn DestroyWindow(window:H)->i32;
+        fn SetWindowTextW(window:H,text:*const u16)->i32;
+        fn IsWindow(window:H)->i32;
         fn ShowWindow(window:H,command:i32)->i32;
         fn UpdateWindow(window:H)->i32;
         fn PeekMessageW(msg:*mut Msg,window:H,min:u32,max:u32,remove:u32)->i32;
@@ -53,24 +55,43 @@ mod windows{
             unsafe{DestroyWindow(hwnd);}return 2;
         }
         let (send,recv)=mpsc::sync_channel(1);let own=hwnd as usize;
+        let cancel=PairCancellation::new();let worker_cancel=cancel.clone();
+        let waiting=wide("AEGIS Node - waiting for browser (close to cancel)");
+        let finishing=wide("AEGIS Node - finishing exchange; please do not close");
+        let cancelling=wide("AEGIS Node - cancelling before exchange");
+        unsafe{SetWindowTextW(hwnd,waiting.as_ptr());}
         let task=std::thread::spawn(move||{
-            let ok=host.pair_once(own,now).is_ok();
-            let _=send.send(ok);
+            let result=host.pair_cancellable(own,now,&worker_cancel).map(|_|());
+            let _=send.send(result);
         });
         let result=loop{
-            match recv.try_recv(){Ok(ok)=>break ok,Err(mpsc::TryRecvError::Disconnected)=>break false,
+            match recv.try_recv(){Ok(result)=>break result,Err(mpsc::TryRecvError::Disconnected)=>break Err(HostError::PairingUnverified),
                 Err(mpsc::TryRecvError::Empty)=>{}}
             let mut msg:Msg=unsafe{std::mem::zeroed()};
             while unsafe{PeekMessageW(&mut msg,ptr::null_mut(),0,0,1)}!=0{
+                // WM_CLOSE on our window and WM_QUIT mean cancel while
+                // waiting. After exchange starts keep the window/worker
+                // alive until the durable result is known.
+                if (msg.window==hwnd&&msg.message==0x10)||msg.message==0x12{
+                    cancel.cancel();
+                    continue;
+                }
                 unsafe{TranslateMessage(&msg);DispatchMessageW(&msg);}
             }
+            if unsafe{IsWindow(hwnd)}==0{cancel.cancel();}
+            else if cancel.finishing(){unsafe{SetWindowTextW(hwnd,finishing.as_ptr());}}
+            else if cancel.cancelled(){unsafe{SetWindowTextW(hwnd,cancelling.as_ptr());}}
             std::thread::sleep(Duration::from_millis(15));
         };
-        let joined=task.join().is_ok();let ok=result&&joined;
+        let joined=task.join().is_ok();let ok=result.is_ok()&&joined;
+        let cancelled=joined&&matches!(result,Err(HostError::Cancelled));
         let message=wide(if ok{"Pairing saved. Run status to verify live node status. Execution disabled."}
+            else if cancelled{"Cancelled before token exchange. No local pairing receipt was created."}
             else{"Pairing unverified. Reconcile with your Commander before retrying."});
-        unsafe{MessageBoxW(hwnd,message.as_ptr(),title.as_ptr(),if ok{0x40}else{0x30});DestroyWindow(hwnd);}
-        if ok{0}else{1}
+        let parent=if unsafe{IsWindow(hwnd)}!=0{hwnd}else{ptr::null_mut()};
+        unsafe{MessageBoxW(parent,message.as_ptr(),title.as_ptr(),if ok||cancelled{0x40}else{0x30});
+            if !parent.is_null(){DestroyWindow(parent);}}
+        if ok{0}else if cancelled{2}else{1}
     }
     pub fn run()->i32{
         let args:Vec<_>=std::env::args_os().skip(1).collect();
