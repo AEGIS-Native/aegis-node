@@ -6,6 +6,9 @@ mod snapshot;
 #[cfg(windows)]
 #[path = "windows_snapshot.rs"]
 mod windows_snapshot;
+#[cfg(windows)]
+#[path = "windows_acl.rs"]
+mod windows_acl;
 #[cfg(unix)]
 #[path = "device_store.rs"]
 pub mod store;
