@@ -1,0 +1,42 @@
+name: mac-app
+# ATLAS MAIL-37C189C3 (12-09): TEST-ONLY ad-hoc-signed Mac pairing app from exactly the commit BELOW this CI head, by platform/macos/package-app.sh on a GitHub-hosted runner (REX). No Apple signing, no notarization, no secrets.
+on:
+  push:
+    branches: ['rex/ci-macapp-**']
+permissions: { contents: read }
+jobs:
+  app:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 2 }
+      - name: environment
+        run: |
+          uname -a; sw_vers; xcodebuild -version; swift --version; rustc --version
+          echo "ci head: $(git rev-parse HEAD)  source (parent): $(git rev-parse HEAD^)"
+      - name: package-app.sh
+        run: |
+          set -o pipefail
+          bash platform/macos/package-app.sh "$RUNNER_TEMP/app" 2>&1 | tee "$RUNNER_TEMP/package.log"
+      - name: manifest
+        run: |
+          set -x
+          out="$RUNNER_TEMP/app"; z=$(ls "$out"/AegisNode-mac-*-TEST-ONLY.zip | head -1)
+          {
+            echo "TEST-ONLY. Ad-hoc signed (codesign --sign -), NOT Developer ID, NOT notarized: macOS shows 'unidentified developer'; open it once with right-click > Open (or System Settings > Privacy & Security > Open Anyway)."
+            echo "source commit: $(git rev-parse HEAD^)  (this CI head adds only .github/workflows/mac-app.yml)"
+            echo "built on: $(uname -m) $(sw_vers -productName) $(sw_vers -productVersion), Xcode $(xcodebuild -version | head -1), $(rustc --version)"
+            echo "zip: $(basename "$z")  size=$(stat -f%z "$z")  sha256=$(shasum -a 256 "$z" | cut -d' ' -f1)"
+            echo "app binary: $(file -b "$out/AegisNode.app/Contents/MacOS/AEGISNodeMac")"
+            echo "lipo: $(lipo -info "$out/AegisNode.app/Contents/MacOS/AEGISNodeMac" 2>&1 | sed 's#.*/##')"
+            echo "codesign: $(codesign -dv "$out/AegisNode.app" 2>&1 | grep -E 'Identifier|Signature|flags|TeamIdentifier' | tr '\n' ' ')"
+            echo "codesign verify: $(codesign --verify --deep --strict "$out/AegisNode.app" 2>&1 && echo OK)"
+            echo "bundle: $(defaults read "$out/AegisNode.app/Contents/Info" CFBundleIdentifier) min macOS $(defaults read "$out/AegisNode.app/Contents/Info" LSMinimumSystemVersion)"
+          } | tee "$out/MANIFEST.txt"
+          mkdir -p "$RUNNER_TEMP/up"; cp "$z" "$out/MANIFEST.txt" "$RUNNER_TEMP/package.log" "$RUNNER_TEMP/up/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aegis-node-mac-app-TEST-ONLY
+          path: ${{ runner.temp }}/up
+          retention-days: 7
