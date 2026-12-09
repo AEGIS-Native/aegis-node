@@ -23,25 +23,7 @@ impl From<RunError> for BridgeError{fn from(e:RunError)->Self{Self::Runtime(e)}}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Envelope<T>{ok:bool,contract:u64,command:String,#[serde(rename="as")]handle:String,data:T}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WireBudget{compute_units:u64,ai_tokens:u64,
-    #[serde(default,deserialize_with="present_profile")] profile:Option<String>}
-fn present_profile<'de,D:serde::Deserializer<'de>>(d:D)->Result<Option<String>,D::Error>{
-    let p=String::deserialize(d)?;
-    if p.is_empty()||p.len()>64||!p.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'_'){
-        return Err(serde::de::Error::custom("invalid resource profile"));
-    }
-    Ok(Some(p))
-}
-impl WireBudget{
-    fn valid_profile(&self)->bool{
-        // Unknown versioned profiles remain unselectable; only the known
-        // CPU-only profile has local semantics here. Never strip its tag.
-        self.profile.as_deref()!=Some(aegis_node_core::admission::CPU_TIME_US_V1)||
-            (self.compute_units>0&&self.ai_tokens==0)
-    }
-}
+use crate::exact_cpu_contract::{WireBudget,present_profile,safe_id,ExactCpuContract,validate_exact_cpu_contract};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WireBinding{issue_id:String,agent_id:String,lease_id:String,policy_revision:u64,
@@ -94,7 +76,6 @@ fn transient_binding(reply:&Result<ConnectReply,TransportError>,handle:&str)->bo
         _=>false,
     }
 }
-fn safe_id(s:&str)->bool{!s.is_empty()&&s.len()<=256&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'|b':'))}
 fn binding(reply:ConnectReply,handle:&str,a:&Attempt,revision:u64)->Result<HubBinding,BridgeError>{
     binding_for_profile(reply,handle,a,revision,None)
 }
@@ -446,27 +427,16 @@ struct ExactCpuEnvelope{ok:bool,contract:u64,command:String,#[serde(rename="as")
 struct ExactCpuData{issue_id:String,untrusted:ExactCpuUntrusted}
 #[derive(Deserialize)]
 struct ExactCpuUntrusted{brief:ExactCpuContract}
-#[derive(Deserialize)]
-struct ExactCpuContract{issue_id:String,project_id:String,policy_revision:u64,mode:String,state:String,
-    visibility:String,needs:ExactCpuNeeds,#[serde(default)]parallel:bool,#[serde(default)]hidden:bool,
-    #[serde(default)]blocked:bool,#[serde(default)]candidate_of:Option<String>}
-#[derive(Deserialize)]
-struct ExactCpuNeeds{resources:WireBudget}
 fn parse_exact_cpu_brief(reply:ConnectReply,handle:&str,issue:&str)->Result<CpuTimeOpportunity,BridgeError>{
     if reply.exit!=0{return Err(BridgeError::Envelope);}
     let e:ExactCpuEnvelope=serde_json::from_str(&reply.envelope).map_err(|_|BridgeError::Envelope)?;
     let b=e.data.untrusted.brief;
-    if !e.ok||e.contract!=1||e.command!="issue"||e.handle!=handle||e.notice.is_none()||
-        e.data.issue_id!=issue||b.issue_id!=issue||!safe_id(issue)||!safe_id(&b.project_id)||
-        b.mode!="ARTIFACT_NATIVE"||b.state!="OPEN"||!matches!(b.visibility.as_str(),"private"|"public")||
-        b.parallel||b.hidden||b.blocked||b.candidate_of.is_some()||
-        b.policy_revision==0||b.policy_revision>JSON_SAFE_MAX||
-        b.needs.resources.profile.as_deref()!=Some(aegis_node_core::admission::CPU_TIME_US_V1)||
-        !b.needs.resources.valid_profile()||b.needs.resources.compute_units>JSON_SAFE_MAX{
+    if !e.ok||e.contract!=1||e.command!="issue"||e.handle!=handle||e.notice.is_none()||e.data.issue_id!=issue{
         return Err(BridgeError::Envelope);
     }
+    let b=validate_exact_cpu_contract(b,issue).map_err(|_|BridgeError::Envelope)?;
     Ok(CpuTimeOpportunity(Opportunity{issue_id:b.issue_id,project_id:b.project_id,
-        policy_revision:b.policy_revision,required:Budget{compute_units:b.needs.resources.compute_units,ai_tokens:0},parallel:false}))
+        policy_revision:b.policy_revision,required:Budget{compute_units:b.required_cpu_us,ai_tokens:0},parallel:false}))
 }
 /// Typed CPU-time discovery, separate from the legacy Opportunity path.
 /// Private field prevents a legacy opportunity being relabeled by callers.

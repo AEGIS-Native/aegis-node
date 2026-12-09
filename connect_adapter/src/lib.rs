@@ -14,6 +14,8 @@ pub mod native_ffi;
 pub mod personal_enrollment;
 pub mod personal_recovery;
 pub mod macos_observation;
+#[cfg(any(unix,windows,test))]
+mod exact_cpu_contract;
 // Internal only: no app, live transport, authority or worker activation.
 #[cfg(any(windows,test))]
 mod windows_pairing;

@@ -40,11 +40,16 @@ fn valid_bearer(credential:&str,kind:&str)->bool{
         a.len()==12&&b.len()==48&&a.bytes().chain(b.bytes()).all(crate::node_enrollment::lower_hex))
 }
 fn status_body(request_id:&str)->Result<Body,()>{
+    read_body(request_id,None)
+}
+fn read_body(request_id:&str,issue:Option<&str>)->Result<Body,()>{
+    if issue.is_some_and(|id|!crate::exact_cpu_contract::safe_id(id)){return Err(());}
+    let payload=issue.map_or_else(||serde_json::json!({}),|id|serde_json::json!({"issue_id":id}));
     if request_id.len()!=68||!request_id.strip_prefix("req_").is_some_and(|s|s.bytes().all(crate::node_enrollment::lower_hex)){return Err(());}
     Ok(Body(serde_json::to_vec(&serde_json::json!({
         "schema_version":"aegis.hearthwork.v0","request_id":request_id,
         "idempotency_key":null,"expected_revision":null,
-        "capability_requirements":[],"payload":{}
+        "capability_requirements":[],"payload":payload
     })).map_err(|_|())?))
 }
 fn status_data(raw:&[u8])->Result<Vec<u8>,()>{
@@ -93,30 +98,35 @@ mod native{
     struct Header(Vec<u16>);
     impl Drop for Header{fn drop(&mut self){for n in &mut self.0{unsafe{std::ptr::write_volatile(n,0);}}}}
     #[derive(Clone,Copy)]
-    enum Endpoint{Token,NodeStatus,AgentSettings}
+    enum Endpoint{Token,NodeStatus,AgentSettings,ExactIssue}
     impl Endpoint{
-        fn path(&self)->&'static str{match self{Self::Token=>"/oauth/token",Self::NodeStatus=>"/api/v2/hw/identity.node.status",Self::AgentSettings=>"/api/v2/hw/agent.settings.get"}}
-        fn content_type(&self)->&'static str{match self{Self::Token=>"application/x-www-form-urlencoded",Self::NodeStatus|Self::AgentSettings=>"application/json"}}
+        fn path(&self)->&'static str{match self{Self::Token=>"/oauth/token",Self::NodeStatus=>"/api/v2/hw/identity.node.status",Self::AgentSettings=>"/api/v2/hw/agent.settings.get",Self::ExactIssue=>"/api/v2/hw/contract.get"}}
+        fn content_type(&self)->&'static str{match self{Self::Token=>"application/x-www-form-urlencoded",Self::NodeStatus|Self::AgentSettings|Self::ExactIssue=>"application/json"}}
     }
     pub(crate) fn dispatch(origin:&str,fields:&[(&str,&str)])->Result<Vec<u8>,()>{
         post(Endpoint::Token,form(origin,fields)?,None)
     }
     pub(crate) fn dispatch_status(origin:&str,payload:&[u8])->Result<Vec<u8>,()>{
-        read_contract(Endpoint::NodeStatus,status_input(origin,payload)?)
+        read_contract(Endpoint::NodeStatus,status_input(origin,payload)?,None)
     }
     // Existing Connect identity-check uses this exact read with the
     // STANDARD agent's bearer. No caller-supplied route or agent payload.
     pub(crate) fn dispatch_agent_settings(origin:&str,credential:&str)->Result<Vec<u8>,()>{
         if origin!=ORIGIN||!valid_bearer(credential,"aaw_agt_"){return Err(());}
-        read_contract(Endpoint::AgentSettings,credential)
+        read_contract(Endpoint::AgentSettings,credential,None)
     }
-    fn read_contract(endpoint:Endpoint,credential:&str)->Result<Vec<u8>,()>{
+    pub(crate) fn dispatch_exact_issue(origin:&str,credential:&str,issue:&str)->Result<Vec<u8>,()>{
+        if origin!=ORIGIN||!valid_bearer(credential,"aaw_agt_")||!crate::exact_cpu_contract::safe_id(issue){return Err(());}
+        read_contract(Endpoint::ExactIssue,credential,Some(issue))
+    }
+    fn read_contract(endpoint:Endpoint,credential:&str,issue:Option<&str>)->Result<Vec<u8>,()>{
+        if matches!(endpoint,Endpoint::ExactIssue)!=issue.is_some(){return Err(());}
         #[link(name="bcrypt")]
         extern "system"{fn BCryptGenRandom(algorithm:*mut c_void,buffer:*mut u8,length:u32,flags:u32)->i32;}
         let mut nonce=[0u8;32];
         if unsafe{BCryptGenRandom(ptr::null_mut(),nonce.as_mut_ptr(),32,2)}!=0||nonce==[0;32]{return Err(());}
         let id=format!("req_{}",nonce.iter().map(|b|format!("{b:02x}")).collect::<String>());
-        let raw=Body(post(endpoint,status_body(&id)?,Some(credential))?);
+        let raw=Body(post(endpoint,read_body(&id,issue)?,Some(credential))?);
         status_data(&raw.0)
     }
     fn post(endpoint:Endpoint,mut body:Body,bearer:Option<&str>)->Result<Vec<u8>,()>{
@@ -174,7 +184,7 @@ mod native{
     }
 }
 #[cfg(windows)]
-pub(crate) use native::{dispatch,dispatch_status,dispatch_agent_settings};
+pub(crate) use native::{dispatch,dispatch_status,dispatch_agent_settings,dispatch_exact_issue};
 #[cfg(test)]
 mod tests{
     use super::*;
