@@ -161,6 +161,30 @@ impl InstallationGuard{
         let c=candidates.iter().find(|c|c.attempt.scope.lease==lease)?;
         files.with_return_spool(c,|raw,intent|read(c,raw,intent)).ok()
     }
+    /// Trusted native adapter only: called after a positive authenticated
+    /// historical receipt, never from the command arguments or mission.
+    /// Re-lock the original ledger, prove candidate and both bytes unchanged,
+    /// then publish the canonical receipt without changing any budget.
+    pub fn record_verified_return(&self,node:&str,agent:&str,expected:&crate::Candidate,
+        raw_sha:[u8;32],intent_sha:[u8;32])->bool{
+        let result=(||{
+            let files=super::windows_snapshot::SnapshotFiles::acquire_private_installer_directory(&self.ledger,false).ok()?;
+            let (window,usage)=files.inspect_recovery(true).ok()?;
+            if window.node_id()!=node||window.pending_claim().is_some()||
+                window.leases.values().any(|c|c.active.is_some()||c.scope.agent!=agent||c.scope.node!=node){return None;}
+            let candidates=super::snapshot::cpu_recovery_candidates(&window,&usage).ok()?;
+            let c=candidates.iter().find(|c|*c==expected)?;
+            files.with_return_spool(c,|raw,intent|{
+                if super::ed25519_seed::sha256(raw)!=raw_sha||super::ed25519_seed::sha256(intent)!=intent_sha{
+                    return None;
+                }
+                let name=super::return_journal::return_name(c).ok()?;
+                let bytes=super::return_journal::encode_verified_receipt(c,raw_sha).ok()?;
+                files.publish_return_record(&format!("{name}.receipt"),bytes.as_bytes()).ok()
+            }).ok().flatten().flatten()
+        })();
+        result.is_some()
+    }
     pub fn inspect_original_recovery(&self,node:&str,agent:&str)->Option<RecoveryInspection>{
         if node.is_empty()||agent.is_empty(){return None;}
         let files=super::windows_snapshot::SnapshotFiles::acquire_private_installer_directory(&self.ledger,false).ok()?;

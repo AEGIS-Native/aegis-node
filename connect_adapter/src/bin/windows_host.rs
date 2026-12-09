@@ -107,7 +107,7 @@ mod windows{
     pub fn run()->i32{
         let args:Vec<_>=std::env::args_os().skip(1).collect();
         let Some(command)=args.first().and_then(|a|a.to_str())else{return usage();};
-        if !matches!(command,"pair"|"install-pair"|"resume-pair"|"status"|"install-check"|"turn-preflight"|"recover-claim"|"recover-return"){return usage();}
+        if !matches!(command,"pair"|"install-pair"|"resume-pair"|"status"|"install-check"|"turn-preflight"|"recover-claim"|"recover-return"|"settle-return"){return usage();}
         let allocation=if matches!(command,"install-pair"|"resume-pair"){
             if args.len()!=13{return usage();}
             let parsed=(||Some(InitialCpuAllocation{cpu_us:args[10].to_str()?.parse().ok()?,
@@ -116,7 +116,7 @@ mod windows{
             if !a.valid_at(now()){return usage();}
             Some(a)
         }else{None};
-        let issue=if matches!(command,"turn-preflight"|"recover-return"){
+        let issue=if matches!(command,"turn-preflight"|"recover-return"|"settle-return"){
             if args.len()!=11{return usage();}
             match args[10].to_str(){Some(v)=>Some(v),None=>return usage()}
         }else{if !matches!(command,"install-pair"|"resume-pair")&&args.len()!=10{return usage();}None};
@@ -138,14 +138,17 @@ mod windows{
                 Err(_)=>{eprintln!("claim_receipt_unverified original_hold_retained=true execution_enabled=false");1}
             };
         }
-        if command=="recover-return"{
+        if matches!(command,"recover-return"|"settle-return"){
             let Some(lease)=issue else{return usage();};
-            return match host.recover_return_receipt(lease,now){
+            let record=command=="settle-return";
+            let result=if record{host.settle_return_receipt(lease,now)}
+                else{host.recover_return_receipt(lease,now)};
+            return match result{
                 Ok(aegis_node_connect_adapter::windows_host::ReturnState::Unknown)=>{
                     println!("return_receipt=unknown candidate_retained=true execution_enabled=false");3
                 },
                 Ok(aegis_node_connect_adapter::windows_host::ReturnState::SubmittedForReview)=>{
-                    println!("return_receipt=submitted_for_review candidate_retained=true execution_enabled=false");0
+                    println!("return_receipt=submitted_for_review local_receipt_recorded={} candidate_retained=true execution_enabled=false",record);0
                 },
                 Err(_)=>{eprintln!("return_receipt_unverified candidate_retained=true execution_enabled=false");1}
             };
@@ -165,7 +168,7 @@ mod windows{
         }
     }
     fn usage()->i32{
-        eprintln!("TEST ONLY: aegis-node-windows-host <install-check|install-pair|resume-pair|pair|status|turn-preflight|recover-claim|recover-return> <key-dir> <receipt-dir> <ledger-dir> <worker-dir> <slot-tag-hex> <worker-sha256> <owner-id> <agent-id> <label> [issue-id for turn-preflight | lease-id for recover-return | cpu-us expiry-ms max-leases for install-pair/resume-pair]");
+        eprintln!("TEST ONLY: aegis-node-windows-host <install-check|install-pair|resume-pair|pair|status|turn-preflight|recover-claim|recover-return|settle-return> <key-dir> <receipt-dir> <ledger-dir> <worker-dir> <slot-tag-hex> <worker-sha256> <owner-id> <agent-id> <label> [issue-id for turn-preflight | lease-id for recover-return/settle-return | cpu-us expiry-ms max-leases for install-pair/resume-pair]");
         2
     }
     #[cfg(test)]mod tests{

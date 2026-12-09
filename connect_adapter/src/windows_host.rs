@@ -180,7 +180,14 @@ impl WindowsHost{
     pub fn recover_return_receipt(&mut self,lease:&str,clock:impl FnMut()->u64)->Result<ReturnState,HostError>{
         let i=&self.installation;
         windows_browser::recover_return(self.selection(),&i.receipt_dir,&i.key_dir,
-            &i.slot_tag,clock,&self._guard,lease).map_err(|_|HostError::StatusUnverified)
+            &i.slot_tag,clock,&self._guard,lease,false).map_err(|_|HostError::StatusUnverified)
+    }
+    /// Explicit local receipt recording after a fresh authenticated
+    /// historical read. Does not submit, accept, release, or refund work.
+    pub fn settle_return_receipt(&mut self,lease:&str,clock:impl FnMut()->u64)->Result<ReturnState,HostError>{
+        let i=&self.installation;
+        windows_browser::recover_return(self.selection(),&i.receipt_dir,&i.key_dir,
+            &i.slot_tag,clock,&self._guard,lease,true).map_err(|_|HostError::StatusUnverified)
     }
     /// One owner-pinned read-only mission selection. No claim or execution.
     pub fn inspect_selected(&mut self,issue:Option<&str>,mut clock:impl FnMut()->u64,

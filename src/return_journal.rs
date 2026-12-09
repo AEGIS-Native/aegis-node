@@ -67,3 +67,34 @@ pub(super) fn encode_return(binding:&HubBinding,origin:&str,handle:&str,retry_ke
 
     Ok(bytes)
 }
+
+/// Exact existing Connect journal formats. A marker does not grant a
+/// retry or reward; the caller must authenticate the original operation.
+#[cfg(windows)]
+fn hex(bytes:&[u8])->String{bytes.iter().map(|b|format!("{b:02x}")).collect()}
+#[cfg(all(windows,test))]
+pub(super) fn encode_send_intent(raw:&[u8],retry_key:&str)->Result<String>{
+    if raw.is_empty()||raw.len()>262144||!(8..=80).contains(&retry_key.len())||
+        !retry_key.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-')){
+        return Err(StoreError::ReturnDenied);
+    }
+    Ok(format!("{{\"version\":1,\"candidate_sha256\":\"{}\",\"retry_key\":\"{}\"}}\n",
+        hex(&super::ed25519_seed::sha256(raw)),retry_key))
+}
+// Fixed workload has no artifact input declarations. Keep the receipt
+// byte-compatible with execution-journal.mjs; CPU profile belongs to
+// the original candidate/verified remote response, not this local marker.
+#[cfg(windows)]
+pub(super) fn encode_verified_receipt(c:&Candidate,raw_sha:[u8;32])->Result<String>{
+    let a=&c.attempt;
+    let safe=|v:&str|!v.is_empty()&&v.len()<=256&&v.bytes().all(|b|
+        b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'|b':'));
+    let revision=c.policy_revision.filter(|n|*n>0&&*n<=crate::admission::JSON_SAFE_MAX).ok_or(StoreError::ReturnDenied)?;
+    if !safe(&a.scope.mission)||!safe(&a.scope.agent)||!safe(&a.scope.lease)||
+        a.reservation.compute_units==0||a.reservation.ai_tokens!=0||
+        c.artifact_sha256==[0;32]||raw_sha==[0;32]{return Err(StoreError::ReturnDenied);}
+    Ok(format!(concat!("{{\"version\":1,\"candidate_sha256\":\"{}\",\"receipt\":{{",
+        "\"status\":\"SUBMITTED_FOR_REVIEW\",\"issue_id\":\"{}\",\"agent_id\":\"{}\",",
+        "\"lease_id\":\"{}\",\"artifact_sha256\":\"{}\",\"criteria_revision\":{}}}}}\n"),
+        hex(&raw_sha),a.scope.mission,a.scope.agent,a.scope.lease,hex(&c.artifact_sha256),revision))
+}

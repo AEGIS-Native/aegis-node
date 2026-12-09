@@ -209,22 +209,35 @@ mod native{
 
     pub(crate) fn recover_return<T>(selection:Selection<'_>,receipt_dir:&Path,
         key_dir:&Path,slot_tag:&[u8;32],clock:T,
-        installation:&aegis_node_core::device::windows_runtime::InstallationGuard,lease:&str)
+        installation:&aegis_node_core::device::windows_runtime::InstallationGuard,lease:&str,record:bool)
         ->Result<crate::return_receipt::ReturnState,EnrollError>
     where T:FnMut()->u64{
         if receipt_dir==key_dir||!crate::exact_cpu_contract::safe_id(lease){return Err(EnrollError::Invalid);}
         let mut crypto=bind_existing(key_dir,slot_tag)?;
-        let (_,_,state)=windows_pairing::recover_native_read(receipt_dir,ORIGIN,selection.owner,selection.agent,
+        let (r,_,(state,proof))=windows_pairing::recover_native_read(receipt_dir,ORIGIN,selection.owner,selection.agent,
             &mut crypto,clock,crate::windows_https::dispatch_status,|r,bearer,handle|{
                 let found=installation.with_original_return(&r.binding.identity.node,selection.agent,lease,|c,raw,intent|{
                     let payload=crate::return_receipt::fixed_return_payload(raw,intent,c,ORIGIN,handle,
                         DeviceKeyVault::sha256).map_err(|_|EnrollError::Invalid)?;
                     let reply=crate::windows_https::dispatch_return_receipt(ORIGIN,bearer,payload)
                         .map_err(|_|EnrollError::Uncertain)?;
-                    crate::return_receipt::parse_fixed_return(&reply,c).map_err(|_|EnrollError::Invalid)
+                    let state=crate::return_receipt::parse_fixed_return(&reply,c).map_err(|_|EnrollError::Invalid)?;
+                    let proof=if matches!(state,crate::return_receipt::ReturnState::SubmittedForReview){
+                        Some((c.clone(),DeviceKeyVault::sha256(raw),DeviceKeyVault::sha256(intent)))
+                    }else{None};
+                    Ok((state,proof))
                 }).ok_or(EnrollError::Invalid)?;
-                found.unwrap_or(Ok(crate::return_receipt::ReturnState::Unknown))
+                found.unwrap_or(Ok((crate::return_receipt::ReturnState::Unknown,None)))
             })?;
+        // Native read has completed its original status/key freshness
+        // checks. Only a positive, exact response can publish a local
+        // review receipt. Recheck the original files under the ledger lock.
+        if record{
+            if let Some((candidate,raw_sha,intent_sha))=proof{
+                if !installation.record_verified_return(&r.binding.identity.node,selection.agent,
+                    &candidate,raw_sha,intent_sha){return Err(EnrollError::Uncertain);}
+            }
+        }
         Ok(state)
     }
 

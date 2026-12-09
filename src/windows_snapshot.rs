@@ -216,6 +216,21 @@ impl SnapshotFiles {
         }
         self.publish_return_record(&name,bytes)
     }
+    // Reserve the one original send before a future network mutation.
+    // Source fixture only; no caller can dispatch review.submit yet.
+    #[cfg(test)]
+    pub(super) fn reserve_fixed_send(&self,c:&crate::Candidate,raw:&[u8],retry_key:&str)->Result<()>{
+        let name=super::return_journal::return_name(c)?;
+        if !self.loaded||!absent(&self.dir.join(format!("{name}.receipt")))?||
+            !absent(&self.dir.join(format!("{name}.intent")))?{
+            return Err(StoreError::RecoveryRequired);
+        }
+        let mut spool=pin_read_only_file(&self.dir.join(&name),self.volume)?;
+        let mut existing=Vec::new();(&mut spool).take(262145).read_to_end(&mut existing)?;
+        if existing!=raw{return Err(StoreError::ReturnDenied);}
+        let marker=super::return_journal::encode_send_intent(raw,retry_key)?;
+        self.publish_return_record(&format!("{name}.intent"),marker.as_bytes())
+    }
     // Exact canonical spool/intent under the original lock. Never create,
     // repair, read a caller path, or follow a reparse/hardlink.
     pub(super) fn with_return_spool<T>(&self,c:&crate::Candidate,

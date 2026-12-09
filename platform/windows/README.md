@@ -50,7 +50,13 @@ Host commands (explicit owner actions):
   intent, validates original hashes and sealed identity, then reads review.get.
   No intent means UNKNOWN; incomplete or different records fail closed.
   No spool creation, submit, credit, settlement or capability advertisement.
-  The Windows production spool writer is still a gated follow-up.
+  The shared Windows spool and send-intent writer is fixture-gated;
+  no production first-submission caller exists yet.
+- settle-return: same original lease argument. A positive authenticated
+  historical receipt may be recorded once in the original private
+  journal. Rechecks exact candidate and both original byte hashes after
+  authentication; refuses conflicting/staged records. Retains the
+  candidate, original charge and review state. Never submits or accepts.
 - turn-preflight: specify one exact issue ID after the existing arguments.
   Reuse the common CPU contract validation with the sealed agent identity;
   read only, then report the blocked turn, exit 3. No remote claims,
