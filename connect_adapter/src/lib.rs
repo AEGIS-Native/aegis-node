@@ -19,6 +19,8 @@ pub mod macos_observation;
 mod windows_pairing;
 #[cfg(any(windows,test))]
 mod windows_loopback;
+#[cfg(any(windows,test))]
+mod windows_browser;
 
 #[cfg(unix)]
 pub mod personal_cpu;
