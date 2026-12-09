@@ -68,6 +68,7 @@ impl WindowsCpuDevice{
         observed:ProfiledResources<'_>,enforced:ProfiledResources<'_>,
         authority_deadline:u64,max_age_ms:u64,
         image:crate::device::windows_fixed_image::PinnedFixedImage,memory:u64,
+        qualification:crate::windows_job::CpuQualification,
         mut clock:impl FnMut()->u64,mut safe:impl FnMut()->bool)->Result<CpuProgress>{
         self.ready()?;
         if self.window.leases.values().any(|c|c.active.is_some()){
@@ -78,7 +79,10 @@ impl WindowsCpuDevice{
         let (offer,grant,deadline)=crate::worker_contract::cpu_held_plan(hold,key,&a,
             self.window.node_id(),self.window.expires_at_ms,binding,local,&observed,&enforced,
             authority_deadline,max_age_ms,now).map_err(|_|StoreError::Device(DeviceDeny::ClaimMismatch))?;
-        if !safe(){return Err(StoreError::Device(DeviceDeny::ClaimMismatch));}
+        let deadline=deadline.min(qualification.expires_at_ms);
+        if deadline<=now||qualification.stop_at(a.reservation.compute_units,now).is_none()||!safe(){
+            return Err(StoreError::Device(DeviceDeny::ClaimMismatch));
+        }
         let p=|budget|ProfiledBudget{profile:CPU_TIME_US_V1,budget};
         self.begin_held_claim(key,a.clone(),&offer,&grant,p(a.reservation),
             p(grant.owner_limit),observed,enforced,now)?;
@@ -88,7 +92,7 @@ impl WindowsCpuDevice{
             CpuWorkerResult::ProvenStopped
         }else{
             crate::windows_job::native::run_fixed_candidate(image,a.reservation.compute_units,
-                deadline.saturating_sub(start).min(60_000),memory,||{
+                deadline.saturating_sub(start).min(60_000),memory,qualification,start,||{
                     let at=clock();at>=start&&at<deadline&&safe()
                 })
         };

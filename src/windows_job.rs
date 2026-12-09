@@ -53,6 +53,38 @@ fn stop_at_cpu_us(reserved:u64)->Option<u64>{
     reserved.checked_sub(1_000_000).filter(|n|*n>=1_000_000)
 }
 
+// Conditional engineering envelope, from the approved real-runner
+// qualification. NOT a strict hard combined cap or an advertised capability.
+// The full processor count (not rate * nominal poll) is the conservative
+// latency multiplier. Additional burst/accounting margin is separately
+// qualified. No runtime can mint this record from a mission or local budget.
+#[derive(Clone,Copy,Debug)]
+pub(crate) struct CpuQualification{
+    pub(crate) rate_basis_points:u32,
+    pub(crate) processors:u32,
+    pub(crate) observe_stop_us:u64,
+    pub(crate) burst_accounting_us:u64,
+    pub(crate) measured_at_ms:u64,
+    pub(crate) expires_at_ms:u64,
+}
+impl CpuQualification{
+    pub(crate) fn valid_at(self,now:u64)->bool{
+        (1..=10_000).contains(&self.rate_basis_points)&&
+        (1..=64).contains(&self.processors)&&self.observe_stop_us>0&&
+        self.burst_accounting_us>0&&self.measured_at_ms>0&&
+        self.measured_at_ms<=now&&now<self.expires_at_ms&&self.expires_at_ms<=JSON_SAFE_MAX&&
+        self.margin_us().is_some()
+    }
+    pub(crate) fn margin_us(self)->Option<u64>{
+        let m=self.observe_stop_us.checked_mul(u64::from(self.processors))?
+            .checked_add(self.burst_accounting_us)?.max(1_000_000);
+        (m<=JSON_SAFE_MAX).then_some(m)
+    }
+    pub(crate) fn stop_at(self,reserved:u64,now:u64)->Option<u64>{
+        if !self.valid_at(now)||reserved>JSON_SAFE_MAX{return None;}
+        reserved.checked_sub(self.margin_us()?).filter(|n|*n>=1_000_000)
+    }
+}
 #[cfg(windows)]
 pub(crate) mod native {
     use super::*;
@@ -66,6 +98,25 @@ pub(crate) mod native {
     const FLAGS: u32 = ACTIVE_PROCESS | PROCESS_MEMORY | JOB_MEMORY | KILL_ON_JOB_CLOSE;
     const BASIC_ACCOUNTING: i32 = 1;
     const EXTENDED_LIMIT: i32 = 9;
+    const CPU_RATE_CONTROL:i32=15;
+    const CPU_RATE_ENABLE_HARD_CAP:u32=0x1|0x4;
+    #[repr(C)]
+    #[derive(Default)]
+    struct CpuRate{flags:u32,rate:u32}
+    #[link(name="kernel32")]
+    extern "system"{
+        fn GetActiveProcessorGroupCount()->u16;
+        fn GetActiveProcessorCount(group:u16)->u32;
+        fn GetCurrentProcess()->Handle;
+    }
+    fn matches_topology(q:CpuQualification)->bool{
+        unsafe{GetActiveProcessorGroupCount()==1&&GetActiveProcessorCount(0)==q.processors}
+    }
+    // Do not claim a rate bound under an unqualified enclosing job.
+    fn unnested()->bool{
+        let mut member=0;
+        unsafe{IsProcessInJob(GetCurrentProcess(),ptr::null_mut(),&mut member)!=0&&member==0}
+    }
 
     #[repr(C)]
     #[derive(Default)]
@@ -131,6 +182,22 @@ pub(crate) mod native {
             let stop=stop_at_cpu_us(reserved).ok_or_else(invalid)?;
             let ticks=stop.checked_mul(10).and_then(|v|i64::try_from(v).ok()).ok_or_else(invalid)?;
             Self::with_user_limit(memory_bytes,Some(ticks))
+        }
+        fn qualified(memory_bytes:u64,stop:u64,q:CpuQualification)->io::Result<Self>{
+            if !matches_topology(q)||!unnested(){return Err(invalid());}
+            let ticks=stop.checked_mul(10).and_then(|v|i64::try_from(v).ok()).ok_or_else(invalid)?;
+            let job=Self::with_user_limit(memory_bytes,Some(ticks))?;
+            let wanted=CpuRate{flags:CPU_RATE_ENABLE_HARD_CAP,rate:q.rate_basis_points};
+            if unsafe{SetInformationJobObject(job.0.as_raw_handle(),CPU_RATE_CONTROL,
+                (&wanted as *const CpuRate).cast(),size_of::<CpuRate>() as u32)}==0{
+                return Err(io::Error::last_os_error());
+            }
+            if !job.rate_matches(q){return Err(invalid());}
+            Ok(job)
+        }
+        fn rate_matches(&self,q:CpuQualification)->bool{
+            self.query::<CpuRate>(CPU_RATE_CONTROL).is_ok_and(|v|
+                v.flags==CPU_RATE_ENABLE_HARD_CAP&&v.rate==q.rate_basis_points)&&matches_topology(q)&&unnested()
         }
         fn with_user_limit(memory_bytes:u64,user_limit:Option<i64>)->io::Result<Self>{
             let memory = usize::try_from(memory_bytes).map_err(|_|invalid())?;
@@ -314,8 +381,19 @@ pub(crate) mod native {
         // trusted fixed image. No caller may infer enforced capacity from
         // this monitor. A missed observation or failed stop is uncertain.
         fn run_guarded(self,reserved:u64,wall_ms:u64,digest:[u8;32],
-            mut safe:impl FnMut()->bool)->CpuWorkerResult{
+            safe:impl FnMut()->bool)->CpuWorkerResult{
             let Some(stop)=stop_at_cpu_us(reserved)else{return CpuWorkerResult::Uncertain;};
+            self.run_with_envelope(reserved,stop,wall_ms,digest,None,safe)
+        }
+        // The qualified path checks actual elapsed time including accounting
+        // read and exact reap. Any exceeded envelope is fenced even when the
+        // worker exited. No unconditional overshoot guarantee.
+        fn run_with_envelope(self,reserved:u64,stop:u64,wall_ms:u64,digest:[u8;32],
+            qualification:Option<CpuQualification>,mut safe:impl FnMut()->bool)->CpuWorkerResult{
+            if stop>=reserved||stop==0{return CpuWorkerResult::Uncertain;}
+            let within=|since:std::time::Instant|qualification.map_or(true,|q|
+                since.elapsed().as_micros()<=u128::from(q.observe_stop_us));
+            let rate_ok=|job:&JobGuard|qualification.map_or(true,|q|job.rate_matches(q));
             if !(1..=60_000).contains(&wall_ms)||digest==[0;32]{return CpuWorkerResult::Uncertain;}
             let limit:ExtendedLimit=match self.job.query(EXTENDED_LIMIT){
                 Ok(v)=>v,Err(_)=>return CpuWorkerResult::Uncertain
@@ -324,35 +402,46 @@ pub(crate) mod native {
                 return CpuWorkerResult::Uncertain;
             }
             let end=std::time::Instant::now()+std::time::Duration::from_millis(wall_ms);
+            if !rate_ok(&self.job){return CpuWorkerResult::Uncertain;}
             if !safe(){
                 if self.job.request_stop().is_err()||!matches!(self.wait(2000),Ok(true)){
                     return CpuWorkerResult::Uncertain;
                 }
                 return self.finish(None,reserved);
             }
+            let mut last_observed=std::time::Instant::now();
             if self.resume().is_err(){return CpuWorkerResult::Uncertain;}
             let mut last_used=0;
             loop{
+                if !within(last_observed)||!rate_ok(&self.job){
+                    let _=self.job.request_stop();return CpuWorkerResult::Uncertain;
+                }
                 match self.wait(0){
                     Ok(true)=>{
                         let accepted=std::time::Instant::now()<end&&safe();
-                        return self.finish(accepted.then_some(digest),reserved);
+                        let result=self.finish(accepted.then_some(digest),reserved);
+                        return if within(last_observed){result}else{CpuWorkerResult::Uncertain};
                     }
                     Ok(false)=>{},
                     Err(_)=>return CpuWorkerResult::Uncertain,
                 }
+                let sampled_at=std::time::Instant::now();
                 let a=match self.job.accounting(){Ok(a)=>a,Err(_)=>return CpuWorkerResult::Uncertain};
                 if a.total_processes!=1||a.active_processes>1{return CpuWorkerResult::Uncertain;}
                 let Some(used)=combined_cpu_us(a)else{return CpuWorkerResult::Uncertain;};
-                if used<last_used{return CpuWorkerResult::Uncertain;}
+                if used<last_used||!within(last_observed){
+                    let _=self.job.request_stop();return CpuWorkerResult::Uncertain;
+                }
                 last_used=used;
                 if used>=stop||std::time::Instant::now()>=end||!safe(){
                     if self.job.request_stop().is_err()&&!matches!(self.wait(0),Ok(true)){
                         return CpuWorkerResult::Uncertain;
                     }
                     if !matches!(self.wait(2000),Ok(true)){return CpuWorkerResult::Uncertain;}
-                    return self.finish(None,reserved);
+                    let result=self.finish(None,reserved);
+                    return if within(last_observed){result}else{CpuWorkerResult::Uncertain};
                 }
+                last_observed=sampled_at;
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
         }
@@ -385,9 +474,9 @@ pub(crate) mod native {
     // entire invocation. Numeric arguments only; no mission text, shell,
     // inherited handles or environment. Candidate path, NOT hard-cap proof.
     pub(crate) fn run_fixed_candidate(image:crate::device::windows_fixed_image::PinnedFixedImage,
-        reserved:u64,wall_ms:u64,memory:u64,mut safe:impl FnMut()->bool)->CpuWorkerResult{
+        reserved:u64,wall_ms:u64,memory:u64,q:CpuQualification,now:u64,mut safe:impl FnMut()->bool)->CpuWorkerResult{
         use std::os::windows::ffi::OsStrExt;
-        let Some(stop)=stop_at_cpu_us(reserved)else{return CpuWorkerResult::ProvenStopped;};
+        let Some(stop)=q.stop_at(reserved,now)else{return CpuWorkerResult::ProvenStopped;};
         if !(1..=60_000).contains(&wall_ms)||!safe(){return CpuWorkerResult::ProvenStopped;}
         let path=image.path().as_os_str().encode_wide().collect::<Vec<_>>();
         if path.is_empty()||path.contains(&0)||path.contains(&34){return CpuWorkerResult::ProvenStopped;}
@@ -403,11 +492,11 @@ pub(crate) mod native {
         let digest=match crate::device::windows_fixed_image::sha256(crate::worker_contract::fixed_artifact().as_bytes()){
             Ok(v)=>v,Err(_)=>return CpuWorkerResult::ProvenStopped
         };
-        let job=match JobGuard::guarded(memory,reserved){Ok(v)=>v,Err(_)=>return CpuWorkerResult::ProvenStopped};
+        let job=match JobGuard::qualified(memory,stop,q){Ok(v)=>v,Err(_)=>return CpuWorkerResult::ProvenStopped};
         let worker=match SuspendedWorker::create(job,image.path(),command,env){
             Ok(v)=>v,Err(_)=>return CpuWorkerResult::Uncertain
         };
-        let result=worker.run_guarded(reserved,wall_ms,digest,safe);
+        let result=worker.run_with_envelope(reserved,stop,wall_ms,digest,Some(q),safe);
         drop(image);
         result
     }
@@ -497,6 +586,17 @@ mod tests {
             assert!(matches!(complete(a,true,true,Some([1;32]),3),CpuWorkerResult::Uncertain));
         }
         assert!(matches!(complete(drained(),false,true,Some([1;32]),3),CpuWorkerResult::Uncertain));
+    }
+    #[test] fn qualification_margin_uses_full_cpu_count_not_nominal_poll(){
+        let q=CpuQualification{rate_basis_points:1000,processors:8,observe_stop_us:200_000,
+            burst_accounting_us:300_000,measured_at_ms:100,expires_at_ms:200};
+        assert_eq!(q.margin_us(),Some(1_900_000));
+        assert_eq!(q.stop_at(3_000_000,150),Some(1_100_000));
+        assert_eq!(q.stop_at(2_000_000,150),None);
+        assert_eq!(q.stop_at(3_000_000,200),None);
+        assert_eq!(CpuQualification{processors:0,..q}.stop_at(3_000_000,150),None);
+        assert_eq!(CpuQualification{rate_basis_points:0,..q}.stop_at(3_000_000,150),None);
+        assert_eq!(CpuQualification{observe_stop_us:u64::MAX,..q}.stop_at(3_000_000,150),None);
     }
     #[test] fn over_budget_even_after_reap_requires_reconciliation(){
         for cap in [0,2,JSON_SAFE_MAX+1]{
