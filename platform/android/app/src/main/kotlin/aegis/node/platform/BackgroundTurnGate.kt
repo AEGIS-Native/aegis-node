@@ -15,5 +15,6 @@ internal class BackgroundTurnGate {
     fun stop(token: AtomicBoolean) {
         token.set(true)
     }
+    fun stopCurrent() { current.get()?.set(true) }
     fun release(token: AtomicBoolean): Boolean = current.compareAndSet(token, null)
 }

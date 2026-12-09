@@ -1,13 +1,19 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Required only for OS-persisted opt-in diagnostic JobScheduler jobs and staging HTTPS Connect calls. -->
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <!-- Explicit user-visible trial service, no boot receiver or exemption request. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <application android:label="AEGIS Node — Trial"
         android:allowBackup="false" android:usesCleartextTraffic="false"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:supportsRtl="true">
-        <service android:name=".NodeObservationJob" android:exported="false"
-            android:permission="android.permission.BIND_JOB_SERVICE"/>
+        <service android:name=".NodeForegroundService" android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Explicit user-started visible opt-in AEGIS fixed-workload node with stop action and device safety monitoring"/>
+        </service>
         <activity android:name=".TrialActivity" android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">

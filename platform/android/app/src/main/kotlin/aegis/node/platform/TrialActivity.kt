@@ -56,8 +56,7 @@ class TrialActivity : Activity() {
         override fun run() {
             if (!tickerActive) return
             refreshUi?.invoke()
-            val snap = AndroidBackground.readSnapshot(this@TrialActivity)
-            if (snap.state == NodeUiState.CHECKING || snap.state == NodeUiState.RUNNING) {
+            if (AndroidBackground.serviceActive) {
                 uiHandler.postDelayed(this, 1000L)
             } else {
                 tickerActive = false
@@ -490,13 +489,7 @@ class TrialActivity : Activity() {
             val lastWakeStr = if (snap.lastWakeMs > 0L) {
                 SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(snap.lastWakeMs))
             } else "never"
-            val nextWakeStr = NodeLiveStatus.formatNextWake(
-                snap.state,
-                snap.lastWakeMs,
-                System.currentTimeMillis(),
-                AndroidBackground.PERIOD_MS
-            )
-            wakeSummary.text = "Last wake: $lastWakeStr · $nextWakeStr"
+            wakeSummary.text = "Last check: $lastWakeStr · " + if (AndroidBackground.serviceActive) "Foreground runtime" else "Stopped"
             val usedSec = snap.cpuUsedUsToday / 1_000_000.0
             val limitMin = snap.cpuLimitUsToday / 60_000_000L
             countersText.text = String.format(
@@ -518,10 +511,10 @@ class TrialActivity : Activity() {
                 activeMissionText.visibility = View.GONE
             }
 
-            val isScheduled = AndroidBackground.current(this) != null
-            enableBtn.text = if (isScheduled) "Observing" else "Enable"
-            enableBtn.isEnabled = !isScheduled
-            pauseBtn.isEnabled = isScheduled
+            val isRunning = AndroidBackground.serviceActive
+            enableBtn.text = if (isRunning) "Enabled" else "Start"
+            enableBtn.isEnabled = !isRunning
+            pauseBtn.isEnabled = isRunning || AndroidBackground.current(this)!=null
 
             val nodeId = AndroidEnrollmentVault.loadOrCreateNodeId(this)
             val vault = AndroidEnrollmentVault(this, nodeId)
@@ -544,7 +537,7 @@ class TrialActivity : Activity() {
                 " | Agent key: " + (if (vault.hasAgentCredential()) "sealed" else "absent")
             deviceStatusText.text = trialStatus(loaded, sample) + "\n" + vaultState
 
-            if ((snap.state == NodeUiState.CHECKING || snap.state == NodeUiState.RUNNING) && !tickerActive) {
+            if (AndroidBackground.serviceActive && !tickerActive) {
                 tickerActive = true
                 uiHandler.postDelayed(tickRunnable, 1000L)
             }
@@ -564,6 +557,11 @@ class TrialActivity : Activity() {
                 refresh()
                 return@setOnClickListener
             }
+            if (Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),4145)
+                showResult(limitsFeedback,"Allow notifications for visible operation and Pause, then tap Start.")
+                return@setOnClickListener
+            }
             val bytes = selectedMemoryMiB * 1048576L
             val ok = AndroidBackground.enable(
                 this@TrialActivity,
@@ -574,9 +572,9 @@ class TrialActivity : Activity() {
                 selectedCpuMinutes
             )
             val msg = if (ok) {
-                "Scheduled (battery >= $selectedBattery%, free >= $selectedMemoryMiB MiB, allocated CPU $selectedCpuMinutes min/day)"
+                "Start requested (battery >= $selectedBattery%, free >= $selectedMemoryMiB MiB, allocated CPU $selectedCpuMinutes min/day)"
             } else {
-                "Scheduling refused by Android JobScheduler"
+                "Foreground start refused; check Android settings"
             }
             showResult(limitsFeedback, msg)
             refresh()

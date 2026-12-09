@@ -1,30 +1,35 @@
 package aegis.node.platform
 
-import android.app.job.JobInfo
-import android.app.job.JobParameters
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
 import android.app.job.JobScheduler
-import android.app.job.JobService
-import android.content.ComponentName
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** One persisted OS job, no timer loop, foreground service, wake lock,
- * network request, credential creation or worker launch in this trial.
- * A future admitted mission callback must use the existing durable Rust
- * reservation and check stop/local policy on every bounded step. */
+/** Explicit local opt-in, one process-wide runner and the existing durable Rust turn.
+ * A legacy scheduled-job consent does not silently authorize the new service. */
 internal object AndroidBackground {
     private const val JOB = 0x414547
-    const val PERIOD_MS = 15L * 60 * 1000
     const val DEFAULT_CPU_MINUTES_PER_DAY = 10
+    val turns = BackgroundTurnGate()
+    @Volatile var serviceActive = false
+        private set
     private val lock = Any()
     private fun prefs(c: Context) = c.getSharedPreferences("background-observation-v1", Context.MODE_PRIVATE)
     private fun scheduler(c: Context) = c.getSystemService(JobScheduler::class.java)
     private fun todayKey(nowMs: Long): Long = nowMs / 86_400_000L
     private fun read(c: Context): BackgroundPolicy? {
         val p = prefs(c)
-        if (!p.getBoolean("enabled", false)) return null
+        if (!p.getBoolean("enabled", false) || p.getString("runner",null)!="foreground-v1") return null
         return BackgroundPolicy(p.getLong("generation",0),p.getInt("battery",-1),
             p.getBoolean("charging",true),p.getBoolean("saver",false),p.getLong("memory",0))
             .takeIf { it.valid() }
@@ -34,8 +39,8 @@ internal object AndroidBackground {
         prefs(c).getInt("cpu_minutes", DEFAULT_CPU_MINUTES_PER_DAY).coerceIn(0, 60)
     }
 
-    /** Explicit UI consent; no defaults or automatic enable after install.
-     * Schedule persisted work only after durable policy write succeeds. */
+    /** Called from the visible installer Activity after explicit consent.
+     * Cancel the legacy job before any new service start. */
     fun enable(
         c: Context,
         battery: Int,
@@ -46,10 +51,10 @@ internal object AndroidBackground {
     ): Boolean = synchronized(lock) {
         val p = prefs(c)
         val old = p.getLong("generation",0)
-        if (old < 0 || old >= Long.MAX_VALUE - 1 || cpuMinutes !in 0..60) return@synchronized false
+        if (serviceActive || old < 0 || old >= Long.MAX_VALUE - 1 || cpuMinutes !in 0..60) return@synchronized false
         val policy = BackgroundPolicy(old + 1,battery,charging,saver,memory)
         if (!policy.valid()) return@synchronized false
-        if (!p.edit().putBoolean("enabled",true).putLong("generation",policy.generation)
+        if (!p.edit().putBoolean("enabled",true).putString("runner","foreground-v1").putLong("generation",policy.generation)
                 .putInt("battery",battery).putBoolean("charging",charging)
                 .putBoolean("saver",saver).putLong("memory",memory)
                 .putInt("cpu_minutes", cpuMinutes)
@@ -57,29 +62,41 @@ internal object AndroidBackground {
                 .remove("blocked_reason").remove("active_mission")
                 .remove("active_started_ms").remove("active_cpu_used_us").remove("active_cpu_reserved_us")
                 .remove("last_time").remove("last_result").remove("count").commit()) return@synchronized false
-        val job = JobInfo.Builder(JOB,ComponentName(c,NodeObservationJob::class.java))
-            .setPersisted(true).setPeriodic(PERIOD_MS)
-            .setRequiresBatteryNotLow(true).setRequiresCharging(charging)
-            .build()
-        val scheduled = try { scheduler(c)?.schedule(job) == JobScheduler.RESULT_SUCCESS } catch (_: Exception) { false }
-        if (!scheduled) {
-            // Disable before returning; never treat an unscheduled job as active.
-            p.edit().putBoolean("enabled",false).putString("ui_state", NodeUiState.BLOCKED.name)
-                .putString("blocked_reason", "JobScheduler refused").commit()
-            scheduler(c)?.cancel(JOB)
+        scheduler(c)?.cancel(JOB)
+        serviceActive = true
+        val started = try {
+            c.startForegroundService(Intent(c,NodeForegroundService::class.java)
+                .putExtra("generation",policy.generation)) != null
+        } catch (_: Exception) { false }
+        if (!started) {
+            serviceActive = false
+            p.edit().putBoolean("enabled",false).putString("ui_state",NodeUiState.BLOCKED.name)
+                .putString("blocked_reason","Foreground start refused by Android").commit()
         }
-        scheduled
+        started
     }
     fun pause(c: Context): Boolean = synchronized(lock) {
+        turns.stopCurrent()
         val committed = prefs(c).edit().putBoolean("enabled",false)
             .putString("ui_state", NodeUiState.PAUSED.name)
             .remove("active_mission").remove("active_started_ms")
             .commit()
         scheduler(c)?.cancel(JOB)
+        c.stopService(Intent(c,NodeForegroundService::class.java))
         committed
+    }
+    fun serviceFinished(c: Context, expected: BackgroundPolicy, reason: String?) = synchronized(lock) {
+        serviceActive = false
+        if (read(c) == expected && reason != null) {
+            prefs(c).edit().putBoolean("enabled",false)
+                .putString("ui_state",NodeUiState.BLOCKED.name).putString("blocked_reason",reason)
+                .remove("active_mission").remove("active_started_ms").commit()
+        }
     }
     fun updateTurnState(
         c: Context,
+        expected: BackgroundPolicy,
+        stop: AtomicBoolean,
         state: NodeUiState,
         blockedReason: String? = null,
         missionName: String? = null,
@@ -88,6 +105,7 @@ internal object AndroidBackground {
         cpuReservedUs: Long = 0L,
         incrementMission: Boolean = false
     ) = synchronized(lock) {
+        if (stop.get() || read(c)!=expected) return@synchronized
         val p = prefs(c)
         val now = System.currentTimeMillis()
         val day = todayKey(now)
@@ -120,6 +138,7 @@ internal object AndroidBackground {
             rawState == NodeUiState.PAUSED -> NodeUiState.PAUSED
             configured == null && rawState == NodeUiState.BLOCKED -> NodeUiState.BLOCKED
             configured == null -> NodeUiState.OFF
+            !serviceActive -> NodeUiState.BLOCKED
             rawState != null -> rawState
             else -> NodeUiState.WAITING
         }
@@ -133,7 +152,7 @@ internal object AndroidBackground {
         val cpuAllowanceUs = p.getInt("cpu_minutes", DEFAULT_CPU_MINUTES_PER_DAY).coerceIn(0, 60).toLong() * 60_000_000L
         NodeLiveSnapshot(
             state = state,
-            blockedReason = p.getString("blocked_reason", null),
+            blockedReason = if (configured!=null && !serviceActive) "Service not running; Start to resume" else p.getString("blocked_reason", null),
             lastWakeMs = lastWakeMs,
             nextWakeMinutes = null,
             wakesToday = if (sameDay) p.getLong("wakes_today", 0L) else 0L,
@@ -154,112 +173,147 @@ internal object AndroidBackground {
         if (now <= last || now <= 0) return@synchronized
         val count = p.getLong("count",0).coerceIn(0,Long.MAX_VALUE-1)
         val day = todayKey(now)
-        val wakesToday = if (p.getLong("day_key", -1L) == day) p.getLong("wakes_today", 0L) else 0L
+        val sameDay = p.getLong("day_key", -1L) == day
+        val wakesToday = if (sameDay) p.getLong("wakes_today", 0L) else 0L
         val observation = observeBackground(expected,sample,now)
         val nextUiState = if (observation == BackgroundObservation.SAFE_OBSERVED) NodeUiState.CHECKING else NodeUiState.BLOCKED
         val reason = if (observation == BackgroundObservation.SAFE_OBSERVED) null else observation.name.lowercase()
         // Bounded aggregate only. No observation history, identity, task or secret.
         p.edit().putLong("last_time",now).putString("last_result",observation.name)
             .putLong("count",count+1).putLong("day_key", day).putLong("wakes_today", wakesToday + 1L)
+            .apply { if (!sameDay) { putLong("missions_today",0); putLong("cpu_used_us_today",0) } }
             .putString("ui_state", nextUiState.name)
             .apply { if (reason != null) putString("blocked_reason", reason) else remove("blocked_reason") }
             .commit()
     }
     fun status(c: Context): String = synchronized(lock) {
-        val p = prefs(c)
-        val configured = read(c)
-        val pending = try { scheduler(c)?.getPendingJob(JOB) != null } catch (_: Exception) { false }
-        if (configured == null) return@synchronized "Background observation: off"
-        "Background observation: " + (if (pending) "scheduled (OS-controlled)" else "not scheduled") +
-            "\nLast observed UTC ms: " + p.getLong("last_time",0) +
-            "\nObservation: " + p.getString("last_result","not observed") +
-            "\nSamples: " + p.getLong("count",0) +
-            "\nMission execution: disabled; samples do not prove 24h availability"
+        if (read(c)==null) "Continuous node: off"
+        else if (serviceActive) "Continuous node: foreground service"
+        else "Continuous node: stopped; use Start"
     }
 }
 
-/** Android owns wake scheduling and reboot persistence. No retry storm.
- * Only one bounded observation per callback; never call jobFinished after
- * onStopJob. UI and service share the same app-private policy. */
-class NodeObservationJob : JobService() {
-    companion object { private val turns = BackgroundTurnGate() }
-    private data class Run(val params: JobParameters,val stop: AtomicBoolean)
-    private var active: Run? = null
-    private val main = Handler(Looper.getMainLooper())
-    override fun onStartJob(params: JobParameters): Boolean {
-        val policy = AndroidBackground.current(this) ?: return false
-        if (active != null) return false
-        val token = turns.acquire() ?: return false
-        val run = Run(params,token)
-        active = run
-        try { Thread({
-            try {
-                if (!run.stop.get()) {
-                    val sample = AndroidResources.read(this)
-                    AndroidBackground.record(this,policy,sample,run.stop)
-                    val now = System.currentTimeMillis()
-                    if (!run.stop.get() && AndroidBackground.current(this) == policy &&
-                        observeBackground(policy, sample, now) == BackgroundObservation.SAFE_OBSERVED &&
-                        sample != null) {
-                        runNativeTurnOnce(this, policy, sample, now, run.stop)
-                    }
+internal enum class NativeTurnOutcome { SUBMITTED, IDLE, REFUSED }
+
+/** Single explicitly started, non-exported foreground service. No auto-restart
+ * or background-start exemption. Stop keeps the runner slot until native reap. */
+class NodeForegroundService : Service() {
+    companion object {
+        private const val CHANNEL="aegis-node-runtime"
+        private const val NOTICE=0x414548
+        private const val STOP="aegis.node.platform.STOP"
+    }
+    private var token: AtomicBoolean? = null
+    override fun onBind(intent: Intent?): IBinder? = null
+    override fun onStartCommand(intent: Intent?,flags: Int,startId: Int): Int {
+        val policy=AndroidBackground.current(this)
+        if (intent?.action==STOP) {
+            if (policy!=null && intent.getLongExtra("generation",-1)==policy.generation) AndroidBackground.pause(this)
+            return START_NOT_STICKY
+        }
+        if (token!=null) return START_NOT_STICKY
+        if (policy==null || intent?.getLongExtra("generation",-1)!=policy.generation) {
+            stopSelf(startId);return START_NOT_STICKY
+        }
+        val run=AndroidBackground.turns.acquire()
+        if (run==null) {
+            AndroidBackground.serviceFinished(this,policy,"Previous worker still stopping")
+            stopSelf(startId);return START_NOT_STICKY
+        }
+        token=run
+        try {
+            val manager=getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(NotificationChannel(CHANNEL,"Node operation",NotificationManager.IMPORTANCE_LOW))
+            check(manager.areNotificationsEnabled() && manager.getNotificationChannel(CHANNEL).importance!=NotificationManager.IMPORTANCE_NONE)
+            val stop=PendingIntent.getService(this,NOTICE,Intent(this,NodeForegroundService::class.java)
+                .setAction(STOP).putExtra("generation",policy.generation),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val open=PendingIntent.getActivity(this,NOTICE,Intent(this,TrialActivity::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val notice=Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_notify_sync)
+                .setContentTitle("AEGIS Node").setContentText("Enabled · subject to local safety and mission availability")
+                .setContentIntent(open).setOngoing(true).addAction(Notification.Action.Builder(null,"Pause",stop).build()).build()
+            if (Build.VERSION.SDK_INT>=34) startForeground(NOTICE,notice,ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            else startForeground(NOTICE,notice)
+            Thread({runLoop(policy,run,startId)},"aegis-node-runtime").start()
+        } catch (_: Exception) {
+            AndroidBackground.turns.stop(run);AndroidBackground.turns.release(run)
+            token=null;AndroidBackground.serviceFinished(this,policy,"Foreground service or notification unavailable")
+            stopSelf(startId)
+        }
+        return START_NOT_STICKY
+    }
+    private fun runLoop(policy: BackgroundPolicy,run: AtomicBoolean,startId: Int) {
+        var failure: String?=null
+        var idleMs=60_000L
+        var lastSafety: BackgroundObservation?=null
+        fun active()=!run.get() && AndroidBackground.current(this)==policy
+        fun waitWhileActive(ms: Long) {
+            val end=SystemClock.elapsedRealtime()+ms
+            while(active()) {
+                val left=end-SystemClock.elapsedRealtime()
+                if(left<=0)break
+                Thread.sleep(minOf(left,1000L))
+            }
+        }
+        try {
+            while(active()) {
+                val sample=AndroidResources.read(this)
+                val now=System.currentTimeMillis()
+                val safety=observeBackground(policy,sample,now)
+                if (safety!=BackgroundObservation.SAFE_OBSERVED || sample==null) {
+                    if(safety!=lastSafety) AndroidBackground.record(this,policy,sample,run)
+                    lastSafety=safety
+                    // Local safety evidence only, no network polling while blocked.
+                    waitWhileActive(1000L);continue
                 }
-            } finally {
-                // Future worker integration must finish stop/reap before
-                // leaving this runner. onStopJob never releases this slot.
-                turns.release(run.stop)
-                main.post {
-                    if (active === run) {
-                        active = null
-                        if (!run.stop.get()) jobFinished(run.params,false)
-                    }
+                lastSafety=safety
+                AndroidBackground.record(this,policy,sample,run)
+                when(AndroidNativeTurn.runNativeTurnOnce(this,policy,sample,now,run)) {
+                    NativeTurnOutcome.SUBMITTED -> idleMs=60_000L
+                    NativeTurnOutcome.IDLE -> {waitWhileActive(idleMs);idleMs=minOf(idleMs*2,300_000L)}
+                    NativeTurnOutcome.REFUSED -> {failure="Turn refused or uncertain; reconcile before restart";break}
                 }
             }
-        },"aegis-node-observation").start() } catch (_: Exception) {
-            active = null
-            turns.release(run.stop)
-            return false
+        } catch (_: Exception) { failure="Runtime stopped; reconcile before restart" }
+        finally {
+            AndroidBackground.turns.release(run)
+            // Keep the service active flag until the native turn is finished.
+            AndroidBackground.serviceFinished(this,policy,failure)
+            stopSelf(startId)
         }
-        return true
-    }
-    override fun onStopJob(params: JobParameters): Boolean {
-        active?.takeIf { it.params === params || it.params.jobId == params.jobId }?.let {
-            turns.stop(it.stop)
-            active = null
-        }
-        // Periodic policy controls next lawful wake; no immediate retry.
-        return false
     }
     override fun onDestroy() {
-        active?.let { turns.stop(it.stop) }
-        active = null
+        token?.let { AndroidBackground.turns.stop(it) }
         super.onDestroy()
     }
+}
 
-    private fun runNativeTurnOnce(
+internal object AndroidNativeTurn {
+    fun runNativeTurnOnce(
         c: Context,
         policy: BackgroundPolicy,
         sample: AndroidResourceSample,
         now: Long,
         stop: AtomicBoolean
-    ) {
+    ): NativeTurnOutcome {
+        var wake: PowerManager.WakeLock? = null
         try {
             val nodeId = AndroidEnrollmentVault.loadOrCreateNodeId(c)
             val vault = AndroidEnrollmentVault(c, nodeId)
             if (!vault.hasExistingNode() || !vault.hasAgentCredential()) {
-                AndroidBackground.updateTurnState(c, NodeUiState.BLOCKED, "Enrollment incomplete")
-                return
+                AndroidBackground.updateTurnState(c, policy, stop, NodeUiState.BLOCKED, "Enrollment incomplete")
+                return NativeTurnOutcome.REFUSED
             }
             val metaFile = java.io.File(c.noBackupFilesDir, "aegis-enrollment-v1/meta.json")
             if (!metaFile.isFile) {
-                AndroidBackground.updateTurnState(c, NodeUiState.BLOCKED, "Missing owner/agent binding")
-                return
+                AndroidBackground.updateTurnState(c, policy, stop, NodeUiState.BLOCKED, "Missing owner/agent binding")
+                return NativeTurnOutcome.REFUSED
             }
             val meta = org.json.JSONObject(metaFile.readText(Charsets.UTF_8))
             val ownerId = meta.optString("owner_id", "")
             val agentId = meta.optString("agent_id", "")
             val effectiveNodeId = meta.optString("node_id", "").ifEmpty { nodeId }
-            if (!ownerId.startsWith("own_") || !agentId.startsWith("agt_") || !effectiveNodeId.startsWith("nod_")) return
+            if (!ownerId.startsWith("own_") || !agentId.startsWith("agt_") || !effectiveNodeId.startsWith("nod_")) return NativeTurnOutcome.REFUSED
             val transport = AndroidConnectEnrollment(ConnectCodeParser.STAGING_ORIGIN)
             // Recheck real device signals during the native worker, not merely
             // the policy generation. Bound OS sampling to avoid a 10ms Binder loop.
@@ -279,7 +333,14 @@ class NodeObservationJob : JobService() {
                 }
             }
             val host = AndroidEnrollmentHost(vault, transport, thermalDuty = {
-                if (permitted()) lastSample.thermalDuty else 0
+                if (!permitted()) 0 else {
+                    // Called only by native probe/worker path, not idle discovery.
+                    if (wake==null) {
+                        wake=c.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"aegis.node:worker")
+                        wake?.setReferenceCounted(false);wake?.acquire(60_000L)
+                    }
+                    lastSample.thermalDuty
+                }
             }, stopClear = { permitted() })
             val claimKey = "wake_" + java.util.UUID.randomUUID().toString().replace("-", "").take(16)
             val allocatedCpuUs = AndroidBackground.currentCpuMinutes(c).toLong() * 60_000_000L
@@ -288,7 +349,7 @@ class NodeObservationJob : JobService() {
             val perWakeCpuUs = 2_000_000L
             val workerMemoryBytes = (policy.minimumFreeMemory.coerceAtMost(128L * 1024L * 1024L)).coerceAtLeast(16L * 1024L * 1024L)
             AndroidBackground.updateTurnState(
-                c,
+                c, policy, stop,
                 NodeUiState.RUNNING,
                 missionName = claimKey,
                 startedMs = now,
@@ -317,28 +378,27 @@ class NodeObservationJob : JobService() {
                 .toString()
                 .toByteArray(Charsets.UTF_8)
             val rc = host.runBackgroundTurn(req)
-            when (rc) {
+            return when (rc) {
                 0 -> {
                     val measured = host.completedCpuUs
                     // Never invent usage. The native durable ledger remains
                     // authoritative even if this display update is unavailable.
                     AndroidBackground.updateTurnState(
-                        c,
+                        c, policy, stop,
                         if (measured != null) NodeUiState.SUBMITTED else NodeUiState.BLOCKED,
                         blockedReason = if (measured == null) "Submitted; CPU display unavailable" else null,
                         cpuUsedUs = measured ?: 0L,
                         incrementMission = true
                     )
+                    if (measured!=null) NativeTurnOutcome.SUBMITTED else NativeTurnOutcome.REFUSED
                 }
-                1 -> AndroidBackground.updateTurnState(c, NodeUiState.WAITING)
-                else -> AndroidBackground.updateTurnState(c, NodeUiState.BLOCKED, "Turn refused")
+                1 -> { AndroidBackground.updateTurnState(c,policy,stop,NodeUiState.WAITING);NativeTurnOutcome.IDLE }
+                else -> { AndroidBackground.updateTurnState(c,policy,stop,NodeUiState.BLOCKED,"Turn refused");NativeTurnOutcome.REFUSED }
             }
         } catch (_: Exception) {
-            if (AndroidBackground.current(c) == null) {
-                AndroidBackground.updateTurnState(c, NodeUiState.PAUSED)
-            } else {
-                AndroidBackground.updateTurnState(c, NodeUiState.WAITING)
-            }
+            return NativeTurnOutcome.REFUSED
+        } finally {
+            runCatching { wake?.let { if (it.isHeld) it.release() } }
         }
     }
 }
