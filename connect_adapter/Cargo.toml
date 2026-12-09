@@ -8,3 +8,7 @@ publish = false
 aegis-node-core = { path = ".." }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.149"
+
+[[bin]]
+name = "aegis-node-windows-host"
+path = "src/bin/windows_host.rs"

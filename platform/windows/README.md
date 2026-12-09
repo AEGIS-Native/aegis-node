@@ -1,0 +1,34 @@
+# AEGIS Node Windows — TEST ONLY
+
+Source WIP. This package is unsigned, not an installer, not an authenticated
+release and not a production runtime. Nothing is activated at login.
+
+Use the existing locked adapter and fixed-worker builds on an explicitly
+approved Windows runner. Fetch the reviewed locks before the offline build
+using the existing runner procedure. Run package-trial.ps1 with the exact
+approved HEAD, target and a new output directory; it does not run tests.
+The archive manifest records hashes, not trust. Independently confirm the
+source, executable and DLL/package provenance before any installation.
+Signing requires Founder approval. Never bypass Windows security warnings.
+
+The owner installer must provide four distinct, absolute private NTFS
+directories (key, receipt, original CPU ledger, worker), the existing
+protected device slot identifier, independently authenticated worker release
+SHA256, and the selected owner and agent IDs. Do not use mission-supplied
+configuration. Existing key and ledger provisioning remain owner gates;
+the host never creates a new identity or ledger on an open failure.
+
+Host commands (explicit owner actions):
+- pair: opens the system browser, uses the existing DPAPI signer, accepts the
+  validated loopback return, restores the own window when permitted and saves
+  the validated dual receipt. Do not retry uncertain exchanges.
+- status: fresh authenticated node status, original ledger inspection and
+  pinned Worker hash verification. Prints only diagnostic state.
+- turn-preflight: same checks and a blocked turn, exit 3. No remote claims,
+  execution, submissions or capability advertisements.
+
+No Windows tests, build, install or LAND have been performed by this
+source change. The approved bounded combined CPU semantics are disabled
+until Hub support, measured qualification, independent review, signed
+provenance and fresh local authority are established. No auto-start or
+unattended background service is installed.

@@ -1,0 +1,108 @@
+//! TEST-ONLY interactive Windows host entry. Owner-supplied installation
+//! inputs are not a signed manifest or local work authority. No secrets in
+//! argv: slot tag and package SHA256 are identifiers, not private keys.
+//! No installer, automatic retries, service, task registration or execution.
+#[cfg(windows)]
+mod windows{
+    use aegis_node_connect_adapter::windows_host::{WindowsHost,WindowsInstallation};
+    use std::{ffi::c_void,path::PathBuf,ptr,sync::mpsc,time::{Duration,SystemTime,UNIX_EPOCH}};
+    type H=*mut c_void;
+    #[repr(C)] struct Point{x:i32,y:i32}
+    #[repr(C)] struct Msg{window:H,message:u32,wparam:usize,lparam:isize,time:u32,point:Point,private:u32}
+    #[link(name="user32")]
+    extern "system"{
+        fn CreateWindowExW(ex:u32,class:*const u16,name:*const u16,style:u32,
+            x:i32,y:i32,w:i32,h:i32,parent:H,menu:H,instance:H,param:H)->H;
+        fn DestroyWindow(window:H)->i32;
+        fn ShowWindow(window:H,command:i32)->i32;
+        fn UpdateWindow(window:H)->i32;
+        fn PeekMessageW(msg:*mut Msg,window:H,min:u32,max:u32,remove:u32)->i32;
+        fn TranslateMessage(msg:*const Msg)->i32;
+        fn DispatchMessageW(msg:*const Msg)->isize;
+        fn MessageBoxW(window:H,text:*const u16,title:*const u16,kind:u32)->i32;
+    }
+    #[link(name="kernel32")]
+    extern "system"{fn GetModuleHandleW(name:*const u16)->H;}
+    fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain(Some(0)).collect()}
+    fn now()->u64{SystemTime::now().duration_since(UNIX_EPOCH).ok()
+        .and_then(|d|u64::try_from(d.as_millis()).ok()).unwrap_or(0)}
+    fn hex32(s:&str)->Option<[u8;32]>{
+        if s.len()!=64||!s.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f')){return None;}
+        let mut out=[0;32];for (i,b) in out.iter_mut().enumerate(){*b=u8::from_str_radix(&s[2*i..2*i+2],16).ok()?;}
+        (out!=[0;32]).then_some(out)
+    }
+    fn config(args:&[std::ffi::OsString])->Option<WindowsInstallation>{
+        if args.len()!=9{return None;}
+        Some(WindowsInstallation{key_dir:PathBuf::from(&args[0]),receipt_dir:PathBuf::from(&args[1]),
+            ledger_dir:PathBuf::from(&args[2]),worker_dir:PathBuf::from(&args[3]),
+            slot_tag:hex32(args[4].to_str()?)?,worker_release_sha256:hex32(args[5].to_str()?)?,
+            owner:args[6].to_str()?.into(),agent:args[7].to_str()?.into(),label:args[8].to_str()?.into()})
+    }
+    // This top-level window belongs to the host process (unlike a Windows
+    // Terminal HWND). Keep message processing on the creating thread while
+    // the existing bounded pairing transaction runs on a worker thread.
+    fn pair(mut host:WindowsHost)->i32{
+        let class=wide("STATIC");let title=wide("AEGIS Node - TEST ONLY");
+        let hwnd=unsafe{CreateWindowExW(0,class.as_ptr(),title.as_ptr(),
+            0x00C00000,100,100,460,140,ptr::null_mut(),ptr::null_mut(),
+            GetModuleHandleW(ptr::null()),ptr::null_mut())};
+        if hwnd.is_null(){return 1;}
+        unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);}
+        let text=wide("Complete consent in the system browser. This window shows the result. No work will run.");
+        if unsafe{MessageBoxW(hwnd,text.as_ptr(),title.as_ptr(),0x1|0x40)}!=1{
+            unsafe{DestroyWindow(hwnd);}return 2;
+        }
+        let (send,recv)=mpsc::sync_channel(1);let own=hwnd as usize;
+        let task=std::thread::spawn(move||{
+            let ok=host.pair_once(own,now).is_ok();
+            let _=send.send(ok);
+        });
+        let result=loop{
+            match recv.try_recv(){Ok(ok)=>break ok,Err(mpsc::TryRecvError::Disconnected)=>break false,
+                Err(mpsc::TryRecvError::Empty)=>{}}
+            let mut msg:Msg=unsafe{std::mem::zeroed()};
+            while unsafe{PeekMessageW(&mut msg,ptr::null_mut(),0,0,1)}!=0{
+                unsafe{TranslateMessage(&msg);DispatchMessageW(&msg);}
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        };
+        let joined=task.join().is_ok();let ok=result&&joined;
+        let message=wide(if ok{"Pairing saved. Run status to verify live node status. Execution disabled."}
+            else{"Pairing unverified. Reconcile with your Commander before retrying."});
+        unsafe{MessageBoxW(hwnd,message.as_ptr(),title.as_ptr(),if ok{0x40}else{0x30});DestroyWindow(hwnd);}
+        if ok{0}else{1}
+    }
+    pub fn run()->i32{
+        let args:Vec<_>=std::env::args_os().skip(1).collect();
+        let Some(command)=args.first().and_then(|a|a.to_str())else{return usage();};
+        if !matches!(command,"pair"|"status"|"turn-preflight"){return usage();}
+        let Some(i)=config(&args[1..])else{return usage();};
+        let Ok(mut host)=WindowsHost::open_installation(i)else{eprintln!("installation_unverified");return 1;};
+        if command=="pair"{return pair(host);}
+        // Fresh node state and installed worker/ledger, never claim or
+        // submit. No IDs, filesystem paths, slot tags or credentials printed.
+        match host.recover_and_inspect(now,20_000){
+            Ok(v)=>{
+                println!("node_status_verified=true worker={:?} execution_enabled=false",v.worker);
+                if command=="turn-preflight"{println!("turn=blocked_pending_hub_bounded_cpu_contract");return 3;}
+                0
+            }
+            Err(_)=>{eprintln!("node_status_unverified execution_enabled=false");1}
+        }
+    }
+    fn usage()->i32{
+        eprintln!("TEST ONLY: aegis-node-windows-host <pair|status|turn-preflight> <key-dir> <receipt-dir> <ledger-dir> <worker-dir> <slot-tag-hex> <worker-sha256> <owner-id> <agent-id> <label>");
+        2
+    }
+    #[cfg(test)]mod tests{
+        use super::*;
+        #[test]fn tag_and_release_digest_require_exact_nonzero_hex(){
+            assert!(hex32(&"0".repeat(64)).is_none());
+            assert!(hex32(&"g".repeat(64)).is_none());
+            assert!(hex32(&"1".repeat(63)).is_none());
+            assert_eq!(hex32(&"12".repeat(32)),Some([0x12;32]));
+        }
+    }
+}
+#[cfg(windows)]fn main(){std::process::exit(windows::run());}
+#[cfg(not(windows))]fn main(){eprintln!("Windows host unavailable on this platform");std::process::exit(2);}
