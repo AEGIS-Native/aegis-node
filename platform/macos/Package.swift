@@ -7,14 +7,18 @@ import PackageDescription
 let package = Package(
     name: "AEGISNodePlatform",
     platforms: [.macOS(.v12)],
-    products: [.library(name: "AEGISNodePlatform", targets: ["AEGISNodePlatform"])],
+    products: [.library(name: "AEGISNodePlatform", targets: ["AEGISNodePlatform"]), .executable(name: "AEGISNodeMac", targets: ["AEGISNodeMac"])],
     targets: [
         .systemLibrary(name: "AEGISNodeNative", path: "CBridge"),
         .target(name: "AEGISNodePlatform", dependencies: ["AEGISNodeNative"],
-                path: ".", exclude: ["CBridge", "tests", "LinkTests"],
-                sources: ["NodePlatform.swift", "NodeProofBridge.swift", "MacIdleCPU.swift", "MacResourceSafety.swift", "MacObservationBridge.swift"],
+                path: ".", exclude: ["CBridge", "tests", "LinkTests", "App", "PairingTests"],
+                sources: ["NodePlatform.swift", "NodeProofBridge.swift", "MacIdleCPU.swift", "MacResourceSafety.swift", "MacObservationBridge.swift",
+                          "PairingCore.swift", "LoopbackListener.swift", "PairingStore.swift", "PairingModel.swift"],
                 linkerSettings: [.linkedLibrary("aegis_node_connect_adapter")]),
+        .executableTarget(name: "AEGISNodeMac", dependencies: ["AEGISNodePlatform"], path: "App"),
         .testTarget(name: "MacNativeLinkTests", dependencies: ["AEGISNodePlatform", "AEGISNodeNative"],
-                    path: "LinkTests")
+                    path: "LinkTests"),
+        .testTarget(name: "MacPairingTests", dependencies: ["AEGISNodePlatform", "AEGISNodeNative"],
+                    path: "PairingTests")
     ]
 )

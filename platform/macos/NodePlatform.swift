@@ -11,20 +11,23 @@ enum NodePlatformError: Error { case denied, keychain(OSStatus), invalidKey }
 final class MacDeviceCrypto {
     private let service: String
     private let account: String
+    private let dataProtection: Bool
 
     // Caller is the trusted installer. Never derive a key slot from mission text.
-    init(service: String, nodeID: String) throws {
+    // dataProtection=false is for an UNSIGNED test app only (the Data Protection Keychain needs the entitlement): same key, login Keychain.
+    init(service: String, nodeID: String, dataProtection: Bool = true) throws {
         guard !service.isEmpty, service.utf8.count <= 128,
               nodeID.range(of: "^nod_[0-9a-f]{16}$", options: .regularExpression) != nil
         else { throw NodePlatformError.denied }
         self.service = service
         self.account = nodeID
+        self.dataProtection = dataProtection
     }
     private var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: service,
          kSecAttrAccount as String: account,
-         kSecUseDataProtectionKeychain as String: true,
+         kSecUseDataProtectionKeychain as String: dataProtection,
          kSecAttrSynchronizable as String: false]
     }
     // Explicit new enrollment only. SecItemAdd refuses an existing slot;
