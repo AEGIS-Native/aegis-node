@@ -34,14 +34,13 @@ static _REEXPORT_ENROLL_FFI: (
 #[used]
 static _REEXPORT_EXCHANGE_FFI: unsafe extern "C" fn(u32, *mut std::ffi::c_void, Option<unsafe extern "C" fn(*mut std::ffi::c_void, u32, *const u8, usize, *mut u8, usize) -> i32>, *const u8, usize, *mut u8, usize) -> i32 =
     aegis_node_connect_adapter::native_ffi::aegis_node_native_device_exchange_proof_v1;
-pub const WORKLOAD:&str="sha256-zero-16m-v1";
-const EXPECTED:&str="080acf35a507ac9849cfcba47dc2ad83e01b75663a516279c8b9d243b719643e";
+mod workload;
+pub use workload::{WORKLOAD,artifact,compute};
+use workload::compute_checked;
 #[cfg(not(target_os="macos"))]
 const WORKER:&str="libaegis_node_cpu_worker.so";
 #[cfg(target_os="macos")]
 const WORKER:&str="aegis-node-cpu-worker";
-pub fn artifact()->String{format!("{WORKLOAD} SHA256={EXPECTED}")}
-fn hex(b:&[u8])->String{b.iter().map(|v|format!("{v:02x}")).collect::<String>()}
 fn guard_us(reserved:u64)->Option<u32>{
     if reserved>JSON_SAFE_MAX{return None;}
     // Same whole-second guard and >=1-second margin as Linux.
@@ -50,15 +49,6 @@ fn guard_us(reserved:u64)->Option<u32>{
 fn clock_us(t:libc::timeval)->Option<u64>{
     let s=u64::try_from(t.tv_sec).ok()?;let u=u64::try_from(t.tv_usec).ok()?;
     if u>=1_000_000{return None;}s.checked_mul(1_000_000)?.checked_add(u)
-}
-pub fn compute(deadline:Instant)->bool{compute_checked(deadline,||true)}
-fn compute_checked(deadline:Instant,mut parent_live:impl FnMut()->bool)->bool{
-    let mut h=Sha256::new();let block=[0u8;65536];
-    for _ in 0..256{
-        if Instant::now()>=deadline||!parent_live(){return false;}
-        h.update(std::hint::black_box(&block));
-    }
-    Instant::now()<deadline&&parent_live()&&hex(&h.finalize())==EXPECTED
 }
 pub fn child(parent:u32,guard:u32,memory:u64,wall_ms:u64)->i32{
     if parent<2||guard==0||memory==0||wall_ms==0||wall_ms>60_000||
