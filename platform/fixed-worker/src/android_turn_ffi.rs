@@ -242,7 +242,7 @@ fn execute_and_dispatch(
         r.consent_age_ms,
         r.status_age_ms,
     );
-    if dispatched.is_ok() {
+    if matches!(dispatched, Ok(aegis_node_connect_adapter::ReturnState::SubmittedForReview)) {
         publish_completed_cpu(host, used_cpu_us);
         if let Ok(mut guard) = PROBE_CACHE.lock() {
             *guard = Some(probe);
