@@ -317,12 +317,24 @@ fn run_turn(host: Host, raw: &[u8]) -> Result<i32, ()> {
     )?;
     let session = ConnectSession::with_transport(host, r.agent_id.clone(), MAX_AGE_MS).map_err(|_| ())?;
 
-    // Renew only an untouched prior allocation after authenticated binding
-    // recovery. Used windows retain their original evidence and stay fenced.
+    // Nonoverlapping rollover only after authenticated binding recovery.
+    // Reconcile exact old returns, not a new claim or a replacement key.
     if !supply.matches_device(&device) {
-        if !host.stop_clear() { return Err(()); }
-        device.renew_unused_allocation(&r.node_id, r.day_start_ms, r.day_end_ms,
-            r.per_day_cpu_us, host.clock_ms()).map_err(|_| ())?;
+        if !host.stop_clear() || r.day_start_ms < device.expires_at_ms() ||
+            device.pending_claim().is_some() || !device.unresolved().is_empty() { return Err(()); }
+        if device.renew_unused_allocation(&r.node_id, r.day_start_ms, r.day_end_ms,
+            r.per_day_cpu_us, host.clock_ms()).is_err() {
+            let mut verified = Vec::new();
+            for candidate in device.recovery_candidates().map_err(|_| ())? {
+                if candidate.attempt.scope.expires_at_ms <= device.starts_at_ms() { continue; }
+                if !host.stop_clear() || !matches!(personal_receipt_recovery::recover_personal_return(&session,&device,&candidate,&binding),
+                    Ok(aegis_node_connect_adapter::ReturnState::SubmittedForReview)) { return Err(()); }
+                verified.push(candidate);
+            }
+            if !host.stop_clear(){return Err(());}
+            device.renew_reconciled_allocation(&r.node_id,r.day_start_ms,r.day_end_ms,
+                r.per_day_cpu_us,host.clock_ms(),&verified).map_err(|_| ())?;
+        }
     }
     let pending = match reconcile_existing_device(&device, supply, &session, &binding) {
         Ok(p) if host.stop_clear() => p,

@@ -396,7 +396,8 @@ impl CpuTimeDevice{
             daily==0||daily>JSON_SAFE_MAX||end<=start||end-start>86_400_000||
             w.remaining.compute_units>daily{return false;}
         match w.compute_sample.last{
-            None=>w.leases.is_empty()&&w.claim_hold.is_none()&&w.remaining.compute_units==daily,
+            None=>w.claim_hold.is_none()&&w.remaining.compute_units==daily&&w.leases.values().all(|c|
+                c.scope.expires_at_ms<=start&&c.active.is_none()&&c.candidate.is_some()),
             Some(o)=>o.availability==Availability::Available(daily)&&
                 w.compute_sample.remaining.is_some_and(|n|n<=daily),
         }
@@ -418,6 +419,45 @@ impl CpuTimeDevice{
         let mut next=DeviceWindow::new(node.to_owned(),w.remaining,start,end,w.max_leases).map_err(StoreError::Device)?;
         next.last_now_ms=now;
         self.0.window=next;
+        self.0.persist()
+    }
+    /// Only the trusted authenticated adapter may supply exact positive return
+    /// receipts. Keep all original lease tombstones and measured usage in the
+    /// active snapshot; preserve the prior debit snapshot before publishing the
+    /// next owner-authorized, nonoverlapping period. No refund within a period.
+    pub fn renew_reconciled_allocation(&mut self,node:&str,start:u64,end:u64,daily:u64,now:u64,verified:&[Candidate])->Result<()>{
+        self.0.ready()?;
+        let w=&self.0.window;
+        let deny=||StoreError::RecoveryRequired;
+        if node!=w.node_id()||start<w.expires_at_ms||now<w.last_now_ms||start==0||start>now||now>=end||
+            end>JSON_SAFE_MAX||end-start>86_400_000||daily==0||daily>JSON_SAFE_MAX||w.remaining.ai_tokens!=0||
+            w.claim_hold.is_some()||w.leases.is_empty()||w.leases.values().any(|c|c.active.is_some()||
+                c.scope.expires_at_ms>start||c.candidate.is_none()){return Err(deny());}
+        let old_cap=match w.compute_sample.last{
+            Some(Observation{availability:Availability::Available(n),..})=>n,
+            None if w.leases.values().all(|c|c.scope.expires_at_ms<=w.starts_at_ms)=>w.remaining.compute_units,
+            _=>return Err(deny()),
+        };
+        if daily!=old_cap||w.remaining.compute_units>daily{return Err(deny());}
+        let current:Vec<_>=self.recovery_candidates()?.into_iter().filter(|c|c.attempt.scope.expires_at_ms>w.starts_at_ms).collect();
+        if verified.len()!=current.len()||current.iter().any(|c|verified.iter().filter(|v|*v==c).count()!=1){return Err(deny());}
+        for c in &current{if self.recovery_path(c)?.is_none(){return Err(deny());}}
+        let slots=w.max_leases.checked_add(current.len()).ok_or_else(deny)?;
+        let archive=self.0.dir.join(format!("cpu-window-{}-{}.state",w.starts_at_ms,w.expires_at_ms));
+        let original=encode(w,true,&self.0.cpu_usage)?;
+        let state=self.0.dir.join("device.state");
+        if !private_regular(&state)?{return Err(deny());}
+        let mut existing=Vec::new();File::open(&state)?.take((MAX_BYTES+1) as u64).read_to_end(&mut existing)?;
+        if original!=existing{return Err(StoreError::Corrupt);}
+        // Atomic hard link of the committed immutable inode under the same
+        // exclusive lock. If a crash left the link, only exact bytes may resume.
+        if !private_regular(&archive)?{fs::hard_link(&state,&archive)?;}
+        let mut archived=Vec::new();File::open(&archive)?.take((MAX_BYTES+1) as u64).read_to_end(&mut archived)?;
+        if archived!=original{return Err(StoreError::Corrupt);}
+        File::open(&archive)?.sync_all()?;File::open(&self.0.dir)?.sync_all()?;
+        let w=&mut self.0.window;
+        w.starts_at_ms=start;w.expires_at_ms=end;w.last_now_ms=now;
+        w.remaining=Budget{compute_units:daily,ai_tokens:0};w.compute_sample=Sample::default();w.max_leases=slots;
         self.0.persist()
     }
     pub fn node_id(&self)->&str{self.0.node_id()}
@@ -662,6 +702,33 @@ mod tests{
         assert_eq!(s.remaining(),b(100,100));drop(s);
         let s=DurableDevice::open(&t.0).unwrap();assert_eq!(s.pending_claim(),None);
         assert!(s.new_lease_slots(1001).is_err());
+    }
+    #[test] fn reconciled_rollover_keeps_original_debit_snapshot_and_lease_tombstone(){
+        let t=Temp::new();let(mut a,mut o,mut g,mut r)=fixture();
+        a.reservation=b(20,0);o.required=a.reservation;g.required=a.reservation;g.owner_limit=b(100,0);r.ai=None;
+        let p=|budget|ProfiledBudget{profile:CPU_TIME_US_V1,budget};
+        let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:r};
+        let mut s=CpuTimeDevice::create(&t.0,"node".into(),p(b(100,0)),100,1000,8).unwrap();
+        s.hold_claim(ClaimHold{key:"orig".into(),mission:"m".into(),agent:"a".into(),policy_revision:1,required:a.reservation},p(a.reservation),p(b(100,0)),sample,sample,101).unwrap();
+        s.begin_held_claim("orig",a.clone(),&o,&g,p(a.reservation),p(b(100,0)),sample,sample,102).unwrap();
+        let c=s.finish_after_reap(&a,[1;32],7,103).unwrap();
+        assert!(s.renew_reconciled_allocation("node",1000,2000,100,1000,&[c.clone()]).is_err()); // no original intent
+        let binding=crate::hub_binding::HubBinding{issue_id:"m".into(),agent_id:"a".into(),lease_id:"l".into(),
+            policy_revision:1,required:a.reservation,checked_at_ms:104,expires_at_ms:a.scope.expires_at_ms};
+        s.dispatch_return_with_uses("l","https://hub.example","a","orig","fixture",[1;32],30_000,&[],
+            |_|Some((binding.clone(),g.clone(),104)),|path|{
+                let mut i=path.as_os_str().to_os_string();i.push(".intent");
+                OpenOptions::new().write(true).create_new(true).mode(0o600).open(PathBuf::from(i)).unwrap();
+            }).unwrap();
+        let old=fs::read(t.0.join("device.state")).unwrap();
+        assert!(s.renew_reconciled_allocation("node",1000,2000,100,1000,&[]).is_err());
+        assert!(s.renew_reconciled_allocation("node",1000,2000,101,1000,&[c.clone()]).is_err());
+        // Fixture stands for exact authenticated positive receipt supplied by adapter.
+        s.renew_reconciled_allocation("node",1000,2000,100,1000,&[c.clone()]).unwrap();
+        drop(s);let s=CpuTimeDevice::open(&t.0).unwrap();
+        assert!(s.matches_allocated_day(1000,2000,100));assert_eq!(s.remaining_cpu_us(),100);
+        assert_eq!(s.candidate("l").unwrap(),Some((c,7)));assert_eq!(s.new_lease_slots(1000).unwrap(),8);
+        assert_eq!(fs::read(t.0.join("cpu-window-100-1000.state")).unwrap(),old);
     }
     #[test] fn untouched_window_renewal_is_atomic_and_preserves_allocation(){
         let t=Temp::new();
