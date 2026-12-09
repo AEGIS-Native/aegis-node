@@ -84,6 +84,22 @@ fn reconcile_existing_device(
     Ok(PendingOutcome::Clear)
 }
 
+fn reconcile_completed_returns(host:Host,device:&CpuTimeDevice,session:&ConnectSession<Host>,binding:&EnrollmentBinding)
+    ->Result<Vec<aegis_node_core::Candidate>,()>{
+    let mut verified=Vec::new();
+    for candidate in device.recovery_candidates().map_err(|_| ())?{
+        if candidate.attempt.scope.expires_at_ms<=device.starts_at_ms(){continue;}
+        let path=device.recovery_path(&candidate).map_err(|_| ())?.ok_or(())?;
+        if !host.has_verified_return(&path,&candidate).map_err(|_| ())?{
+            if !host.stop_clear()||!matches!(personal_receipt_recovery::recover_personal_return(session,device,&candidate,binding),
+                Ok(aegis_node_connect_adapter::ReturnState::SubmittedForReview)){return Err(());}
+            host.record_verified_return(&path,&candidate).map_err(|_| ())?;
+        }
+        verified.push(candidate);
+    }
+    Ok(verified)
+}
+
 fn host_duty(host: Host) -> u8 {
     host.op(19, &[], 1).ok().and_then(|v| if v.len()==1 && matches!(v[0],25|50|100) {Some(v[0])} else {None}).unwrap_or(0)
 }
@@ -243,6 +259,8 @@ fn execute_and_dispatch(
         r.status_age_ms,
     );
     if matches!(dispatched, Ok(aegis_node_connect_adapter::ReturnState::SubmittedForReview)) {
+        let path=device.recovery_path(&candidate).map_err(|_| ())?.ok_or(())?;
+        host.record_verified_return(&path,&candidate).map_err(|_| ())?;
         publish_completed_cpu(host, used_cpu_us);
         if let Ok(mut guard) = PROBE_CACHE.lock() {
             *guard = Some(probe);
@@ -317,6 +335,9 @@ fn run_turn(host: Host, raw: &[u8]) -> Result<i32, ()> {
     )?;
     let session = ConnectSession::with_transport(host, r.agent_id.clone(), MAX_AGE_MS).map_err(|_| ())?;
 
+    // Historical positive receipts are checked before any new claim. Never
+    // treat an unpublished or uncertain candidate as a finished turn.
+    let verified=reconcile_completed_returns(host,&device,&session,&binding)?;
     // Nonoverlapping rollover only after authenticated binding recovery.
     // Reconcile exact old returns, not a new claim or a replacement key.
     if !supply.matches_device(&device) {
@@ -324,13 +345,6 @@ fn run_turn(host: Host, raw: &[u8]) -> Result<i32, ()> {
             device.pending_claim().is_some() || !device.unresolved().is_empty() { return Err(()); }
         if device.renew_unused_allocation_policy(&r.node_id, r.day_start_ms, r.day_end_ms,
             r.per_day_cpu_us, host.clock_ms(),r.owner_policy_generation.is_some()).is_err() {
-            let mut verified = Vec::new();
-            for candidate in device.recovery_candidates().map_err(|_| ())? {
-                if candidate.attempt.scope.expires_at_ms <= device.starts_at_ms() { continue; }
-                if !host.stop_clear() || !matches!(personal_receipt_recovery::recover_personal_return(&session,&device,&candidate,&binding),
-                    Ok(aegis_node_connect_adapter::ReturnState::SubmittedForReview)) { return Err(()); }
-                verified.push(candidate);
-            }
             if !host.stop_clear(){return Err(());}
             device.renew_reconciled_allocation_policy(&r.node_id,r.day_start_ms,r.day_end_ms,
                 r.per_day_cpu_us,host.clock_ms(),&verified,r.owner_policy_generation.is_some()).map_err(|_| ())?;

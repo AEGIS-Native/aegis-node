@@ -15,10 +15,11 @@ use crate::{
 use aegis_node_core::{
     admission::AdmissionGrant,
     connect_transport::{ConnectReply, TransportError},
-    Attempt, Budget,
+    Attempt, Budget, Candidate,
 };
 use serde::{Deserialize, Serialize};
-use std::{ffi::c_void, fs, path::Path, time::Duration};
+use std::{ffi::c_void, fs, io::{Read,Write}, path::{Path,PathBuf}, time::Duration};
+use std::os::unix::fs::{MetadataExt,OpenOptionsExt};
 
 pub const STAGING_ORIGIN: &str = "https://ai-agent-world-staging.tradefabric-ops.workers.dev";
 pub const MAX_REPLY_BYTES: usize = 16384;
@@ -103,6 +104,96 @@ impl Host {
     }
 }
 
+// Same private spool and journal schema as the existing Connect CLI.
+// A partial or mismatched marker is a recovery blocker, never permission
+// to recreate the original send. No secrets or mission-supplied paths.
+fn journal_path(path:&Path,suffix:&str)->PathBuf{
+    let mut name=path.as_os_str().to_os_string();name.push(suffix);PathBuf::from(name)
+}
+fn read_private_text(path:&Path,allow_linked:bool)->Result<Option<String>,TransportError>{
+    let m=match fs::symlink_metadata(path){
+        Ok(m)=>m,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+        Err(_)=>return Err(TransportError::Configuration),
+    };
+    let parent=path.parent().ok_or(TransportError::Configuration)?;
+    let d=fs::symlink_metadata(parent).map_err(|_|TransportError::Configuration)?;
+    if !d.is_dir()||d.mode()&0o077!=0||!m.is_file()||m.uid()!=d.uid()||m.mode()&0o077!=0||
+        (!allow_linked&&m.nlink()!=1)||m.len()==0||m.len()>MAX_REPLY_BYTES as u64{
+        return Err(TransportError::Configuration);
+    }
+    let mut raw=Vec::new();
+    fs::File::open(path).map_err(|_|TransportError::Configuration)?.take((MAX_REPLY_BYTES+1) as u64)
+        .read_to_end(&mut raw).map_err(|_|TransportError::Configuration)?;
+    if raw.len() as u64!=m.len(){return Err(TransportError::Configuration);}
+    String::from_utf8(raw).map(Some).map_err(|_|TransportError::Configuration)
+}
+fn publish_marker(path:&Path,body:&str,existing_ok:bool)->Result<(),TransportError>{
+    if let Some(previous)=read_private_text(path,true)?{
+        return if existing_ok&&previous==body{Ok(())}else{Err(TransportError::Uncertain)};
+    }
+    let mut f=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
+        .map_err(|_|TransportError::Uncertain)?;
+    f.write_all(body.as_bytes()).and_then(|_|f.sync_all()).map_err(|_|TransportError::Uncertain)?;
+    fs::File::open(path.parent().ok_or(TransportError::Configuration)?)
+        .and_then(|d|d.sync_all()).map_err(|_|TransportError::Uncertain)?;
+    Ok(())
+}
+impl Host{
+    fn return_journal(&self,path:&Path)->Result<(String,serde_json::Value,String,String),TransportError>{
+        let raw=read_private_text(path,false)?.ok_or(TransportError::Configuration)?;
+        let entry:serde_json::Value=serde_json::from_str(&raw).map_err(|_|TransportError::Configuration)?;
+        let c=entry.get("candidate").ok_or(TransportError::Configuration)?;
+        if entry.get("version").and_then(|v|v.as_u64())!=Some(1)||
+            entry.get("hub_origin").and_then(|v|v.as_str())!=Some(STAGING_ORIGIN)||
+            c.get("local_allowed").and_then(|v|v.as_bool())!=Some(true)||
+            c.get("required").and_then(|v|v.get("profile")).and_then(|v|v.as_str())!=Some("cpu_time_us_v1")||
+            c.get("uses").is_some(){return Err(TransportError::Configuration);}
+        let key=c.get("retry_key").and_then(|v|v.as_str()).filter(|k|(8..=80).contains(&k.len())&&
+            k.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-')).ok_or(TransportError::Configuration)?;
+        let hash=self.op(2,raw.as_bytes(),32).map_err(|_|TransportError::Configuration)?;
+        if hash.len()!=32{return Err(TransportError::Configuration);}
+        let sha=hash.iter().map(|b|format!("{b:02x}")).collect::<String>();
+        let intent=format!("{{\"version\":1,\"candidate_sha256\":\"{}\",\"retry_key\":\"{}\"}}\n",sha,key);
+        Ok((raw,entry,sha,intent))
+    }
+    fn verified_return_marker(&self,path:&Path,c:&Candidate)->Result<String,TransportError>{
+        let (_,entry,sha,intent)=self.return_journal(path)?;
+        if read_private_text(&journal_path(path,".intent"),true)?.as_deref()!=Some(intent.as_str()){
+            return Err(TransportError::Uncertain);
+        }
+        let row=entry.get("candidate").ok_or(TransportError::Configuration)?;
+        let digest=c.artifact_sha256.iter().map(|b|format!("{b:02x}")).collect::<String>();
+        let a=&c.attempt;let revision=c.policy_revision.ok_or(TransportError::Configuration)?;
+        if row.get("issue_id").and_then(|v|v.as_str())!=Some(a.scope.mission.as_str())||
+            row.get("agent_id").and_then(|v|v.as_str())!=Some(a.scope.agent.as_str())||
+            row.get("lease_id").and_then(|v|v.as_str())!=Some(a.scope.lease.as_str())||
+            row.get("artifact_sha256").and_then(|v|v.as_str())!=Some(digest.as_str())||
+            row.get("policy_revision").and_then(|v|v.as_u64())!=Some(revision){
+            return Err(TransportError::Configuration);
+        }
+        #[derive(Serialize)]
+        struct Receipt<'a>{status:&'static str,issue_id:&'a str,agent_id:&'a str,lease_id:&'a str,
+            artifact_sha256:&'a str,criteria_revision:u64}
+        #[derive(Serialize)]
+        struct Marker<'a>{version:u8,candidate_sha256:&'a str,receipt:Receipt<'a>}
+        let marker=Marker{version:1,candidate_sha256:&sha,receipt:Receipt{status:"SUBMITTED_FOR_REVIEW",
+            issue_id:&a.scope.mission,agent_id:&a.scope.agent,lease_id:&a.scope.lease,artifact_sha256:&digest,criteria_revision:revision}};
+        Ok(serde_json::to_string(&marker).map_err(|_|TransportError::Configuration)?+"\n")
+    }
+    /// The caller may record this only after the existing typed Connect
+    /// verifier returns SubmittedForReview for the exact durable candidate.
+    pub fn record_verified_return(&self,path:&Path,c:&Candidate)->Result<(),TransportError>{
+        let marker=self.verified_return_marker(path,c)?;
+        publish_marker(&journal_path(path,".receipt"),&marker,true)
+    }
+    pub fn has_verified_return(&self,path:&Path,c:&Candidate)->Result<bool,TransportError>{
+        let Some(previous)=read_private_text(&journal_path(path,".receipt"),true)?else{return Ok(false);};
+        if previous!=self.verified_return_marker(path,c)?{return Err(TransportError::Uncertain);}
+        Ok(true)
+    }
+}
+
 impl SessionTransport for Host {
     fn resources(&self, limit: u8, cursor: Option<&str>) -> Result<ConnectReply, TransportError> {
         #[derive(Serialize)]
@@ -182,27 +273,23 @@ impl SessionTransport for Host {
     }
 
     fn submit(&self, candidate: &Path) -> Result<ConnectReply, TransportError> {
-        let raw = fs::read_to_string(candidate).map_err(|_| TransportError::Configuration)?;
-        if raw.len() > MAX_REPLY_BYTES {
-            return Err(TransportError::OutputLimit);
-        }
+        let (raw,_,_,intent)=self.return_journal(candidate)?;
+        if !self.stop_clear(){return Err(TransportError::Configuration);}
+        publish_marker(&journal_path(candidate,".intent"),&intent,false)?;
+        if !self.stop_clear(){return Err(TransportError::Uncertain);}
         #[derive(Serialize)]
-        struct Req {
-            candidate: String,
-        }
-        self.transport_call(15, &Req { candidate: raw })
+        struct Req {candidate:String}
+        self.transport_call(15,&Req{candidate:raw})
     }
 
     fn recover(&self, candidate: &Path) -> Result<ConnectReply, TransportError> {
-        let raw = fs::read_to_string(candidate).map_err(|_| TransportError::Configuration)?;
-        if raw.len() > MAX_REPLY_BYTES {
-            return Err(TransportError::OutputLimit);
+        let (raw,_,_,intent)=self.return_journal(candidate)?;
+        if read_private_text(&journal_path(candidate,".intent"),true)?.as_deref()!=Some(intent.as_str()){
+            return Err(TransportError::Uncertain);
         }
         #[derive(Serialize)]
-        struct Req {
-            candidate: String,
-        }
-        self.transport_call(16, &Req { candidate: raw })
+        struct Req {candidate:String}
+        self.transport_call(16,&Req{candidate:raw})
     }
 }
 
