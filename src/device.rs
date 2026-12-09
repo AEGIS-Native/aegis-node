@@ -12,6 +12,9 @@ mod windows_acl;
 #[cfg(windows)]
 #[path = "windows_credential.rs"]
 pub mod windows_credential;
+#[cfg(any(windows, test))]
+#[path = "ed25519_seed.rs"]
+pub(crate) mod ed25519_seed;
 #[cfg(windows)]
 #[path = "windows_key.rs"]
 pub mod windows_key;

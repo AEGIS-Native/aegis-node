@@ -2,7 +2,7 @@
 //! Uses the existing current-user DPAPI, ACL and single-use publication
 //! primitive. Only the trusted in-process provider may borrow key bytes;
 //! never expose to an external process, FFI response, network or log.
-//! A real, independently tested Ed25519 provider is still required.
+//! Ed25519 is ed25519-dalek 2.2.0 (zeroize) through device::ed25519_seed; the seed never leaves this module.
 use super::windows_credential::{CredentialVault,StoreError};
 use std::{ffi::c_void,path::Path,ptr};
 
@@ -43,13 +43,22 @@ impl DeviceKeyVault{
     /// a copy of the seed or pass it to a process, tool, log or response.
     /// The returned value is intended for public key/signature results.
     /// This is NOT a non-exportable hardware key and NOT a sandbox.
-    pub fn with_seed<T>(&self,op:impl FnOnce(&[u8;32])->T)->std::result::Result<T,StoreError>{
+    pub(crate) fn with_seed<T>(&self,op:impl FnOnce(&[u8;32])->T)->std::result::Result<T,StoreError>{
         let secret=self.0.read_existing()?;
         let raw=secret.bytes().strip_prefix(PREFIX).ok_or(StoreError::Corrupt)?;
         let seed:&[u8;32]=raw.try_into().map_err(|_|StoreError::Corrupt)?;
         if seed==&[0;32]{return Err(StoreError::Corrupt);}
         Ok(op(seed))
     }
+    /// Public key of the protected seed (32 bytes). The seed is borrowed inside the call.
+    pub fn public_key(&self)->std::result::Result<[u8;32],StoreError>{self.with_seed(super::ed25519_seed::public_key)}
+    /// RFC 8032 Ed25519 signature of `message` with the protected seed (64 bytes). Deterministic;
+    /// no SigningKey, seed or reference to either leaves the call.
+    pub fn sign_ed25519(&self,message:&[u8])->std::result::Result<[u8;64],StoreError>{
+        self.with_seed(|s|super::ed25519_seed::sign(s,message))
+    }
+    /// SHA-256 for the adapter NativeKeyOps binding (no key involved).
+    pub fn sha256(bytes:&[u8])->[u8;32]{super::ed25519_seed::sha256(bytes)}
 }
 #[cfg(test)]
 mod tests{
@@ -82,6 +91,15 @@ mod tests{
         assert!(DeviceKeyVault::reopen(&t.0,&[12;32]).is_err());
         let v=DeviceKeyVault::reopen(&t.0,&TAG).unwrap();
         assert!(v.with_seed(|s|s.as_slice()==expected.0.as_slice()).unwrap());
+    }
+    #[test]fn vault_signs_with_the_protected_seed_and_the_public_key_is_stable_after_reopen(){
+        let t=Temp::new();let v=DeviceKeyVault::initialize(&t.0,&TAG).unwrap();
+        let pk=v.public_key().unwrap();let sig=v.sign_ed25519(b"x").unwrap();
+        drop(v);
+        let v=DeviceKeyVault::reopen(&t.0,&TAG).unwrap();
+        assert_eq!(v.public_key().unwrap(),pk);assert_eq!(v.sign_ed25519(b"x").unwrap(),sig);
+        ed25519_dalek::VerifyingKey::from_bytes(&pk).unwrap().verify_strict(b"x",&ed25519_dalek::Signature::from_bytes(&sig)).unwrap();
+        assert_eq!(DeviceKeyVault::sha256(b"abc")[0],0xba);
     }
     #[test]fn ordinary_receipt_cannot_be_used_as_seed(){
         let t=Temp::new();let mut v=CredentialVault::reserve(&t.0,&TAG).unwrap();
