@@ -301,12 +301,18 @@ class NodeObservationJob : JobService() {
                 .toByteArray(Charsets.UTF_8)
             val rc = host.runBackgroundTurn(req)
             when (rc) {
-                0 -> AndroidBackground.updateTurnState(
-                    c,
-                    NodeUiState.SUBMITTED,
-                    cpuUsedUs = 1L,
-                    incrementMission = true
-                )
+                0 -> {
+                    val measured = host.completedCpuUs
+                    // Never invent usage. The native durable ledger remains
+                    // authoritative even if this display update is unavailable.
+                    AndroidBackground.updateTurnState(
+                        c,
+                        if (measured != null) NodeUiState.SUBMITTED else NodeUiState.BLOCKED,
+                        blockedReason = if (measured == null) "Submitted; CPU display unavailable" else null,
+                        cpuUsedUs = measured ?: 0L,
+                        incrementMission = true
+                    )
+                }
                 1 -> AndroidBackground.updateTurnState(c, NodeUiState.WAITING)
                 else -> AndroidBackground.updateTurnState(c, NodeUiState.BLOCKED, "Turn refused")
             }

@@ -122,6 +122,13 @@ fn acquire_or_probe(
     }
 }
 
+// Local display telemetry only: a failed callback must never replay an accepted return.
+fn publish_completed_cpu(host: Host, used_cpu_us: u64) {
+    if used_cpu_us > 0 && used_cpu_us <= i64::MAX as u64 {
+        let _ = host.op(18, &used_cpu_us.to_le_bytes(), 0);
+    }
+}
+
 fn execute_and_dispatch(
     host: Host,
     r: &TurnRequest,
@@ -204,6 +211,14 @@ fn execute_and_dispatch(
         return Err(());
     };
 
+    // The existing durable snapshot commits the exact reaped CPU usage with
+    // the candidate. Never substitute reservation, elapsed time or a guess.
+    let (persisted, used_cpu_us) = device.candidate(&candidate.attempt.scope.lease)
+        .map_err(|_| ())?.ok_or(())?;
+    if persisted != candidate || used_cpu_us == 0 || used_cpu_us > candidate.attempt.reservation.compute_units {
+        probe.invalidate();
+        return Err(());
+    }
     let content = artifact();
     let local_dispatch = HostLocal { host, grant };
     let dispatched = personal_execution::dispatch_personal_candidate(
@@ -222,6 +237,7 @@ fn execute_and_dispatch(
         r.status_age_ms,
     );
     if dispatched.is_ok() {
+        publish_completed_cpu(host, used_cpu_us);
         if let Ok(mut guard) = PROBE_CACHE.lock() {
             *guard = Some(probe);
         }
@@ -494,6 +510,23 @@ mod tests {
             17 => if s.stop_clear { 0 } else { -1 },
             _ => -1,
         }
+    }
+
+    #[test]
+    fn measured_cpu_telemetry_is_exact_and_failure_does_not_retry() {
+        unsafe extern "C" fn capture(ctx: *mut c_void, op: u32, input: *const u8, len: usize, _out: *mut u8, cap: usize) -> i32 {
+            assert_eq!((op, len, cap), (18, 8, 0));
+            let calls = unsafe { &mut *ctx.cast::<Vec<u64>>() };
+            let bytes = unsafe { std::slice::from_raw_parts(input, len) };
+            calls.push(u64::from_le_bytes(bytes.try_into().unwrap()));
+            -1 // display unavailable; no mutation retry
+        }
+        let mut calls = Vec::<u64>::new();
+        let host = Host { context: (&mut calls as *mut Vec<u64>).cast(), call: capture };
+        publish_completed_cpu(host, 123_456);
+        publish_completed_cpu(host, 0);
+        publish_completed_cpu(host, u64::MAX);
+        assert_eq!(calls, vec![123_456]);
     }
 
     #[test]

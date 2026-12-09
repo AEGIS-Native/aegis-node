@@ -24,6 +24,9 @@ internal class AndroidEnrollmentHost(
 ) {
     companion object { private val lock = Any() }
     private val key = vault.existingCrypto()
+    // Per invocation only; never an authorization or a second CPU ledger.
+    var completedCpuUs: Long? = null
+        private set
     // Called synchronously by JNI. Return lengths are checked by C/Rust.
     fun operation(op: Int, data: ByteArray): ByteArray = when (op) {
         1 -> { require(data.isEmpty()); key.publicKey() }
@@ -61,6 +64,13 @@ internal class AndroidEnrollmentHost(
             check(stopClear()) { "Paused or stopped" }
             byteArrayOf()
         }
+        18 -> {
+            require(data.size == 8 && completedCpuUs == null)
+            val measured = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).long
+            require(measured > 0)
+            completedCpuUs = measured
+            byteArrayOf()
+        }
         else -> error("Unsupported native operation")
     }
     private external fun enroll(request: ByteArray): Int
@@ -85,6 +95,7 @@ internal class AndroidEnrollmentHost(
         require(request.size in 1..4096)
         check(stopClear()) { "Paused or stopped" }
         check(AndroidProofBridge.libraryLoaded())
+        completedCpuUs = null
         backgroundTurn(request)
     }
 }
