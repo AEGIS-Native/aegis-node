@@ -28,33 +28,13 @@ use crate::exact_cpu_contract::{WireBudget,present_profile,safe_id,ExactCpuContr
 #[serde(deny_unknown_fields)]
 struct WireBinding{issue_id:String,agent_id:String,lease_id:String,policy_revision:u64,
     required:WireBudget,checked_at:u64,expires_at:u64}
-#[derive(Deserialize)]
-#[serde(tag="status",deny_unknown_fields)]
-enum WireReceipt{
-    // Internally tagged unit variants discard extra map fields in Serde.
-    // An empty struct variant applies deny_unknown_fields to UNKNOWN too.
-    #[serde(rename="UNKNOWN")] Unknown{},
-    #[serde(rename="SUBMITTED_FOR_REVIEW")] Submitted{issue_id:String,agent_id:String,lease_id:String,
-        artifact_sha256:String,criteria_revision:u64,#[serde(default,deserialize_with="present_uses")] uses:Option<Vec<WireUse>>,
-        #[serde(default,deserialize_with="present_profile")] resource_profile:Option<String>}
-}
-#[derive(Deserialize,Debug,PartialEq,Eq)]
-#[serde(deny_unknown_fields)]
-struct WireUse{artifact_id:String,sha256:String}
-// Missing means legacy. A present field must be a real, nonempty list;
- // null or [] cannot impersonate an omitted declaration.
-fn present_uses<'de,D:serde::Deserializer<'de>>(d:D)->Result<Option<Vec<WireUse>>,D::Error>{
-    let raw=Vec::<WireUse>::deserialize(d)?;
-    if raw.is_empty(){return Err(serde::de::Error::custom("empty uses field"))}
-    Ok(Some(raw))
-}
+use crate::return_receipt::{WireReceipt,WireUse,validate_receipt,present_uses};
 fn declared_uses(raw:Vec<WireUse>)->Result<Vec<ArtifactUse>,BridgeError>{
     let uses=raw.into_iter().map(|u|ArtifactUse{artifact_id:u.artifact_id,sha256:u.sha256}).collect::<Vec<_>>();
     if !valid_artifact_uses(&uses){return Err(BridgeError::Envelope)}
     Ok(uses)
 }
-#[derive(Debug,PartialEq,Eq)]
-pub enum ReturnState{Unknown,SubmittedForReview}
+pub use crate::return_receipt::ReturnState;
 fn decode<T:serde::de::DeserializeOwned>(reply:ConnectReply,command:&str,handle:&str)->Result<T,BridgeError>{
     if reply.exit!=0{return Err(BridgeError::Envelope)}
     let e:Envelope<T>=serde_json::from_str(&reply.envelope).map_err(|_|BridgeError::Envelope)?;
@@ -100,21 +80,10 @@ fn receipt_with_uses(reply:ConnectReply,handle:&str,c:&Candidate,expected:&[Arti
     receipt_for_profile(reply,handle,c,expected,None)
 }
 fn receipt_for_profile(reply:ConnectReply,handle:&str,c:&Candidate,expected:&[ArtifactUse],profile:Option<&str>)->Result<ReturnState,BridgeError>{
-    match decode::<WireReceipt>(reply,"execution-return",handle)?{
-        WireReceipt::Unknown{}=>Ok(ReturnState::Unknown),
-        WireReceipt::Submitted{issue_id,agent_id,lease_id,artifact_sha256,criteria_revision,uses,resource_profile}=>{
-            let digest=c.artifact_sha256.iter().map(|b|format!("{b:02x}")).collect::<String>();
-            if issue_id!=c.attempt.scope.mission||agent_id!=c.attempt.scope.agent||lease_id!=c.attempt.scope.lease||
-                c.policy_revision!=Some(criteria_revision)||artifact_sha256!=digest||resource_profile.as_deref()!=profile{return Err(BridgeError::Envelope)}
-            let actual=match uses{
-                None if expected.is_empty()=>vec![],
-                Some(raw) if !expected.is_empty()=>declared_uses(raw)?,
-                _=>return Err(BridgeError::Envelope),
-            };
-            if actual.as_slice()!=expected{return Err(BridgeError::Envelope)}
-            Ok(ReturnState::SubmittedForReview)
-        }
-    }
+    if !valid_artifact_uses(expected){return Err(BridgeError::Envelope);}
+    let wire=expected.iter().map(|u|WireUse{artifact_id:u.artifact_id.clone(),sha256:u.sha256.clone()}).collect::<Vec<_>>();
+    validate_receipt(decode::<WireReceipt>(reply,"execution-return",handle)?,c,&wire,profile)
+        .map_err(|_|BridgeError::Envelope)
 }
 fn fresh_at(g:&AdmissionGrant,sampled_at:u64,now:u64,valid_until:Option<u64>)->bool{
     sampled_at>0&&now>=sampled_at&&now<=JSON_SAFE_MAX&&now<g.expires_at_ms&&

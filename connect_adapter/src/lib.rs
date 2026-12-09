@@ -18,6 +18,8 @@ pub mod macos_observation;
 mod exact_cpu_contract;
 #[cfg(any(unix,windows,test))]
 mod claim_receipt;
+#[cfg(any(unix,windows,test))]
+mod return_receipt;
 // Internal only: no app, live transport, authority or worker activation.
 #[cfg(any(windows,test))]
 mod windows_pairing;

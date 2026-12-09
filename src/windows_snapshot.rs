@@ -184,6 +184,34 @@ impl SnapshotFiles {
         Ok(Self{dir:dir.to_owned(),_directories:directories,_lock:lock,volume,
             published:!fresh,loaded:false,poisoned:false})
     }
+    // Exact canonical spool/intent under the original lock. Never create,
+    // repair, read a caller path, or follow a reparse/hardlink.
+    pub(super) fn with_return_spool<T>(&self,c:&crate::Candidate,
+        read:impl FnOnce(&[u8],&[u8])->T)->Result<Option<T>>{
+        let a=&c.attempt;let lease=&a.scope.lease;
+        if self.poisoned||!self.published||lease.is_empty()||lease.len()>128||
+            !lease.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-')){
+            return Err(StoreError::ReturnDenied);
+        }
+        let name=format!("return-{}-{}-{}.json",lease,a.scope.epoch,a.id);
+        let spool=self.dir.join(&name);let intent=self.dir.join(format!("{name}.intent"));
+        let receipt=self.dir.join(format!("{name}.receipt"));
+        if absent(&intent)?{
+            if !absent(&receipt)?{return Err(StoreError::RecoveryRequired);}
+            return Ok(None);
+        }
+        if absent(&spool)?{return Err(StoreError::RecoveryRequired);}
+        let mut s=pin_read_only_file(&spool,self.volume)?;
+        let mut i=pin_read_only_file(&intent,self.volume)?;
+        let mut raw=Vec::new();let mut marker=Vec::new();
+        (&mut s).take(262145).read_to_end(&mut raw)?;
+        (&mut i).take(4097).read_to_end(&mut marker)?;
+        if raw.is_empty()||raw.len()>262144||marker.is_empty()||marker.len()>4096{
+            return Err(StoreError::ReturnDenied);
+        }
+        // Keep both pinned handles until the authenticated read returns.
+        Ok(Some(read(&raw,&marker)))
+    }
     // Read-only recovery view while holding the original exclusive lock.
     // Never sets loaded, never authorizes persist or clears an ambiguity.
     pub(super) fn inspect_recovery(&self,expected_cpu:bool)->Result<(DeviceWindow,BTreeMap<String,u64>)>{
