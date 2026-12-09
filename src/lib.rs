@@ -3,6 +3,8 @@
 pub mod admission;
 pub mod storage_policy;
 pub mod storage_writer;
+#[cfg(any(windows, test))]
+pub mod windows_observation;
 pub mod hub_binding;
 pub mod device;
 #[cfg(unix)]
