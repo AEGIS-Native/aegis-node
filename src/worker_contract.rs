@@ -1,6 +1,6 @@
 //! Shared worker outcome contract. No platform runtime, launch, authority,
 //! or claim. Native implementations must prove the original stop semantics.
-use crate::Attempt;
+use crate::{Attempt,Candidate};
 /// Provider must distinguish a proven absence of execution from ambiguity.
 /// A transport timeout, lost acknowledgement or unknown process is Uncertain.
 pub enum Started<H>{Running(H),NotStarted,Uncertain}
@@ -19,4 +19,36 @@ pub enum CpuWorkerResult{
     Completed{digest:[u8;32],used_cpu_us:u64},
     ProvenStopped,
     Uncertain,
+}
+
+#[derive(Debug,PartialEq,Eq)]
+pub enum CpuProgress{Interrupted,Candidate(Candidate),Uncertain}
+
+// A result is eligible only after an exact proven reap, within the SAME
+// authority window and original charge. This predicate is not a CPU cap
+// enforcement mechanism or permission to launch.
+pub(crate) fn cpu_completion_valid(a:&Attempt,digest:[u8;32],used_cpu_us:u64,
+    started:u64,deadline:u64,finished:u64)->bool{
+    started!=0&&finished>=started&&finished<deadline&&
+        a.reservation.ai_tokens==0&&used_cpu_us>0&&
+        used_cpu_us<=a.reservation.compute_units&&digest!=[0;32]
+}
+
+#[cfg(test)]
+mod cpu_completion_tests{
+    use super::*;
+    #[test]
+    fn rejects_late_regressed_empty_or_excessive_completion(){
+        let mut a=Attempt{scope:crate::Scope{mission:"m".into(),agent:"a".into(),node:"n".into(),
+            lease:"l".into(),epoch:1,expires_at_ms:200},id:1,
+            reservation:crate::Budget{compute_units:20,ai_tokens:0}};
+        assert!(cpu_completion_valid(&a,[1;32],20,100,200,199));
+        assert!(!cpu_completion_valid(&a,[1;32],21,100,200,199));
+        assert!(!cpu_completion_valid(&a,[1;32],0,100,200,199));
+        assert!(!cpu_completion_valid(&a,[0;32],20,100,200,199));
+        assert!(!cpu_completion_valid(&a,[1;32],20,100,200,200));
+        assert!(!cpu_completion_valid(&a,[1;32],20,100,200,99));
+        a.reservation.ai_tokens=1;
+        assert!(!cpu_completion_valid(&a,[1;32],20,100,200,199));
+    }
 }

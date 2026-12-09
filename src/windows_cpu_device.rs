@@ -5,6 +5,7 @@
 use super::*;
 use super::{snapshot::{Result,StoreError},windows_snapshot::SnapshotFiles};
 use crate::admission::{CPU_TIME_US_V1,ProfiledBudget,ProfiledResources};
+use crate::worker_contract::{CpuProgress,CpuWorkerResult,cpu_completion_valid};
 use std::path::Path;
 
 pub(super) struct WindowsCpuDevice{
@@ -65,6 +66,28 @@ impl WindowsCpuDevice{
     // No refund. Uncertain outcomes leave the original attempt fenced.
     pub(super) fn confirm_stopped(&mut self,a:&Attempt)->Result<()>{
         self.ready()?;let r=self.window.interrupted(a);self.commit(r)
+    }
+    // Trusted Job provider result only, for the exact originally charged
+    // attempt. Uncertainty keeps the durable fence; even a proven stop
+    // never refunds the charge. No host activation or claim dispatch here.
+    pub(super) fn settle_after_job(&mut self,a:&Attempt,result:CpuWorkerResult,
+        started:u64,deadline:u64,finished:u64)->Result<CpuProgress>{
+        self.ready()?;
+        if !self.window.leases.values().any(|c|c.active.as_ref()==Some(a)){
+            return Err(StoreError::Device(DeviceDeny::ClaimMismatch));
+        }
+        match result{
+            CpuWorkerResult::Uncertain=>Ok(CpuProgress::Uncertain),
+            CpuWorkerResult::ProvenStopped=>{
+                self.confirm_stopped(a)?;Ok(CpuProgress::Interrupted)
+            }
+            CpuWorkerResult::Completed{digest,used_cpu_us}=>{
+                if !cpu_completion_valid(a,digest,used_cpu_us,started,deadline,finished){
+                    self.confirm_stopped(a)?;return Ok(CpuProgress::Interrupted);
+                }
+                Ok(CpuProgress::Candidate(self.finish_after_reap(a,digest,used_cpu_us,finished)?))
+            }
+        }
     }
     pub(super) fn finish_after_reap(&mut self,a:&Attempt,digest:[u8;32],used_cpu_us:u64,now:u64)->Result<Candidate>{
         self.ready()?;

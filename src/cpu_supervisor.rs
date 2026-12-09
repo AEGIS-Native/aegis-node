@@ -2,12 +2,11 @@
 //! unprofiled Supervisor. The caller is the trusted enrolled host and must
 //! supply the exact authenticated lease, local grant and measured inputs.
 //! No new lease, queue, storage, refund or remote submission.
-use crate::{Attempt,Candidate,admission::{AdmissionGrant,ProfiledBudget,ProfiledResources,CPU_TIME_US_V1},
+use crate::{Attempt,admission::{AdmissionGrant,ProfiledBudget,ProfiledResources,CPU_TIME_US_V1},
     device::store::CpuTimeDevice,hub_binding::HubBinding,supervisor::RunError};
 
-pub use crate::worker_contract::CpuWorkerResult;
-#[derive(Debug,PartialEq,Eq)]
-pub enum CpuProgress{Interrupted,Candidate(Candidate),Uncertain}
+pub use crate::worker_contract::{CpuWorkerResult,CpuProgress};
+use crate::worker_contract::cpu_completion_valid;
 
 /// Existing CPU profile needs measured usage, unlike legacy WorkerProvider.
 /// Execute only immediately after the SAME held claim is durably charged.
@@ -39,8 +38,7 @@ pub fn execute_held(
         CpuWorkerResult::ProvenStopped=>{device.confirm_stopped(&a)?;Ok(CpuProgress::Interrupted)}
         CpuWorkerResult::Completed{digest,used_cpu_us}=>{
             let finished=clock();
-            if finished<now||finished>=deadline||used_cpu_us==0||
-                used_cpu_us>a.reservation.compute_units||digest==[0;32]{
+            if !cpu_completion_valid(&a,digest,used_cpu_us,now,deadline,finished){
                 device.confirm_stopped(&a)?;return Ok(CpuProgress::Interrupted);
             }
             Ok(CpuProgress::Candidate(device.finish_after_reap(&a,digest,used_cpu_us,finished)?))
