@@ -1,0 +1,65 @@
+name: mac-gate
+# Mac gate: real macOS build + test of the commit BELOW the CI head (REX 12-09; QUEST runs it for ci/quest-mac-* under ATLAS MAIL-7BD32898, max 10 macOS runs today, included minutes only). The CI commit adds ONLY this file.
+on:
+  push:
+    branches: ['ci/quest-mac-**', 'rex/ci-mac-**']
+concurrency: { group: mac-gate, cancel-in-progress: false }
+permissions: { contents: read }
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: toolchains
+        run: |
+          set -x
+          uname -a; sw_vers; xcodebuild -version || true; swift --version; rustc --version || true; cargo --version || true
+      - name: rust root workspace tests
+        id: r1
+        continue-on-error: true
+        run: cargo test --locked 2>&1 | tee /tmp/r1.log; exit ${PIPESTATUS[0]}
+      - name: rust connect_adapter tests
+        id: r2
+        continue-on-error: true
+        working-directory: connect_adapter
+        run: cargo test --locked 2>&1 | tee /tmp/r2.log; exit ${PIPESTATUS[0]}
+      - name: rust platform/fixed-worker tests
+        id: r3
+        continue-on-error: true
+        working-directory: platform/fixed-worker
+        run: cargo test --locked 2>&1 | tee /tmp/r3.log; exit ${PIPESTATUS[0]}
+      - name: rust static library for the Swift link (darwin)
+        id: s0
+        continue-on-error: true
+        working-directory: connect_adapter
+        run: |
+          set -x
+          cargo rustc --locked --release --crate-type staticlib 2>&1 | tee /tmp/s0.log; test ${PIPESTATUS[0]} -eq 0
+          ls -la target/release/*.a
+      - name: swift build (platform/macos)
+        id: s1
+        continue-on-error: true
+        run: swift build --package-path platform/macos -Xlinker -L"$PWD/connect_adapter/target/release" 2>&1 | tee /tmp/s1.log; exit ${PIPESTATUS[0]}
+      - name: swift build -c release (all targets; the app target when present)
+        id: s1r
+        continue-on-error: true
+        run: swift build -c release --package-path platform/macos -Xlinker -L"$PWD/connect_adapter/target/release" 2>&1 | tee /tmp/s1r.log; exit ${PIPESTATUS[0]}
+      - name: swift test (platform/macos link tests)
+        id: s2
+        continue-on-error: true
+        run: swift test --package-path platform/macos -Xlinker -L"$PWD/connect_adapter/target/release" 2>&1 | tee /tmp/s2.log; exit ${PIPESTATUS[0]}
+      - name: swift checks (MacIdleCPUCheck, MacResourceSafetyCheck)
+        id: s3
+        continue-on-error: true
+        working-directory: platform/macos
+        run: |
+          set -x
+          swiftc -parse-as-library -o /tmp/idlecpu MacIdleCPU.swift tests/MacIdleCPUCheck.swift 2>&1 | tee /tmp/s3a.log; /tmp/idlecpu 2>&1 | tee -a /tmp/s3a.log; echo idlecpu_rc=$?
+          swiftc -parse-as-library -o /tmp/ressafe NodePlatform.swift MacResourceSafety.swift tests/MacResourceSafetyCheck.swift 2>&1 | tee /tmp/s3b.log; /tmp/ressafe 2>&1 | tee -a /tmp/s3b.log; echo ressafe_rc=$?
+      - name: summary
+        if: always()
+        run: |
+          echo "s3 results:"; grep -E "_rc=|error:" /tmp/s3a.log /tmp/s3b.log || true; echo "s1r=\${{ steps.s1r.outcome }}"; echo "r1=${{ steps.r1.outcome }} r2=${{ steps.r2.outcome }} r3=${{ steps.r3.outcome }} s0=${{ steps.s0.outcome }} s1=${{ steps.s1.outcome }} s2=${{ steps.s2.outcome }} s3=${{ steps.s3.outcome }}"
+          for f in /tmp/r1.log /tmp/r2.log /tmp/r3.log; do echo "== $f"; grep -E "^test result" $f || true; done
+          for f in /tmp/s2.log; do echo "== $f"; grep -E "Executed|error:" $f | tail -5 || true; done
