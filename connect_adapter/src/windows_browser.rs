@@ -73,13 +73,13 @@ mod native{
         if result<=32{return Err(());}Ok(())
     }
     // In-process trusted composition only. Not a command-line entry point.
-    // Caller supplies independently verified signer and pinned TLS dispatch;
-    // the Windows UI must handle cancellation and foreground restoration.
-    pub(crate) fn pair_native<C,T,F>(selection:Selection<'_>,dir:&std::path::Path,
-        crypto:&mut C,clock:T,dispatch:F)->Result<PairingReceipt,EnrollError>
-    where C:DeviceCrypto,T:FnMut()->u64,F:FnOnce(&str,&[(&str,&str)])->Result<Vec<u8>,()>{
+    // Caller supplies independently verified signer; the Windows UI must
+    // handle cancellation and foreground restoration. Fixed HTTPS only.
+    pub(crate) fn pair_native<C,T>(selection:Selection<'_>,dir:&std::path::Path,
+        crypto:&mut C,clock:T)->Result<PairingReceipt,EnrollError>
+    where C:DeviceCrypto,T:FnMut()->u64{
         let mut vault=windows_pairing::NativeVault::new(dir);
-        pair(selection,&mut vault,crypto,random,open_browser,clock,dispatch)
+        pair(selection,&mut vault,crypto,random,open_browser,clock,crate::windows_https::dispatch)
     }
 }
 

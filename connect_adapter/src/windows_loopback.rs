@@ -21,7 +21,7 @@ fn decode(s:&str)->Option<String>{
     let s=String::from_utf8(out).ok()?;
     (!s.chars().any(char::is_control)).then_some(s)
 }
-fn encode(s:&str)->String{
+pub(crate) fn encode(s:&str)->String{
     s.bytes().map(|b|if b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'.'|b'~'){
         (b as char).to_string()
     }else{format!("%{b:02X}")}).collect()

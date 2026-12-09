@@ -21,6 +21,8 @@ mod windows_pairing;
 mod windows_loopback;
 #[cfg(any(windows,test))]
 mod windows_browser;
+#[cfg(any(windows,test))]
+mod windows_https;
 
 #[cfg(unix)]
 pub mod personal_cpu;
