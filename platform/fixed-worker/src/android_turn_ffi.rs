@@ -23,6 +23,11 @@ use std::{
     sync::Mutex,
 };
 
+#[repr(i32)]
+#[derive(Clone,Copy)]
+enum TurnStage { Request=-10, Safety=-11, Binding=-12, Store=-13, ReturnRecovery=-14,
+    Allocation=-15, ClaimRecovery=-16, Discovery=-17, WorkerProof=-18, Claim=-19,
+    Execute=-20, Settlement=-21, Submit=-22 }
 const MAX_AGE_MS: u64 = 60_000;
 static PROBE_CACHE: Mutex<Option<FixedWorkerProbe>> = Mutex::new(None);
 
@@ -163,7 +168,9 @@ fn execute_and_dispatch(
     claim_key: &str,
     policy_revision: u64,
     required_cpu_us: u64,
+    stage: &mut TurnStage,
 ) -> Result<i32, ()> {
+    *stage=TurnStage::Execute;
     let native_dir = Path::new(&r.native_dir);
     let consent = make_consent(host, &binding, r);
     let safety = HostSafety {
@@ -238,6 +245,7 @@ fn execute_and_dispatch(
         _=>{probe.invalidate();return Err(());}
     };
 
+    *stage=TurnStage::Settlement;
     // The existing durable snapshot commits the exact reaped CPU usage with
     // the candidate. Never substitute reservation, elapsed time or a guess.
     let (persisted, used_cpu_us) = device.candidate(&candidate.attempt.scope.lease)
@@ -248,6 +256,7 @@ fn execute_and_dispatch(
     }
     let content = artifact();
     let local_dispatch = HostLocal { host, grant };
+    *stage=TurnStage::Submit;
     let dispatched = personal_execution::dispatch_personal_candidate(
         session,
         device,
@@ -264,6 +273,7 @@ fn execute_and_dispatch(
         r.status_age_ms,
     );
     if matches!(dispatched, Ok(aegis_node_connect_adapter::ReturnState::SubmittedForReview)) {
+        *stage=TurnStage::ReturnRecovery;
         let path=device.recovery_path(&candidate).map_err(|_| ())?.ok_or(())?;
         host.record_verified_return(&path,&candidate).map_err(|_| ())?;
         publish_completed_cpu(host, used_cpu_us);
@@ -321,8 +331,10 @@ fn open_existing_or_create_uninitialized(
     .map_err(|_| ())
 }
 
-fn run_turn(host: Host, raw: &[u8]) -> Result<i32, ()> {
+fn run_turn(host: Host, raw: &[u8], stage: &mut TurnStage) -> Result<i32, ()> {
+    *stage=TurnStage::Request;
     let r = TurnRequest::parse(raw)?;
+    *stage=TurnStage::Safety;
     if !host.stop_clear() {
         return Err(());
     }
@@ -330,7 +342,9 @@ fn run_turn(host: Host, raw: &[u8]) -> Result<i32, ()> {
     let store_path = Path::new(&r.store_dir);
     let native_dir = Path::new(&r.native_dir);
 
+    *stage=TurnStage::Binding;
     let (binding, status) = recover_binding(host, &r)?;
+    *stage=TurnStage::Store;
     let mut device = open_existing_or_create_uninitialized(
         store_path,
         &r.node_id,
@@ -342,6 +356,7 @@ fn run_turn(host: Host, raw: &[u8]) -> Result<i32, ()> {
 
     // Historical positive receipts are checked before any new claim. Never
     // treat an unpublished or uncertain candidate as a finished turn.
+    *stage=TurnStage::ReturnRecovery;
     let verified=reconcile_completed_returns(host,&device,&session,&binding)?;
     if device.has_unexpired_stopped_lease(host.clock_ms()).map_err(|_| ())?{
         // The original remote lease may still be held. No new claim while
@@ -350,6 +365,7 @@ fn run_turn(host: Host, raw: &[u8]) -> Result<i32, ()> {
     }
     // Nonoverlapping rollover only after authenticated binding recovery.
     // Reconcile exact old returns, not a new claim or a replacement key.
+    *stage=TurnStage::Allocation;
     if !supply.matches_device(&device) {
         if !host.stop_clear() || r.day_start_ms < device.expires_at_ms() ||
             device.pending_claim().is_some() || !device.unresolved().is_empty() { return Err(()); }
@@ -360,6 +376,7 @@ fn run_turn(host: Host, raw: &[u8]) -> Result<i32, ()> {
                 r.per_day_cpu_us,host.clock_ms(),&verified,r.owner_policy_generation.is_some()).map_err(|_| ())?;
         }
     }
+    *stage=TurnStage::ClaimRecovery;
     let pending = match reconcile_existing_device(&device, supply, &session, &binding) {
         Ok(p) if host.stop_clear() => p,
         _ => {
@@ -375,6 +392,7 @@ fn run_turn(host: Host, raw: &[u8]) -> Result<i32, ()> {
         required_cpu_us,
     } = pending
     {
+        *stage=TurnStage::WorkerProof;
         let mut probe = acquire_or_probe(
             host,
             native_dir,
@@ -403,10 +421,12 @@ fn run_turn(host: Host, raw: &[u8]) -> Result<i32, ()> {
             &claim_key,
             policy_revision,
             required_cpu_us,
+            stage,
         );
     }
 
     // Discover BEFORE probing: never run fixed-worker probe when no mission is available.
+    *stage=TurnStage::Discovery;
     let page = session.discover_cpu_time(1, None).map_err(|_| ())?;
     let selected = match r.pinned_issue.as_deref().filter(|s| !s.is_empty()) {
         Some(issue) => page
@@ -423,6 +443,7 @@ fn run_turn(host: Host, raw: &[u8]) -> Result<i32, ()> {
     };
     let issue_id = selected.issue_id().to_string();
 
+    *stage=TurnStage::WorkerProof;
     let mut probe = acquire_or_probe(
         host,
         native_dir,
@@ -443,6 +464,7 @@ fn run_turn(host: Host, raw: &[u8]) -> Result<i32, ()> {
         valid_until_ms: r.consent_expires_at_ms,
     };
 
+    *stage=TurnStage::Claim;
     let lease = personal_execution::claim_personal_selected(
         &session,
         &mut device,
@@ -478,6 +500,7 @@ fn run_turn(host: Host, raw: &[u8]) -> Result<i32, ()> {
         &r.claim_key,
         selected.policy_revision(),
         selected.required_cpu_us(),
+        stage,
     )
 }
 
@@ -503,9 +526,11 @@ pub unsafe extern "C" fn aegis_node_android_background_turn_v1(
         return -1;
     };
     let bytes = unsafe { std::slice::from_raw_parts(request, n) };
-    match catch_unwind(AssertUnwindSafe(|| run_turn(Host { context, call }, bytes))) {
+    let mut stage=TurnStage::Request;
+    match catch_unwind(AssertUnwindSafe(|| run_turn(Host { context, call }, bytes, &mut stage))) {
         Ok(Ok(rc)) => rc,
-        _ => -1,
+        Ok(Err(())) => stage as i32,
+        Err(_) => -1,
     }
 }
 
@@ -594,7 +619,7 @@ mod tests {
                 bad_origin.len(),
             )
         };
-        assert_eq!(rc, -1);
+        assert_eq!(rc, TurnStage::Request as i32);
         assert!(host.borrow().ops.is_empty());
 
         let paused_req = format!(
@@ -610,8 +635,14 @@ mod tests {
                 paused_req.len(),
             )
         };
-        assert_eq!(rc2, -1);
+        assert_eq!(rc2, TurnStage::Safety as i32);
         assert_eq!(host.borrow().ops, vec![17]);
+        host.borrow_mut().stop_clear=true;
+        host.borrow_mut().ops.clear();
+        let rc3=unsafe{aegis_node_android_background_turn_v1(
+            (&host as *const RefCell<MockHost>).cast_mut().cast(),Some(mock_cb),paused_req.as_ptr(),paused_req.len())};
+        assert_eq!(rc3,TurnStage::Binding as i32);
+        assert_eq!(host.borrow().ops,vec![17,8]);
     }
 
     #[test]

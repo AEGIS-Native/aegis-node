@@ -29,7 +29,23 @@ internal class AndroidEnrollmentHost(
     var completedCpuUs: Long? = null
         private set
     // Called synchronously by JNI. Return lengths are checked by C/Rust.
-    fun operation(op: Int, data: ByteArray): ByteArray = when (op) {
+    private var backgroundActive=false
+    var callbackFailure: String?=null
+        private set
+    fun operation(op: Int, data: ByteArray): ByteArray = try {
+        operationInner(op,data)
+    } catch (e: Exception) {
+        if(backgroundActive) callbackFailure=when(op) {
+            1,2,3 -> "device key"
+            8 -> "sealed node record"
+            9 -> "Hub node status transport"
+            in 10..16 -> "agent credential or Connect transport"
+            7 -> "device clock"
+            else -> "local callback"
+        }
+        throw e
+    }
+    private fun operationInner(op: Int, data: ByteArray): ByteArray = when (op) {
         1 -> { require(data.isEmpty()); key.publicKey() }
         2 -> key.sha256(data)
         3 -> key.signEd25519(data)
@@ -101,6 +117,8 @@ internal class AndroidEnrollmentHost(
         check(stopClear()) { "Paused or stopped" }
         check(AndroidProofBridge.libraryLoaded())
         completedCpuUs = null
-        backgroundTurn(request)
+        callbackFailure=null
+        backgroundActive=true
+        try { backgroundTurn(request) } finally { backgroundActive=false }
     }
 }

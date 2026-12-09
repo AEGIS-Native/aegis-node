@@ -25,6 +25,9 @@ internal object AndroidBackground {
     val turns = BackgroundTurnGate()
     @Volatile var serviceActive = false
         private set
+    @Volatile var foregroundConfirmed=false
+        private set
+    fun confirmForeground() { foregroundConfirmed=true }
     private val lock = Any()
     private fun prefs(c: Context) = c.getSharedPreferences("background-observation-v1", Context.MODE_PRIVATE)
     private fun scheduler(c: Context) = c.getSystemService(JobScheduler::class.java)
@@ -93,9 +96,12 @@ internal object AndroidBackground {
     }
     fun serviceFinished(c: Context, expected: BackgroundPolicy, reason: String?) = synchronized(lock) {
         serviceActive = false
+        foregroundConfirmed=false
         if (read(c) == expected && reason != null) {
-            prefs(c).edit().putBoolean("enabled",false)
-                .putString("ui_state",NodeUiState.BLOCKED.name).putString("blocked_reason",reason)
+            val p=prefs(c)
+            val detail=if(p.getString("ui_state",null)==NodeUiState.BLOCKED.name) p.getString("blocked_reason",null) else null
+            p.edit().putBoolean("enabled",false)
+                .putString("ui_state",NodeUiState.BLOCKED.name).putString("blocked_reason",detail ?: reason)
                 .remove("active_mission").remove("active_started_ms").commit()
         }
     }
@@ -240,6 +246,7 @@ class NodeForegroundService : Service() {
                 .setContentIntent(open).setOngoing(true).addAction(Notification.Action.Builder(null,"Pause",stop).build()).build()
             if (Build.VERSION.SDK_INT>=34) startForeground(NOTICE,notice,ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             else startForeground(NOTICE,notice)
+            AndroidBackground.confirmForeground()
             Thread({runLoop(policy,run,startId)},"aegis-node-runtime").start()
         } catch (_: Exception) {
             AndroidBackground.turns.stop(run);AndroidBackground.turns.release(run)
@@ -307,6 +314,11 @@ internal object AndroidNativeTurn {
         stop: AtomicBoolean
     ): NativeTurnOutcome {
         var wake: PowerManager.WakeLock? = null
+        var stage="Local vault"
+        fun refuse(reason: String): NativeTurnOutcome {
+            AndroidBackground.updateTurnState(c,policy,stop,NodeUiState.BLOCKED,reason)
+            return NativeTurnOutcome.REFUSED
+        }
         try {
             val nodeId = AndroidEnrollmentVault.loadOrCreateNodeId(c)
             val vault = AndroidEnrollmentVault(c, nodeId)
@@ -314,6 +326,7 @@ internal object AndroidNativeTurn {
                 AndroidBackground.updateTurnState(c, policy, stop, NodeUiState.BLOCKED, "Enrollment incomplete")
                 return NativeTurnOutcome.REFUSED
             }
+            stage="Enrollment metadata"
             val metaFile = java.io.File(c.noBackupFilesDir, "aegis-enrollment-v1/meta.json")
             if (!metaFile.isFile) {
                 AndroidBackground.updateTurnState(c, policy, stop, NodeUiState.BLOCKED, "Missing owner/agent binding")
@@ -323,7 +336,8 @@ internal object AndroidNativeTurn {
             val ownerId = meta.optString("owner_id", "")
             val agentId = meta.optString("agent_id", "")
             val effectiveNodeId = meta.optString("node_id", "").ifEmpty { nodeId }
-            if (!ownerId.startsWith("own_") || !agentId.startsWith("agt_") || !effectiveNodeId.startsWith("nod_")) return NativeTurnOutcome.REFUSED
+            if (!ownerId.startsWith("own_") || !agentId.startsWith("agt_") || !effectiveNodeId.startsWith("nod_")) return refuse("Enrollment metadata invalid")
+            stage="Device key / native host"
             val transport = AndroidConnectEnrollment(ConnectCodeParser.STAGING_ORIGIN)
             // Recheck real device signals during the native worker, not merely
             // the policy generation. Bound OS sampling to avoid a 10ms Binder loop.
@@ -352,9 +366,10 @@ internal object AndroidNativeTurn {
                     lastSample.thermalDuty
                 }
             }, stopClear = { permitted() })
+            stage="Local CPU policy / request"
             val claimKey = "wake_" + java.util.UUID.randomUUID().toString().replace("-", "").take(16)
             val allocatedCpuUs = ContinuousAllocation.accountingEnvelopeUs(AndroidBackground.currentCpuMinutes(c))
-                ?: return NativeTurnOutcome.REFUSED
+                ?: return refuse("Invalid CPU allowance")
             if (allocatedCpuUs == 0L) {
                 AndroidBackground.updateTurnState(c,policy,stop,NodeUiState.BLOCKED,"Owner CPU allowance is zero")
                 return NativeTurnOutcome.REFUSED
@@ -395,6 +410,7 @@ internal object AndroidNativeTurn {
                 .put("consent_expires_at_ms", now + 300_000L)
                 .toString()
                 .toByteArray(Charsets.UTF_8)
+            stage="Native entry / local safety"
             val rc = host.runBackgroundTurn(req)
             return when (rc) {
                 0 -> {
@@ -417,10 +433,12 @@ internal object AndroidNativeTurn {
                     AndroidBackground.updateTurnState(c,policy,stop,NodeUiState.WAITING)
                     NativeTurnOutcome.IDLE
                 }
-                else -> { AndroidBackground.updateTurnState(c,policy,stop,NodeUiState.BLOCKED,"Turn refused");NativeTurnOutcome.REFUSED }
+                else -> refuse(TurnDiagnostics.failure(rc,host.callbackFailure))
             }
         } catch (_: Exception) {
-            return NativeTurnOutcome.REFUSED
+            return refuse("$stage refused; existing data preserved")
+        } catch (_: LinkageError) {
+            return refuse("Native entry unavailable; existing data preserved")
         } finally {
             runCatching { wake?.let { if (it.isHeld) it.release() } }
         }

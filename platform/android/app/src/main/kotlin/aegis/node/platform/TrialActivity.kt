@@ -551,7 +551,7 @@ class TrialActivity : Activity() {
             connectBtn.text = if (paired) "Connected to AEGIS Hub" else "Connect to AEGIS Hub"
             val vaultState = "Node vault: " + (if (vault.hasExistingNode()) "enrolled" else "not enrolled") +
                 " | Agent key: " + (if (vault.hasAgentCredential()) "sealed" else "absent")
-            deviceStatusText.text = trialStatus(loaded, sample) + "\n" + vaultState
+            deviceStatusText.text = trialStatus(loaded, sample, paired, AndroidBackground.foregroundConfirmed, snap.state) + "\n" + vaultState
 
             if (AndroidBackground.serviceActive && !tickerActive) {
                 tickerActive = true

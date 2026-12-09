@@ -2,11 +2,18 @@ package aegis.node.platform
 
 // Display real local observations only. Loading a library never establishes
 // enrollment, an executable lease, enforcement or permission to run a worker.
-internal fun trialStatus(loaded: Boolean, sample: AndroidResourceSample?): String = buildString {
-    appendLine("Trial build — Node inactive")
-    appendLine(if (loaded) "Native library: loaded (proof not exercised)" else "Native library: unavailable")
-    appendLine("Enrollment: not attempted")
-    appendLine("Mission execution: disabled")
+internal fun trialStatus(loaded: Boolean, sample: AndroidResourceSample?,
+    paired: Boolean=false, foreground: Boolean=false, state: NodeUiState=NodeUiState.OFF): String = buildString {
+    appendLine(if(foreground) "Node service: foreground" else "Node service: stopped")
+    appendLine(if (loaded) "Native library: loaded" else "Native library: unavailable")
+    appendLine(if(paired) "Enrollment: local credentials present (Hub status checked on Start)" else "Enrollment: local pairing incomplete")
+    appendLine("Mission execution: "+when {
+        !foreground -> "stopped"
+        state==NodeUiState.BLOCKED -> "blocked by current checks"
+        state==NodeUiState.RUNNING -> "turn in progress"
+        state==NodeUiState.SUBMITTED -> "submission confirmed"
+        else -> "checking / waiting for eligible work"
+    })
     appendLine("CPU capacity / enforced limit: unverified")
     if (sample == null) {
         appendLine("Local resource observation: unavailable")
