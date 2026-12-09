@@ -330,47 +330,20 @@ struct DiscoveryNeeds{resources:WireBudget}
 #[derive(Deserialize)]
 struct DiscoveryEnvelope{ok:bool,contract:u64,command:String,#[serde(rename="as")]handle:String,
     notice:Option<String>,data:DiscoveryData,#[serde(default)] _unused:Option<serde::de::IgnoredAny>}
-#[derive(Debug,Clone,PartialEq,Eq)]
-pub struct ClaimedLease{pub issue_id:String,pub agent_id:String,pub lease_id:String,pub expires_at_ms:u64}
+pub use crate::claim_receipt::{ClaimedLease,ClaimReceipt};
+use crate::claim_receipt::{answers_selected,WireClaimReceipt,validate_claim_receipt};
 #[derive(Deserialize)]
 struct ClaimData{issue_id:String,holder:String,holder_handle:String,lease_id:String,expires_at:u64,
     #[serde(default)] mission_id:Option<String>,#[serde(default)] candidate:Option<bool>,
     #[serde(default,deserialize_with="present_profile")] resource_profile:Option<String>}
-/// NI13 s7: a PARALLEL mission answers a claim with the agent's own ATTEMPT: the issue id "<mission>:<16 lowercase hex>", the mission id and candidate:true,
-/// all three together or none. A legacy answer must name exactly the selected id and carry neither field.
-fn answers_selected(selected:&str,issue_id:&str,mission_id:Option<&str>,candidate:Option<bool>)->bool{
-    match (mission_id,candidate){
-        (None,None)=>issue_id==selected,
-        (Some(m),Some(true))=>m==selected&&issue_id.strip_prefix(selected).and_then(|r|r.strip_prefix(':'))
-            .is_some_and(|hex|hex.len()==16&&hex.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))),
-        _=>false,
-    }
-}
 #[derive(Deserialize)]
 struct ClaimEnvelope{ok:bool,contract:u64,command:String,#[serde(rename="as")]handle:String,data:ClaimData}
-#[derive(Debug,PartialEq,Eq)]
-pub enum ClaimReceipt{Unknown,Claimed(ClaimedLease)}
-#[derive(Deserialize)]
-#[serde(tag="status",deny_unknown_fields)]
-enum WireClaimReceipt{
-    #[serde(rename="UNKNOWN")] Unknown,
-    #[serde(rename="CLAIMED")] Claimed{issue_id:String,agent_id:String,lease_id:String,expires_at:u64,
-        #[serde(default)] mission_id:Option<String>,#[serde(default)] candidate:Option<bool>,
-        #[serde(default,deserialize_with="present_profile")] resource_profile:Option<String>},
-}
 fn parse_claim_receipt(reply:ConnectReply,handle:&str,selected:&Opportunity,agent:&str)->Result<ClaimReceipt,BridgeError>{
     parse_claim_receipt_for_profile(reply,handle,selected,agent,None)
 }
 fn parse_claim_receipt_for_profile(reply:ConnectReply,handle:&str,selected:&Opportunity,agent:&str,profile:Option<&str>)->Result<ClaimReceipt,BridgeError>{
-    match decode::<WireClaimReceipt>(reply,"claim-receipt",handle)?{
-        WireClaimReceipt::Unknown=>Ok(ClaimReceipt::Unknown),
-        WireClaimReceipt::Claimed{issue_id,agent_id,lease_id,expires_at,mission_id,candidate,resource_profile}=>{
-            if resource_profile.as_deref()!=profile||!answers_selected(&selected.issue_id,&issue_id,mission_id.as_deref(),candidate)||agent_id!=agent||!safe_id(&agent_id)||!safe_id(&lease_id)||expires_at==0||expires_at>JSON_SAFE_MAX{
-                return Err(BridgeError::Envelope)
-            }
-            Ok(ClaimReceipt::Claimed(ClaimedLease{issue_id,agent_id,lease_id,expires_at_ms:expires_at}))
-        }
-    }
+    validate_claim_receipt(decode::<WireClaimReceipt>(reply,"claim-receipt",handle)?,&selected.issue_id,agent,profile,false)
+        .map_err(|_|BridgeError::Envelope)
 }
 fn parse_page(reply:ConnectReply,handle:&str,limit:u8,cursor:Option<&str>)->Result<ResourcePage,BridgeError>{
     parse_page_for_profile(reply,handle,limit,cursor,None)

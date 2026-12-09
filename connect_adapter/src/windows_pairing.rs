@@ -253,6 +253,19 @@ pub(crate) fn recover_native_selection<C,F,T>(dir:&std::path::Path,origin:&str,o
     ->Result<(PairingReceipt,node_enrollment::StatusEvidence,Option<crate::exact_cpu_contract::ExactCpuSelection>),EnrollError>
 where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64{
     if issue.is_some_and(|id|!crate::exact_cpu_contract::safe_id(id)){return Err(EnrollError::Invalid);}
+    recover_native_read(dir,origin,owner,agent,crypto,clock,dispatch,|_,bearer|{
+        if let Some(issue)=issue{
+            let raw=Wipe(crate::windows_https::dispatch_exact_issue(origin,bearer,issue).map_err(|_|EnrollError::Uncertain)?);
+            Ok(Some(crate::exact_cpu_contract::parse_exact_cpu_data(&raw.0,issue).map_err(|_|EnrollError::Invalid)?))
+        }else{Ok(None)}
+    })
+}
+#[cfg(windows)]
+pub(crate) fn recover_native_read<C,F,T,R,Q>(dir:&std::path::Path,origin:&str,owner:&str,agent:&str,
+    crypto:&mut C,mut clock:T,dispatch:F,read:Q)
+    ->Result<(PairingReceipt,node_enrollment::StatusEvidence,R),EnrollError>
+where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64,
+    Q:FnOnce(&PairingReceipt,&str)->Result<R,EnrollError>{
     if !node_pop::origin_ok(origin)||!node_enrollment::id(owner,"own_")||
         !node_enrollment::id(agent,"agt_"){return Err(EnrollError::Invalid);}
     let key=crypto.public_key().map_err(|_|EnrollError::Invalid)?;
@@ -262,14 +275,9 @@ where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64{
         if crypto.public_key().map_err(|_|EnrollError::Uncertain)?!=key{return Err(EnrollError::Uncertain);}
         let (r,e)=recover_saved_status(record,origin,owner,agent,crypto,&mut clock,dispatch)?;
         attest_saved_agent(record,origin,agent,crate::windows_https::dispatch_agent_settings)?;
-        let selected=if let Some(issue)=issue{
-            // Same original sealed receipt, same authenticated agent and
-            // fixed read-only route. No arbitrary operation or token export.
-            let saved:SavedRecord=serde_json::from_slice(record).map_err(|_|EnrollError::Uncertain)?;
-            let bearer=saved.oauth.get("agent_credential").and_then(Value::as_str).ok_or(EnrollError::Uncertain)?;
-            let raw=Wipe(crate::windows_https::dispatch_exact_issue(origin,bearer,issue).map_err(|_|EnrollError::Uncertain)?);
-            Some(crate::exact_cpu_contract::parse_exact_cpu_data(&raw.0,issue).map_err(|_|EnrollError::Invalid)?)
-        }else{None};
+        let saved:SavedRecord=serde_json::from_slice(record).map_err(|_|EnrollError::Uncertain)?;
+        let bearer=saved.oauth.get("agent_credential").and_then(Value::as_str).ok_or(EnrollError::Uncertain)?;
+        let selected=read(&r,bearer)?;
         let at=clock();
         if at<e.checked_at_ms||at>=e.expires_at_ms||at>=r.agent_expires_at_ms||
             at-e.checked_at_ms>=20_000||crypto.public_key().map_err(|_|EnrollError::Uncertain)?!=key{

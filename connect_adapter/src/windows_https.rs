@@ -44,7 +44,9 @@ fn status_body(request_id:&str)->Result<Body,()>{
 }
 fn read_body(request_id:&str,issue:Option<&str>)->Result<Body,()>{
     if issue.is_some_and(|id|!crate::exact_cpu_contract::safe_id(id)){return Err(());}
-    let payload=issue.map_or_else(||serde_json::json!({}),|id|serde_json::json!({"issue_id":id}));
+    envelope_body(request_id,issue.map_or_else(||serde_json::json!({}),|id|serde_json::json!({"issue_id":id})))
+}
+fn envelope_body(request_id:&str,payload:serde_json::Value)->Result<Body,()>{
     if request_id.len()!=68||!request_id.strip_prefix("req_").is_some_and(|s|s.bytes().all(crate::node_enrollment::lower_hex)){return Err(());}
     Ok(Body(serde_json::to_vec(&serde_json::json!({
         "schema_version":"aegis.hearthwork.v0","request_id":request_id,
@@ -119,13 +121,28 @@ mod native{
         if origin!=ORIGIN||!valid_bearer(credential,"aaw_agt_")||!crate::exact_cpu_contract::safe_id(issue){return Err(());}
         read_contract(Endpoint::ExactIssue,credential,Some(issue))
     }
-    fn read_contract(endpoint:Endpoint,credential:&str,issue:Option<&str>)->Result<Vec<u8>,()>{
-        if matches!(endpoint,Endpoint::ExactIssue)!=issue.is_some(){return Err(());}
+    pub(crate) fn dispatch_claim_receipt(origin:&str,credential:&str,hold:&aegis_node_core::device::ClaimHold)->Result<Vec<u8>,()>{
+        if origin!=ORIGIN||!valid_bearer(credential,"aaw_agt_")||
+            !crate::exact_cpu_contract::safe_id(&hold.mission)||
+            !(8..=80).contains(&hold.key.len())||!hold.key.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-')){
+            return Err(());
+        }
+        let id=request_id()?;
+        let payload=serde_json::json!({"issue_id":hold.mission,"claim_receipt":{"retry_key":hold.key,
+            "resource_profile":aegis_node_core::admission::CPU_TIME_US_V1}});
+        let raw=Body(post(Endpoint::ExactIssue,envelope_body(&id,payload)?,Some(credential))?);
+        status_data(&raw.0)
+    }
+    fn request_id()->Result<String,()>{
         #[link(name="bcrypt")]
         extern "system"{fn BCryptGenRandom(algorithm:*mut c_void,buffer:*mut u8,length:u32,flags:u32)->i32;}
         let mut nonce=[0u8;32];
         if unsafe{BCryptGenRandom(ptr::null_mut(),nonce.as_mut_ptr(),32,2)}!=0||nonce==[0;32]{return Err(());}
-        let id=format!("req_{}",nonce.iter().map(|b|format!("{b:02x}")).collect::<String>());
+        Ok(format!("req_{}",nonce.iter().map(|b|format!("{b:02x}")).collect::<String>()))
+    }
+    fn read_contract(endpoint:Endpoint,credential:&str,issue:Option<&str>)->Result<Vec<u8>,()>{
+        if matches!(endpoint,Endpoint::ExactIssue)!=issue.is_some(){return Err(());}
+        let id=request_id()?;
         let raw=Body(post(endpoint,read_body(&id,issue)?,Some(credential))?);
         status_data(&raw.0)
     }
@@ -184,7 +201,7 @@ mod native{
     }
 }
 #[cfg(windows)]
-pub(crate) use native::{dispatch,dispatch_status,dispatch_agent_settings,dispatch_exact_issue};
+pub(crate) use native::{dispatch,dispatch_status,dispatch_agent_settings,dispatch_exact_issue,dispatch_claim_receipt};
 #[cfg(test)]
 mod tests{
     use super::*;
