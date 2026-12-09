@@ -49,7 +49,36 @@ where V:PersonalEnrollmentVault,C:DeviceCrypto,R:FnMut(&mut [u8])->Result<(),()>
 #[cfg(windows)]
 mod native{
     use super::*;
-    use std::{ffi::c_void,ptr};
+    use std::{ffi::c_void,ptr,path::Path};
+    use aegis_node_core::device::windows_key::DeviceKeyVault;
+    use crate::native_device_crypto::{NativeKeyOps,NativeDeviceCrypto};
+
+    // Only the owner-installed DPAPI slot may supply the signing identity.
+    // No new key creation, seed export, fallback provider or retry on error.
+    struct WinKeys(DeviceKeyVault);
+    impl WinKeys{
+        fn reopen(dir:&Path,slot_tag:&[u8;32])->Result<Self,EnrollError>{
+            if slot_tag==&[0;32]{return Err(EnrollError::Invalid);}
+            DeviceKeyVault::reopen(dir,slot_tag).map(Self).map_err(|_|EnrollError::Uncertain)
+        }
+    }
+    impl NativeKeyOps for WinKeys{
+        fn platform(&self)->node_enrollment::Platform{node_enrollment::Platform::Windows}
+        fn public_key(&mut self)->Result<Vec<u8>,()>{
+            self.0.public_key().map(|k|k.to_vec()).map_err(|_|())
+        }
+        fn sha256(&mut self,bytes:&[u8])->Result<Vec<u8>,()>{
+            Ok(DeviceKeyVault::sha256(bytes).to_vec())
+        }
+        fn sign_ed25519(&mut self,message:&[u8])->Result<Vec<u8>,()>{
+            self.0.sign_ed25519(message).map(|s|s.to_vec()).map_err(|_|())
+        }
+    }
+    fn bind_existing(dir:&Path,slot_tag:&[u8;32])->Result<NativeDeviceCrypto<WinKeys>,EnrollError>{
+        let keys=WinKeys::reopen(dir,slot_tag)?;
+        NativeDeviceCrypto::bind(keys,node_enrollment::Platform::Windows)
+            .map_err(|_|EnrollError::Uncertain)
+    }
     #[link(name="bcrypt")]
     extern "system"{fn BCryptGenRandom(algorithm:*mut c_void,buffer:*mut u8,length:u32,flags:u32)->i32;}
     #[link(name="shell32")]
@@ -73,29 +102,54 @@ mod native{
         if result<=32{return Err(());}Ok(())
     }
     // In-process trusted composition only. Not a command-line entry point.
-    // Caller supplies independently verified signer; the Windows UI must
-    // handle cancellation and foreground restoration. Fixed HTTPS only.
-    pub(crate) fn pair_native<N,T>(selection:Selection<'_>,dir:&std::path::Path,
-        native:N,clock:T)->Result<PairingReceipt,EnrollError>
-    where N:crate::native_device_crypto::NativeKeyOps,T:FnMut()->u64{
-        let mut crypto=crate::native_device_crypto::NativeDeviceCrypto::bind(native,node_enrollment::Platform::Windows)
-            .map_err(|_|EnrollError::Invalid)?;
-        let mut vault=windows_pairing::NativeVault::new(dir);
+    // Selection, distinct installer-owned directories and slot tag must
+    // originate in owner setup. A missing/locked/ambiguous key denies
+    // before the browser is opened. No auto-provision on pairing.
+    // Windows UI cancellation/foreground restoration remain host gates.
+    pub(crate) fn pair_native<T>(selection:Selection<'_>,receipt_dir:&Path,
+        key_dir:&Path,slot_tag:&[u8;32],clock:T)->Result<PairingReceipt,EnrollError>
+    where T:FnMut()->u64{
+        if receipt_dir==key_dir{return Err(EnrollError::Invalid);}
+        let mut crypto=bind_existing(key_dir,slot_tag)?;
+        let mut vault=windows_pairing::NativeVault::new(receipt_dir);
         pair(selection,&mut vault,&mut crypto,random,open_browser,clock,crate::windows_https::dispatch)
     }
 
-    // Same fixed origin and pinned native signer as fresh pairing. The host
-    // supplies the existing authenticated Connect status dispatcher. Never
-    // fall back to pairing on recovery failure or return a work grant.
-    pub(crate) fn recover_native<N,F,T>(selection:Selection<'_>,dir:&std::path::Path,
-        native:N,clock:T,dispatch:F)->Result<(PairingReceipt,node_enrollment::StatusEvidence),EnrollError>
-    where N:crate::native_device_crypto::NativeKeyOps,T:FnMut()->u64,
-        F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>{
-        let mut crypto=crate::native_device_crypto::NativeDeviceCrypto::bind(native,node_enrollment::Platform::Windows)
-            .map_err(|_|EnrollError::Invalid)?;
-        windows_pairing::recover_native_status(dir,ORIGIN,selection.owner,selection.agent,&mut crypto,clock,dispatch)
+    // Same exact protected slot and fixed origin as fresh pairing. Host
+    // still supplies authenticated Connect status dispatch. Never fall back
+    // to pairing on recovery failure or return a work grant.
+    pub(crate) fn recover_native<F,T>(selection:Selection<'_>,receipt_dir:&Path,
+        key_dir:&Path,slot_tag:&[u8;32],clock:T,dispatch:F)
+        ->Result<(PairingReceipt,node_enrollment::StatusEvidence),EnrollError>
+    where T:FnMut()->u64,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>{
+        if receipt_dir==key_dir{return Err(EnrollError::Invalid);}
+        let mut crypto=bind_existing(key_dir,slot_tag)?;
+        windows_pairing::recover_native_status(receipt_dir,ORIGIN,selection.owner,selection.agent,
+            &mut crypto,clock,dispatch)
+    }
+
+    #[cfg(test)]
+    mod protected_binding_tests{
+        use super::*;
+        fn selection()->Selection<'static>{Selection{owner:"own_1111111111111111",
+            agent:"agt_2222222222222222",label:"Windows fixture"}}
+        #[test]fn missing_key_or_zero_slot_denies_before_browser_or_dispatch(){
+            let root=std::env::temp_dir().join(format!("aegis-missing-pair-slot-{}",std::process::id()));
+            let keys=root.join("keys");let receipts=root.join("receipts");
+            assert!(!root.exists());
+            assert!(pair_native(selection(),&receipts,&keys,&[0;32],||panic!("no clock")).is_err());
+            assert!(pair_native(selection(),&receipts,&keys,&[1;32],||panic!("no clock")).is_err());
+            assert!(recover_native(selection(),&receipts,&keys,&[1;32],||panic!("no clock"),
+                |_,_|panic!("no dispatch")).is_err());
+            assert!(pair_native(selection(),&keys,&keys,&[1;32],||panic!("no clock")).is_err());
+            assert!(!root.exists());
+        }
     }
 }
+
+// Internal trusted host entry points; no public remote or CLI signer API.
+#[cfg(windows)]
+pub(crate) use native::{pair_native,recover_native};
 
 #[cfg(test)]
 mod tests{
