@@ -4,7 +4,8 @@
 //! DPAPI is current-user scoped, not a sandbox against same-account code.
 //! Keep production disabled until installer, authenticated recovery and
 //! namespace/power-loss durability gates are proven.
-use super::snapshot::{Result,StoreError};
+use super::snapshot::Result;
+pub use super::snapshot::StoreError;
 use super::windows_snapshot::{absent,directory_chain,file,publish_new};
 use std::{ffi::c_void,fs::File,io::{Read,Write},path::{Path,PathBuf},ptr};
 
@@ -72,7 +73,7 @@ fn bounded(f:&mut File,max:usize)->Result<Vec<u8>>{
 // Separate private installer directory, distinct from the device budget
 // ledger. Same enrollment intent/combined record contract as existing
 // PersonalEnrollmentVault; no second identity or mutable token database.
-pub(super) struct CredentialVault{
+pub struct CredentialVault{
     dir:PathBuf,_directories:Vec<File>,_lock:File,volume:u32,tag:[u8;32],
     may_publish:bool,read_allowed:bool,
 }
@@ -97,9 +98,9 @@ impl CredentialVault{
         }
         Ok(Self{dir:dir.into(),_directories:directories,_lock:lock,volume,tag:*tag,may_publish:fresh,read_allowed:!fresh})
     }
-    pub(super) fn reserve(dir:&Path,tag:&[u8;32])->Result<Self>{Self::open(dir,tag,true)}
+    pub fn reserve(dir:&Path,tag:&[u8;32])->std::result::Result<Self,StoreError>{Self::open(dir,tag,true)}
     pub(super) fn reopen(dir:&Path,tag:&[u8;32])->Result<Self>{Self::open(dir,tag,false)}
-    pub(super) fn publish(&mut self,tag:&[u8;32],record:&[u8])->Result<()>{
+    pub fn publish(&mut self,tag:&[u8;32],record:&[u8])->std::result::Result<(),StoreError>{
         // Consume the single publish right even on failure. Never retry an
         // uncertain exchange or overwrite a prior committed credential.
         if !self.may_publish{return Err(StoreError::RecoveryRequired);}

@@ -11,7 +11,7 @@ mod windows_snapshot;
 mod windows_acl;
 #[cfg(windows)]
 #[path = "windows_credential.rs"]
-mod windows_credential;
+pub mod windows_credential;
 #[cfg(unix)]
 #[path = "device_store.rs"]
 pub mod store;
