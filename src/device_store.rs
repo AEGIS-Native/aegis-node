@@ -460,14 +460,7 @@ impl CpuTimeDevice{
     /// submission, authority, or a positive historical receipt.
     pub fn recovery_candidates(&self)->Result<Vec<Candidate>>{
         self.0.ready()?;
-        let mut out=Vec::new();
-        for (lease,c) in &self.0.window.leases{
-            if c.candidate.is_none(){continue;}
-            let (candidate,used)=self.candidate(lease)?.ok_or(StoreError::Corrupt)?;
-            if used==0||used>candidate.attempt.reservation.compute_units{return Err(StoreError::Corrupt);}
-            out.push(candidate);
-        }
-        Ok(out)
+        super::snapshot::cpu_recovery_candidates(&self.0.window,&self.0.cpu_usage)
     }
     /// First typed publication uses the same exclusive state lock, private
     /// immutable spool, dual fresh-authorization check and original key.

@@ -131,7 +131,7 @@ mod windows{
         // submit. No IDs, filesystem paths, slot tags or credentials printed.
         match host.inspect_selected(issue,now,20_000){
             Ok(v)=>{
-                println!("node_status_verified=true worker={:?} execution_enabled=false",v.worker);
+                println!("node_status_verified=true worker={:?} recovery={:?} execution_enabled=false",v.worker,v.recovery);
                 if command=="turn-preflight"{
                     println!("exact_mission_read_verified={} turn=blocked_pending_hub_bounded_cpu_contract",v.selected.is_some());
                     return 3;

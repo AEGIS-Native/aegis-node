@@ -122,6 +122,29 @@ impl InstallationGuard{
         }
     }
 }
+/// Counts from the same authenticated node's original locked snapshot.
+/// No retry keys, token, result bytes, work grant, or recovery mutation.
+#[derive(Debug,PartialEq,Eq)]
+pub struct RecoveryInspection{
+    pub pending_claim:bool,
+    pub active_attempts:usize,
+    pub candidates:usize,
+}
+impl InstallationGuard{
+    pub fn inspect_original_recovery(&self,node:&str,agent:&str)->Option<RecoveryInspection>{
+        if node.is_empty()||agent.is_empty(){return None;}
+        let files=super::windows_snapshot::SnapshotFiles::acquire_private_installer_directory(&self.ledger,false).ok()?;
+        let (window,usage)=files.inspect_recovery(true).ok()?;
+        if window.node_id()!=node||window.claim_hold.as_ref().is_some_and(|h|h.agent!=agent)||
+            window.leases.values().any(|c|c.scope.agent!=agent||c.scope.node!=node){
+            return None;
+        }
+        let candidates=super::snapshot::cpu_recovery_candidates(&window,&usage).ok()?;
+        Some(RecoveryInspection{pending_claim:window.claim_hold.is_some(),
+            active_attempts:window.leases.values().filter(|c|c.active.is_some()).count(),
+            candidates:candidates.len()})
+    }
+}
 #[derive(Debug,PartialEq,Eq)]
 pub enum WorkerInspection{
     UnverifiedInstallation,RecoveryRequired,WrongNode,ClosedWindow,

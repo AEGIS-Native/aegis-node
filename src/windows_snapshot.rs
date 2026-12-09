@@ -184,19 +184,22 @@ impl SnapshotFiles {
         Ok(Self{dir:dir.to_owned(),_directories:directories,_lock:lock,volume,
             published:!fresh,loaded:false,poisoned:false})
     }
-    pub(super) fn load(&mut self,expected_cpu:bool)->Result<(DeviceWindow,BTreeMap<String,u64>)>{
+    // Read-only recovery view while holding the original exclusive lock.
+    // Never sets loaded, never authorizes persist or clears an ambiguity.
+    pub(super) fn inspect_recovery(&self,expected_cpu:bool)->Result<(DeviceWindow,BTreeMap<String,u64>)>{
         if self.poisoned{return Err(StoreError::Poisoned);}
-        let result=(||{
-            if !self.published{return Err(StoreError::Missing);}
-            if !absent(&self.dir.join("device.next"))?{return Err(StoreError::RecoveryRequired);}
-            let mut f=file(&self.dir.join("device.state"),false,false,self.volume)?;
-            let (window,cpu,usage)=snapshot::decode(&read_bytes(&mut f)?)?;
-            if cpu!=expected_cpu{return Err(StoreError::Corrupt);}
-            // An unresolved hold or worker cannot be replayed or cleared by
-            // this lower I/O layer. The shared reconciliation path must own it.
+        if !self.published{return Err(StoreError::Missing);}
+        if !absent(&self.dir.join("device.next"))?{return Err(StoreError::RecoveryRequired);}
+        let mut f=file(&self.dir.join("device.state"),false,false,self.volume)?;
+        let (window,cpu,usage)=snapshot::decode(&read_bytes(&mut f)?)?;
+        if cpu!=expected_cpu{return Err(StoreError::Corrupt);}
+        Ok((window,usage))
+    }
+    pub(super) fn load(&mut self,expected_cpu:bool)->Result<(DeviceWindow,BTreeMap<String,u64>)>{
+        let result=self.inspect_recovery(expected_cpu).and_then(|(window,usage)|{
             if snapshot::requires_reconciliation(&window){return Err(StoreError::RecoveryRequired);}
             Ok((window,usage))
-        })();
+        });
         if result.is_ok(){self.loaded=true;}else{self.poisoned=true;}
         result
     }

@@ -6,7 +6,7 @@ use crate::{windows_browser::{self,Selection},personal_enrollment::EnrollError,
     node_enrollment::{EnrollmentBinding,StatusEvidence},
     device_authority::verified_status_deadline};
 use aegis_node_core::device::windows_runtime::{inspect_installed_worker,WorkerInspection,
-    inspect_installation_roots,InstallationGuard};
+    inspect_installation_roots,InstallationGuard,RecoveryInspection};
 use std::path::PathBuf;
 pub use crate::windows_cancel::PairCancellation;
 pub use crate::exact_cpu_contract::ExactCpuSelection;
@@ -33,6 +33,7 @@ pub struct HostInspection{
     pub agent_expires_at_ms:u64,
     pub worker:WorkerInspection,
     pub selected:Option<ExactCpuSelection>,
+    pub recovery:Option<RecoveryInspection>,
 }
 impl HostInspection{
     // No capability publication or worker launch until Hub accepts the
@@ -176,13 +177,18 @@ impl WindowsHost{
             now>=r.agent_expires_at_ms{return Err(HostError::StatusUnverified);}
         let worker=inspect_installed_worker(&i.ledger_dir,&i.worker_dir,&i.worker_release_sha256,
             &r.binding.identity.node,now);
+        // Read recovery metadata only when the normal open is fenced or a
+        // durable candidate awaits reconciliation. No new claim or launch.
+        let recovery=if matches!(worker,WorkerInspection::RecoveryRequired|WorkerInspection::CandidatePending){
+            self._guard.inspect_original_recovery(&r.binding.identity.node,&i.agent)
+        }else{None};
         // Local inspection can block. Recheck original status evidence
         // against the current clock before returning even diagnostics.
         let finished=clock();
         if finished<now||verified_status_deadline(&r.binding,&e,status_max_age_ms,finished).is_none()||
             finished>=r.agent_expires_at_ms{return Err(HostError::StatusUnverified);}
         Ok(HostInspection{binding:r.binding,node_status:e,agent_credential_id:r.agent_credential_id,
-            agent_expires_at_ms:r.agent_expires_at_ms,worker,selected})
+            agent_expires_at_ms:r.agent_expires_at_ms,worker,selected,recovery})
     }
 }
 #[cfg(test)]
