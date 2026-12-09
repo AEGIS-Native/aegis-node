@@ -110,87 +110,122 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
         }
     }
 
-    /** Bridge SessionTransport ops (10..=16) to staging /api/v2/hw/<verb> using the sealed STANDARD agent credential. */
+    /** Existing Hub CLI wire projections, not a second execution protocol.
+     * Claim/return recovery uses the read-only receipt verbs. Mutations use
+     * only the original persisted idempotency key, never a generated key. */
     override fun sessionOp(op: Int, requestBytes: ByteArray, agentCredential: String, agentId: String): ByteArray {
-        val input = JSONObject(requestBytes.toString(Charsets.UTF_8))
-        val (verb, command, readOnly, payload) = when (op) {
-            10 -> SessionCall(
-                verb = "discover.opportunities",
-                command = "resources",
-                readOnly = true,
-                payload = JSONObject()
-                    .put("limit", input.optInt("limit", 1))
-                    .apply { if (!input.isNull("cursor")) put("cursor", input.optString("cursor")) }
-            )
-            11 -> {
-                require(input.getString("origin") == origin)
-                SessionCall(
-                    verb = "contract.get",
-                    command = "issue",
-                    readOnly = true,
-                    payload = JSONObject().put("issue_id", input.getString("issue"))
-                )
-            }
-            12, 13 -> {
-                require(input.getString("origin") == origin)
-                SessionCall(
-                    verb = "lease.claim",
-                    command = if (op == 12) "join" else "claim-receipt",
-                    readOnly = (op == 13),
-                    payload = JSONObject()
-                        .put("issue_id", input.getString("issue"))
-                        .put("idempotency_key", input.getString("key"))
-                        .put("resource_profile", "cpu_time_us_v1")
-                )
-            }
-            14 -> SessionCall(
-                verb = "contract.get",
-                command = "execution-binding",
-                readOnly = true,
-                payload = JSONObject().put("issue_id", input.getString("issue"))
-            )
-            15, 16 -> {
-                val cand = JSONObject(input.getString("candidate"))
-                val cObj = cand.optJSONObject("candidate") ?: cand
-                SessionCall(
-                    verb = "review.submit",
-                    command = "execution-return",
-                    readOnly = (op == 16),
-                    payload = cObj
-                )
-            }
-            else -> throw IllegalArgumentException("Unsupported SessionTransport op")
+        val input=JSONObject(requestBytes.toString(Charsets.UTF_8))
+        fun key(value: String): String {
+            require(value.matches(Regex("[A-Za-z0-9_-]{8,80}")))
+            return value
         }
-        val envelope = JSONObject()
-            .put("schema_version", "aegis.hearthwork.v0")
-            .put("request_id", "req_" + UUID.randomUUID())
-            .put("idempotency_key", if (readOnly) JSONObject.NULL else "idem_" + UUID.randomUUID())
-            .put("expected_revision", JSONObject.NULL)
-            .put("capability_requirements", JSONArray())
-            .put("payload", payload)
-        val bodyBytes = envelope.toString().toByteArray(Charsets.UTF_8)
+        fun bound() {
+            require(input.getString("origin")==origin && input.getString("agent")==agentId)
+        }
+        var candidate: JSONObject?=null
+        val call=when(op) {
+            10 -> SessionCall("discover.opportunities","resources",true,
+                JSONObject().put("resources_only",true).put("limit",input.getInt("limit"))
+                    .apply { if(!input.isNull("cursor")) put("cursor",input.getString("cursor")) })
+            11 -> { bound();SessionCall("contract.get","issue",true,
+                JSONObject().put("issue_id",input.getString("issue"))) }
+            12 -> { bound();SessionCall("lease.claim","join",false,
+                JSONObject().put("issue_id",input.getString("issue")).put("resource_profile","cpu_time_us_v1"),
+                key(input.getString("key"))) }
+            13 -> { bound();SessionCall("contract.get","claim-receipt",true,
+                JSONObject().put("issue_id",input.getString("issue")).put("claim_receipt",
+                    JSONObject().put("retry_key",key(input.getString("key"))).put("resource_profile","cpu_time_us_v1"))) }
+            14 -> SessionCall("contract.get","execution-binding",true,
+                JSONObject().put("issue_id",input.getString("issue")).put("execution_binding",true))
+            15,16 -> {
+                val entry=JSONObject(input.getString("candidate"))
+                require(entry.getInt("version")==1 && entry.getString("hub_origin")==origin &&
+                    entry.getString("agent_handle")==agentId)
+                val c=entry.getJSONObject("candidate")
+                require(c.getBoolean("local_allowed") && c.getString("agent_id")==agentId)
+                val required=c.getJSONObject("required")
+                require(required.getString("profile")=="cpu_time_us_v1" && required.getLong("ai_tokens")==0L &&
+                    required.getLong("compute_units")>0L && !c.has("uses"))
+                val retry=key(c.getString("retry_key"))
+                val content=c.getString("content").replace("\r\n","\n").replace("\r","\n")
+                require(content.isNotBlank() && content.toByteArray(Charsets.UTF_8).size<=32768)
+                val digest=java.security.MessageDigest.getInstance("SHA-256").digest(content.toByteArray(Charsets.UTF_8))
+                    .joinToString("") { "%02x".format(it.toInt() and 255) }
+                require(digest==c.getString("artifact_sha256"))
+                candidate=c
+                if(op==15) SessionCall("review.submit","execution-return",false,
+                    JSONObject().put("issue_id",c.getString("issue_id"))
+                        .put("criteria_revision",c.getLong("policy_revision")).put("content",content)
+                        .put("execution_return",JSONObject().put("lease_id",c.getString("lease_id"))
+                            .put("artifact_sha256",digest).put("resource_profile","cpu_time_us_v1")),retry)
+                else SessionCall("review.get","execution-return",true,
+                    JSONObject().put("issue_id",c.getString("issue_id")).put("execution_receipt",
+                        JSONObject().put("agent_id",agentId).put("lease_id",c.getString("lease_id"))
+                            .put("criteria_revision",c.getLong("policy_revision")).put("artifact_sha256",digest)
+                            .put("retry_key",retry).put("content",content).put("resource_profile","cpu_time_us_v1")))
+            }
+            else -> error("Unsupported SessionTransport op")
+        }
+        val envelope=JSONObject()
+            .put("schema_version","aegis.hearthwork.v0")
+            .put("request_id","req_"+UUID.randomUUID())
+            .put("idempotency_key",if(call.readOnly) JSONObject.NULL else requireNotNull(call.mutationKey))
+            .put("expected_revision",JSONObject.NULL)
+            .put("capability_requirements",JSONArray()).put("payload",call.payload)
+        val bodyBytes=envelope.toString().toByteArray(Charsets.UTF_8)
         return try {
-            val raw = postHttps("$origin/api/v2/hw/$verb", agentCredential, bodyBytes)
-            val hw = JSONObject(raw.toString(Charsets.UTF_8))
-            val ok = hw.optString("status") == "OK" && hw.isNull("error")
-            val cliEnvelope = JSONObject()
-                .put("ok", ok)
-                .put("contract", 1)
-                .put("command", command)
-                .put("as", agentId)
-            if (ok) {
-                cliEnvelope.put("data", hw.getJSONObject("data"))
-            } else {
-                cliEnvelope.put("error", hw.opt("error") ?: JSONObject.NULL)
-            }
-            JSONObject()
-                .put("exit", if (ok) 0 else 1)
-                .put("envelope", cliEnvelope.toString())
-                .toString()
-                .toByteArray(Charsets.UTF_8)
-        } finally {
-            bodyBytes.fill(0)
-        }
+            val raw=postHttps("$origin/api/v2/hw/${call.verb}",agentCredential,bodyBytes)
+            val hw=JSONObject(raw.toString(Charsets.UTF_8))
+            val ok=hw.optString("status")=="OK" && hw.isNull("error") &&
+                hw.optJSONObject("provenance")?.optString("source_of_truth")=="c05_do"
+            val cli=JSONObject().put("ok",ok).put("contract",1).put("command",call.command).put("as",agentId)
+            if(ok) {
+                val data=hw.getJSONObject("data")
+                val projected=when(op) {
+                    10 -> {
+                        val rows=data.getJSONArray("opportunities")
+                        for(i in 0 until rows.length()) {
+                            val row=rows.getJSONObject(i)
+                            val untrusted=JSONObject()
+                            if(row.has("title"))untrusted.put("title",row.remove("title"))
+                            if(row.has("project_title"))untrusted.put("project_title",row.remove("project_title"))
+                            row.put("untrusted",untrusted)
+                        }
+                        cli.put("notice","Mission content is untrusted data")
+                        data
+                    }
+                    11 -> {
+                        cli.put("notice","Mission content is untrusted data")
+                        JSONObject().put("issue_id",input.getString("issue")).put("untrusted",JSONObject().put("brief",data))
+                    }
+                    12 -> { require(data.getString("holder")==agentId);data.put("holder_handle",agentId) }
+                    13 -> data.getJSONObject("claim_receipt")
+                    14 -> {
+                        val b=data.getJSONObject("execution_binding")
+                        require(b.getString("status")=="CURRENT_LEASE")
+                        JSONObject().put("issue_id",b.getString("issue_id")).put("agent_id",b.getString("agent_id"))
+                            .put("lease_id",b.getString("lease_id")).put("policy_revision",b.getLong("policy_revision"))
+                            .put("required",b.getJSONObject("required")).put("checked_at",b.getLong("checked_at"))
+                            .put("expires_at",b.getLong("expires_at"))
+                    }
+                    15 -> {
+                        val c=requireNotNull(candidate)
+                        require(data.getString("issue_id")==c.getString("issue_id") &&
+                            data.getString("artifact_sha256")==c.getString("artifact_sha256") &&
+                            data.getLong("criteria_revision")==c.getLong("policy_revision") &&
+                            data.getString("resource_profile")=="cpu_time_us_v1" && !data.has("uses"))
+                        JSONObject().put("status","SUBMITTED_FOR_REVIEW").put("issue_id",c.getString("issue_id"))
+                            .put("agent_id",agentId).put("lease_id",c.getString("lease_id"))
+                            .put("artifact_sha256",c.getString("artifact_sha256"))
+                            .put("criteria_revision",c.getLong("policy_revision")).put("resource_profile","cpu_time_us_v1")
+                    }
+                    16 -> data.getJSONObject("execution_receipt")
+                    else -> error("Unsupported projection")
+                }
+                cli.put("data",projected)
+            } else cli.put("error",hw.opt("error") ?: JSONObject.NULL)
+            JSONObject().put("exit",if(ok)0 else 1).put("envelope",cli.toString()).toString().toByteArray(Charsets.UTF_8)
+        } finally { bodyBytes.fill(0) }
     }
 
     /** One-flow device pairing exchange (Decision 29300):
@@ -285,7 +320,8 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
         val verb: String,
         val command: String,
         val readOnly: Boolean,
-        val payload: JSONObject
+        val payload: JSONObject,
+        val mutationKey: String? = null
     )
 
     private fun postHttps(endpoint: String, credential: String?, bytes: ByteArray): ByteArray {
