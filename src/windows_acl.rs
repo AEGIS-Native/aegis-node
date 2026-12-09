@@ -1,5 +1,5 @@
-//! Handle-based private Windows storage ACL validation. No production ACL
-//! mutation, privilege elevation, or weakening of existing permissions.
+//! Handle-based private Windows storage ACL validation and create-new.
+//! No existing ACL mutation, privilege elevation or permission weakening.
 //! Same-account code, SYSTEM and privileged administrators remain trusted.
 use super::snapshot::{Result,StoreError};
 use std::{ffi::c_void,fs::File,mem::size_of,os::windows::io::{AsRawHandle,FromRawHandle,OwnedHandle},ptr};
@@ -108,8 +108,9 @@ pub(super) fn verify_private_acl(f:&File,root:bool)->Result<()>{
     Ok(())
 }
 
-#[cfg(test)]
-pub(super) fn create_test_directory(path:&std::path::Path,broad:bool){
+// Create only a new directory; never change an existing ACL.
+fn create_directory_with_acl(path:&std::path::Path,broad:bool)->Result<()>{
+    if broad&&!cfg!(test){return denied();}
     use std::os::windows::ffi::OsStrExt;
     #[repr(C)]
     struct Attributes{len:u32,descriptor:P,inherit:i32}
@@ -120,20 +121,32 @@ pub(super) fn create_test_directory(path:&std::path::Path,broad:bool){
     }
     #[link(name="kernel32")]
     extern "system"{fn CreateDirectoryW(path:*const u16,attr:*const Attributes)->i32;}
-    let user=UserSid::current().unwrap();
+    let user=UserSid::current()?;
     let mut sid=ptr::null_mut();
-    assert_ne!(unsafe{ConvertSidToStringSidW(user.sid(),&mut sid)},0);
+    if unsafe{ConvertSidToStringSidW(user.sid(),&mut sid)}==0||sid.is_null(){return denied();}
     let sid_mem=Local(sid.cast());
-    let n=(0..256).find(|n|unsafe{*sid.add(*n)}==0).unwrap();
-    let text=String::from_utf16(unsafe{std::slice::from_raw_parts(sid,n)}).unwrap();
+    let n=(0..256).find(|n|unsafe{*sid.add(*n)}==0).ok_or(StoreError::UntrustedDirectory)?;
+    let text=String::from_utf16(unsafe{std::slice::from_raw_parts(sid,n)}).map_err(|_|StoreError::UntrustedDirectory)?;
     drop(sid_mem);
     let sddl=format!("O:{text}D:P(A;OICI;FA;;;{text})(A;OICI;FA;;;SY){}",
         if broad{"(A;OICI;FR;;;WD)"}else{""});
     let sddl=sddl.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
     let mut sd=ptr::null_mut();
-    assert_ne!(unsafe{ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(),1,&mut sd,ptr::null_mut())},0);
+    if unsafe{ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(),1,&mut sd,ptr::null_mut())}==0||sd.is_null(){return denied();}
     let sd=Local(sd);
     let attr=Attributes{len:size_of::<Attributes>() as u32,descriptor:sd.0,inherit:0};
-    let path=path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
-    assert_ne!(unsafe{CreateDirectoryW(path.as_ptr(),&attr)},0);
+    let mut path=path.as_os_str().encode_wide().collect::<Vec<_>>();
+    if path.contains(&0){return denied();}
+    path.push(0);
+    if unsafe{CreateDirectoryW(path.as_ptr(),&attr)}==0{
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+pub(super) fn create_private_directory(path:&std::path::Path)->Result<()>{
+    create_directory_with_acl(path,false)
+}
+#[cfg(test)]
+pub(super) fn create_test_directory(path:&std::path::Path,broad:bool){
+    create_directory_with_acl(path,broad).unwrap();
 }

@@ -1,10 +1,33 @@
-//! Read-only Windows installed worker / original ledger inspection.
-//! No capacity advertising or permission to execute; never opens a new
-//! ledger, resets pending state, or clears an unresolved attempt.
+//! Explicit first-install and installed worker / original ledger inspection.
+//! No capacity advertising, permission to execute, automatic repair,
+//! reset or clearing of unresolved attempts.
 use super::{windows_cpu_device::WindowsCpuDevice,windows_fixed_image::PinnedFixedImage,
     snapshot::StoreError};
 use crate::admission::JSON_SAFE_MAX;
-use std::{path::Path,fs::File};
+use std::{path::{Path,PathBuf},fs::File};
+
+/// Explicit first-install roots, under an already verified private NTFS
+/// parent. No existing ACL changes, credentials, network or activation.
+pub struct FreshRuntimeRoots{
+    pub device:PathBuf,
+    pub receipt:PathBuf,
+    pub ledger:PathBuf,
+}
+pub fn create_fresh_runtime_roots(parent:&Path)->Option<FreshRuntimeRoots>{
+    let (_parent,volume)=super::windows_snapshot::directory_chain(parent).ok()?;
+    let roots=FreshRuntimeRoots{device:parent.join("device"),receipt:parent.join("receipt"),
+        ledger:parent.join("ledger")};
+    let dirs=[&roots.device,&roots.receipt,&roots.ledger];
+    if dirs.iter().any(|dir|!super::windows_snapshot::absent(dir).unwrap_or(false)){return None;}
+    for dir in dirs{
+        super::windows_acl::create_private_directory(dir).ok()?;
+        let (_verified,actual)=super::windows_snapshot::directory_chain(dir).ok()?;
+        if actual!=volume{return None;}
+    }
+    // Partial failure is preserved; never delete or automatically retry.
+    Some(roots)
+}
+
 
 /// Holds validated owner-private roots and the expected Worker image.
 /// This is inspection, not signed package provenance or launch authority.
