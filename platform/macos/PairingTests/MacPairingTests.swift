@@ -4,6 +4,8 @@ import Security
 import AEGISNodeNative
 @testable import AEGISNodePlatform
 
+private final class KeyBox { let key: Curve25519.Signing.PrivateKey; init(_ key: Curve25519.Signing.PrivateKey) { self.key = key } }
+
 final class MacPairingTests: XCTestCase {
     private func pending(port: UInt16 = 49321, at: Date = Date()) -> PendingPairing {
         PendingPairing(state: "state-abc", verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", port: port, createdAt: at,
@@ -72,11 +74,11 @@ final class MacPairingTests: XCTestCase {
         let hash = "937cb2f2d19f598a073f4d4eabd2f5aa2b44b803ae647b9ea2d5530fca8834de" // sha256 of "devc_" + "ab" * 32, same as the Hub vector
         XCTAssertEqual(SHA256.hash(data: Data(code.utf8)).map { String(format: "%02x", $0) }.joined(), hash)
         let request = Data(("{\"origin\":\"" + origin + "\",\"code_sha256_hex\":\"" + hash + "\",\"expected_public_key_b64\":\"" + pubB64 + "\",\"issued_at_ms\":1796738000000}").utf8)
-        let box = Unmanaged.passRetained(key)
+        let box = Unmanaged.passRetained(KeyBox(key))
         defer { box.release() }
         let callback: aegis_node_crypto_callback_v1 = { context, op, input, count, output, capacity in
             guard let context, let output else { return -1 }
-            let k = Unmanaged<Curve25519.Signing.PrivateKey>.fromOpaque(context).takeUnretainedValue()
+            let k = Unmanaged<KeyBox>.fromOpaque(context).takeUnretainedValue().key
             let bytes = input.map { Data(bytes: $0, count: count) } ?? Data()
             let result: Data
             switch op {
@@ -116,7 +118,8 @@ final class MacPairingTests: XCTestCase {
         async let waited = listener.waitForReturn(timeout: 10)
         let ok = try await get(port, "/device/return?code=x&state=y")
         XCTAssertEqual(ok.0, 200)
-        XCTAssertEqual(try await waited, "/device/return?code=x&state=y")
+        let returned = try await waited
+        XCTAssertEqual(returned, "/device/return?code=x&state=y")
         try await Task.sleep(nanoseconds: 300_000_000)
         do { _ = try await get(port, "/device/return?code=again&state=y"); XCTFail("the listener must be closed after one answer") } catch { /* connection refused: closed */ }
     }
