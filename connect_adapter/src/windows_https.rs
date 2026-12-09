@@ -63,8 +63,11 @@ mod native{
         // host policy; never silently use browser cookies or credentials.
         let session=Handle::new(unsafe{WinHttpOpen(agent.as_ptr(),1,ptr::null(),ptr::null(),0)})?;
         ok(unsafe{WinHttpSetTimeouts(session.0,4000,4000,4000,4000)})?;
-        // WINHTTP_OPTION_SECURE_PROTOCOLS, TLS 1.2 only. No ignore-cert flags.
-        option(&session,84,0x00000800)?;
+        // WINHTTP_OPTION_SECURE_PROTOCOLS: TLS 1.2 + TLS 1.3.
+        // No legacy protocols, ignore-cert flags or fallback on error.
+        const TLS12:u32=0x00000800;
+        const TLS13:u32=0x00002000;
+        option(&session,84,TLS12|TLS13)?;
         let host=wide(HOST);
         let connection=Handle::new(unsafe{WinHttpConnect(session.0,host.as_ptr(),443,0)})?;
         let method=wide("POST");let path=wide("/oauth/token");
