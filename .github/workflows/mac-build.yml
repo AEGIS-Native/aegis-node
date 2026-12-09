@@ -1,0 +1,51 @@
+name: mac-build
+# ATLAS MAIL-F604838F (12-09): TEST-ONLY unsigned macOS package of aegis-node 3fbd40f2 built by platform/build-native.sh macos on a GitHub-hosted runner (REX). No signing, no notarization, no secrets.
+on:
+  push:
+    branches: ['rex/ci-macbuild-**']
+permissions: { contents: read }
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 2 }
+      - name: environment
+        run: |
+          uname -a; sw_vers; xcodebuild -version; swift --version; rustc --version; cargo --version
+          echo "ci head: $(git rev-parse HEAD)  source (parent): $(git rev-parse HEAD^)"
+      - name: "fetch crates (network step; the build script itself is offline and locked)"
+        run: |
+          cargo fetch --locked --manifest-path connect_adapter/Cargo.toml
+          cargo fetch --locked --manifest-path platform/fixed-worker/Cargo.toml
+      - name: build-native.sh macos
+        run: |
+          out="$RUNNER_TEMP/native"
+          AEGIS_NATIVE_OUT="$out" bash platform/build-native.sh macos 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - name: package (TEST-ONLY, unsigned)
+        run: |
+          set -x
+          out="$RUNNER_TEMP/native"; pk="$RUNNER_TEMP/pkg/aegis-node-macos-3fbd40f2-TEST-ONLY"
+          t=$(uname -m); case $t in arm64) tr=aarch64-apple-darwin;; x86_64) tr=x86_64-apple-darwin;; esac
+          mkdir -p "$pk"
+          cp "$out/rust/$tr/release/aegis-node-cpu-worker" "$out/rust/$tr/release/aegis-node-mac-status" "$out/rust/$tr/release/libaegis_node_connect_adapter.a" "$pk/"
+          cp "$RUNNER_TEMP/build.log" "$pk/build.log"
+          {
+            echo "TEST-ONLY unsigned package. Not notarized. No Apple signing, no Developer ID, no entitlements. Not an app bundle (see platform/README.md)."
+            echo "source commit: $(git rev-parse HEAD^)  (aegis-node main 3fbd40f2; this CI head adds only .github/workflows/mac-build.yml)"
+            echo "host: $(uname -m) $(sw_vers -productName) $(sw_vers -productVersion), Xcode $(xcodebuild -version | head -1), $(rustc --version)"
+            echo "target: $tr"
+            for f in aegis-node-cpu-worker aegis-node-mac-status libaegis_node_connect_adapter.a; do
+              echo "$f  size=$(stat -f%z "$pk/$f")  sha256=$(shasum -a 256 "$pk/$f" | cut -d' ' -f1)"
+              echo "  $(file -b "$pk/$f" | head -1)"
+              echo "  lipo: $(lipo -info "$pk/$f" 2>&1 | head -1)"
+              echo "  codesign: $(codesign -dv "$pk/$f" 2>&1 | grep -E 'Signature|flags|Identifier' | tr '\n' ' ')"
+            done
+          } | tee "$pk/MANIFEST.txt"
+          cd "$RUNNER_TEMP/pkg" && tar -czf aegis-node-macos-3fbd40f2-TEST-ONLY.tar.gz aegis-node-macos-3fbd40f2-TEST-ONLY && ls -la
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aegis-node-macos-3fbd40f2-TEST-ONLY
+          path: ${{ runner.temp }}/pkg/aegis-node-macos-3fbd40f2-TEST-ONLY.tar.gz
+          retention-days: 7
