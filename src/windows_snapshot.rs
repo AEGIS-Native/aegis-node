@@ -2,10 +2,12 @@
 //! NOT an active DurableDevice implementation or an allocation authority.
 //! Trusted installer must provide a private, local NTFS directory, with its
 //! ACL and ancestor namespace exclusively controlled by the owner runtime.
-//! The ACL/provisioning and power-loss recovery gates are NOT implemented;
+//! Handle ACL and local-volume validation are implemented below. Installer
+//! provisioning, power-loss durability and remote reconciliation remain gates;
 //! no production caller or launch path may use this primitive until proven.
 use super::{DeviceWindow,BTreeMap};
 use super::snapshot::{self,Result,StoreError,MAX_BYTES};
+use super::windows_acl::verify_private_acl;
 use std::{ffi::c_void,fs::{self,File,OpenOptions},io::{Read,Write},
     os::windows::{ffi::OsStrExt,fs::OpenOptionsExt,io::AsRawHandle},
     path::{Component,Path,PathBuf,Prefix}};
@@ -32,6 +34,9 @@ extern "system" {
     fn GetFileInformationByHandle(handle:*mut c_void,info:*mut FileInfo)->i32;
     fn GetFileType(handle:*mut c_void)->u32;
     fn MoveFileExW(existing:*const u16,new:*const u16,flags:u32)->i32;
+    fn GetDriveTypeW(root:*const u16)->u32;
+    fn GetVolumeInformationByHandleW(handle:*mut c_void,name:*mut u16,name_len:u32,serial:*mut u32,
+        component_len:*mut u32,flags:*mut u32,fs_name:*mut u16,fs_len:u32)->i32;
 }
 fn inspect(f:&File,dir:bool,volume:Option<u32>)->Result<FileInfo>{
     let mut info=FileInfo::default();
@@ -61,6 +66,7 @@ fn file(p:&Path,new:bool,write:bool,volume:u32)->Result<File>{
     let f=OpenOptions::new().read(true).write(write).create_new(new)
         .share_mode(0).custom_flags(OPEN_REPARSE|if write{WRITE_THROUGH}else{0}).open(p)?;
     inspect(&f,false,Some(volume))?;
+    verify_private_acl(&f,false)?;
     Ok(f)
 }
 fn read_bytes(f:&mut File)->Result<Vec<u8>>{
@@ -84,6 +90,8 @@ fn directory_chain(path:&Path)->Result<(Vec<File>,u32)>{
     }
     let mut ancestors=path.ancestors().filter(|p|p.has_root()).collect::<Vec<_>>();
     ancestors.reverse();
+    let root=ancestors.first().ok_or(StoreError::UntrustedDirectory)?;
+    if ancestors.len()<2||unsafe{GetDriveTypeW(wide(root)?.as_ptr())}!=3{return Err(StoreError::UntrustedDirectory);}
     let mut handles=Vec::new();
     let mut volume=None;
     for p in ancestors{
@@ -92,6 +100,12 @@ fn directory_chain(path:&Path)->Result<(Vec<File>,u32)>{
         let info=inspect(&f,true,volume)?;
         volume=Some(info.volume);handles.push(f);
     }
+    let dir=handles.last().ok_or(StoreError::UntrustedDirectory)?;
+    verify_private_acl(dir,true)?;
+    let mut fs_name=[0u16;32];let mut flags=0;
+    if unsafe{GetVolumeInformationByHandleW(dir.as_raw_handle(),std::ptr::null_mut(),0,
+        std::ptr::null_mut(),std::ptr::null_mut(),&mut flags,fs_name.as_mut_ptr(),fs_name.len() as u32)}==0||
+        flags&8==0||fs_name[..5]!=[78,84,70,83,0]{return Err(StoreError::UntrustedDirectory);}
     Ok((handles,volume.ok_or(StoreError::UntrustedDirectory)?))
 }
 
@@ -111,8 +125,8 @@ impl SnapshotFiles {
         if fresh && (!absent(&marker)?||!absent(&state)?||!absent(&next)?){
             return Err(StoreError::Exists);
         }
-        if !fresh&&absent(&marker)?{return Err(StoreError::Missing);}
         let lock=match file(&marker,fresh,true,volume){
+            Err(StoreError::Io(e)) if !fresh&&e.kind()==std::io::ErrorKind::NotFound=>return Err(StoreError::Missing),
             Err(StoreError::Io(e)) if e.raw_os_error()==Some(32)=>return Err(StoreError::Locked),
             other=>other?,
         };
@@ -135,6 +149,9 @@ impl SnapshotFiles {
             let mut f=file(&self.dir.join("device.state"),false,false,self.volume)?;
             let (window,cpu,usage)=snapshot::decode(&read_bytes(&mut f)?)?;
             if cpu!=expected_cpu{return Err(StoreError::Corrupt);}
+            // An unresolved hold or worker cannot be replayed or cleared by
+            // this lower I/O layer. The shared reconciliation path must own it.
+            if snapshot::requires_reconciliation(&window){return Err(StoreError::RecoveryRequired);}
             Ok((window,usage))
         })();
         if result.is_ok(){self.loaded=true;}else{self.poisoned=true;}
@@ -185,7 +202,7 @@ mod tests{
     struct Temp(PathBuf);
     impl Temp{fn new()->Self{
         let p=std::env::temp_dir().join(format!("aegis-node-win-snapshot-{}-{}",std::process::id(),SEQ.fetch_add(1,Ordering::Relaxed)));
-        fs::create_dir(&p).unwrap();Self(p)
+        super::super::windows_acl::create_test_directory(&p,false);Self(p)
     }}
     impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
     fn window()->DeviceWindow{
@@ -216,6 +233,31 @@ mod tests{
         fs::remove_file(t.0.join("device.state")).unwrap();
         assert!(matches!(SnapshotFiles::acquire_private_installer_directory(&t.0,false),Err(StoreError::Missing)));
         assert!(matches!(SnapshotFiles::acquire_private_installer_directory(&t.0,true),Err(StoreError::Exists)));
+    }
+    #[test]fn broad_acl_denied_before_marker_creation(){
+        let p=std::env::temp_dir().join(format!("aegis-node-win-broad-{}-{}",std::process::id(),SEQ.fetch_add(1,Ordering::Relaxed)));
+        super::super::windows_acl::create_test_directory(&p,true);
+        let t=Temp(p);
+        assert!(matches!(SnapshotFiles::acquire_private_installer_directory(&t.0,true),Err(StoreError::UntrustedDirectory)));
+        assert!(!t.0.join("device.lock").exists());
+    }
+    #[test]fn persisted_claim_hold_requires_reconciliation_not_reset(){
+        use super::super::ClaimHold;
+        use crate::admission::{Availability,Observation,Resources};
+        let t=Temp::new();
+        let mut s=SnapshotFiles::acquire_private_installer_directory(&t.0,true).unwrap();
+        let mut w=window();
+        s.persist(&w,true,&BTreeMap::new()).unwrap();
+        let hold=ClaimHold{key:"task-1".into(),mission:"mission".into(),agent:"agent".into(),policy_revision:1,
+            required:Budget{compute_units:20,ai_tokens:0}};
+        w.hold_claim(hold,Resources{compute:Some(Observation{availability:Availability::Available(100),observed_at_ms:100,expires_at_ms:999}),ai:None},101).unwrap();
+        s.persist(&w,true,&BTreeMap::new()).unwrap();drop(s);
+        let bytes=fs::read(t.0.join("device.state")).unwrap();
+        let mut s=SnapshotFiles::acquire_private_installer_directory(&t.0,false).unwrap();
+        assert!(matches!(s.load(true),Err(StoreError::RecoveryRequired)));
+        assert!(matches!(s.persist(&window(),true,&BTreeMap::new()),Err(StoreError::Poisoned)));
+        drop(s);
+        assert_eq!(fs::read(t.0.join("device.state")).unwrap(),bytes);
     }
     #[test]fn corrupt_or_wrong_profile_poisoned_without_replace(){
         let t=Temp::new();

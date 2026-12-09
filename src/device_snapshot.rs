@@ -12,6 +12,11 @@ pub enum StoreError { Io(std::io::Error), Corrupt, Locked, Exists, Missing,
 impl From<std::io::Error> for StoreError{fn from(e:std::io::Error)->Self{Self::Io(e)}}
 pub(super) type Result<T>=std::result::Result<T,StoreError>;
 pub(super) fn corrupt<T>()->Result<T>{Err(StoreError::Corrupt)}
+// Existing state is the authority; no new recovery ledger or reset.
+#[cfg(any(windows,test))]
+pub(super) fn requires_reconciliation(w:&DeviceWindow)->bool{
+    w.claim_hold.is_some()||w.leases.values().any(|c|c.active.is_some())
+}
 // Non-cryptographic accidental corruption detector; OS permissions are the trust
 // boundary. This does NOT protect against malicious modification or rollback.
 fn check(bytes:&[u8])->u64{bytes.iter().fold(0xcbf29ce484222325u64,|h,b|(h^(*b as u64)).wrapping_mul(0x100000001b3))}
