@@ -812,13 +812,13 @@ mod tests{
         let p=|budget|ProfiledBudget{profile:CPU_TIME_US_V1,budget};
         let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:r};
         let mut s=CpuTimeDevice::create(&t.0,"node".into(),p(b(100,0)),100,1000,8).unwrap();
-        s.hold_claim(ClaimHold{key:"orig".into(),mission:"m".into(),agent:"a".into(),policy_revision:1,required:a.reservation},p(a.reservation),p(b(100,0)),sample,sample,101).unwrap();
-        s.begin_held_claim("orig",a.clone(),&o,&g,p(a.reservation),p(b(100,0)),sample,sample,102).unwrap();
+        s.hold_claim(ClaimHold{key:"original_key".into(),mission:"m".into(),agent:"a".into(),policy_revision:1,required:a.reservation},p(a.reservation),p(b(100,0)),sample,sample,101).unwrap();
+        s.begin_held_claim("original_key",a.clone(),&o,&g,p(a.reservation),p(b(100,0)),sample,sample,102).unwrap();
         let c=s.finish_after_reap(&a,[1;32],7,103).unwrap();
         assert!(s.renew_reconciled_allocation("node",1000,2000,100,1000,&[c.clone()]).is_err()); // no original intent
         let binding=crate::hub_binding::HubBinding{issue_id:"m".into(),agent_id:"a".into(),lease_id:"l".into(),
             policy_revision:1,required:a.reservation,checked_at_ms:104,expires_at_ms:a.scope.expires_at_ms};
-        s.dispatch_return_with_uses("l","https://hub.example","a","orig","fixture",[1;32],30_000,&[],
+        s.dispatch_return_with_uses("l","https://hub.example","a","original_key","fixture",[1;32],30_000,&[],
             |_|Some((binding.clone(),g.clone(),104)),|path|{
                 let mut i=path.as_os_str().to_os_string();i.push(".intent");
                 OpenOptions::new().write(true).create_new(true).mode(0o600).open(PathBuf::from(i)).unwrap();
