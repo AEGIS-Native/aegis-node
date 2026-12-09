@@ -261,8 +261,22 @@ class NodeObservationJob : JobService() {
             val effectiveNodeId = meta.optString("node_id", "").ifEmpty { nodeId }
             if (!ownerId.startsWith("own_") || !agentId.startsWith("agt_") || !effectiveNodeId.startsWith("nod_")) return
             val transport = AndroidConnectEnrollment(ConnectCodeParser.STAGING_ORIGIN)
+            // Recheck real device signals during the native worker, not merely
+            // the policy generation. Bound OS sampling to avoid a 10ms Binder loop.
+            var lastSample = sample
+            var lastSampleAt = android.os.SystemClock.elapsedRealtime()
             val host = AndroidEnrollmentHost(vault, transport) {
-                !stop.get() && AndroidBackground.current(c) == policy
+                if (stop.get() || AndroidBackground.current(c) != policy) false
+                else {
+                    val tick = android.os.SystemClock.elapsedRealtime()
+                    if (tick < lastSampleAt || tick - lastSampleAt >= 250) {
+                        val fresh = AndroidResources.read(c)
+                        lastSampleAt = tick
+                        if (fresh != null) lastSample = fresh
+                        else lastSample = lastSample.copy(thermalSafe = false, thermalMode = ThermalMode.UNAVAILABLE)
+                    }
+                    policy.permits(lastSample, System.currentTimeMillis())
+                }
             }
             val claimKey = "wake_" + java.util.UUID.randomUUID().toString().replace("-", "").take(16)
             val allocatedCpuUs = AndroidBackground.currentCpuMinutes(c).toLong() * 60_000_000L

@@ -60,9 +60,9 @@ internal class AndroidEnrollmentHost(
             }
         }
         17 -> {
-            require(data.isEmpty())
-            check(stopClear()) { "Paused or stopped" }
-            byteArrayOf()
+            // Native expects zero bytes on permission; nonempty means deny.
+            // Never leave a pending Java exception during native stop/reap.
+            if (data.isEmpty() && runCatching { stopClear() }.getOrDefault(false)) byteArrayOf() else byteArrayOf(1)
         }
         18 -> {
             // A nonempty reply is refused by native's zero-capacity callback.

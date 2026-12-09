@@ -32,6 +32,17 @@ class BackgroundPolicyTest {
         assertEquals(ThermalMode.STOP, thermalMode(0, 410, true, limits))
         assertEquals(ThermalMode.UNAVAILABLE, thermalMode(0, 410, false, ThermalLimits(460,420)))
     }
+    @Test fun coolingNeedsContinuousMonotonicEvidence() {
+        val g = ThermalRecovery()
+        assertEquals(ThermalMode.STOP, g.update(3,450,false,0))
+        assertEquals(ThermalMode.STOP, g.update(0,430,false,1000))
+        for (t in 2000L..61000L step 1000) assertEquals(ThermalMode.STOP,g.update(null,420,false,t))
+        assertEquals(ThermalMode.NORMAL,g.update(null,420,false,62000))
+        assertEquals(ThermalMode.STOP,g.update(3,410,false,63000))
+        assertEquals(ThermalMode.STOP,g.update(0,410,false,64000))
+        assertEquals(ThermalMode.STOP,g.update(0,410,false,130000)) // gap is not evidence
+        assertEquals(ThermalMode.STOP,g.update(0,410,false,129999)) // clock regression
+    }
     @Test fun missingStaleAndClockRegressionFailClosed() {
         assertEquals(BackgroundObservation.UNAVAILABLE,observeBackground(p,null,1001))
         assertEquals(BackgroundObservation.UNAVAILABLE,observeBackground(p,sample,6000))

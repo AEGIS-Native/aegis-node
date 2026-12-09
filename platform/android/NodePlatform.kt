@@ -25,6 +25,30 @@ internal fun thermalMode(osStatus: Int?, batteryTenths: Int?, batteryOverheat: B
     return if (status == 2) ThermalMode.REDUCED else ThermalMode.NORMAL
 }
 
+/** Monotonic, sampled cooling evidence. A gap cannot count as observed stability. */
+internal class ThermalRecovery(private val limits: ThermalLimits = ThermalLimits()) {
+    private var stopped = false
+    private var coolSince: Long? = null
+    private var last: Long? = null
+    fun update(os: Int?, temp: Int?, overheat: Boolean, elapsedMs: Long): ThermalMode {
+        val raw = thermalMode(os, temp, overheat, limits)
+        val previous = last
+        last = elapsedMs
+        if (elapsedMs < 0 || (previous != null && elapsedMs < previous) || raw == ThermalMode.STOP || raw == ThermalMode.UNAVAILABLE) {
+            stopped = true; coolSince = null
+            return if (raw == ThermalMode.UNAVAILABLE) raw else ThermalMode.STOP
+        }
+        if (!stopped) return raw
+        val validTemp = temp?.takeIf { it in -400..1000 }
+        val cool = raw == ThermalMode.NORMAL && (validTemp == null || validTemp <= limits.resumeTenths)
+        if (!cool) { coolSince = null; return ThermalMode.STOP }
+        if (coolSince == null || previous == null || elapsedMs - previous > 2000) coolSince = elapsedMs
+        if (elapsedMs - (coolSince ?: elapsedMs) < limits.stableMs) return ThermalMode.STOP
+        stopped = false; coolSince = null
+        return raw
+    }
+}
+
 // Read actual Android OS signals once on demand. No service, wake lock,
 // background permission request, polling, or inference of execution authority.
 data class AndroidResourceSample(
@@ -53,7 +77,8 @@ data class AndroidResourceSample(
 }
 
 object AndroidResources {
-    fun read(context: Context): AndroidResourceSample? {
+    private val recovery = ThermalRecovery()
+    @Synchronized fun read(context: Context): AndroidResourceSample? {
         return try {
             val now = System.currentTimeMillis()
             if (now !in 1..9007199254740991L) return null
@@ -67,7 +92,7 @@ object AndroidResources {
             val batteryTenths = batteryIntent?.takeIf { it.hasExtra(BatteryManager.EXTRA_TEMPERATURE) }
                 ?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
             val overheat = batteryIntent?.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN) == BatteryManager.BATTERY_HEALTH_OVERHEAT
-            val mode = thermalMode(osStatus, batteryTenths, overheat, ThermalLimits())
+            val mode = recovery.update(osStatus, batteryTenths, overheat, android.os.SystemClock.elapsedRealtime())
             // Legacy full-speed runner may only use NORMAL until the reduced-load
             // worker path and hysteresis are connected; never silently run full speed when warm.
             val thermal = mode == ThermalMode.NORMAL
