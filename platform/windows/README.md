@@ -27,6 +27,11 @@ Host commands (explicit owner actions):
 - install-check: checks the four existing private NTFS roots by physical
   directory identity and pins the supplied Worker digest. No provisioning,
   signed provenance proof, or network call.
+- resume-pair: same allocation arguments as install-pair; only the existing
+  validated device with empty receipt and ledger roots is eligible. Confirm
+  independently that no previous exchange occurred and nothing was deleted.
+  Reuses the key; no automatic retry. Receipt-present/ledger-missing or
+  interrupted exchange requires reconciliation, never a new ledger.
 - install-pair: after the normal arguments supply cpu-us, expiry-ms and
   max-leases. Confirm the explicit fresh install. Uses the original DPAPI
   key initializer, pairing and CPU ledger create-new path. Existing records

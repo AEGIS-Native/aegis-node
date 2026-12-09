@@ -45,7 +45,42 @@ pub fn inspect_installation_roots(key:&Path,receipt:&Path,ledger:&Path,package:&
     Some(InstallationGuard{_roots:roots,_image:image,ledger:ledger.to_owned(),
         device:key.to_owned(),receipt:receipt.to_owned()})
 }
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum InstallStage{
+    Fresh,DeviceOnly,ReceiptPresent,LedgerPresent,ReconciliationRequired,
+}
 impl InstallationGuard{
+    /// Local diagnostic only. Empty roots are not proof against external
+    /// deletion/rollback. The owner must independently confirm first
+    /// installation before explicitly continuing. Never export key bytes.
+    pub fn install_stage(&self,slot_tag:&[u8;32])->InstallStage{
+        use InstallStage::*;
+        let empty=|dir:&Path|std::fs::read_dir(dir).ok().map(|mut it|it.next().is_none());
+        let (Some(k),Some(r),Some(l))=(empty(&self.device),empty(&self.receipt),empty(&self.ledger))
+            else{return ReconciliationRequired;};
+        if *slot_tag==[0;32]{return ReconciliationRequired;}
+        if k{return if r&&l{Fresh}else{ReconciliationRequired};}
+        let Ok(vault)=super::windows_key::DeviceKeyVault::reopen(&self.device,slot_tag)
+            else{return ReconciliationRequired;};
+        if !vault.public_key().is_ok_and(|p|p!=[0;32]){return ReconciliationRequired;}
+        if r{return if l{DeviceOnly}else{ReconciliationRequired};}
+        // A present receipt is NOT a verified sealed record. Staged or
+        // interrupted exchange is fenced; normal authenticated recovery
+        // must verify the sealed record and the original binding.
+        use super::windows_snapshot::absent;
+        if !matches!(absent(&self.receipt.join("enrollment.intent")),Ok(false))||
+            !matches!(absent(&self.receipt.join("enrollment.sealed")),Ok(false))||
+            !matches!(absent(&self.receipt.join("enrollment.next")),Ok(true)){
+            return ReconciliationRequired;
+        }
+        if l{ReceiptPresent}else{LedgerPresent}
+    }
+    pub fn existing_unpaired_public(&self,slot_tag:&[u8;32])->Option<[u8;32]>{
+        if self.install_stage(slot_tag)!=InstallStage::DeviceOnly{return None;}
+        let vault=super::windows_key::DeviceKeyVault::reopen(&self.device,slot_tag).ok()?;
+        let public=vault.public_key().ok()?;
+        (public!=[0;32]).then_some(public)
+    }
     /// Fresh installation only, using the existing DPAPI provider.
     /// The three private data roots must be empty. The provider persists
     /// its permanent intent before generating a seed. Never retry or
