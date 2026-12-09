@@ -17,6 +17,8 @@ pub mod macos_observation;
 // Internal only: no app, live transport, authority or worker activation.
 #[cfg(any(windows,test))]
 mod windows_pairing;
+#[cfg(any(windows,test))]
+mod windows_loopback;
 
 #[cfg(unix)]
 pub mod personal_cpu;
