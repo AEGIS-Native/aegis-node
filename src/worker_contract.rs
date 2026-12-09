@@ -27,6 +27,30 @@ pub enum CpuWorkerResult{
 #[derive(Debug,PartialEq,Eq)]
 pub enum CpuProgress{Interrupted,Candidate(Candidate),Uncertain}
 
+// Shared preflight for the same original hold, lease and authority window.
+// No remote claim, durable charge, launch or enforced-capacity proof here.
+#[cfg(any(unix,windows))]
+pub(crate) fn cpu_held_plan(
+    hold:&crate::device::ClaimHold,key:&str,a:&Attempt,node:&str,device_expiry:u64,
+    binding:&crate::hub_binding::HubBinding,local:&crate::admission::AdmissionGrant,
+    observed:&crate::admission::ProfiledResources<'_>,enforced:&crate::admission::ProfiledResources<'_>,
+    authority_deadline:u64,max_age_ms:u64,now:u64,
+)->Result<(crate::admission::MissionOffer,crate::admission::AdmissionGrant,u64),crate::hub_binding::BindingDeny>{
+    use crate::hub_binding::BindingDeny;
+    if hold.key!=key||hold.mission!=a.scope.mission||hold.agent!=a.scope.agent||
+        hold.required!=a.reservation||hold.policy_revision!=local.policy_revision||
+        node!=a.scope.node||a.scope!=local.scope||a.reservation!=local.required{
+        return Err(BindingDeny::LocalPermission);
+    }
+    let (offer,grant)=binding.admission(local,now,max_age_ms)?;
+    let deadline=authority_deadline.min(grant.expires_at_ms).min(a.scope.expires_at_ms)
+        .min(device_expiry).min(binding.checked_at_ms.saturating_add(max_age_ms))
+        .min(observed.resources.compute.map_or(0,|v|v.expires_at_ms))
+        .min(enforced.resources.compute.map_or(0,|v|v.expires_at_ms));
+    if now==0||deadline<=now{return Err(BindingDeny::Stale);}
+    Ok((offer,grant,deadline))
+}
+
 // A result is eligible only after an exact proven reap, within the SAME
 // authority window and original charge. This predicate is not a CPU cap
 // enforcement mechanism or permission to launch.

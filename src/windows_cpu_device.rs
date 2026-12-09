@@ -58,6 +58,43 @@ impl WindowsCpuDevice{
         let r=self.window.begin_held_claim(key,a,owner.budget,o,g,projected,now);
         self.commit(r)
     }
+    // Test-only composition of the real pinned fixed-image launcher with
+    // the SAME persisted hold and settlement. No production route until an
+    // independently verified hard combined CPU cap and package trust exist.
+    // An observed/enforced sample in a fixture is NOT a runtime capability.
+    #[cfg(test)]
+    fn execute_fixed_held_candidate(&mut self,key:&str,a:Attempt,
+        binding:&crate::hub_binding::HubBinding,local:&AdmissionGrant,
+        observed:ProfiledResources<'_>,enforced:ProfiledResources<'_>,
+        authority_deadline:u64,max_age_ms:u64,
+        image:crate::device::windows_fixed_image::PinnedFixedImage,memory:u64,
+        mut clock:impl FnMut()->u64,mut safe:impl FnMut()->bool)->Result<CpuProgress>{
+        self.ready()?;
+        if self.window.leases.values().any(|c|c.active.is_some()){
+            return Err(StoreError::RecoveryRequired);
+        }
+        let hold=self.window.pending_claim().ok_or(StoreError::RecoveryRequired)?;
+        let now=clock();
+        let (offer,grant,deadline)=crate::worker_contract::cpu_held_plan(hold,key,&a,
+            self.window.node_id(),self.window.expires_at_ms,binding,local,&observed,&enforced,
+            authority_deadline,max_age_ms,now).map_err(|_|StoreError::Device(DeviceDeny::ClaimMismatch))?;
+        if !safe(){return Err(StoreError::Device(DeviceDeny::ClaimMismatch));}
+        let p=|budget|ProfiledBudget{profile:CPU_TIME_US_V1,budget};
+        self.begin_held_claim(key,a.clone(),&offer,&grant,p(a.reservation),
+            p(grant.owner_limit),observed,enforced,now)?;
+        // Recheck the deadline after persistence, before creating any process.
+        let start=clock();
+        let result=if start<now||start>=deadline||!safe(){
+            CpuWorkerResult::ProvenStopped
+        }else{
+            crate::windows_job::native::run_fixed_candidate(image,a.reservation.compute_units,
+                deadline.saturating_sub(start).min(60_000),memory,||{
+                    let at=clock();at>=start&&at<deadline&&safe()
+                })
+        };
+        let finished=clock();
+        self.settle_after_job(&a,result,now,deadline,finished)
+    }
     // Exact external reconciliation only. No implicit release at expiry.
     pub(super) fn release_proven_unstarted_claim(&mut self,key:&str,now:u64)->Result<()>{
         self.ready()?;let r=self.window.release_proven_unstarted_claim(key,now);self.commit(r)
