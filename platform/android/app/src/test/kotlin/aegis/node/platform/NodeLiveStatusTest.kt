@@ -20,13 +20,15 @@ class NodeLiveStatusTest {
         assertNotNull(badMemHigh)
         assertTrue(badMemHigh!!.contains("Memory") && badMemHigh.contains("1–4096 MiB"))
 
-        val badCpuLow = NodeLiveStatus.validateSliderLimits(40, 512, 4096, -1)
+        assertNull(NodeLiveStatus.validateSliderLimits(40,512,4096,-1))
+        val badCpuLow = NodeLiveStatus.validateSliderLimits(40, 512, 4096, -2)
         assertNotNull(badCpuLow)
-        assertTrue(badCpuLow!!.contains("CPU allowance") && badCpuLow.contains("0–60 min/day"))
+        assertTrue(badCpuLow!!.contains("CPU allowance") && badCpuLow.contains("0–1440 min/day"))
 
-        val badCpuHigh = NodeLiveStatus.validateSliderLimits(40, 512, 4096, 61)
+        assertNull(NodeLiveStatus.validateSliderLimits(40,512,4096,1440))
+        val badCpuHigh = NodeLiveStatus.validateSliderLimits(40, 512, 4096, 1441)
         assertNotNull(badCpuHigh)
-        assertTrue(badCpuHigh!!.contains("CPU allowance") && badCpuHigh.contains("0–60 min/day"))
+        assertTrue(badCpuHigh!!.contains("CPU allowance") && badCpuHigh.contains("0–1440 min/day"))
     }
 
     @Test fun pulseOnlyRunsForCheckingOrRunningWhenMotionEnabled() {
@@ -63,6 +65,6 @@ class NodeLiveStatusTest {
 
     @Test fun blockedBadgeIncludesReason() {
         assertEquals("Blocked: low battery", NodeLiveStatus.badgeText(NodeUiState.BLOCKED, "low battery"))
-        assertEquals("Waiting for next wake", NodeLiveStatus.badgeText(NodeUiState.WAITING, null))
+        assertEquals("Waiting for work", NodeLiveStatus.badgeText(NodeUiState.WAITING, null))
     }
 }

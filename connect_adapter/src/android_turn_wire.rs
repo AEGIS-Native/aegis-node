@@ -227,6 +227,8 @@ pub struct TurnRequest {
     pub day_end_ms: u64,
     pub consent_checked_at_ms: u64,
     pub consent_expires_at_ms: u64,
+    #[serde(default)]
+    pub owner_policy_generation: Option<u64>,
 }
 
 impl TurnRequest {
@@ -238,6 +240,7 @@ impl TurnRequest {
             || r.memory_bytes == 0
             || r.per_wake_cpu_us == 0
             || r.per_day_cpu_us < r.per_wake_cpu_us
+            || r.owner_policy_generation.is_some_and(|n| n==0 || n>i64::MAX as u64)
         {
             return Err(());
         }

@@ -407,16 +407,21 @@ impl CpuTimeDevice{
     /// window requires receipt-aware reconciliation, never this shortcut.
     /// The exclusive lock and atomic snapshot publication remain unchanged.
     pub fn renew_unused_allocation(&mut self,node:&str,start:u64,end:u64,daily:u64,now:u64)->Result<()>{
+        self.renew_unused_allocation_policy(node,start,end,daily,now,false)
+    }
+    /// A fresh installer policy may change the next allocation only after the
+    /// previous period ends; it may never reset an active or used window.
+    pub fn renew_unused_allocation_policy(&mut self,node:&str,start:u64,end:u64,daily:u64,now:u64,owner_reconsented:bool)->Result<()>{
         self.0.ready()?;
         let w=&self.0.window;
         if node!=w.node_id()||start<w.expires_at_ms||now<w.last_now_ms||start==0||start>now||now>=end||
-            end>JSON_SAFE_MAX||end-start>86_400_000||daily==0||daily!=w.remaining.compute_units||
+            end>JSON_SAFE_MAX||end-start>86_400_000||daily==0||daily>JSON_SAFE_MAX||(!owner_reconsented&&daily!=w.remaining.compute_units)||
             w.remaining.ai_tokens!=0||!w.leases.is_empty()||w.claim_hold.is_some()||
             w.compute_sample.last.is_some()||w.compute_sample.remaining.is_some()||
             w.ai_sample.last.is_some()||w.ai_sample.remaining.is_some()||!self.0.cpu_usage.is_empty(){
             return Err(StoreError::Device(DeviceDeny::InvalidAllocation));
         }
-        let mut next=DeviceWindow::new(node.to_owned(),w.remaining,start,end,w.max_leases).map_err(StoreError::Device)?;
+        let mut next=DeviceWindow::new(node.to_owned(),Budget{compute_units:daily,ai_tokens:0},start,end,w.max_leases).map_err(StoreError::Device)?;
         next.last_now_ms=now;
         self.0.window=next;
         self.0.persist()
@@ -426,6 +431,9 @@ impl CpuTimeDevice{
     /// active snapshot; preserve the prior debit snapshot before publishing the
     /// next owner-authorized, nonoverlapping period. No refund within a period.
     pub fn renew_reconciled_allocation(&mut self,node:&str,start:u64,end:u64,daily:u64,now:u64,verified:&[Candidate])->Result<()>{
+        self.renew_reconciled_allocation_policy(node,start,end,daily,now,verified,false)
+    }
+    pub fn renew_reconciled_allocation_policy(&mut self,node:&str,start:u64,end:u64,daily:u64,now:u64,verified:&[Candidate],owner_reconsented:bool)->Result<()>{
         self.0.ready()?;
         let w=&self.0.window;
         let deny=||StoreError::RecoveryRequired;
@@ -438,7 +446,7 @@ impl CpuTimeDevice{
             None if w.leases.values().all(|c|c.scope.expires_at_ms<=w.starts_at_ms)=>w.remaining.compute_units,
             _=>return Err(deny()),
         };
-        if daily!=old_cap||w.remaining.compute_units>daily{return Err(deny());}
+        if (!owner_reconsented&&daily!=old_cap)||w.remaining.compute_units>old_cap{return Err(deny());}
         let current:Vec<_>=self.recovery_candidates()?.into_iter().filter(|c|c.attempt.scope.expires_at_ms>w.starts_at_ms).collect();
         if verified.len()!=current.len()||current.iter().any(|c|verified.iter().filter(|v|*v==c).count()!=1){return Err(deny());}
         for c in &current{if self.recovery_path(c)?.is_none(){return Err(deny());}}
@@ -778,6 +786,16 @@ mod tests{
         assert_eq!(s.remaining_cpu_us(),100);
         assert!(s.new_lease_slots(209).is_err());
         assert_eq!(s.new_lease_slots(210).unwrap(),8);
+    }
+    #[test] fn fresh_owner_policy_changes_only_future_unused_period(){
+        let t=Temp::new();
+        let p=ProfiledBudget{profile:CPU_TIME_US_V1,budget:b(100,0)};
+        let mut s=CpuTimeDevice::create(&t.0,"node".into(),p,100,200,8).unwrap();
+        assert!(s.renew_unused_allocation_policy("node",100,200,200,150,true).is_err());
+        assert!(s.renew_unused_allocation_policy("node",200,300,200,200,false).is_err());
+        s.renew_unused_allocation_policy("node",200,300,200,200,true).unwrap();
+        drop(s);let s=CpuTimeDevice::open(&t.0).unwrap();
+        assert!(s.matches_allocated_day(200,300,200));
     }
     #[test] fn previously_held_window_cannot_renew_even_after_proven_unstarted_release(){
         let t=Temp::new();

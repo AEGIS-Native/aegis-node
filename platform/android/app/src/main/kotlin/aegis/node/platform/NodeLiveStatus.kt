@@ -2,7 +2,7 @@ package aegis.node.platform
 
 internal enum class NodeUiState(val label: String) {
     OFF("Off"),
-    WAITING("Waiting for next wake"),
+    WAITING("Waiting for work"),
     CHECKING("Checking"),
     RUNNING("Running mission"),
     SUBMITTED("Submitted"),
@@ -30,7 +30,7 @@ internal object NodeLiveStatus {
         batteryPercent: Int,
         memoryMiB: Long,
         totalRamMiB: Long,
-        cpuMinutesPerDay: Int = 10
+        cpuMinutesPerDay: Int = ContinuousAllocation.NO_OWNER_CAP
     ): String? {
         if (batteryPercent !in 0..100) {
             return "Battery limit must be within 0–100%"
@@ -39,8 +39,8 @@ internal object NodeLiveStatus {
         if (memoryMiB !in 1L..maxMem) {
             return "Memory limit must be within 1–$maxMem MiB"
         }
-        if (cpuMinutesPerDay !in 0..60) {
-            return "CPU allowance must be within 0–60 min/day"
+        if (!ContinuousAllocation.valid(cpuMinutesPerDay)) {
+            return "CPU allowance must be unset or within 0–1440 min/day"
         }
         return null
     }

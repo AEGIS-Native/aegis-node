@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * A legacy scheduled-job consent does not silently authorize the new service. */
 internal object AndroidBackground {
     private const val JOB = 0x414547
-    const val DEFAULT_CPU_MINUTES_PER_DAY = 10
+    const val DEFAULT_CPU_MINUTES_PER_DAY = ContinuousAllocation.NO_OWNER_CAP
     val turns = BackgroundTurnGate()
     @Volatile var serviceActive = false
         private set
@@ -38,7 +38,7 @@ internal object AndroidBackground {
     }
     fun current(c: Context): BackgroundPolicy? = synchronized(lock) { read(c) }
     fun currentCpuMinutes(c: Context): Int = synchronized(lock) {
-        prefs(c).getInt("cpu_minutes", DEFAULT_CPU_MINUTES_PER_DAY).coerceIn(0, 60)
+        prefs(c).getInt("cpu_minutes", DEFAULT_CPU_MINUTES_PER_DAY).takeIf { ContinuousAllocation.valid(it) } ?: 0
     }
 
     /** Called from the visible installer Activity after explicit consent.
@@ -53,7 +53,7 @@ internal object AndroidBackground {
     ): Boolean = synchronized(lock) {
         val p = prefs(c)
         val old = p.getLong("generation",0)
-        if (serviceActive || old < 0 || old >= Long.MAX_VALUE - 1 || cpuMinutes !in 0..60) return@synchronized false
+        if (serviceActive || old < 0 || old >= Long.MAX_VALUE - 1 || !ContinuousAllocation.valid(cpuMinutes)) return@synchronized false
         val policy = BackgroundPolicy(old + 1,battery,charging,saver,memory)
         if (!policy.valid()) return@synchronized false
         if (!p.edit().putBoolean("enabled",true).putString("runner","foreground-v1").putLong("generation",policy.generation)
@@ -151,7 +151,7 @@ internal object AndroidBackground {
         val elapsedSec = if (state == NodeUiState.RUNNING && startedMs > 0L && nowMs >= startedMs) {
             (nowMs - startedMs) / 1000L
         } else 0L
-        val cpuAllowanceUs = p.getInt("cpu_minutes", DEFAULT_CPU_MINUTES_PER_DAY).coerceIn(0, 60).toLong() * 60_000_000L
+        val cpuAllowanceUs = ContinuousAllocation.ownerLimitUs(currentCpuMinutes(c)) ?: -1L
         NodeLiveSnapshot(
             state = state,
             blockedReason = if (configured!=null && !serviceActive) "Service not running; Start to resume" else p.getString("blocked_reason", null),
@@ -349,10 +349,17 @@ internal object AndroidNativeTurn {
                 }
             }, stopClear = { permitted() })
             val claimKey = "wake_" + java.util.UUID.randomUUID().toString().replace("-", "").take(16)
-            val allocatedCpuUs = AndroidBackground.currentCpuMinutes(c).toLong() * 60_000_000L
+            val allocatedCpuUs = ContinuousAllocation.accountingEnvelopeUs(AndroidBackground.currentCpuMinutes(c))
+                ?: return NativeTurnOutcome.REFUSED
+            if (allocatedCpuUs == 0L) {
+                AndroidBackground.updateTurnState(c,policy,stop,NodeUiState.BLOCKED,"Owner CPU allowance is zero")
+                return NativeTurnOutcome.REFUSED
+            }
             val dayStartMs = (now / 86_400_000L) * 86_400_000L
             val dayEndMs = dayStartMs + 86_400_000L
-            val perWakeCpuUs = 2_000_000L
+            // Compatibility wire name, no artificial per-wake allocation.
+            // The provider still qualifies the exact finite fixed workload.
+            val perWakeCpuUs = allocatedCpuUs
             val workerMemoryBytes = (policy.minimumFreeMemory.coerceAtMost(128L * 1024L * 1024L)).coerceAtLeast(16L * 1024L * 1024L)
             AndroidBackground.updateTurnState(
                 c, policy, stop,
@@ -360,7 +367,7 @@ internal object AndroidNativeTurn {
                 missionName = claimKey,
                 startedMs = now,
                 cpuUsedUs = 0L,
-                cpuReservedUs = allocatedCpuUs
+                cpuReservedUs = 0L
             )
             val req = org.json.JSONObject()
                 .put("origin", ConnectCodeParser.STAGING_ORIGIN)
@@ -377,6 +384,7 @@ internal object AndroidNativeTurn {
                 .put("diagnostic_budget_cpu_us", 4_000_000L)
                 .put("per_wake_cpu_us", perWakeCpuUs)
                 .put("per_day_cpu_us", allocatedCpuUs)
+                .put("owner_policy_generation", policy.generation)
                 .put("day_start_ms", dayStartMs)
                 .put("day_end_ms", dayEndMs)
                 .put("consent_checked_at_ms", sample.observedAtMs)

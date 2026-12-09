@@ -222,7 +222,11 @@ class TrialActivity : Activity() {
 
         var selectedBattery = defaultBattery
         var selectedMemoryMiB = defaultMemMiB
-        var selectedCpuMinutes = defaultCpuMin
+        var selectedCpuMinutes = if (defaultCpuMin==ContinuousAllocation.NO_OWNER_CAP) 60 else defaultCpuMin
+        val cpuCap = CheckBox(this).apply {
+            text = "Set optional daily CPU allowance"
+            isChecked = defaultCpuMin!=ContinuousAllocation.NO_OWNER_CAP
+        }
 
         val batteryLabel = TextView(this).apply {
             textSize = 13f
@@ -247,15 +251,16 @@ class TrialActivity : Activity() {
             setPadding(0, dp(10), 0, 0)
         }
         val cpuSeek = SeekBar(this).apply {
-            max = 60
+            max = ContinuousAllocation.MAX_SERIAL_MINUTES
             progress = selectedCpuMinutes
+            isEnabled = cpuCap.isChecked
         }
         fun updateSliderLabels(sample: AndroidResourceSample?) {
             val curBat = sample?.batteryPercent?.let { "$it%" } ?: "unknown"
             batteryLabel.text = "Minimum battery: $selectedBattery% / 100%  (Phone current: $curBat)"
             val curAvail = sample?.availableMemoryBytes?.let { "${it / 1048576L} MiB" } ?: "unknown"
             memoryLabel.text = "Minimum free memory: $selectedMemoryMiB MiB / $totalRamMiB MiB  (Currently available: $curAvail)"
-            cpuLabel.text = "CPU allowance: $selectedCpuMinutes min/day / 60 min/day (allocated)"
+            cpuLabel.text = if (cpuCap.isChecked) "Owner CPU allowance: $selectedCpuMinutes min/day" else "No owner daily CPU cap"
         }
         batterySeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -281,6 +286,10 @@ class TrialActivity : Activity() {
             override fun onStartTrackingTouch(sb: SeekBar?) {}
             override fun onStopTrackingTouch(sb: SeekBar?) {}
         })
+        cpuCap.setOnCheckedChangeListener { _, checked ->
+            cpuSeek.isEnabled=checked
+            updateSliderLabels(AndroidResources.read(this@TrialActivity))
+        }
         updateSliderLabels(initialSample)
 
         val charging = Switch(this).apply {
@@ -315,6 +324,7 @@ class TrialActivity : Activity() {
         limitsCard.addView(batterySeek)
         limitsCard.addView(memoryLabel)
         limitsCard.addView(memorySeek)
+        limitsCard.addView(cpuCap)
         limitsCard.addView(cpuLabel)
         limitsCard.addView(cpuSeek)
         limitsCard.addView(charging)
@@ -491,15 +501,10 @@ class TrialActivity : Activity() {
             } else "never"
             wakeSummary.text = "Last check: $lastWakeStr · " + if (AndroidBackground.serviceActive) "Foreground runtime" else "Stopped"
             val usedSec = snap.cpuUsedUsToday / 1_000_000.0
-            val limitMin = snap.cpuLimitUsToday / 60_000_000L
-            countersText.text = String.format(
-                Locale.US,
-                "Today: %d wakes · %d missions · Allocated CPU: %.1fs / %d min",
-                snap.wakesToday,
-                snap.missionsDoneToday,
-                usedSec,
-                limitMin
-            )
+            val limitLabel = if (snap.cpuLimitUsToday<0) "no owner cap" else "${snap.cpuLimitUsToday / 60_000_000L} min allowance"
+            countersText.text = String.format(Locale.US,"Today: %d checks · %d missions · Measured CPU: %.1fs · %s",
+                snap.wakesToday,snap.missionsDoneToday,usedSec,limitLabel)
+            cpuProgressBar.visibility = if (snap.cpuLimitUsToday>0) View.VISIBLE else View.GONE
             cpuProgressBar.progress = if (snap.cpuLimitUsToday > 0L) {
                 ((snap.cpuUsedUsToday * 1000L) / snap.cpuLimitUsToday).toInt().coerceIn(0, 1000)
             } else 0
@@ -551,7 +556,8 @@ class TrialActivity : Activity() {
 
         enableBtn.setOnClickListener {
             hideKeyboard()
-            val err = NodeLiveStatus.validateSliderLimits(selectedBattery, selectedMemoryMiB, totalRamMiB, selectedCpuMinutes)
+            val cpuChoice=if (cpuCap.isChecked) selectedCpuMinutes else ContinuousAllocation.NO_OWNER_CAP
+            val err = NodeLiveStatus.validateSliderLimits(selectedBattery, selectedMemoryMiB, totalRamMiB, cpuChoice)
             if (err != null) {
                 showResult(limitsFeedback, err)
                 refresh()
@@ -569,10 +575,10 @@ class TrialActivity : Activity() {
                 charging.isChecked,
                 saver.isChecked,
                 bytes,
-                selectedCpuMinutes
+                cpuChoice
             )
             val msg = if (ok) {
-                "Start requested (battery >= $selectedBattery%, free >= $selectedMemoryMiB MiB, allocated CPU $selectedCpuMinutes min/day)"
+                "Start requested (battery >= $selectedBattery%, free >= $selectedMemoryMiB MiB)"
             } else {
                 "Foreground start refused; check Android settings"
             }

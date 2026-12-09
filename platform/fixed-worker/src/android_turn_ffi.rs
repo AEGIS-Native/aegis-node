@@ -322,8 +322,8 @@ fn run_turn(host: Host, raw: &[u8]) -> Result<i32, ()> {
     if !supply.matches_device(&device) {
         if !host.stop_clear() || r.day_start_ms < device.expires_at_ms() ||
             device.pending_claim().is_some() || !device.unresolved().is_empty() { return Err(()); }
-        if device.renew_unused_allocation(&r.node_id, r.day_start_ms, r.day_end_ms,
-            r.per_day_cpu_us, host.clock_ms()).is_err() {
+        if device.renew_unused_allocation_policy(&r.node_id, r.day_start_ms, r.day_end_ms,
+            r.per_day_cpu_us, host.clock_ms(),r.owner_policy_generation.is_some()).is_err() {
             let mut verified = Vec::new();
             for candidate in device.recovery_candidates().map_err(|_| ())? {
                 if candidate.attempt.scope.expires_at_ms <= device.starts_at_ms() { continue; }
@@ -332,8 +332,8 @@ fn run_turn(host: Host, raw: &[u8]) -> Result<i32, ()> {
                 verified.push(candidate);
             }
             if !host.stop_clear(){return Err(());}
-            device.renew_reconciled_allocation(&r.node_id,r.day_start_ms,r.day_end_ms,
-                r.per_day_cpu_us,host.clock_ms(),&verified).map_err(|_| ())?;
+            device.renew_reconciled_allocation_policy(&r.node_id,r.day_start_ms,r.day_end_ms,
+                r.per_day_cpu_us,host.clock_ms(),&verified,r.owner_policy_generation.is_some()).map_err(|_| ())?;
         }
     }
     let pending = match reconcile_existing_device(&device, supply, &session, &binding) {
