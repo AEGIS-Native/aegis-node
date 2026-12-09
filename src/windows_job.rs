@@ -156,20 +156,21 @@ pub(crate) mod native {
             }
             Ok(())
         }
-        // No PID lookup; the caller holds the original process handle.
-        // Digest must already be independently verified by the fixed provider.
-        pub(crate) fn completion(&self,process:BorrowedHandle<'_>,digest:Option<[u8;32]>,
-            reserved_cpu_us:u64)->CpuWorkerResult {
-            let raw=process.as_raw_handle();
-            let mut member=0;
-            if unsafe { IsProcessInJob(raw,self.0.as_raw_handle(),&mut member) } == 0 || member==0 ||
-                unsafe { WaitForSingleObject(raw,0) } != 0 {
-                return CpuWorkerResult::Uncertain;
+        // Wait for actual kernel accounting, not just the primary process
+        // signal. A denied association can keep ActiveProcesses elevated
+        // until all handles close (JOBOBJECT_BASIC_LIMIT_INFORMATION).
+        // Retain the private Job throughout. Never treat timeout as stopped.
+        fn drain(&self)->io::Result<Accounting>{
+            let deadline=std::time::Instant::now()+std::time::Duration::from_secs(2);
+            loop {
+                let a=self.accounting()?;
+                if a.active_processes==0{return Ok(a);}
+                if std::time::Instant::now()>=deadline{
+                    return Err(io::Error::new(io::ErrorKind::TimedOut,
+                        format!("job not drained: total={} active={}",a.total_processes,a.active_processes)));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            let Ok(a)=self.accounting() else { return CpuWorkerResult::Uncertain; };
-            let mut exit=0;
-            if unsafe { GetExitCodeProcess(raw,&mut exit) } == 0 { return CpuWorkerResult::Uncertain; }
-            complete(a,true,exit==0,digest,reserved_cpu_us)
         }
     }
 
@@ -250,8 +251,10 @@ pub(crate) mod native {
             startup.attributes=attrs.ptr();
             let mut info:ProcessInfo=unsafe{std::mem::zeroed()};
             // EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED |
-            // CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW
-            let flags=0x00080000|0x00000004|0x00000400|0x08000000;
+            // CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS.
+            // Avoid a new console/console host at worker startup; do not
+            // combine DETACHED_PROCESS and CREATE_NO_WINDOW.
+            let flags=0x00080000|0x00000004|0x00000400|0x00000008;
             if unsafe{CreateProcessW(app.as_ptr(),command.as_mut_ptr(),ptr::null_mut(),ptr::null_mut(),0,
                 flags,environment.as_mut_ptr().cast(),cwd.as_ptr(),&mut startup.base,&mut info)}==0{
                 return Err(io::Error::last_os_error());
@@ -277,6 +280,29 @@ pub(crate) mod native {
             match unsafe{WaitForSingleObject(self.process.as_raw_handle(),ms)}{
                 0=>Ok(true),258=>Ok(false),_=>Err(io::Error::last_os_error()),
             }
+        }
+        // Consume the original process/thread handles only after verified
+        // membership, signal and exit code. The job stays alive for drain.
+        // No PID reopen, no inference from mere TerminateJobObject success.
+        fn finish(self,digest:Option<[u8;32]>,reserved_cpu_us:u64)->CpuWorkerResult{
+            let raw=self.process.as_raw_handle();
+            let mut member=0;let mut exit=0;
+            if unsafe{IsProcessInJob(raw,self.job.0.as_raw_handle(),&mut member)}==0||member==0||
+                !matches!(self.wait(0),Ok(true))||
+                unsafe{GetExitCodeProcess(raw,&mut exit)}==0{return CpuWorkerResult::Uncertain;}
+            let Self{job,process,thread}=self;
+            drop(thread);drop(process);
+            let a=match job.drain(){
+                Ok(a)=>a,
+                Err(_e)=>{
+                    #[cfg(test)] eprintln!("job drain failed: {_e}");
+                    return CpuWorkerResult::Uncertain;
+                }
+            };
+            #[cfg(test)] eprintln!("job drained: total={} active={}",a.total_processes,a.active_processes);
+            // Deliberately retain the single-process invariant. If an
+            // unexpected or rejected child ever joined, no completion proof.
+            complete(a,true,exit==0,digest,reserved_cpu_us)
         }
     }
 
@@ -310,22 +336,14 @@ pub(crate) mod native {
             let mut exit=1;
             assert_ne!(unsafe{GetExitCodeProcess(child.process.as_raw_handle(),&mut exit)},0);
             assert_eq!(exit,0);
-            let a=child.job.accounting().unwrap();
-            assert_eq!((a.total_processes,a.active_processes),(1,0));
             // No result digest or budget authority: never claim Completed.
-            use std::os::windows::io::AsHandle;
-            assert!(matches!(child.job.completion(child.process.as_handle(),None,1_000_000),
-                CpuWorkerResult::ProvenStopped));
+            assert!(matches!(child.finish(None,1_000_000),CpuWorkerResult::ProvenStopped));
         }
         #[test] fn actual_suspended_process_can_be_stopped_without_resuming(){
             let child=fixture();
             child.job.request_stop().unwrap();
             assert!(child.wait(10_000).unwrap());
-            let a=child.job.accounting().unwrap();
-            assert_eq!((a.total_processes,a.active_processes),(1,0));
-            use std::os::windows::io::AsHandle;
-            assert!(matches!(child.job.completion(child.process.as_handle(),None,1_000_000),
-                CpuWorkerResult::ProvenStopped));
+            assert!(matches!(child.finish(None,1_000_000),CpuWorkerResult::ProvenStopped));
         }
         #[test] fn empty_job_has_verified_limits_and_no_execution() {
             assert!(JobGuard::new(0).is_err());
