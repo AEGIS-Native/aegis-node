@@ -73,6 +73,8 @@ unsafe fn proof_ffi(platform:u32,context:*mut c_void,callback:Option<Callback>,
     let platform=match platform{
         1 if cfg!(any(target_os="macos",test))=>Platform::Macos,
         2 if cfg!(any(target_os="android",test))=>Platform::Android,
+        // Proof only; no Windows enrollment/transport/runtime is opened here.
+        3 if cfg!(any(windows,test))=>Platform::Windows,
         _=>return -1,
     };
     // Copy before crossing the callback boundary. Output is written only
@@ -107,8 +109,14 @@ mod tests{
         let n=unsafe{aegis_node_native_device_exchange_proof_v1(2,ctx,Some(callback),good.as_ptr(),good.len(),out.as_mut_ptr(),out.len())};
         assert!(n>0);let p:serde_json::Value=serde_json::from_slice(&out[..n as usize]).unwrap();
         assert!(p.get("code_sha256_hex").is_none());
+        let same=out;
+        let w=unsafe{aegis_node_native_device_exchange_proof_v1(3,ctx,Some(callback),good.as_ptr(),good.len(),out.as_mut_ptr(),out.len())};
+        assert_eq!(w,n);
+        assert_eq!(&out[..w as usize],&same[..n as usize]);
         let wrong=req(node_pop::base64(&[2;32]));let old=out;
         assert_eq!(unsafe{aegis_node_native_device_exchange_proof_v1(2,ctx,Some(callback),wrong.as_ptr(),wrong.len(),out.as_mut_ptr(),out.len())},-1);
+        assert_eq!(out,old);
+        assert_eq!(unsafe{aegis_node_native_device_exchange_proof_v1(3,ctx,Some(callback),wrong.as_ptr(),wrong.len(),out.as_mut_ptr(),out.len())},-1);
         assert_eq!(out,old);
     }
     #[test] fn ffi_uses_existing_proof_builder_and_never_returns_code(){

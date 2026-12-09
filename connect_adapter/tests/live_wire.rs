@@ -1,5 +1,6 @@
 //! Explicit loopback integration fixture only; no production credentials,
 //! no arbitrary worker command and no real owner/AI workload.
+#![cfg(unix)]
 use aegis_node_connect_adapter::{ConnectSession,LocalAuthority,BridgeError,ReturnState};
 use aegis_node_core::{Attempt,Budget,Scope};
 use aegis_node_core::admission::{AdmissionGrant,Availability,Observation,Resources};

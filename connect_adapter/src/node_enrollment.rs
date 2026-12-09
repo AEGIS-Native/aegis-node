@@ -8,9 +8,9 @@ use aegis_node_core::admission::JSON_SAFE_MAX;
 use serde::Deserialize;
 
 #[derive(Clone,Copy,PartialEq,Eq,Debug)]
-pub enum Platform { Linux, Macos, Android }
+pub enum Platform { Linux, Macos, Android, Windows }
 impl Platform {
-    fn wire(self)->&'static str{match self{Self::Linux=>"linux",Self::Macos=>"macos",Self::Android=>"android"}}
+    fn wire(self)->&'static str{match self{Self::Linux=>"linux",Self::Macos=>"macos",Self::Android=>"android",Self::Windows=>"windows"}}
 }
 #[derive(Debug,PartialEq,Eq)]
 pub enum EnrollmentError { Invalid, Store }

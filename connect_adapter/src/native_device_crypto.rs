@@ -25,7 +25,7 @@ fn exact<const N:usize>(bytes:Vec<u8>)->Result<[u8;N],()>{
 }
 impl<N:NativeKeyOps> NativeDeviceCrypto<N>{
     pub fn bind(mut native:N,expected:Platform)->Result<Self,()>{
-        if !matches!(expected,Platform::Macos|Platform::Android)||native.platform()!=expected{return Err(());}
+        if !matches!(expected,Platform::Macos|Platform::Android|Platform::Windows)||native.platform()!=expected{return Err(());}
         let pinned=exact(native.public_key()?)?;
         Ok(Self{native,pinned})
     }
@@ -65,7 +65,7 @@ mod tests {
     }
     fn fake(platform:Platform)->Fake{Fake{platform,key:vec![1;32],signature:vec![4;64],rotate_on_sign:false}}
     #[test] fn accepts_only_exact_supported_platform_and_shapes(){
-        for p in [Platform::Macos,Platform::Android]{
+        for p in [Platform::Macos,Platform::Android,Platform::Windows]{
             let mut b=NativeDeviceCrypto::bind(fake(p),p).unwrap();
             assert_eq!(b.public_key(),Ok([1;32]));
             assert_eq!(b.sha256(b"test"),Ok([3;32]));
@@ -74,6 +74,8 @@ mod tests {
             assert!(b.sign_ed25519(&[1;4097]).is_err());
         }
         assert!(NativeDeviceCrypto::bind(fake(Platform::Android),Platform::Macos).is_err());
+        assert!(NativeDeviceCrypto::bind(fake(Platform::Windows),Platform::Macos).is_err());
+        assert!(NativeDeviceCrypto::bind(fake(Platform::Android),Platform::Windows).is_err());
         assert!(NativeDeviceCrypto::bind(fake(Platform::Linux),Platform::Linux).is_err());
         let mut bad=fake(Platform::Macos);bad.key=vec![1;31];
         assert!(NativeDeviceCrypto::bind(bad,Platform::Macos).is_err());
