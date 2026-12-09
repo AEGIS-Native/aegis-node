@@ -19,10 +19,17 @@ fn b64url(b:&[u8])->String{
 // browser alone is intentionally blocked until that contract is resolved.
 pub(crate) struct Selection<'a>{pub owner:&'a str,pub agent:&'a str,pub label:&'a str}
 pub(crate) fn pair<V,C,R,B,T,F>(selection:Selection<'_>,vault:&mut V,crypto:&mut C,
-    mut random:R,open_browser:B,mut clock:T,dispatch:F)->Result<PairingReceipt,EnrollError>
+    random:R,open_browser:B,clock:T,dispatch:F)->Result<PairingReceipt,EnrollError>
 where V:PersonalEnrollmentVault,C:DeviceCrypto,R:FnMut(&mut [u8])->Result<(),()>,
     B:FnOnce(&str)->Result<(),()>,T:FnMut()->u64,
     F:FnOnce(&str,&[(&str,&str)])->Result<Vec<u8>,()>{
+    pair_with_return(selection,vault,crypto,random,open_browser,clock,dispatch,||{})
+}
+fn pair_with_return<V,C,R,B,T,F,H>(selection:Selection<'_>,vault:&mut V,crypto:&mut C,
+    mut random:R,open_browser:B,mut clock:T,dispatch:F,on_return:H)->Result<PairingReceipt,EnrollError>
+where V:PersonalEnrollmentVault,C:DeviceCrypto,R:FnMut(&mut [u8])->Result<(),()>,
+    B:FnOnce(&str)->Result<(),()>,T:FnMut()->u64,
+    F:FnOnce(&str,&[(&str,&str)])->Result<Vec<u8>,()>,H:FnOnce(){
     if !node_enrollment::id(selection.owner,"own_")||!node_enrollment::id(selection.agent,"agt_"){
         return Err(EnrollError::Invalid);
     }
@@ -41,8 +48,13 @@ where V:PersonalEnrollmentVault,C:DeviceCrypto,R:FnMut(&mut [u8])->Result<(),()>
     let url=Secret(windows_loopback::authorize_url(&p,selection.label,crypto).map_err(|_|EnrollError::Invalid)?);
     let end=Instant::now()+Duration::from_secs(600);
     open_browser(&url.0).map_err(|_|EnrollError::Invalid)?;
-    let returned=listener.wait(&p,end.saturating_duration_since(Instant::now()))
-        .map_err(|_|EnrollError::Invalid)?;
+    let returned=listener.wait(&p,end.saturating_duration_since(Instant::now()));
+    // Valid consent return (including explicit denial) only. No focus
+    // change on invalid, unsolicited or expired callbacks.
+    if returned.is_ok()||returned.as_ref().err().is_some_and(|e|e.kind()==std::io::ErrorKind::PermissionDenied){
+        on_return();
+    }
+    let returned=returned.map_err(|_|EnrollError::Invalid)?;
     windows_pairing::exchange(vault,&p,&returned.borrowed(),crypto,&mut clock,dispatch)
 }
 
@@ -84,6 +96,39 @@ mod native{
     #[link(name="shell32")]
     extern "system"{fn ShellExecuteW(window:*mut c_void,operation:*const u16,file:*const u16,
         parameters:*const u16,directory:*const u16,show:i32)->*mut c_void;}
+    #[repr(C)]
+    struct FlashInfo{size:u32,window:*mut c_void,flags:u32,count:u32,timeout:u32}
+    #[link(name="user32")]
+    extern "system"{
+        fn IsWindow(window:*mut c_void)->i32;
+        fn GetWindowThreadProcessId(window:*mut c_void,pid:*mut u32)->u32;
+        fn IsIconic(window:*mut c_void)->i32;
+        fn ShowWindowAsync(window:*mut c_void,command:i32)->i32;
+        fn SetForegroundWindow(window:*mut c_void)->i32;
+        fn FlashWindowEx(info:*mut FlashInfo)->i32;
+        fn GetAncestor(window:*mut c_void,flags:u32)->*mut c_void;
+    }
+    // Only the owner host's own top-level window, never a remote HWND,
+    // browser process, focus-stealing injection or synthetic input.
+    fn own_window(window:*mut c_void)->bool{
+        if window.is_null(){return false;}
+        let mut pid=0;
+        unsafe{IsWindow(window)!=0&&GetWindowThreadProcessId(window,&mut pid)!=0&&
+            pid==std::process::id()&&GetAncestor(window,2)==window}
+    }
+    fn return_to_window(window:*mut c_void){
+        if !own_window(window){return;}
+        unsafe{
+            if IsIconic(window)!=0{ShowWindowAsync(window,9);}
+            // Windows may lawfully deny foreground activation; notify
+            // on the taskbar instead. Never bypass foreground policy.
+            if SetForegroundWindow(window)==0{
+                let mut info=FlashInfo{size:std::mem::size_of::<FlashInfo>() as u32,
+                    window,flags:3,count:3,timeout:0};
+                FlashWindowEx(&mut info);
+            }
+        }
+    }
     fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain(Some(0)).collect()}
     fn random(out:&mut [u8])->Result<(),()>{
         if out.len()!=32{return Err(());}
@@ -107,25 +152,26 @@ mod native{
     // before the browser is opened. No auto-provision on pairing.
     // Windows UI cancellation/foreground restoration remain host gates.
     pub(crate) fn pair_native<T>(selection:Selection<'_>,receipt_dir:&Path,
-        key_dir:&Path,slot_tag:&[u8;32],clock:T)->Result<PairingReceipt,EnrollError>
+        key_dir:&Path,slot_tag:&[u8;32],window:*mut c_void,clock:T)->Result<PairingReceipt,EnrollError>
+    where T:FnMut()->u64{
+        if receipt_dir==key_dir||!own_window(window){return Err(EnrollError::Invalid);}
+        let mut crypto=bind_existing(key_dir,slot_tag)?;
+        let mut vault=windows_pairing::NativeVault::new(receipt_dir);
+        pair_with_return(selection,&mut vault,&mut crypto,random,open_browser,clock,
+            crate::windows_https::dispatch,||return_to_window(window))
+    }
+
+    // Same exact protected slot and fixed origin as fresh pairing.
+    // The real WinHTTP node status path is fixed here; no arbitrary
+    // caller-supplied dispatcher, retry, repair or work grant.
+    pub(crate) fn recover_native<T>(selection:Selection<'_>,receipt_dir:&Path,
+        key_dir:&Path,slot_tag:&[u8;32],clock:T)
+        ->Result<(PairingReceipt,node_enrollment::StatusEvidence),EnrollError>
     where T:FnMut()->u64{
         if receipt_dir==key_dir{return Err(EnrollError::Invalid);}
         let mut crypto=bind_existing(key_dir,slot_tag)?;
-        let mut vault=windows_pairing::NativeVault::new(receipt_dir);
-        pair(selection,&mut vault,&mut crypto,random,open_browser,clock,crate::windows_https::dispatch)
-    }
-
-    // Same exact protected slot and fixed origin as fresh pairing. Host
-    // still supplies authenticated Connect status dispatch. Never fall back
-    // to pairing on recovery failure or return a work grant.
-    pub(crate) fn recover_native<F,T>(selection:Selection<'_>,receipt_dir:&Path,
-        key_dir:&Path,slot_tag:&[u8;32],clock:T,dispatch:F)
-        ->Result<(PairingReceipt,node_enrollment::StatusEvidence),EnrollError>
-    where T:FnMut()->u64,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>{
-        if receipt_dir==key_dir{return Err(EnrollError::Invalid);}
-        let mut crypto=bind_existing(key_dir,slot_tag)?;
         windows_pairing::recover_native_status(receipt_dir,ORIGIN,selection.owner,selection.agent,
-            &mut crypto,clock,dispatch)
+            &mut crypto,clock,crate::windows_https::dispatch_status)
     }
 
     #[cfg(test)]
@@ -137,11 +183,11 @@ mod native{
             let root=std::env::temp_dir().join(format!("aegis-missing-pair-slot-{}",std::process::id()));
             let keys=root.join("keys");let receipts=root.join("receipts");
             assert!(!root.exists());
-            assert!(pair_native(selection(),&receipts,&keys,&[0;32],||panic!("no clock")).is_err());
-            assert!(pair_native(selection(),&receipts,&keys,&[1;32],||panic!("no clock")).is_err());
-            assert!(recover_native(selection(),&receipts,&keys,&[1;32],||panic!("no clock"),
-                |_,_|panic!("no dispatch")).is_err());
-            assert!(pair_native(selection(),&keys,&keys,&[1;32],||panic!("no clock")).is_err());
+            assert!(bind_existing(&keys,&[0;32]).is_err());
+            assert!(bind_existing(&keys,&[1;32]).is_err());
+            assert!(recover_native(selection(),&receipts,&keys,&[1;32],||panic!("no clock")).is_err());
+            assert!(pair_native(selection(),&receipts,&keys,&[1;32],ptr::null_mut(),||panic!("no clock")).is_err());
+            assert!(!own_window(ptr::null_mut()));
             assert!(!root.exists());
         }
     }

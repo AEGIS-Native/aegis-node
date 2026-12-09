@@ -1,5 +1,5 @@
-//! Internal Windows OAuth HTTPS transport. No generic URL or credential
-//! export API; exactly one application-level POST to the configured staging
+//! Internal Windows OAuth and node-status HTTPS transport. No generic URL
+//! or credential export API; one application-level POST to the configured staging
 //! Hub. Default Windows certificate/hostname verification is retained.
 //! No actual network call in fixtures, no production activation.
 use crate::windows_loopback::encode;
@@ -22,6 +22,38 @@ fn form(origin:&str,fields:&[(&str,&str)])->Result<Body,()>{
         unsafe{for b in encoded.as_bytes_mut(){std::ptr::write_volatile(b,0);}}
     }
     if out.0.len()>8192{return Err(());}Ok(out)
+}
+// Match the existing Android native identity.node.status contract:
+ // the node bearer is only an Authorization header, the envelope payload
+ // is empty, and the request is read-only.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatusInput<'a>{#[serde(borrow)]credential:&'a str}
+fn status_input<'a>(origin:&str,payload:&'a [u8])->Result<&'a str,()>{
+    if origin!=ORIGIN||payload.is_empty()||payload.len()>1024{return Err(());}
+    let r:StatusInput<'_>=serde_json::from_slice(payload).map_err(|_|())?;
+    let s=r.credential.strip_prefix("aaw_nod_").ok_or(())?;
+    let (a,b)=s.split_once('_').ok_or(())?;
+    if a.len()!=12||b.len()!=48||!a.bytes().chain(b.bytes()).all(crate::node_enrollment::lower_hex){return Err(());}
+    Ok(r.credential)
+}
+fn status_body(request_id:&str)->Result<Body,()>{
+    if request_id.len()!=68||!request_id.strip_prefix("req_").is_some_and(|s|s.bytes().all(crate::node_enrollment::lower_hex)){return Err(());}
+    Ok(Body(serde_json::to_vec(&serde_json::json!({
+        "schema_version":"aegis.hearthwork.v0","request_id":request_id,
+        "idempotency_key":null,"expected_revision":null,
+        "capability_requirements":[],"payload":{}
+    })).map_err(|_|())?))
+}
+fn status_data(raw:&[u8])->Result<Vec<u8>,()>{
+    if raw.is_empty()||raw.len()>12_000{return Err(());}
+    let v:serde_json::Value=serde_json::from_slice(raw).map_err(|_|())?;
+    if v["schema_version"]!="aegis.hearthwork.v0"||v["status"]!="OK"||
+        v.get("error")!=Some(&serde_json::Value::Null)||
+        v["provenance"]["source_of_truth"]!="c05_do"||
+        !v["provenance"]["authoritative_ref"].as_str().is_some_and(|s|!s.is_empty())||
+        !v["data"].is_object(){return Err(());}
+    serde_json::to_vec(&v["data"]).map_err(|_|())
 }
 #[cfg(windows)]
 mod native{
@@ -56,8 +88,30 @@ mod native{
     // not a guarantee of total wall-clock cancellation during a system call.
     // The single-use exchange treats any timeout as uncertain, never retries.
     fn deadline(start:Instant)->Result<(),()>{if start.elapsed()>=Duration::from_secs(20){Err(())}else{Ok(())}}
+    struct Header(Vec<u16>);
+    impl Drop for Header{fn drop(&mut self){for n in &mut self.0{unsafe{std::ptr::write_volatile(n,0);}}}}
+    #[derive(Clone,Copy)]
+    enum Endpoint{Token,NodeStatus}
+    impl Endpoint{
+        fn path(&self)->&'static str{match self{Self::Token=>"/oauth/token",Self::NodeStatus=>"/api/v2/hw/identity.node.status"}}
+        fn content_type(&self)->&'static str{match self{Self::Token=>"application/x-www-form-urlencoded",Self::NodeStatus=>"application/json"}}
+    }
     pub(crate) fn dispatch(origin:&str,fields:&[(&str,&str)])->Result<Vec<u8>,()>{
-        let mut body=form(origin,fields)?;let start=Instant::now();
+        post(Endpoint::Token,form(origin,fields)?,None)
+    }
+    pub(crate) fn dispatch_status(origin:&str,payload:&[u8])->Result<Vec<u8>,()>{
+        let credential=status_input(origin,payload)?;
+        #[link(name="bcrypt")]
+        extern "system"{fn BCryptGenRandom(algorithm:*mut c_void,buffer:*mut u8,length:u32,flags:u32)->i32;}
+        let mut nonce=[0u8;32];
+        if unsafe{BCryptGenRandom(ptr::null_mut(),nonce.as_mut_ptr(),32,2)}!=0||nonce==[0;32]{return Err(());}
+        let id=format!("req_{}",nonce.iter().map(|b|format!("{b:02x}")).collect::<String>());
+        let raw=Body(post(Endpoint::NodeStatus,status_body(&id)?,Some(credential))?);
+        status_data(&raw.0)
+    }
+    fn post(endpoint:Endpoint,mut body:Body,bearer:Option<&str>)->Result<Vec<u8>,()>{
+        if matches!(endpoint,Endpoint::NodeStatus)!=bearer.is_some(){return Err(());}
+        let start=Instant::now();
         let agent=wide("AegisNode-Windows/0.1");
         // Explicit direct HTTPS only. Enterprise proxy support is a separate
         // host policy; never silently use browser cookies or credentials.
@@ -70,16 +124,22 @@ mod native{
         option(&session,84,TLS12|TLS13)?;
         let host=wide(HOST);
         let connection=Handle::new(unsafe{WinHttpConnect(session.0,host.as_ptr(),443,0)})?;
-        let method=wide("POST");let path=wide("/oauth/token");
+        let method=wide("POST");let path=wide(endpoint.path());
         let request=Handle::new(unsafe{WinHttpOpenRequest(connection.0,method.as_ptr(),path.as_ptr(),
             ptr::null(),ptr::null(),ptr::null(),0x00800000)})?;
         // WINHTTP_OPTION_DISABLE_FEATURE: cookies, redirects, automatic
         // authentication and keepalive. Reject 3xx rather than resending.
         option(&request,63,1|2|4|8)?;
-        let headers=wide("Content-Type: application/x-www-form-urlencoded\r\nAccept: application/json\r\nCache-Control: no-store\r\n");
+        let mut headers=Header(format!("Content-Type: {}\r\nAccept: application/json\r\nCache-Control: no-store\r\n",
+            endpoint.content_type()).encode_utf16().collect());
+        if let Some(b)=bearer{
+            headers.0.extend("Authorization: Bearer ".encode_utf16());
+            headers.0.extend(b.encode_utf16());headers.0.extend("\r\n".encode_utf16());
+        }
+        headers.0.push(0);
         let len=body.0.len() as u32;
         deadline(start)?;
-        ok(unsafe{WinHttpSendRequest(request.0,headers.as_ptr(),(headers.len()-1) as u32,
+        ok(unsafe{WinHttpSendRequest(request.0,headers.0.as_ptr(),(headers.0.len()-1) as u32,
             body.0.as_mut_ptr().cast(),len,len,0)})?;
         deadline(start)?;
         ok(unsafe{WinHttpReceiveResponse(request.0,ptr::null_mut())})?;
@@ -104,7 +164,7 @@ mod native{
     }
 }
 #[cfg(windows)]
-pub(crate) use native::dispatch;
+pub(crate) use native::{dispatch,dispatch_status};
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -112,6 +172,30 @@ mod tests{
         ("grant_type","authorization_code"),("client_id",CLIENT),("code","synthetic"),
         ("redirect_uri","http://127.0.0.1:49331/device/return"),("code_verifier","synthetic"),
         ("device_issued_at","100"),("device_signature","a+b/=")]}
+    #[test]fn node_status_uses_only_exact_node_bearer_and_read_envelope(){
+        let key=format!("aaw_nod_{}_{}","1".repeat(12),"2".repeat(48));
+        let raw=serde_json::to_vec(&serde_json::json!({"credential":key})).unwrap();
+        assert_eq!(status_input(ORIGIN,&raw).unwrap(),key);
+        assert!(status_input("https://other.example",&raw).is_err());
+        assert!(status_input(ORIGIN,br#"{"credential":"aaw_agt_invalid"}"#).is_err());
+        assert!(status_input(ORIGIN,&serde_json::to_vec(&serde_json::json!({"credential":key,"extra":1})).unwrap()).is_err());
+        let body=status_body(&format!("req_{}","3".repeat(64))).unwrap();
+        let v:serde_json::Value=serde_json::from_slice(&body.0).unwrap();
+        assert_eq!(v["payload"],serde_json::json!({}));
+        assert!(v["idempotency_key"].is_null());
+        assert!(!String::from_utf8_lossy(&body.0).contains(&key));
+    }
+    #[test]fn status_requires_authoritative_success_envelope(){
+        let v=serde_json::json!({"schema_version":"aegis.hearthwork.v0","status":"OK",
+            "error":null,"provenance":{"source_of_truth":"c05_do","authoritative_ref":"fixture"},
+            "data":{"node":{}}});
+        assert_eq!(status_data(&serde_json::to_vec(&v).unwrap()).unwrap(),br#"{"node":{}}"#);
+        for (field,value) in [("status",serde_json::json!("DEGRADED")),("error",serde_json::json!({})),
+            ("provenance",serde_json::json!({"source_of_truth":"cache"}))]{
+            let mut bad=v.clone();bad[field]=value;
+            assert!(status_data(&serde_json::to_vec(&bad).unwrap()).is_err());
+        }
+    }
     #[test]fn exact_form_and_encoding(){
         let body=form(ORIGIN,&fields()).unwrap();
         let s=std::str::from_utf8(&body.0).unwrap();
