@@ -3,6 +3,9 @@
 #[cfg(any(unix, windows, test))]
 #[path = "device_snapshot.rs"]
 mod snapshot;
+#[cfg(windows)]
+#[path = "windows_snapshot.rs"]
+mod windows_snapshot;
 #[cfg(unix)]
 #[path = "device_store.rs"]
 pub mod store;
