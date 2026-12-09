@@ -43,6 +43,14 @@ Host commands (explicit owner actions):
   uncertain exchanges.
 - status: fresh authenticated node status, original ledger inspection and
   pinned Worker hash verification. Prints only diagnostic state.
+- recover-claim: historical claim receipt for the original locked CPU hold.
+  No join or refund, UNKNOWN and positive results retain the hold.
+- recover-return: supply the original lease ID after the normal arguments.
+  Uses only an exact existing candidate and its private original spool/send
+  intent, validates original hashes and sealed identity, then reads review.get.
+  No intent means UNKNOWN; incomplete or different records fail closed.
+  No spool creation, submit, credit, settlement or capability advertisement.
+  The Windows production spool writer is still a gated follow-up.
 - turn-preflight: specify one exact issue ID after the existing arguments.
   Reuse the common CPU contract validation with the sealed agent identity;
   read only, then report the blocked turn, exit 3. No remote claims,

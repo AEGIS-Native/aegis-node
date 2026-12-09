@@ -11,6 +11,7 @@ use std::path::PathBuf;
 pub use crate::windows_cancel::PairCancellation;
 pub use crate::exact_cpu_contract::ExactCpuSelection;
 pub use crate::claim_receipt::ClaimReceipt;
+pub use crate::return_receipt::ReturnState;
 pub use aegis_node_core::device::windows_runtime::InstallStage;
 
 pub struct WindowsInstallation{
@@ -173,6 +174,13 @@ impl WindowsHost{
         let i=&self.installation;
         windows_browser::recover_claim(self.selection(),&i.receipt_dir,&i.key_dir,
             &i.slot_tag,clock,&self._guard).map_err(|_|HostError::StatusUnverified)
+    }
+    /// Historical receipt only: original candidate, original immutable
+    /// spool and send intent, same sealed identity. No write or settlement.
+    pub fn recover_return_receipt(&mut self,lease:&str,clock:impl FnMut()->u64)->Result<ReturnState,HostError>{
+        let i=&self.installation;
+        windows_browser::recover_return(self.selection(),&i.receipt_dir,&i.key_dir,
+            &i.slot_tag,clock,&self._guard,lease).map_err(|_|HostError::StatusUnverified)
     }
     /// One owner-pinned read-only mission selection. No claim or execution.
     pub fn inspect_selected(&mut self,issue:Option<&str>,mut clock:impl FnMut()->u64,

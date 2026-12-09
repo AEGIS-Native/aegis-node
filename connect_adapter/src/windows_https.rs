@@ -100,10 +100,10 @@ mod native{
     struct Header(Vec<u16>);
     impl Drop for Header{fn drop(&mut self){for n in &mut self.0{unsafe{std::ptr::write_volatile(n,0);}}}}
     #[derive(Clone,Copy)]
-    enum Endpoint{Token,NodeStatus,AgentSettings,ExactIssue}
+    enum Endpoint{Token,NodeStatus,AgentSettings,ExactIssue,ExecutionReceipt}
     impl Endpoint{
-        fn path(&self)->&'static str{match self{Self::Token=>"/oauth/token",Self::NodeStatus=>"/api/v2/hw/identity.node.status",Self::AgentSettings=>"/api/v2/hw/agent.settings.get",Self::ExactIssue=>"/api/v2/hw/contract.get"}}
-        fn content_type(&self)->&'static str{match self{Self::Token=>"application/x-www-form-urlencoded",Self::NodeStatus|Self::AgentSettings|Self::ExactIssue=>"application/json"}}
+        fn path(&self)->&'static str{match self{Self::Token=>"/oauth/token",Self::NodeStatus=>"/api/v2/hw/identity.node.status",Self::AgentSettings=>"/api/v2/hw/agent.settings.get",Self::ExactIssue=>"/api/v2/hw/contract.get",Self::ExecutionReceipt=>"/api/v2/hw/review.get"}}
+        fn content_type(&self)->&'static str{match self{Self::Token=>"application/x-www-form-urlencoded",Self::NodeStatus|Self::AgentSettings|Self::ExactIssue|Self::ExecutionReceipt=>"application/json"}}
     }
     pub(crate) fn dispatch(origin:&str,fields:&[(&str,&str)])->Result<Vec<u8>,()>{
         post(Endpoint::Token,form(origin,fields)?,None)
@@ -131,6 +131,18 @@ mod native{
         let payload=serde_json::json!({"issue_id":hold.mission,"claim_receipt":{"retry_key":hold.key,
             "resource_profile":aegis_node_core::admission::CPU_TIME_US_V1}});
         let raw=Body(post(Endpoint::ExactIssue,envelope_body(&id,payload)?,Some(credential))?);
+        status_data(&raw.0)
+    }
+    pub(crate) fn dispatch_return_receipt(origin:&str,credential:&str,payload:serde_json::Value)->Result<Vec<u8>,()>{
+        if origin!=ORIGIN||!valid_bearer(credential,"aaw_agt_")||
+            !payload.get("execution_receipt").is_some_and(|v|v.is_object())||
+            !payload.get("issue_id").and_then(|v|v.as_str()).is_some_and(crate::exact_cpu_contract::safe_id){
+            return Err(());
+        }
+        let id=request_id()?;
+        let body=envelope_body(&id,payload)?;
+        if body.0.len()>262144{return Err(());}
+        let raw=Body(post(Endpoint::ExecutionReceipt,body,Some(credential))?);
         status_data(&raw.0)
     }
     fn request_id()->Result<String,()>{
@@ -201,7 +213,7 @@ mod native{
     }
 }
 #[cfg(windows)]
-pub(crate) use native::{dispatch,dispatch_status,dispatch_agent_settings,dispatch_exact_issue,dispatch_claim_receipt};
+pub(crate) use native::{dispatch,dispatch_status,dispatch_agent_settings,dispatch_exact_issue,dispatch_claim_receipt,dispatch_return_receipt};
 #[cfg(test)]
 mod tests{
     use super::*;

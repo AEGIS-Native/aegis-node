@@ -197,7 +197,7 @@ mod native{
         if receipt_dir==key_dir{return Err(EnrollError::Invalid);}
         let mut crypto=bind_existing(key_dir,slot_tag)?;
         let (_,_,receipt)=windows_pairing::recover_native_read(receipt_dir,ORIGIN,selection.owner,selection.agent,
-            &mut crypto,clock,crate::windows_https::dispatch_status,|r,bearer|{
+            &mut crypto,clock,crate::windows_https::dispatch_status,|r,bearer,_handle|{
                 installation.with_original_claim(&r.binding.identity.node,selection.agent,|hold|{
                     let raw=crate::windows_https::dispatch_claim_receipt(ORIGIN,bearer,hold)
                         .map_err(|_|EnrollError::Uncertain)?;
@@ -205,6 +205,27 @@ mod native{
                 }).ok_or(EnrollError::Invalid)?
             })?;
         Ok(receipt)
+    }
+
+    pub(crate) fn recover_return<T>(selection:Selection<'_>,receipt_dir:&Path,
+        key_dir:&Path,slot_tag:&[u8;32],clock:T,
+        installation:&aegis_node_core::device::windows_runtime::InstallationGuard,lease:&str)
+        ->Result<crate::return_receipt::ReturnState,EnrollError>
+    where T:FnMut()->u64{
+        if receipt_dir==key_dir||!crate::exact_cpu_contract::safe_id(lease){return Err(EnrollError::Invalid);}
+        let mut crypto=bind_existing(key_dir,slot_tag)?;
+        let (_,_,state)=windows_pairing::recover_native_read(receipt_dir,ORIGIN,selection.owner,selection.agent,
+            &mut crypto,clock,crate::windows_https::dispatch_status,|r,bearer,handle|{
+                let found=installation.with_original_return(&r.binding.identity.node,selection.agent,lease,|c,raw,intent|{
+                    let payload=crate::return_receipt::fixed_return_payload(raw,intent,c,ORIGIN,handle,
+                        DeviceKeyVault::sha256).map_err(|_|EnrollError::Invalid)?;
+                    let reply=crate::windows_https::dispatch_return_receipt(ORIGIN,bearer,payload)
+                        .map_err(|_|EnrollError::Uncertain)?;
+                    crate::return_receipt::parse_fixed_return(&reply,c).map_err(|_|EnrollError::Invalid)
+                }).ok_or(EnrollError::Invalid)?;
+                found.unwrap_or(Ok(crate::return_receipt::ReturnState::Unknown))
+            })?;
+        Ok(state)
     }
 
     #[cfg(test)]
@@ -228,7 +249,7 @@ mod native{
 
 // Internal trusted host entry points; no public remote or CLI signer API.
 #[cfg(windows)]
-pub(crate) use native::{pair_native,recover_native,recover_selected,recover_claim};
+pub(crate) use native::{pair_native,recover_native,recover_selected,recover_claim,recover_return};
 
 #[cfg(test)]
 mod tests{
