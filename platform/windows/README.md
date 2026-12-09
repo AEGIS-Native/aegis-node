@@ -15,8 +15,12 @@ The owner installer must provide four distinct, absolute private NTFS
 directories (key, receipt, original CPU ledger, worker), the existing
 protected device slot identifier, independently authenticated worker release
 SHA256, and the selected owner and agent IDs. Do not use mission-supplied
-configuration. Existing key and ledger provisioning remain owner gates;
-the host never creates a new identity or ledger on an open failure.
+configuration. Existing key provisioning remains an owner gate. The explicit same-process
+first-pairing continuation can create the original CPU ledger once, after
+fresh authenticated status and a separately owner-selected allocation.
+It consumes its install ticket even on failure and refuses nonempty roots.
+It is not exposed as an automatic repair or a retry command. The host
+never creates a new identity or ledger on an open failure.
 
 Host commands (explicit owner actions):
 - install-check: checks the four existing private NTFS roots by physical

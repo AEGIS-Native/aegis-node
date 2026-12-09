@@ -23,7 +23,7 @@ pub struct WindowsInstallation{
     pub label:String,
 }
 #[derive(Debug,PartialEq,Eq)]
-pub enum HostError{Configuration,Cancelled,PairingUnverified,StatusUnverified}
+pub enum HostError{Configuration,Cancelled,PairingUnverified,StatusUnverified,InitialLedgerUnverified}
 #[derive(Debug)]
 pub struct HostInspection{
     pub binding:EnrollmentBinding,
@@ -38,7 +38,11 @@ impl HostInspection{
     // bounded CPU semantics and independent installation/runtime gates pass.
     pub const fn execution_enabled(&self)->bool{false}
 }
-pub struct WindowsHost{installation:WindowsInstallation,_guard:InstallationGuard}
+/// Explicit installer-selected initial allocation, never a default or
+/// a value inferred from host capacity, mission requirements or Hub data.
+pub struct InitialCpuAllocation{pub cpu_us:u64,pub expires_at_ms:u64,pub max_leases:usize}
+pub struct WindowsHost{installation:WindowsInstallation,_guard:InstallationGuard,
+    fresh_pairing:Option<EnrollmentBinding>}
 impl WindowsHost{
     pub fn open_installation(installation:WindowsInstallation)->Result<Self,HostError>{
         let dirs=[&installation.key_dir,&installation.receipt_dir,&installation.ledger_dir,&installation.worker_dir];
@@ -59,7 +63,7 @@ impl WindowsHost{
         let guard=inspect_installation_roots(&installation.key_dir,&installation.receipt_dir,
             &installation.ledger_dir,&installation.worker_dir,installation.worker_release_sha256)
             .ok_or(HostError::Configuration)?;
-        Ok(Self{installation,_guard:guard})
+        Ok(Self{installation,_guard:guard,fresh_pairing:None})
     }
     fn selection(&self)->Selection<'_>{Selection{owner:&self.installation.owner,
         agent:&self.installation.agent,label:&self.installation.label}}
@@ -73,11 +77,37 @@ impl WindowsHost{
     pub fn pair_cancellable(&mut self,window:usize,clock:impl FnMut()->u64,
         cancel:&PairCancellation)->Result<EnrollmentBinding,HostError>{
         if cancel.cancelled(){return Err(HostError::Cancelled);}
+        // Do not carry a prior fresh-install ticket into another attempt.
+        self.fresh_pairing=None;
         let i=&self.installation;
         let receipt=windows_browser::pair_native(self.selection(),&i.receipt_dir,&i.key_dir,
             &i.slot_tag,window as *mut std::ffi::c_void,clock,cancel)
             .map_err(|_|if cancel.cancelled(){HostError::Cancelled}else{HostError::PairingUnverified})?;
+        self.fresh_pairing=Some(receipt.binding.clone());
         Ok(receipt.binding)
+    }
+    /// Same-process one-shot first-install continuation after successful
+    /// pairing. Recovered/previous receipts cannot create a replacement
+    /// ledger. The owner explicitly supplies the allocation; no activation.
+    /// Consume the fresh ticket even on failure; reconcile, do not retry.
+    pub fn initialize_after_fresh_pairing(&mut self,allocation:InitialCpuAllocation,
+        mut clock:impl FnMut()->u64)->Result<(),HostError>{
+        let original=self.fresh_pairing.take().ok_or(HostError::InitialLedgerUnverified)?;
+        let i=&self.installation;
+        let (r,e)=windows_browser::recover_native(self.selection(),&i.receipt_dir,&i.key_dir,
+            &i.slot_tag,&mut clock).map_err(|_|HostError::StatusUnverified)?;
+        let now=clock();
+        if original.identity!=r.binding.identity||original.platform!=r.binding.platform||
+            original.credential_id!=r.binding.credential_id||
+            original.public_key_b64!=r.binding.public_key_b64||original.expires_at_ms!=r.binding.expires_at_ms||
+            verified_status_deadline(&r.binding,&e,20_000,now).is_none()||
+            allocation.expires_at_ms<=now||allocation.expires_at_ms>r.binding.expires_at_ms||
+            allocation.expires_at_ms>r.agent_expires_at_ms||
+            !self._guard.initialize_fresh_ledger(&r.binding.identity.node,allocation.cpu_us,now,
+                allocation.expires_at_ms,allocation.max_leases){
+            return Err(HostError::InitialLedgerUnverified);
+        }
+        Ok(())
     }
     /// Fresh sealed receipt + exact remote node status, then inspect the
     /// original CPU ledger and pinned Worker package. No implicit pairing,
