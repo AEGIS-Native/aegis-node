@@ -15,12 +15,34 @@ pub mod windows_credential;
 #[cfg(windows)]
 #[path = "windows_key.rs"]
 pub mod windows_key;
+#[cfg(windows)]
+#[path = "windows_cpu_device.rs"]
+mod windows_cpu_device;
 #[cfg(unix)]
 #[path = "device_store.rs"]
 pub mod store;
 use std::collections::BTreeMap;
 use crate::{Attempt, Budget, Candidate, Core, Deny, Phase, Scope};
 use crate::admission::{AdmissionDeny, AdmissionGrant, MissionOffer, Resources, Dimension, Observation, Availability, JSON_SAFE_MAX};
+
+#[cfg(any(unix,windows))]
+use crate::admission::{ProfiledBudget,ProfiledResources};
+// Identical CPU projection used by both OS stores; no second resource policy.
+#[cfg(any(unix,windows))]
+pub(super) fn cpu_projection(required:ProfiledBudget<'_>,owner:ProfiledBudget<'_>,
+        observed:ProfiledResources<'_>,enforced:ProfiledResources<'_>,now:u64)->snapshot::Result<Resources>{
+        use crate::admission::cpu_time_v1_inputs;
+        use snapshot::StoreError;
+        let (need,cap,observed,enforced)=cpu_time_v1_inputs(required,owner,observed,enforced,now)
+            .map_err(|_|StoreError::Device(DeviceDeny::ClaimMismatch))?;
+        let (Some(a),Some(b))=(observed.compute,enforced.compute)else{return Err(StoreError::Device(DeviceDeny::ClaimMismatch));};
+        let (Availability::Available(x),Availability::Available(y))=(a.availability,b.availability)
+            else{return Err(StoreError::Device(DeviceDeny::ClaimMismatch));};
+        let n=x.min(y).min(cap.compute_units);
+        if need.compute_units>n{return Err(StoreError::Device(DeviceDeny::Capacity(Dimension::Compute)));}
+        Ok(Resources{compute:Some(Observation{availability:Availability::Available(n),
+            observed_at_ms:a.observed_at_ms.min(b.observed_at_ms),expires_at_ms:a.expires_at_ms.min(b.expires_at_ms)}),ai:None})
+    }
 
 /// Retain the last trusted sample and its unspent ceiling. A newer sample
 /// can narrow this window but cannot refill capacity without reconciliation.

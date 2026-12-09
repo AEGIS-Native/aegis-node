@@ -4,7 +4,7 @@
 use super::*;
 use std::{fs::{self,File,OpenOptions},io::{Read,Write},path::{Path,PathBuf}};
 use std::os::unix::fs::{OpenOptionsExt,PermissionsExt};
-use crate::admission::{CPU_TIME_US_V1,ProfiledBudget,ProfiledResources,cpu_time_v1_inputs};
+use crate::admission::{CPU_TIME_US_V1,ProfiledBudget,ProfiledResources};
 pub use super::snapshot::StoreError;
 use super::snapshot::{Result,corrupt,encode,decode,MAX_BYTES};
 #[cfg(test)]
@@ -417,15 +417,7 @@ impl CpuTimeDevice{
     // existing durable device's no-refill and single-slot rules.
     fn projection(required:ProfiledBudget<'_>,owner:ProfiledBudget<'_>,
         observed:ProfiledResources<'_>,enforced:ProfiledResources<'_>,now:u64)->Result<Resources>{
-        let (need,cap,observed,enforced)=cpu_time_v1_inputs(required,owner,observed,enforced,now)
-            .map_err(|_|StoreError::Device(DeviceDeny::ClaimMismatch))?;
-        let (Some(a),Some(b))=(observed.compute,enforced.compute)else{return Err(StoreError::Device(DeviceDeny::ClaimMismatch));};
-        let (Availability::Available(x),Availability::Available(y))=(a.availability,b.availability)
-            else{return Err(StoreError::Device(DeviceDeny::ClaimMismatch));};
-        let n=x.min(y).min(cap.compute_units);
-        if need.compute_units>n{return Err(StoreError::Device(DeviceDeny::Capacity(Dimension::Compute)));}
-        Ok(Resources{compute:Some(Observation{availability:Availability::Available(n),
-            observed_at_ms:a.observed_at_ms.min(b.observed_at_ms),expires_at_ms:a.expires_at_ms.min(b.expires_at_ms)}),ai:None})
+        super::cpu_projection(required,owner,observed,enforced,now)
     }
     /// Persist the original stable claim key BEFORE the typed remote claim.
     pub fn hold_claim(&mut self,h:ClaimHold,required:ProfiledBudget<'_>,owner:ProfiledBudget<'_>,
