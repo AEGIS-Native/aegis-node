@@ -4,7 +4,20 @@
 use super::{windows_cpu_device::WindowsCpuDevice,windows_fixed_image::PinnedFixedImage,
     snapshot::StoreError};
 use crate::admission::JSON_SAFE_MAX;
-use std::path::Path;
+use std::{path::Path,fs::File};
+
+/// Holds validated owner-private roots and the expected Worker image.
+/// This is inspection, not signed package provenance or launch authority.
+pub struct InstallationGuard{
+    _roots:Vec<Vec<File>>,
+    _image:PinnedFixedImage,
+}
+pub fn inspect_installation_roots(key:&Path,receipt:&Path,ledger:&Path,package:&Path,
+    release_sha256:[u8;32])->Option<InstallationGuard>{
+    let roots=super::windows_snapshot::distinct_private_roots(&[key,receipt,ledger,package]).ok()?;
+    let image=PinnedFixedImage::open(package,release_sha256).ok()?;
+    Some(InstallationGuard{_roots:roots,_image:image})
+}
 #[derive(Debug,PartialEq,Eq)]
 pub enum WorkerInspection{
     UnverifiedInstallation,RecoveryRequired,WrongNode,ClosedWindow,

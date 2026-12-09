@@ -19,12 +19,19 @@ configuration. Existing key and ledger provisioning remain owner gates;
 the host never creates a new identity or ledger on an open failure.
 
 Host commands (explicit owner actions):
+- install-check: checks the four existing private NTFS roots by physical
+  directory identity and pins the supplied Worker digest. No provisioning,
+  signed provenance proof, or network call.
 - pair: opens the system browser, uses the existing DPAPI signer, accepts the
   validated loopback return, restores the own window when permitted and saves
-  the validated dual receipt. Do not retry uncertain exchanges.
+  the validated dual receipt. Close the window to cancel before exchange;
+  after exchange begins preserve the durable outcome. Do not retry
+  uncertain exchanges.
 - status: fresh authenticated node status, original ledger inspection and
   pinned Worker hash verification. Prints only diagnostic state.
-- turn-preflight: same checks and a blocked turn, exit 3. No remote claims,
+- turn-preflight: specify one exact issue ID after the existing arguments.
+  Reuse the common CPU contract validation with the sealed agent identity;
+  read only, then report the blocked turn, exit 3. No remote claims,
   execution, submissions or capability advertisements.
 
 No Windows tests, build, install or LAND have been performed by this

@@ -96,23 +96,34 @@ mod windows{
     pub fn run()->i32{
         let args:Vec<_>=std::env::args_os().skip(1).collect();
         let Some(command)=args.first().and_then(|a|a.to_str())else{return usage();};
-        if !matches!(command,"pair"|"status"|"turn-preflight"){return usage();}
-        let Some(i)=config(&args[1..])else{return usage();};
+        if !matches!(command,"pair"|"status"|"install-check"|"turn-preflight"){return usage();}
+        let issue=if command=="turn-preflight"{
+            if args.len()!=11{return usage();}
+            match args[10].to_str(){Some(v)=>Some(v),None=>return usage()}
+        }else{if args.len()!=10{return usage();}None};
+        let Some(i)=config(&args[1..10])else{return usage();};
         let Ok(mut host)=WindowsHost::open_installation(i)else{eprintln!("installation_unverified");return 1;};
+        if command=="install-check"{
+            println!("private_roots_and_worker_hash_verified=true execution_enabled=false");
+            return 0;
+        }
         if command=="pair"{return pair(host);}
         // Fresh node state and installed worker/ledger, never claim or
         // submit. No IDs, filesystem paths, slot tags or credentials printed.
-        match host.recover_and_inspect(now,20_000){
+        match host.inspect_selected(issue,now,20_000){
             Ok(v)=>{
                 println!("node_status_verified=true worker={:?} execution_enabled=false",v.worker);
-                if command=="turn-preflight"{println!("turn=blocked_pending_hub_bounded_cpu_contract");return 3;}
+                if command=="turn-preflight"{
+                    println!("exact_mission_read_verified={} turn=blocked_pending_hub_bounded_cpu_contract",v.selected.is_some());
+                    return 3;
+                }
                 0
             }
             Err(_)=>{eprintln!("node_status_unverified execution_enabled=false");1}
         }
     }
     fn usage()->i32{
-        eprintln!("TEST ONLY: aegis-node-windows-host <pair|status|turn-preflight> <key-dir> <receipt-dir> <ledger-dir> <worker-dir> <slot-tag-hex> <worker-sha256> <owner-id> <agent-id> <label>");
+        eprintln!("TEST ONLY: aegis-node-windows-host <install-check|pair|status|turn-preflight> <key-dir> <receipt-dir> <ledger-dir> <worker-dir> <slot-tag-hex> <worker-sha256> <owner-id> <agent-id> <label> [issue-id for turn-preflight]");
         2
     }
     #[cfg(test)]mod tests{

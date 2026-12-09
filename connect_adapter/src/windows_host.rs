@@ -5,9 +5,11 @@
 use crate::{windows_browser::{self,Selection},personal_enrollment::EnrollError,
     node_enrollment::{EnrollmentBinding,StatusEvidence},
     device_authority::verified_status_deadline};
-use aegis_node_core::device::windows_runtime::{inspect_installed_worker,WorkerInspection};
+use aegis_node_core::device::windows_runtime::{inspect_installed_worker,WorkerInspection,
+    inspect_installation_roots,InstallationGuard};
 use std::path::PathBuf;
 pub use crate::windows_cancel::PairCancellation;
+pub use crate::exact_cpu_contract::ExactCpuSelection;
 
 pub struct WindowsInstallation{
     pub key_dir:PathBuf,
@@ -29,13 +31,14 @@ pub struct HostInspection{
     pub agent_credential_id:String,
     pub agent_expires_at_ms:u64,
     pub worker:WorkerInspection,
+    pub selected:Option<ExactCpuSelection>,
 }
 impl HostInspection{
     // No capability publication or worker launch until Hub accepts the
     // bounded CPU semantics and independent installation/runtime gates pass.
     pub const fn execution_enabled(&self)->bool{false}
 }
-pub struct WindowsHost{installation:WindowsInstallation}
+pub struct WindowsHost{installation:WindowsInstallation,_guard:InstallationGuard}
 impl WindowsHost{
     pub fn open_installation(installation:WindowsInstallation)->Result<Self,HostError>{
         let dirs=[&installation.key_dir,&installation.receipt_dir,&installation.ledger_dir,&installation.worker_dir];
@@ -51,10 +54,12 @@ impl WindowsHost{
             installation.label.chars().any(|c|c.is_control()||matches!(c,'<'|'>')){
             return Err(HostError::Configuration);
         }
-        // Opening is validation only, not provisioning or authorization.
-        // Existing native vault/ledger/image checks enforce actual NTFS
-        // identity, private ACLs, no-reparse and lock rules when accessed.
-        Ok(Self{installation})
+        // All four roots must already exist. Fail before any OAuth or Hub
+        // call on a physical alias, unsafe ACL, reparse or wrong image hash.
+        let guard=inspect_installation_roots(&installation.key_dir,&installation.receipt_dir,
+            &installation.ledger_dir,&installation.worker_dir,installation.worker_release_sha256)
+            .ok_or(HostError::Configuration)?;
+        Ok(Self{installation,_guard:guard})
     }
     fn selection(&self)->Selection<'_>{Selection{owner:&self.installation.owner,
         agent:&self.installation.agent,label:&self.installation.label}}
@@ -78,11 +83,16 @@ impl WindowsHost{
     /// original CPU ledger and pinned Worker package. No implicit pairing,
     /// claim, candidate submission, new allocation or recovery mutation.
     /// A previous result must not be used as cached authority.
-    pub fn recover_and_inspect(&mut self,mut clock:impl FnMut()->u64,
+    pub fn recover_and_inspect(&mut self,clock:impl FnMut()->u64,
+        status_max_age_ms:u64)->Result<HostInspection,HostError>{
+        self.inspect_selected(None,clock,status_max_age_ms)
+    }
+    /// One owner-pinned read-only mission selection. No claim or execution.
+    pub fn inspect_selected(&mut self,issue:Option<&str>,mut clock:impl FnMut()->u64,
         status_max_age_ms:u64)->Result<HostInspection,HostError>{
         let i=&self.installation;
-        let (r,e)=windows_browser::recover_native(self.selection(),&i.receipt_dir,&i.key_dir,
-            &i.slot_tag,&mut clock).map_err(|_|HostError::StatusUnverified)?;
+        let (r,e,selected)=windows_browser::recover_selected(self.selection(),&i.receipt_dir,&i.key_dir,
+            &i.slot_tag,&mut clock,issue).map_err(|_|HostError::StatusUnverified)?;
         let now=clock();
         if verified_status_deadline(&r.binding,&e,status_max_age_ms,now).is_none()||
             now>=r.agent_expires_at_ms{return Err(HostError::StatusUnverified);}
@@ -94,7 +104,7 @@ impl WindowsHost{
         if finished<now||verified_status_deadline(&r.binding,&e,status_max_age_ms,finished).is_none()||
             finished>=r.agent_expires_at_ms{return Err(HostError::StatusUnverified);}
         Ok(HostInspection{binding:r.binding,node_status:e,agent_credential_id:r.agent_credential_id,
-            agent_expires_at_ms:r.agent_expires_at_ms,worker})
+            agent_expires_at_ms:r.agent_expires_at_ms,worker,selected})
     }
 }
 #[cfg(test)]
@@ -114,8 +124,7 @@ mod tests{
         let mut i=fixture();i.slot_tag=[0;32];
         assert!(matches!(WindowsHost::open_installation(i),Err(HostError::Configuration)));
     }
-    #[test]fn invalid_window_denies_before_pairing(){
-        let mut h=WindowsHost::open_installation(fixture()).unwrap();
-        assert!(matches!(h.pair_once(0,||panic!("must not read clock")),Err(HostError::PairingUnverified)));
+    #[test]fn missing_installation_denies_before_any_remote_call(){
+        assert!(matches!(WindowsHost::open_installation(fixture()),Err(HostError::Configuration)));
     }
 }

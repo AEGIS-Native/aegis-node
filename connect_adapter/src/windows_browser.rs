@@ -179,6 +179,15 @@ mod native{
         windows_pairing::recover_native_status(receipt_dir,ORIGIN,selection.owner,selection.agent,
             &mut crypto,clock,crate::windows_https::dispatch_status)
     }
+    pub(crate) fn recover_selected<T>(selection:Selection<'_>,receipt_dir:&Path,
+        key_dir:&Path,slot_tag:&[u8;32],clock:T,issue:Option<&str>)
+        ->Result<(PairingReceipt,node_enrollment::StatusEvidence,Option<crate::exact_cpu_contract::ExactCpuSelection>),EnrollError>
+    where T:FnMut()->u64{
+        if receipt_dir==key_dir{return Err(EnrollError::Invalid);}
+        let mut crypto=bind_existing(key_dir,slot_tag)?;
+        windows_pairing::recover_native_selection(receipt_dir,ORIGIN,selection.owner,selection.agent,
+            &mut crypto,clock,crate::windows_https::dispatch_status,issue)
+    }
 
     #[cfg(test)]
     mod protected_binding_tests{
@@ -201,7 +210,7 @@ mod native{
 
 // Internal trusted host entry points; no public remote or CLI signer API.
 #[cfg(windows)]
-pub(crate) use native::{pair_native,recover_native};
+pub(crate) use native::{pair_native,recover_native,recover_selected};
 
 #[cfg(test)]
 mod tests{

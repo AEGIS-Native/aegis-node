@@ -126,6 +126,32 @@ pub(super) fn directory_chain(path:&Path)->Result<(Vec<File>,u32)>{
     Ok((handles,volume.ok_or(StoreError::UntrustedDirectory)?))
 }
 
+// Compare physical directory identities, not case-sensitive path strings.
+ // Hold each verified chain for the complete host session. The final ID of
+ // each root must not occur in another root's ancestor chain (aliases,
+ // case variations and alternate short names cannot hide overlap).
+pub(super) fn distinct_private_roots(paths:&[&Path])->Result<Vec<Vec<File>>>{
+    if paths.len()!=4{return Err(StoreError::UntrustedDirectory);}
+    let mut chains=Vec::new();let mut ids=Vec::new();
+    for path in paths{
+        let (chain,_)=directory_chain(path)?;
+        let mut current=Vec::new();
+        for f in &chain{
+            let i=inspect(f,true,None)?;
+            if i.index_high==0&&i.index_low==0{return Err(StoreError::UntrustedDirectory);}
+            current.push((i.volume,i.index_high,i.index_low));
+        }
+        ids.push(current);chains.push(chain);
+    }
+    for (n,id) in ids.iter().enumerate(){
+        let final_id=id.last().ok_or(StoreError::UntrustedDirectory)?;
+        if ids.iter().enumerate().any(|(other,chain)|other!=n&&chain.contains(final_id)){
+            return Err(StoreError::UntrustedDirectory);
+        }
+    }
+    Ok(chains)
+}
+
 /// Exclusive lifetime lock via a non-sharing handle to the permanent marker.
 /// No fallback to device.next, no auto-deletion or reset after ambiguity.
 /// Caller must retain this guard until reconciliation is complete.
