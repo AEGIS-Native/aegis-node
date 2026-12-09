@@ -20,6 +20,7 @@ internal interface AndroidEnrollmentTransport {
 internal class AndroidEnrollmentHost(
     private val vault: AndroidEnrollmentVault,
     private val transport: AndroidEnrollmentTransport,
+    private val thermalDuty: () -> Int = { 0 },
     private val stopClear: () -> Boolean = { false }
 ) {
     companion object { private val lock = Any() }
@@ -70,6 +71,10 @@ internal class AndroidEnrollmentHost(
             val measured = if (data.size == 8) ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).long else 0L
             if (measured <= 0 || completedCpuUs != null) byteArrayOf(1)
             else { completedCpuUs = measured; byteArrayOf() }
+        }
+        19 -> {
+            val duty = if (data.isEmpty()) runCatching { thermalDuty() }.getOrDefault(0) else 0
+            byteArrayOf(if (duty in listOf(25,50,100)) duty.toByte() else 0)
         }
         else -> error("Unsupported native operation")
     }

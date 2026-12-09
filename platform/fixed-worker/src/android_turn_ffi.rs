@@ -2,7 +2,7 @@
 //! (`probe_fixed_worker` + `execute_personal_fixed_held` + `wait4`),
 //! decision 29042 `CpuSupply::OwnerAllocated`, fail-closed device open/create,
 //! and original receipt recovery.
-use crate::{artifact, execute_personal_fixed_held, probe_fixed_worker, FixedWorkerProbe, ProbeOutcome};
+use crate::{artifact, execute_personal_fixed_held, probe_fixed_worker_with_duty, FixedWorkerProbe, ProbeOutcome};
 use aegis_node_connect_adapter::{
     android_turn_wire::{make_consent, recover_binding, Call, Host, HostLocal, HostSafety, TurnRequest},
     node_enrollment::{EnrollmentBinding, StatusEvidence},
@@ -84,6 +84,10 @@ fn reconcile_existing_device(
     Ok(PendingOutcome::Clear)
 }
 
+fn host_duty(host: Host) -> u8 {
+    host.op(19, &[], 1).ok().and_then(|v| if v.len()==1 && matches!(v[0],25|50|100) {Some(v[0])} else {None}).unwrap_or(0)
+}
+
 fn acquire_or_probe(
     host: Host,
     native_dir: &Path,
@@ -108,12 +112,13 @@ fn acquire_or_probe(
     match reusable {
         Some(cached) => Ok(cached),
         None => {
-            let ProbeOutcome::Verified(fresh) = probe_fixed_worker(
+            let ProbeOutcome::Verified(fresh) = probe_fixed_worker_with_duty(
                 native_dir,
                 memory_bytes,
                 diagnostic_budget_cpu_us,
                 || host.clock_ms(),
                 || host.stop_clear(),
+                || host_duty(host),
             ) else {
                 return Err(());
             };
@@ -198,6 +203,7 @@ fn execute_and_dispatch(
         exec_evidence,
         native_dir,
         r.memory_bytes,
+        || host_duty(host),
     ) {
         Ok(p) => p,
         Err(_) => {

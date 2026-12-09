@@ -61,6 +61,41 @@ fn compute_checked(deadline:Instant,mut parent_live:impl FnMut()->bool)->bool{
     Instant::now()<deadline&&parent_live()&&hex(&h.finalize())==EXPECTED
 }
 pub fn child(parent:u32,guard:u32,memory:u64,wall_ms:u64)->i32{
+    child_inner(parent,guard,memory,wall_ms,false)
+}
+// Fixed, inherited control pipe only; no workload input or external command.
+#[cfg(any(target_os="linux",target_os="android"))]
+pub fn child_controlled(parent:u32,guard:u32,memory:u64,wall_ms:u64)->i32{
+    child_inner(parent,guard,memory,wall_ms,true)
+}
+fn valid_duty(d:u8)->bool{matches!(d,25|50|100)}
+fn duty_allows(d:u8,elapsed_ms:u128)->bool{valid_duty(d)&&elapsed_ms%100<u128::from(d)}
+#[cfg(any(target_os="linux",target_os="android"))]
+fn set_nonblocking(fd:libc::c_int)->bool{
+    let flags=unsafe{libc::fcntl(fd,libc::F_GETFL)};
+    flags>=0&&unsafe{libc::fcntl(fd,libc::F_SETFL,flags|libc::O_NONBLOCK)}==0
+}
+#[cfg(any(target_os="linux",target_os="android"))]
+fn controlled_compute(parent:u32,deadline:Instant)->bool{
+    if !set_nonblocking(libc::STDIN_FILENO){return false;}
+    let started=Instant::now();let mut duty=0;
+    compute_checked(deadline,||loop{
+        if Instant::now()>=deadline||unsafe{libc::getppid()}!=parent as libc::pid_t{return false;}
+        let mut bytes=[0u8;64];
+        let n=unsafe{libc::read(libc::STDIN_FILENO,bytes.as_mut_ptr().cast(),bytes.len())};
+        if n==0{return false;}
+        if n>0{
+            for &d in &bytes[..n as usize]{if !valid_duty(d){return false;}duty=d;}
+        }else{
+            let err=std::io::Error::last_os_error().raw_os_error();
+            if err==Some(libc::EINTR){continue;}
+            if err!=Some(libc::EAGAIN){return false;}
+        }
+        if duty_allows(duty,started.elapsed().as_millis()){return true;}
+        std::thread::sleep(Duration::from_millis(5));
+    })
+}
+fn child_inner(parent:u32,guard:u32,memory:u64,wall_ms:u64,controlled:bool)->i32{
     if parent<2||guard==0||memory==0||wall_ms==0||wall_ms>60_000||
         unsafe{libc::geteuid()}==0{return 21;}
     // No workload before verifying parent lifetime and hard process limits.
@@ -85,7 +120,10 @@ pub fn child(parent:u32,guard:u32,memory:u64,wall_ms:u64)->i32{
     #[cfg(target_os="macos")]
     let done=compute_checked(Instant::now()+Duration::from_millis(wall_ms),||macos_worker::parent_live(parent));
     #[cfg(not(target_os="macos"))]
-    let done=compute(Instant::now()+Duration::from_millis(wall_ms));
+    let done=if controlled{controlled_compute(parent,Instant::now()+Duration::from_millis(wall_ms))}
+        else{compute(Instant::now()+Duration::from_millis(wall_ms))};
+    #[cfg(target_os="macos")]
+    if controlled{return 24;}
     if done{0}else{24}
 }
 /// Only the package manager's trusted nativeLibraryDir; reject paths that
@@ -106,18 +144,34 @@ fn trusted_worker(dir:&Path)->Option<std::path::PathBuf>{
 /// executable sets/reads limits before work; wait4 measures the actual child.
 /// If Android denies exec, limits, or wait semantics, do NOT claim capacity.
 fn run_bounded(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
-    mut safe:impl FnMut()->bool)->(CpuWorkerResult,bool){
+    safe:impl FnMut()->bool)->(CpuWorkerResult,bool){
+    run_bounded_inner(dir,reserved,now,deadline,memory,safe,None::<fn()->u8>)
+}
+fn run_bounded_inner(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
+    mut safe:impl FnMut()->bool,mut duty:Option<impl FnMut()->u8>)->(CpuWorkerResult,bool){
     use CpuWorkerResult::*;
+    #[cfg(target_os="macos")]
+    if duty.is_some(){return (ProvenStopped,false);}
     let Some(guard)=guard_us(reserved)else{return (ProvenStopped,false);};
     let wall=deadline.saturating_sub(now).min(60_000);
     let Some(path)=trusted_worker(dir)else{return (ProvenStopped,false);};
     if wall==0||memory==0||!safe(){return (ProvenStopped,false);}
     let end=Instant::now()+Duration::from_millis(wall);
-    let Ok(child)=Command::new(path)
-        .args([std::process::id().to_string(),guard.to_string(),memory.to_string(),wall.to_string()])
-        .env_clear().stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+    let initial=duty.as_mut().map(|f|f());
+    if initial.is_some_and(|d|!valid_duty(d)){return (ProvenStopped,false);}
+    let mut command=Command::new(path);
+    command.args([std::process::id().to_string(),guard.to_string(),memory.to_string(),wall.to_string()]);
+    if duty.is_some(){command.arg("duty-v1").stdin(Stdio::piped());}else{command.stdin(Stdio::null());}
+    let Ok(mut child)=command.env_clear().stdout(Stdio::null()).stderr(Stdio::null()).spawn()
         else{return (Uncertain,false);};
     let pid=child.id() as libc::pid_t;
+    let mut last_duty=0;
+    let mut pipe=child.stdin.take();
+    #[cfg(any(target_os="linux",target_os="android"))]
+    let pipe_ready=pipe.as_ref().is_some_and(|p|{use std::os::fd::AsRawFd;set_nonblocking(p.as_raw_fd())});
+    #[cfg(target_os="macos")]
+    let pipe_ready=false;
+    let mut control_ok=duty.is_none()||pipe_ready;
     // Child handle is retained; only this function waits on its PID.
     let mut killed=false;let mut kill_sent=false;let mut stop_by=None;
     loop{
@@ -138,13 +192,27 @@ fn run_bounded(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
         }
         if rc<0{
             if std::io::Error::last_os_error().raw_os_error()!=Some(libc::EINTR){return (Uncertain,false);}
-        }else if rc==0&&!killed&&(Instant::now()>=end||!safe()){
+        }else if rc==0&&!killed{
+            let permitted=Instant::now()<end&&safe();
+            if permitted&&control_ok{
+                if let Some(get)=duty.as_mut(){
+                    let d=get();
+                    if !valid_duty(d){control_ok=false;}
+                    else if d!=last_duty{
+                        use std::io::Write;
+                        control_ok=pipe.as_mut().is_some_and(|p|p.write_all(&[d]).is_ok());
+                        if control_ok{last_duty=d;}
+                    }
+                }
+            }
+            if !permitted||!control_ok{
             // Exact child is still unreaped; never signal a recovered bare PID.
             if unsafe{libc::kill(pid,libc::SIGKILL)}!=0{
                 // It may have exited in the interim; only wait for reap.
                 if std::io::Error::last_os_error().raw_os_error()!=Some(libc::ESRCH){return (Uncertain,false);}
             }else{kill_sent=true;}
             killed=true;stop_by=Some(Instant::now()+Duration::from_secs(2));
+            }
         }
         if stop_by.is_some_and(|t|Instant::now()>=t){return (Uncertain,false);}
         std::thread::sleep(Duration::from_millis(10));
@@ -236,7 +304,16 @@ impl FixedWorkerProbe{
     }
 }
 pub fn probe_fixed_worker(dir:&Path,memory_bytes:u64,diagnostic_budget_cpu_us:u64,
-    mut clock:impl FnMut()->u64,mut safe:impl FnMut()->bool)->ProbeOutcome{
+    clock:impl FnMut()->u64,safe:impl FnMut()->bool)->ProbeOutcome{
+    probe_fixed_worker_inner(dir,memory_bytes,diagnostic_budget_cpu_us,clock,safe,None::<fn()->u8>)
+}
+#[cfg(any(target_os="linux",target_os="android"))]
+pub fn probe_fixed_worker_with_duty(dir:&Path,memory_bytes:u64,diagnostic_budget_cpu_us:u64,
+    clock:impl FnMut()->u64,safe:impl FnMut()->bool,duty:impl FnMut()->u8)->ProbeOutcome{
+    probe_fixed_worker_inner(dir,memory_bytes,diagnostic_budget_cpu_us,clock,safe,Some(duty))
+}
+fn probe_fixed_worker_inner(dir:&Path,memory_bytes:u64,diagnostic_budget_cpu_us:u64,
+    mut clock:impl FnMut()->u64,mut safe:impl FnMut()->bool,mut duty:Option<impl FnMut()->u8>)->ProbeOutcome{
     use ProbeOutcome::*;
     // Host must durably reserve a separate diagnostic allocation and fence
     // unresolved diagnostic state before either run. Never auto-probe.
@@ -246,7 +323,7 @@ pub fn probe_fixed_worker(dir:&Path,memory_bytes:u64,diagnostic_budget_cpu_us:u6
     let Ok(m)=std::fs::metadata(&worker_path)else{return Unavailable;};
     let started=clock();
     if !(1..=JSON_SAFE_MAX).contains(&started){return Unavailable;}
-    let (done,_)=run_bounded(dir,CAP,1,5001,memory_bytes,||safe());
+    let (done,_)=run_bounded_inner(dir,CAP,1,5001,memory_bytes,||safe(),duty.as_mut());
     let used_cpu_us=match done{
         CpuWorkerResult::Completed{used_cpu_us,..}=>used_cpu_us,
         CpuWorkerResult::Uncertain=>return Uncertain,
@@ -254,9 +331,9 @@ pub fn probe_fixed_worker(dir:&Path,memory_bytes:u64,diagnostic_budget_cpu_us:u6
     };
     if !safe(){return Unavailable;}
     let mut before_spawn=true;
-    let (stopped,reaped)=run_bounded(dir,CAP,1,5001,memory_bytes,||{
+    let (stopped,reaped)=run_bounded_inner(dir,CAP,1,5001,memory_bytes,||{
         let permit=before_spawn&&safe();before_spawn=false;permit
-    });
+    },duty.as_mut());
     if matches!(stopped,CpuWorkerResult::Uncertain){return Uncertain;}
     if !matches!(stopped,CpuWorkerResult::ProvenStopped)||!reaped||!safe(){return Unavailable;}
     let at=clock();
@@ -300,7 +377,7 @@ pub fn execute_personal_fixed_held<T,A,S,P>(
     status:aegis_node_connect_adapter::node_enrollment::StatusEvidence,
     local:A,consent:S,safety:P,consent_age_ms:u64,status_age_ms:u64,
     evidence:Option<aegis_node_connect_adapter::personal_cpu::CpuWorkerEvidence>,
-    native_dir:&Path,memory_bytes:u64,
+    native_dir:&Path,memory_bytes:u64,duty:impl FnMut()->u8,
 )->Result<CpuProgress,aegis_node_connect_adapter::BridgeError>
 where T:aegis_node_connect_adapter::session_transport::SessionTransport,
     A:aegis_node_connect_adapter::LocalAuthority,
@@ -311,12 +388,21 @@ where T:aegis_node_connect_adapter::session_transport::SessionTransport,
     aegis_node_connect_adapter::personal_execution::execute_personal_held(
         session,device,key,a,binding,status,local,consent,safety,
         consent_age_ms,status_age_ms,evidence,
-        |attempt,now,deadline,safe|run_fixed(native_dir,attempt,now,deadline,memory_bytes,safe))
+        |attempt,now,deadline,safe|{
+            if attempt.reservation.ai_tokens!=0{return CpuWorkerResult::ProvenStopped;}
+            run_bounded_inner(native_dir,attempt.reservation.compute_units,now,deadline,memory_bytes,safe,Some(duty)).0
+        })
 }
 
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn thermal_duty_is_bounded_and_never_increases_authority(){
+        for (d,expected) in [(0,0),(25,25),(50,50),(100,100),(101,0)]{
+            assert_eq!((0..100).filter(|t|duty_allows(d,*t)).count(),expected);
+        }
+        assert!(duty_allows(25,100));assert!(!duty_allows(25,125));
+    }
     #[test]fn same_fixed_digest_as_linux(){assert!(compute(Instant::now()+Duration::from_secs(10)));}
     #[test]fn diagnostic_cannot_start_without_explicit_budget_or_consent(){
         let missing=Path::new("/nonexistent-aegis-test-worker");

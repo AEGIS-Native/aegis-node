@@ -265,19 +265,22 @@ class NodeObservationJob : JobService() {
             // the policy generation. Bound OS sampling to avoid a 10ms Binder loop.
             var lastSample = sample
             var lastSampleAt = android.os.SystemClock.elapsedRealtime()
-            val host = AndroidEnrollmentHost(vault, transport) {
-                if (stop.get() || AndroidBackground.current(c) != policy) false
+            fun permitted(): Boolean {
+                return if (stop.get() || AndroidBackground.current(c) != policy) false
                 else {
                     val tick = android.os.SystemClock.elapsedRealtime()
                     if (tick < lastSampleAt || tick - lastSampleAt >= 250) {
                         val fresh = AndroidResources.read(c)
                         lastSampleAt = tick
                         if (fresh != null) lastSample = fresh
-                        else lastSample = lastSample.copy(thermalSafe = false, thermalMode = ThermalMode.UNAVAILABLE)
+                        else lastSample = lastSample.copy(thermalSafe = false, thermalMode = ThermalMode.UNAVAILABLE, thermalDuty = 0)
                     }
                     policy.permits(lastSample, System.currentTimeMillis())
                 }
             }
+            val host = AndroidEnrollmentHost(vault, transport, thermalDuty = {
+                if (permitted()) lastSample.thermalDuty else 0
+            }, stopClear = { permitted() })
             val claimKey = "wake_" + java.util.UUID.randomUUID().toString().replace("-", "").take(16)
             val allocatedCpuUs = AndroidBackground.currentCpuMinutes(c).toLong() * 60_000_000L
             val dayStartMs = (now / 86_400_000L) * 86_400_000L
