@@ -1,5 +1,8 @@
 //! Single-process device allocation window for multiple authenticated leases.
 //! It is not a distributed budget authority or a durable supervisor.
+#[cfg(any(unix, windows, test))]
+#[path = "device_snapshot.rs"]
+mod snapshot;
 #[cfg(unix)]
 #[path = "device_store.rs"]
 pub mod store;
