@@ -173,9 +173,160 @@ pub(crate) mod native {
         }
     }
 
+    // Windows 10+ atomic job-list process creation. Private to the trusted
+    // provider, not a remote command API. The fixture below is the ONLY
+    // caller until the fixed image, durable admission and CPU cap gates land.
+    // No spawn-then-attach, shell, PATH lookup, inherited handles or breakaway.
+    #[repr(C)]
+    struct StartupInfo {
+        cb:u32, reserved:*mut u16, desktop:*mut u16, title:*mut u16,
+        x:u32,y:u32,x_size:u32,y_size:u32,x_chars:u32,y_chars:u32,
+        fill:u32,flags:u32,show:u16,reserved2_len:u16,reserved2:*mut u8,
+        stdin:Handle,stdout:Handle,stderr:Handle,
+    }
+    #[repr(C)]
+    struct StartupInfoEx { base:StartupInfo, attributes:*mut c_void }
+    #[repr(C)]
+    struct ProcessInfo { process:Handle,thread:Handle,pid:u32,tid:u32 }
+    #[link(name="kernel32")]
+    extern "system" {
+        fn InitializeProcThreadAttributeList(list:*mut c_void,count:u32,flags:u32,bytes:*mut usize)->i32;
+        fn UpdateProcThreadAttribute(list:*mut c_void,flags:u32,attribute:usize,value:*mut c_void,
+            size:usize,previous:*mut c_void,returned:*mut usize)->i32;
+        fn DeleteProcThreadAttributeList(list:*mut c_void);
+        fn CreateProcessW(application:*const u16,command:*mut u16,process_attr:*mut c_void,
+            thread_attr:*mut c_void,inherit:i32,flags:u32,environment:*mut c_void,
+            directory:*const u16,startup:*mut StartupInfo,info:*mut ProcessInfo)->i32;
+        fn ResumeThread(thread:Handle)->u32;
+        fn TerminateProcess(process:Handle,exit:u32)->i32;
+    }
+    struct Attributes(Vec<usize>);
+    impl Attributes {
+        fn ptr(&mut self)->*mut c_void { self.0.as_mut_ptr().cast() }
+        fn new()->io::Result<Self>{
+            let mut bytes=0usize;
+            unsafe{InitializeProcThreadAttributeList(ptr::null_mut(),1,0,&mut bytes);}
+            if bytes==0||bytes>65536{return Err(invalid());}
+            let mut buf=vec![0usize;bytes.div_ceil(size_of::<usize>())];
+            if unsafe{InitializeProcThreadAttributeList(buf.as_mut_ptr().cast(),1,0,&mut bytes)}==0{
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self(buf))
+        }
+    }
+    impl Drop for Attributes {fn drop(&mut self){unsafe{DeleteProcThreadAttributeList(self.ptr());}}}
+    fn wide(p:&std::ffi::OsStr)->io::Result<Vec<u16>>{
+        use std::os::windows::ffi::OsStrExt;
+        let mut w=p.encode_wide().collect::<Vec<_>>();
+        if w.is_empty()||w.contains(&0){return Err(invalid());}
+        w.push(0);Ok(w)
+    }
+    // Own the only Job handle and original process/thread handles together.
+    // Error/drop kills the private job. Never return positive stop evidence
+    // from creation failure; uncertain outcomes stay durably fenced.
+    struct SuspendedWorker {job:JobGuard,process:OwnedHandle,thread:OwnedHandle}
+    impl SuspendedWorker {
+        // SAFETY BOUNDARY: private, trusted fixture image/arguments only.
+        // A production caller needs immutable installer-owned image
+        // verification, a persisted admission, and independently proven caps.
+        fn create(job:JobGuard,image:&std::path::Path,mut command:Vec<u16>,
+                  mut environment:Vec<u16>)->io::Result<Self>{
+            if !image.is_absolute()||command.last()!=Some(&0)||
+                environment.len()<2||environment[environment.len()-2..]!=[0,0]{
+                return Err(invalid());
+            }
+            let app=wide(image.as_os_str())?;
+            let cwd=wide(image.parent().ok_or_else(invalid)?.as_os_str())?;
+            let mut attrs=Attributes::new()?;
+            let mut raw_job=job.0.as_raw_handle();
+            // ProcThreadAttributeValue(13, FALSE, TRUE, FALSE)
+            const JOB_LIST:usize=0x0002000d;
+            if unsafe{UpdateProcThreadAttribute(attrs.ptr(),0,JOB_LIST,
+                (&mut raw_job as *mut Handle).cast(),size_of::<Handle>(),ptr::null_mut(),ptr::null_mut())}==0{
+                return Err(io::Error::last_os_error());
+            }
+            let mut startup:StartupInfoEx=unsafe{std::mem::zeroed()};
+            startup.base.cb=size_of::<StartupInfoEx>() as u32;
+            startup.attributes=attrs.ptr();
+            let mut info:ProcessInfo=unsafe{std::mem::zeroed()};
+            // EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED |
+            // CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW
+            let flags=0x00080000|0x00000004|0x00000400|0x08000000;
+            if unsafe{CreateProcessW(app.as_ptr(),command.as_mut_ptr(),ptr::null_mut(),ptr::null_mut(),0,
+                flags,environment.as_mut_ptr().cast(),cwd.as_ptr(),&mut startup.base,&mut info)}==0{
+                return Err(io::Error::last_os_error());
+            }
+            let process=unsafe{OwnedHandle::from_raw_handle(info.process)};
+            let thread=unsafe{OwnedHandle::from_raw_handle(info.thread)};
+            let mut member=0;
+            let checked=unsafe{IsProcessInJob(process.as_raw_handle(),job.0.as_raw_handle(),&mut member)}!=0&&member!=0;
+            if !checked {
+                // Never resume a process without verified birth containment.
+                unsafe{TerminateProcess(process.as_raw_handle(),1);}
+                return Err(invalid());
+            }
+            let a=job.accounting()?;
+            if a.total_processes!=1||a.active_processes!=1{return Err(invalid());}
+            Ok(Self{job,process,thread})
+        }
+        fn resume(&self)->io::Result<()>{
+            if unsafe{ResumeThread(self.thread.as_raw_handle())}!=1{return Err(invalid());}
+            Ok(())
+        }
+        fn wait(&self,ms:u32)->io::Result<bool>{
+            match unsafe{WaitForSingleObject(self.process.as_raw_handle(),ms)}{
+                0=>Ok(true),258=>Ok(false),_=>Err(io::Error::last_os_error()),
+            }
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
+        // Separate, explicitly selected fixture process. No credential,
+        // external executable, network, shell or mission activity.
+        #[test] fn isolated_process_fixture(){
+            assert_eq!(std::hint::black_box(20u64)+22,42);
+        }
+        fn fixture()->SuspendedWorker{
+            use std::os::windows::ffi::OsStrExt;
+            let image=std::env::current_exe().unwrap();
+            let path=image.as_os_str().encode_wide().collect::<Vec<_>>();
+            assert!(!path.contains(&34)&&!path.contains(&0));
+            let mut command=vec![34u16];command.extend(path);
+            command.extend("\" --exact windows_job::native::tests::isolated_process_fixture".encode_utf16());command.push(0);
+            // Do not inherit the runner's environment. Only SystemRoot is
+            // copied for Windows loader compatibility, no tokens or secrets.
+            let root=std::env::var_os("SystemRoot").unwrap();
+            let mut env="SystemRoot=".encode_utf16().collect::<Vec<_>>();
+            env.extend(root.encode_wide());env.extend([0,0]);
+            SuspendedWorker::create(JobGuard::new(128*1024*1024).unwrap(),&image,command,env).unwrap()
+        }
+        #[test] fn actual_process_born_in_job_and_drained(){
+            let child=fixture();
+            assert!(!child.wait(0).unwrap());
+            child.resume().unwrap();
+            assert!(child.wait(10_000).unwrap());
+            let mut exit=1;
+            assert_ne!(unsafe{GetExitCodeProcess(child.process.as_raw_handle(),&mut exit)},0);
+            assert_eq!(exit,0);
+            let a=child.job.accounting().unwrap();
+            assert_eq!((a.total_processes,a.active_processes),(1,0));
+            // No result digest or budget authority: never claim Completed.
+            use std::os::windows::io::AsHandle;
+            assert!(matches!(child.job.completion(child.process.as_handle(),None,1_000_000),
+                CpuWorkerResult::ProvenStopped));
+        }
+        #[test] fn actual_suspended_process_can_be_stopped_without_resuming(){
+            let child=fixture();
+            child.job.request_stop().unwrap();
+            assert!(child.wait(10_000).unwrap());
+            let a=child.job.accounting().unwrap();
+            assert_eq!((a.total_processes,a.active_processes),(1,0));
+            use std::os::windows::io::AsHandle;
+            assert!(matches!(child.job.completion(child.process.as_handle(),None,1_000_000),
+                CpuWorkerResult::ProvenStopped));
+        }
         #[test] fn empty_job_has_verified_limits_and_no_execution() {
             assert!(JobGuard::new(0).is_err());
             let job=JobGuard::new(64*1024*1024).unwrap();
