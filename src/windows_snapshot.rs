@@ -55,19 +55,29 @@ fn wide(p:&Path)->Result<Vec<u16>>{
     if w.contains(&0){return Err(StoreError::UntrustedDirectory);}
     w.push(0);Ok(w)
 }
-fn absent(p:&Path)->Result<bool>{
+pub(super) fn absent(p:&Path)->Result<bool>{
     match fs::symlink_metadata(p){
         Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(true),
         Err(e)=>Err(e.into()),
         Ok(_)=>Ok(false),
     }
 }
-fn file(p:&Path,new:bool,write:bool,volume:u32)->Result<File>{
+pub(super) fn file(p:&Path,new:bool,write:bool,volume:u32)->Result<File>{
     let f=OpenOptions::new().read(true).write(write).create_new(new)
         .share_mode(0).custom_flags(OPEN_REPARSE|if write{WRITE_THROUGH}else{0}).open(p)?;
     inspect(&f,false,Some(volume))?;
     verify_private_acl(&f,false)?;
     Ok(f)
+}
+// Same-directory no-replace publication for a fresh private record.
+// Not evidence of power-loss namespace durability.
+pub(super) fn publish_new(from:&Path,to:&Path)->Result<()>{
+    if from.parent()!=to.parent()||from==to{return Err(StoreError::UntrustedDirectory);}
+    let from=wide(from)?;let to=wide(to)?;
+    if unsafe{MoveFileExW(from.as_ptr(),to.as_ptr(),MOVE_WRITE_THROUGH)}==0{
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
 }
 fn read_bytes(f:&mut File)->Result<Vec<u8>>{
     let mut bytes=Vec::new();
@@ -79,7 +89,7 @@ fn read_bytes(f:&mut File)->Result<Vec<u8>>{
 // Handles pin the inspected local drive directory chain against replacement
 // by ordinary file operations. The private installer ACL is still mandatory;
 // this is NOT a sandbox for adversarial same-user processes.
-fn directory_chain(path:&Path)->Result<(Vec<File>,u32)>{
+pub(super) fn directory_chain(path:&Path)->Result<(Vec<File>,u32)>{
     if !path.is_absolute(){return Err(StoreError::UntrustedDirectory);}
     let mut components=path.components();
     if !matches!(components.next(),Some(Component::Prefix(p))
