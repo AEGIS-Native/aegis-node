@@ -466,3 +466,64 @@ pub fn make_consent(host: Host, binding: &EnrollmentBinding, r: &TurnRequest) ->
         },
     }
 }
+
+#[cfg(test)]
+mod journal_tests {
+    use super::*;
+    use std::{cell::RefCell,os::unix::fs::DirBuilderExt,sync::atomic::{AtomicU64,Ordering}};
+    use aegis_node_core::Scope;
+    static SEQ:AtomicU64=AtomicU64::new(0);
+    struct Temp(PathBuf);
+    impl Temp{
+        fn new()->Self{
+            let p=std::env::temp_dir().join(format!("aegis-android-return-{}-{}",std::process::id(),SEQ.fetch_add(1,Ordering::Relaxed)));
+            fs::DirBuilder::new().mode(0o700).create(&p).unwrap();Self(p)
+        }
+    }
+    impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    unsafe extern "C" fn callback(ctx:*mut c_void,op:u32,_in:*const u8,_n:usize,out:*mut u8,cap:usize)->i32{
+        let ops=unsafe{&*(ctx as *const RefCell<Vec<u32>>)};
+        ops.borrow_mut().push(op);
+        let reply=match op{
+            2=>vec![2u8;32],
+            17=>return 0,
+            15|16=>serde_json::to_vec(&ConnectReplyWire{exit:0,envelope:"fixture".into()}).unwrap(),
+            _=>return -1,
+        };
+        if reply.len()>cap{return -1;}
+        unsafe{std::ptr::copy_nonoverlapping(reply.as_ptr(),out,reply.len());}
+        reply.len() as i32
+    }
+    #[test]
+    fn original_intent_fences_second_send_and_recovery_is_read_only(){
+        let dir=Temp::new();let path=dir.0.join("return-l-1-1.json");
+        let c=Candidate{attempt:Attempt{scope:Scope{mission:"m".into(),agent:"a".into(),node:"n".into(),
+            lease:"l".into(),epoch:1,expires_at_ms:1000},id:1,reservation:Budget{compute_units:20,ai_tokens:0}},
+            policy_revision:Some(1),artifact_sha256:[1;32]};
+        let body=serde_json::json!({"version":1,"hub_origin":STAGING_ORIGIN,"agent_handle":"a","candidate":{
+            "issue_id":"m","agent_id":"a","lease_id":"l","policy_revision":1,
+            "required":{"compute_units":20,"ai_tokens":0,"profile":"cpu_time_us_v1"},
+            "artifact_sha256":"01".repeat(32),"retry_key":"original_key","local_allowed":true,"content":"fixture"
+        }}).to_string();
+        let mut file=fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&path).unwrap();
+        file.write_all(body.as_bytes()).unwrap();file.sync_all().unwrap();drop(file);
+        let ops=RefCell::new(Vec::<u32>::new());
+        let host=Host{context:(&ops as *const RefCell<Vec<u32>>).cast_mut().cast(),call:callback};
+        assert!(host.recover(&path).is_err());
+        assert!(!ops.borrow().contains(&16));
+        assert!(host.submit(&path).is_ok());
+        assert!(host.submit(&path).is_err());
+        assert_eq!(ops.borrow().iter().filter(|&&op|op==15).count(),1);
+        assert!(host.recover(&path).is_ok());
+        assert_eq!(ops.borrow().iter().filter(|&&op|op==16).count(),1);
+        assert!(!host.has_verified_return(&path,&c).unwrap());
+        host.record_verified_return(&path,&c).unwrap();
+        host.record_verified_return(&path,&c).unwrap();
+        assert!(host.has_verified_return(&path,&c).unwrap());
+        fs::write(journal_path(&path,".intent"),"wrong").unwrap();
+        assert!(host.recover(&path).is_err());
+        assert!(host.has_verified_return(&path,&c).is_err());
+        assert_eq!(ops.borrow().iter().filter(|&&op|op==15).count(),1);
+        assert_eq!(ops.borrow().iter().filter(|&&op|op==16).count(),1);
+    }
+}
