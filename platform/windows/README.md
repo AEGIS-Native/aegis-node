@@ -13,6 +13,28 @@ or claims host qualification. The manifest records hashes, not trust.
 Independently confirm the
 source, executable and DLL/package provenance before any installation.
 Signing requires Founder approval. Never bypass Windows security warnings.
+The signed-provenance requirement remains the release rule; the narrow owner
+trial exception below applies only to the explicitly approved TEST-ONLY build.
+
+## Owner trial (unsigned, TEST-ONLY)
+
+ATLAS decision windows-trial-signing (CMT-0A73B1E5, CMT-3881AFF8)
+authorizes an unsigned internal trial on the explicitly consenting owner's
+own Windows PC only. Before opening or extracting the ZIP, independently
+compare its SHA256 with the exact approved receipt retained on private Drive;
+then verify the manifest's source_head, target, all per-file hashes and
+signed=false, execution_enabled=false, qualification_approved=false.
+A mismatch or unknown provenance stops the trial. The manifest is not a
+public signature or an execution grant. Only the owner may acknowledge the
+normal SmartScreen prompt for those exact verified files once. If policy
+blocks execution, stop; do not disable security or change any trust store.
+No remote access, credential transfer, unattended install, public distribution
+or LAND. This exception does not alter release signing requirements, the
+protected local consent checks or any runtime gate. For this owner trial only,
+apply the hash-verification exception to the signing steps in Actual-device
+acceptance below. Keep all other acceptance requirements unchanged.
+Execution of Hub work stays disabled until ATLAS explicitly names the host
+and exact activated build; this package does not enable that execution.
 
 The owner installer must provide four distinct, absolute private NTFS
 directories (key, receipt, original CPU ledger, worker), the existing
