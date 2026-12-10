@@ -73,6 +73,13 @@ pub trait FirstFixedTurnWire{
 #[derive(Debug,PartialEq,Eq)]
 pub enum FixedTurnResult{Disabled,SubmittedForReview,Interrupted,ReconcileRequired}
 impl InstallationGuard{
+    /// Fifth independent owner-private root. Never accept a mission path,
+    /// a physical alias of an original root, or a replacement of the ledger.
+    pub fn owner_consent_root(&self,path:&Path)->Option<super::windows_owner_consent::ConsentRoot>{
+        let roots=super::windows_snapshot::distinct_private_roots(&[
+            &self.device,&self.receipt,&self.ledger,&self.package,path]).ok()?;
+        super::windows_owner_consent::ConsentRoot::open(path,roots).ok()
+    }
     pub fn first_fixed_turn(&self,id:FixedTurnIdentity<'_>,limits:&FixedTurnLimits,
         hold:super::ClaimHold,return_key:&str,wire:&mut impl FirstFixedTurnWire,
         clock:impl FnMut()->u64,safe:impl FnMut()->bool)->FixedTurnResult{

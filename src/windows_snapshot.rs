@@ -131,7 +131,7 @@ pub(super) fn directory_chain(path:&Path)->Result<(Vec<File>,u32)>{
  // each root must not occur in another root's ancestor chain (aliases,
  // case variations and alternate short names cannot hide overlap).
 pub(super) fn distinct_private_roots(paths:&[&Path])->Result<Vec<Vec<File>>>{
-    if paths.len()!=4{return Err(StoreError::UntrustedDirectory);}
+    if !matches!(paths.len(),4|5){return Err(StoreError::UntrustedDirectory);}
     let mut chains=Vec::new();let mut ids=Vec::new();
     for path in paths{
         let (chain,_)=directory_chain(path)?;

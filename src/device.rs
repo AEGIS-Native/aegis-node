@@ -15,6 +15,9 @@ mod windows_acl;
 #[cfg(windows)]
 #[path = "windows_credential.rs"]
 pub mod windows_credential;
+#[cfg(windows)]
+#[path = "windows_owner_consent.rs"]
+pub mod windows_owner_consent;
 #[cfg(any(windows, test))]
 #[path = "ed25519_seed.rs"]
 pub(crate) mod ed25519_seed;
