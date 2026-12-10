@@ -69,6 +69,18 @@ pub(crate) fn parse_cpu_claim_data(raw:&[u8],hold:&aegis_node_core::device::Clai
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn first_serial_claim_rejects_wrong_identity_profile_or_parallel(){
+        let h=aegis_node_core::device::ClaimHold{key:"original_key".into(),mission:"m1".into(),agent:"a1".into(),
+            policy_revision:1,required:aegis_node_core::Budget{compute_units:20,ai_tokens:0}};
+        let v=serde_json::json!({"issue_id":"m1","holder":"a1","lease_id":"lease1","expires_at":1000,"resource_profile":"cpu_time_us_v1"});
+        let parse=|v:&serde_json::Value|parse_first_cpu_claim(&serde_json::to_vec(v).unwrap(),&h);
+        assert_eq!(parse(&v).unwrap().lease_id,"lease1");
+        for (k,x) in [("holder",serde_json::json!("wrong")),("issue_id",serde_json::json!("wrong")),
+            ("resource_profile",serde_json::json!("legacy")),("expires_at",serde_json::json!(0)),
+            ("candidate",serde_json::json!(true))]{
+            let mut bad=v.clone();bad[k]=x;assert!(parse(&bad).is_err());
+        }
+    }
     #[test]fn historical_serial_claim_requires_exact_profile_agent_and_issue(){
         let h=aegis_node_core::device::ClaimHold{key:"original-task".into(),mission:"m".into(),agent:"a".into(),
             policy_revision:1,required:aegis_node_core::Budget{compute_units:10,ai_tokens:0}};

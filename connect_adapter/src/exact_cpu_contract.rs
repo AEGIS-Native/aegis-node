@@ -73,6 +73,21 @@ pub(crate) fn parse_windows_execution_binding(raw:&[u8],selected:&ExactCpuSelect
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn windows_binding_must_match_original_claim_and_fresh_selection(){
+        let selected=ExactCpuSelection{issue_id:"m1".into(),project_id:"p1".into(),policy_revision:1,required_cpu_us:20};
+        let lease=crate::claim_receipt::ClaimedLease{issue_id:"m1".into(),agent_id:"a1".into(),lease_id:"lease1".into(),expires_at_ms:1000};
+        let v=serde_json::json!({"execution_binding":{"status":"CURRENT_LEASE","issue_id":"m1","agent_id":"a1",
+            "lease_id":"lease1","policy_revision":1,"required":{"compute_units":20,"ai_tokens":0,"profile":"cpu_time_us_v1"},
+            "checked_at":100,"expires_at":1000}});
+        let parse=|v:&serde_json::Value,at|parse_windows_execution_binding(&serde_json::to_vec(v).unwrap(),&selected,&lease,at,200);
+        assert_eq!(parse(&v,101).unwrap().required.compute_units,20);
+        assert!(parse(&v,300).is_err());assert!(parse(&v,99).is_err());
+        for (k,x) in [("lease_id",serde_json::json!("wrong")),("agent_id",serde_json::json!("wrong")),
+            ("policy_revision",serde_json::json!(2)),("expires_at",serde_json::json!(1001)),
+            ("required",serde_json::json!({"compute_units":21,"ai_tokens":0,"profile":"cpu_time_us_v1"}))]{
+            let mut bad=v.clone();bad["execution_binding"][k]=x;assert!(parse(&bad,101).is_err());
+        }
+    }
     #[test]fn same_profile_and_exact_issue_required(){
         let v=serde_json::json!({"issue_id":"m1","project_id":"p1","policy_revision":1,
             "mode":"ARTIFACT_NATIVE","state":"OPEN","visibility":"private",

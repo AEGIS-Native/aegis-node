@@ -20,9 +20,20 @@ owner-pinned dalek/sha2 closure before the approved offline build.
    covers synthetic completion, denied grant, original spool/key, single
    send intent, restart, exact receipt readback and conflict denial.
 3. Real Windows CPU qualification separately measured by REX on the
-   approved runner: topology, CPU rate readback, worst observed observe+stop
-   latency and conservative burst accounting, actual clock interval and
-   expiry. A fixture number is NOT qualification. Unknown/exceeded fails.
+   actual unnested Windows host: topology, rate readback, worst observed
+   observe+stop including poll period and conservative burst accounting,
+   actual clock interval and expiry. ATLAS MAIL-6F5A925B requires N >= 5
+   independent measurements; use twice the worst observed envelope and
+   burst, not one quiet run. Record all samples, host/topology and exact
+   tool digest. Directly execute the built test exe from a non-job process,
+   NOT cargo test (its enclosing Job correctly denies qualification).
+   Rate cap is pacing, not cumulative accounting. Guard uses conservative
+   stop margin; observed used > reserved must reject the result and retain
+   full debit, never record excess as admitted usage. No claim of absolute
+   OS scheduling/termination guarantees beyond measured evidence.
+   A fixture number is NOT qualification. Unknown/exceeded fails.
+   REX MAIL-9FA8BD91 reports a199be3a passed two actual Jobs on a GCP VM
+   (171875 and 125000 cpu-us); this is not transferable host qualification.
    Under explicit approval only, run the ignored test
    qualified_fixed_worker_full_local_turn using the exact pinned Worker
    release and measured envelope. It exercises real Job containment and
@@ -48,8 +59,16 @@ owner-pinned dalek/sha2 closure before the approved offline build.
    AEGIS_TRIAL_TOTAL_CPU_US (explicit total >= twice per-turn reservation),
    AEGIS_TRIAL_MEMORY_BYTES, AEGIS_TRIAL_WORKER_DIR,
    AEGIS_TRIAL_WORKER_SHA256. Owner supplies values; no defaults.
-4. AFTER Base Camp and QUEST's compatible Hub contract, independent
-   provenance/security review and Founder approval: approved test-only
+4. Existing Hub CPU contract reuse approved by ATLAS MAIL-F1D61C0C.
+   Source candidate connects original sealed credential, current owner
+   consent, exact fixed-workload selection, durable hold before lease.claim,
+   fresh CURRENT_LEASE and observation, actual Job and measured settlement,
+   durable send intent before review.submit, exact historical receipt before
+   local completion marker. FIRST_WINDOWS_MUTATION_ENABLED remains false;
+   no live call, CLI or automatic loop. Require independent exact-head T2,
+   verified workload criteria, host qualification, protected installer
+   consent/stop source, signed provenance/security and explicit activation.
+   Under Founder approval: approved test-only
    package; real browser consent, cancel before exchange, return/focus,
    protected receipt reopen and exact node+agent status. Confirm TLS
    negotiation and fail closed on wrong key/expired status. Verify explicit
