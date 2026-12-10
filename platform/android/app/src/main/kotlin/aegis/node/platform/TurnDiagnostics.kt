@@ -1,19 +1,27 @@
 package aegis.node.platform
 
 /** Closed native diagnostic codes, never remote/exception text. */
-internal data class WorkerQualificationDiagnostic(val reason:String,val uncertain:Boolean) {
+internal data class WorkerQualificationDiagnostic(val reason:String,val uncertain:Boolean,
+    val phase:Int=0,val waitKind:Int=0,val waitValue:Int=0) {
     companion object {
         private val reasons=listOf("unknown","not extracted / missing worker","unsafe worker path or mode",
             "exec denied","exec format unsupported","process limit / parent protection",
             "child exit or workload mismatch","timeout","CPU or memory measurement",
             "stop proof failed","worker identity / evidence changed","local safety",
             "clock / observation expired","diagnostic budget","child outcome uncertain")
-        fun parse(code:Int,uncertainty:Int):WorkerQualificationDiagnostic? =
-            if(code in 1..reasons.size && uncertainty in 0..1)
-                WorkerQualificationDiagnostic(reasons[code-1],uncertainty==1 || code==15)
+        fun parse(code:Int,uncertainty:Int,phase:Int=0,waitKind:Int=0,waitValue:Int=0):WorkerQualificationDiagnostic? =
+            if(code in 1..reasons.size && uncertainty in 0..1 && phase in 0..3 &&
+                ((waitKind==0 && waitValue==0) ||
+                 (phase in 1..2 && waitKind==1 && waitValue in 0..255) ||
+                 (phase in 1..2 && waitKind==2 && waitValue in 1..127)))
+                WorkerQualificationDiagnostic(reasons[code-1],uncertainty==1 || code==15,phase,waitKind,waitValue)
             else null
     }
-    fun text()="Worker qualification: $reason"+if(uncertain)"; reconciliation required" else ""
+    fun text():String {
+        val phaseText=when(phase){1->" [completion probe]";2->" [stop/reap probe]";3->" [evidence check]";else->""}
+        val waitText=when(waitKind){1->"; child exit $waitValue";2->"; child signal $waitValue";else->""}
+        return "Worker qualification: $reason$phaseText$waitText"+if(uncertain)"; reconciliation required" else ""
+    }
 }
 internal object TurnDiagnostics {
     private val stages=mapOf(

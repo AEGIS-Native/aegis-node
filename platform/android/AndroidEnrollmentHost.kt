@@ -215,8 +215,9 @@ internal class AndroidEnrollmentHost(
             byteArrayOf()
         }
         22 -> {
-            check(backgroundActive && data.size==2)
-            workerDiagnostic=WorkerQualificationDiagnostic.parse(data[0].toInt(),data[1].toInt())
+            check(backgroundActive && data.size==5)
+            workerDiagnostic=WorkerQualificationDiagnostic.parse(data[0].toInt() and 255,data[1].toInt() and 255,
+                data[2].toInt() and 255,data[3].toInt() and 255,data[4].toInt() and 255)
             check(workerDiagnostic!=null)
             byteArrayOf()
         }

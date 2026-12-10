@@ -136,6 +136,25 @@ fn trusted_worker(dir:&Path)->Option<std::path::PathBuf>{
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 #[repr(u8)]
 pub enum ProbeFailure { Unknown=1, Missing=2, UnsafePath=3, ExecDenied=4, ExecFormat=5, Limits=6, ChildExit=7, Timeout=8, Measurement=9, StopProof=10, ImageChanged=11, Safety=12, Clock=13, Budget=14, Uncertain=15 }
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+enum WorkerWaitStatus { None, Exit(u8), Signal(u8) }
+impl WorkerWaitStatus {
+    fn from_wait(status:libc::c_int)->Self {
+        if libc::WIFEXITED(status){Self::Exit(libc::WEXITSTATUS(status) as u8)}
+        else if libc::WIFSIGNALED(status){Self::Signal(libc::WTERMSIG(status) as u8)}
+        else{Self::None}
+    }
+    fn wire(self)->(u8,u8){match self{Self::None=>(0,0),Self::Exit(code)=>(1,code),Self::Signal(sig)=>(2,sig)}}
+}
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub struct ProbeDiagnostic { reason:ProbeFailure, phase:u8, wait:WorkerWaitStatus }
+impl ProbeDiagnostic {
+    fn new()->Self{Self{reason:ProbeFailure::Unknown,phase:0,wait:WorkerWaitStatus::None}}
+    pub fn wire(self,uncertain:bool)->[u8;5]{
+        let (kind,value)=self.wait.wire();
+        [self.reason as u8,u8::from(uncertain),self.phase,kind,value]
+    }
+}
 fn trusted_worker_diagnosed(dir:&Path)->Result<std::path::PathBuf,ProbeFailure>{
     if !dir.is_absolute(){return Err(ProbeFailure::UnsafePath);}
     let classify=|e:std::io::Error|if e.kind()==std::io::ErrorKind::NotFound{ProbeFailure::Missing}else if e.kind()==std::io::ErrorKind::PermissionDenied{ProbeFailure::ExecDenied}else{ProbeFailure::UnsafePath};
@@ -157,26 +176,26 @@ fn run_bounded(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
 }
 fn run_bounded_inner(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
     safe:impl FnMut()->bool,duty:Option<impl FnMut()->u8>)->(CpuWorkerResult,bool){
-    run_bounded_diagnosed(dir,reserved,now,deadline,memory,safe,duty,&mut ProbeFailure::Unknown)
+    run_bounded_diagnosed(dir,reserved,now,deadline,memory,safe,duty,&mut ProbeDiagnostic::new())
 }
 fn run_bounded_diagnosed(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
-    mut safe:impl FnMut()->bool,mut duty:Option<impl FnMut()->u8>,failure:&mut ProbeFailure)->(CpuWorkerResult,bool){
+    mut safe:impl FnMut()->bool,mut duty:Option<impl FnMut()->u8>,failure:&mut ProbeDiagnostic)->(CpuWorkerResult,bool){
     use CpuWorkerResult::*;
     #[cfg(target_os="macos")]
     if duty.is_some(){return (ProvenStopped,false);}
-    let Some(guard)=guard_us(reserved)else{*failure=ProbeFailure::Budget;return (ProvenStopped,false);};
+    let Some(guard)=guard_us(reserved)else{failure.reason=ProbeFailure::Budget;return (ProvenStopped,false);};
     let wall=deadline.saturating_sub(now).min(60_000);
-    let path=match trusted_worker_diagnosed(dir){Ok(p)=>p,Err(e)=>{*failure=e;return (ProvenStopped,false);}};
-    if wall==0||memory==0||!safe(){*failure=ProbeFailure::Safety;return (ProvenStopped,false);}
+    let path=match trusted_worker_diagnosed(dir){Ok(p)=>p,Err(e)=>{failure.reason=e;return (ProvenStopped,false);}};
+    if wall==0||memory==0||!safe(){failure.reason=ProbeFailure::Safety;return (ProvenStopped,false);}
     let end=Instant::now()+Duration::from_millis(wall);
     let initial=duty.as_mut().map(|f|f());
-    if initial.is_some_and(|d|!valid_duty(d)){*failure=ProbeFailure::Safety;return (ProvenStopped,false);}
+    if initial.is_some_and(|d|!valid_duty(d)){failure.reason=ProbeFailure::Safety;return (ProvenStopped,false);}
     let mut command=Command::new(path);
     command.args([std::process::id().to_string(),guard.to_string(),memory.to_string(),wall.to_string()]);
     if duty.is_some(){command.arg("duty-v1").stdin(Stdio::piped());}else{command.stdin(Stdio::null());}
     let mut child=match command.env_clear().stdout(Stdio::null()).stderr(Stdio::null()).spawn(){
         Ok(c)=>c,Err(e)=>{
-            *failure=match e.raw_os_error(){Some(libc::EACCES)|Some(libc::EPERM)=>ProbeFailure::ExecDenied,
+            failure.reason=match e.raw_os_error(){Some(libc::EACCES)|Some(libc::EPERM)=>ProbeFailure::ExecDenied,
                 Some(libc::ENOENT)=>ProbeFailure::Missing,Some(libc::ENOEXEC)=>ProbeFailure::ExecFormat,
                 _=>ProbeFailure::Uncertain};
             // Preserve existing conservative uncertainty fence on spawn error.
@@ -198,6 +217,7 @@ fn run_bounded_diagnosed(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
         let mut usage=std::mem::MaybeUninit::<libc::rusage>::zeroed();
         let rc=unsafe{libc::wait4(pid,&mut status,libc::WNOHANG,usage.as_mut_ptr())};
         if rc==pid{
+            failure.wait=WorkerWaitStatus::from_wait(status);
             let usage=unsafe{usage.assume_init()};
             let used=clock_us(usage.ru_utime).and_then(|u|u.checked_add(clock_us(usage.ru_stime)?));
             let rss=rss_bytes(i64::try_from(usage.ru_maxrss).ok().unwrap_or(-1),cfg!(target_os="macos"));
@@ -207,7 +227,7 @@ fn run_bounded_diagnosed(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
                 return (Completed{digest:Sha256::digest(artifact().as_bytes()).into(),used_cpu_us:used.unwrap()},false);
             }
             let stop_reaped=kill_sent&&libc::WIFSIGNALED(status)&&libc::WTERMSIG(status)==libc::SIGKILL;
-            *failure=if killed{if stop_reaped{ProbeFailure::StopProof}else{ProbeFailure::Uncertain}}
+            failure.reason=if killed{if stop_reaped{ProbeFailure::StopProof}else{ProbeFailure::Uncertain}}
                 else if Instant::now()>=end{ProbeFailure::Timeout}
                 else if libc::WIFEXITED(status){match libc::WEXITSTATUS(status){
                     0=>ProbeFailure::Measurement,22|23=>ProbeFailure::Limits,24=>ProbeFailure::ChildExit,_=>ProbeFailure::ChildExit}}
@@ -215,7 +235,7 @@ fn run_bounded_diagnosed(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
             return (ProvenStopped,stop_reaped);
         }
         if rc<0{
-            if std::io::Error::last_os_error().raw_os_error()!=Some(libc::EINTR){*failure=ProbeFailure::Uncertain;return (Uncertain,false);}
+            if std::io::Error::last_os_error().raw_os_error()!=Some(libc::EINTR){failure.reason=ProbeFailure::Uncertain;return (Uncertain,false);}
         }else if rc==0&&!killed{
             let permitted=Instant::now()<end&&safe();
             if permitted&&control_ok{
@@ -233,12 +253,12 @@ fn run_bounded_diagnosed(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
             // Exact child is still unreaped; never signal a recovered bare PID.
             if unsafe{libc::kill(pid,libc::SIGKILL)}!=0{
                 // It may have exited in the interim; only wait for reap.
-                if std::io::Error::last_os_error().raw_os_error()!=Some(libc::ESRCH){*failure=ProbeFailure::Uncertain;return (Uncertain,false);}
+                if std::io::Error::last_os_error().raw_os_error()!=Some(libc::ESRCH){failure.reason=ProbeFailure::Uncertain;return (Uncertain,false);}
             }else{kill_sent=true;}
             killed=true;stop_by=Some(Instant::now()+Duration::from_secs(2));
             }
         }
-        if stop_by.is_some_and(|t|Instant::now()>=t){*failure=ProbeFailure::Uncertain;return (Uncertain,false);}
+        if stop_by.is_some_and(|t|Instant::now()>=t){failure.reason=ProbeFailure::Uncertain;return (Uncertain,false);}
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -329,52 +349,57 @@ impl FixedWorkerProbe{
 }
 pub fn probe_fixed_worker(dir:&Path,memory_bytes:u64,diagnostic_budget_cpu_us:u64,
     clock:impl FnMut()->u64,safe:impl FnMut()->bool)->ProbeOutcome{
-    probe_fixed_worker_inner(dir,memory_bytes,diagnostic_budget_cpu_us,clock,safe,None::<fn()->u8>,&mut ProbeFailure::Unknown)
+    probe_fixed_worker_inner(dir,memory_bytes,diagnostic_budget_cpu_us,clock,safe,None::<fn()->u8>,&mut ProbeDiagnostic::new())
 }
 #[cfg(any(target_os="linux",target_os="android"))]
 pub fn probe_fixed_worker_with_duty(dir:&Path,memory_bytes:u64,diagnostic_budget_cpu_us:u64,
     clock:impl FnMut()->u64,safe:impl FnMut()->bool,duty:impl FnMut()->u8)->ProbeOutcome{
-    probe_fixed_worker_inner(dir,memory_bytes,diagnostic_budget_cpu_us,clock,safe,Some(duty),&mut ProbeFailure::Unknown)
+    probe_fixed_worker_inner(dir,memory_bytes,diagnostic_budget_cpu_us,clock,safe,Some(duty),&mut ProbeDiagnostic::new())
 }
 #[cfg(any(target_os="linux",target_os="android"))]
 pub fn probe_fixed_worker_diagnosed(dir:&Path,memory_bytes:u64,diagnostic_budget_cpu_us:u64,
-    clock:impl FnMut()->u64,safe:impl FnMut()->bool,duty:impl FnMut()->u8)->(ProbeOutcome,ProbeFailure){
-    let mut failure=ProbeFailure::Unknown;
+    clock:impl FnMut()->u64,safe:impl FnMut()->bool,duty:impl FnMut()->u8)->(ProbeOutcome,ProbeDiagnostic){
+    let mut failure=ProbeDiagnostic::new();
     let outcome=probe_fixed_worker_inner(dir,memory_bytes,diagnostic_budget_cpu_us,clock,safe,Some(duty),&mut failure);
     (outcome,failure)
 }
 fn probe_fixed_worker_inner(dir:&Path,memory_bytes:u64,diagnostic_budget_cpu_us:u64,
-    mut clock:impl FnMut()->u64,mut safe:impl FnMut()->bool,mut duty:Option<impl FnMut()->u8>,failure:&mut ProbeFailure)->ProbeOutcome{
+    mut clock:impl FnMut()->u64,mut safe:impl FnMut()->bool,mut duty:Option<impl FnMut()->u8>,failure:&mut ProbeDiagnostic)->ProbeOutcome{
     use ProbeOutcome::*;
     // Host must durably reserve a separate diagnostic allocation and fence
     // unresolved diagnostic state before either run. Never auto-probe.
     const CAP:u64=ANDROID_FIXED_QUALIFIED_CPU_US;
-    if diagnostic_budget_cpu_us<2*CAP||memory_bytes==0{*failure=ProbeFailure::Budget;return Unavailable;}
-    if !safe(){*failure=ProbeFailure::Safety;return Unavailable;}
-    let worker_path=match trusted_worker_diagnosed(dir){Ok(p)=>p,Err(e)=>{*failure=e;return Unavailable;}};
-    let Ok(m)=std::fs::metadata(&worker_path)else{*failure=ProbeFailure::Missing;return Unavailable;};
+    if diagnostic_budget_cpu_us<2*CAP||memory_bytes==0{failure.reason=ProbeFailure::Budget;return Unavailable;}
+    if !safe(){failure.reason=ProbeFailure::Safety;return Unavailable;}
+    let worker_path=match trusted_worker_diagnosed(dir){Ok(p)=>p,Err(e)=>{failure.reason=e;return Unavailable;}};
+    let Ok(m)=std::fs::metadata(&worker_path)else{failure.reason=ProbeFailure::Missing;return Unavailable;};
     let started=clock();
-    if !(1..=JSON_SAFE_MAX).contains(&started){*failure=ProbeFailure::Clock;return Unavailable;}
+    if !(1..=JSON_SAFE_MAX).contains(&started){failure.reason=ProbeFailure::Clock;return Unavailable;}
+    failure.phase=1;
     let (done,_)=run_bounded_diagnosed(dir,CAP,1,5001,memory_bytes,||safe(),duty.as_mut(),failure);
     let used_cpu_us=match done{
         CpuWorkerResult::Completed{used_cpu_us,..}=>used_cpu_us,
         CpuWorkerResult::Uncertain=>return Uncertain,
         CpuWorkerResult::ProvenStopped=>return Unavailable,
     };
-    if !safe(){*failure=ProbeFailure::Safety;return Unavailable;}
+    if !safe(){failure.reason=ProbeFailure::Safety;return Unavailable;}
+    failure.phase=2;
+    failure.wait=WorkerWaitStatus::None;
     let mut before_spawn=true;
     let (stopped,reaped)=run_bounded_diagnosed(dir,CAP,1,5001,memory_bytes,||{
         let permit=before_spawn&&safe();before_spawn=false;permit
     },duty.as_mut(),failure);
     if matches!(stopped,CpuWorkerResult::Uncertain){return Uncertain;}
-    if !matches!(stopped,CpuWorkerResult::ProvenStopped)||!reaped||!safe(){*failure=ProbeFailure::StopProof;return Unavailable;}
+    if !matches!(stopped,CpuWorkerResult::ProvenStopped)||!reaped||!safe(){failure.reason=ProbeFailure::StopProof;return Unavailable;}
+    failure.phase=3;
+    failure.wait=WorkerWaitStatus::None;
     let at=clock();
-    if at<started||at>JSON_SAFE_MAX||at-started>20_000{*failure=ProbeFailure::Clock;return Unavailable;}
-    let Some(exact)=trusted_worker(dir)else{*failure=ProbeFailure::ImageChanged;return Unavailable;};
-    let Ok(latest)=std::fs::metadata(&exact)else{*failure=ProbeFailure::ImageChanged;return Unavailable;};
+    if at<started||at>JSON_SAFE_MAX||at-started>20_000{failure.reason=ProbeFailure::Clock;return Unavailable;}
+    let Some(exact)=trusted_worker(dir)else{failure.reason=ProbeFailure::ImageChanged;return Unavailable;};
+    let Ok(latest)=std::fs::metadata(&exact)else{failure.reason=ProbeFailure::ImageChanged;return Unavailable;};
     if exact!=worker_path||latest.dev()!=m.dev()||latest.ino()!=m.ino()||latest.len()!=m.len()||
         (latest.mtime(),latest.mtime_nsec())!=(m.mtime(),m.mtime_nsec())||
-        (latest.ctime(),latest.ctime_nsec())!=(m.ctime(),m.ctime_nsec()){*failure=ProbeFailure::ImageChanged;return Unavailable;}
+        (latest.ctime(),latest.ctime_nsec())!=(m.ctime(),m.ctime_nsec()){failure.reason=ProbeFailure::ImageChanged;return Unavailable;}
     Verified(FixedWorkerProbe{measured_cpu_us:used_cpu_us,memory_bytes,worker_path,
         worker_dev:m.dev(),worker_ino:m.ino(),worker_len:m.len(),worker_mtime:(m.mtime(),m.mtime_nsec()),
         worker_ctime:(m.ctime(),m.ctime_nsec()),verified_at_ms:at,verified_at:Instant::now(),
@@ -447,7 +472,16 @@ mod tests{
     #[test]fn diagnosed_missing_worker_is_not_uncertain(){
         let (outcome,reason)=probe_fixed_worker_diagnosed(Path::new("/nonexistent-aegis-test-worker"),16*1024*1024,4_000_000,||1,||true,||100);
         assert!(matches!(outcome,ProbeOutcome::Unavailable));
-        assert_eq!(reason,ProbeFailure::Missing);
+        assert_eq!(reason.wire(false),[ProbeFailure::Missing as u8,0,0,0,0]);
+    }
+    #[test]fn wait_status_diagnostics_preserve_exit_signal_and_phase(){
+        let mut d=ProbeDiagnostic::new();d.reason=ProbeFailure::ChildExit;d.phase=1;
+        d.wait=WorkerWaitStatus::from_wait(24<<8);
+        assert_eq!(d.wire(false),[7,0,1,1,24]);
+        d.phase=2;d.wait=WorkerWaitStatus::from_wait(libc::SIGABRT);
+        assert_eq!(d.wire(false),[7,0,2,2,libc::SIGABRT as u8]);
+        d.wait=WorkerWaitStatus::None;
+        assert_eq!(d.wire(true),[7,1,2,0,0]);
     }
     #[test]fn probe_reuse_is_same_process_day_only_and_invalidatable(){
         let mut p=FixedWorkerProbe{measured_cpu_us:7,memory_bytes:16*1024*1024,

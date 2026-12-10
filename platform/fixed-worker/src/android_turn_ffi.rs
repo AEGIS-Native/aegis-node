@@ -159,7 +159,7 @@ fn acquire_or_probe(
                 other=>{
                     // Do not retry an uncertain child. The UI can distinguish
                     // a known unavailable proof from an unresolved outcome.
-                    let _=host.op(22,&[reason as u8, u8::from(matches!(other,ProbeOutcome::Uncertain))],0);
+                    let _=host.op(22,&reason.wire(matches!(other,ProbeOutcome::Uncertain)),0);
                     Err(())
                 }
             }
@@ -457,7 +457,7 @@ fn run_turn(host: Host, raw: &[u8], stage: &mut TurnStage) -> Result<i32, ()> {
             .is_none()
         {
             probe.invalidate();
-            let _=host.op(22,&[ProbeFailure::ImageChanged as u8,0],0);
+            let _=host.op(22,&[ProbeFailure::ImageChanged as u8,0,3,0,0],0);
             return Err(());
         }
         return execute_and_dispatch(
@@ -523,7 +523,7 @@ fn run_turn(host: Host, raw: &[u8], stage: &mut TurnStage) -> Result<i32, ()> {
     let now = host.clock_ms();
     let Some(_) = probe.android_evidence(native_dir, r.memory_bytes, selected.required_cpu_us(), supply, now) else {
         probe.invalidate();
-        let _=host.op(22,&[ProbeFailure::ImageChanged as u8,0],0);
+        let _=host.op(22,&[ProbeFailure::ImageChanged as u8,0,3,0,0],0);
         return Err(());
     };
     let consent = make_consent(host, &binding, &r);
