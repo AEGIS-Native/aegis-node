@@ -168,8 +168,8 @@ impl WindowsCpuDevice{
         self.ready()?;let r=self.window.interrupted(a);self.commit(r)
     }
     // Trusted Job provider result only, for the exact originally charged
-    // attempt. Uncertainty keeps the durable fence; even a proven stop
-    // never refunds the charge. No host activation or claim dispatch here.
+    // attempt. Uncertainty and proven stop retain the entire debit. Only a
+    // valid completion releases unused local allocation. No host activation.
     pub(super) fn settle_after_job(&mut self,a:&Attempt,result:CpuWorkerResult,
         started:u64,deadline:u64,finished:u64)->Result<CpuProgress>{
         self.ready()?;
@@ -194,8 +194,23 @@ impl WindowsCpuDevice{
         if used_cpu_us==0||used_cpu_us>a.reservation.compute_units||a.reservation.ai_tokens!=0{
             return Err(StoreError::Device(DeviceDeny::ClaimMismatch));
         }
+        // Release only unused local allocation after an exact positive Job
+        // completion. Never restore a measured idle observation or the lease
+        // replay budget: the next turn needs its own fresh resource evidence.
+        // Candidate, usage and remaining allocation share one durable write.
+        let deny=||StoreError::Device(DeviceDeny::ClaimMismatch);
+        if self.window.claim_hold.is_some()||
+            self.window.leases.values().filter(|c|c.active.is_some()).count()!=1||
+            self.window.leases.get(&a.scope.lease).and_then(|c|c.active.as_ref())!=Some(a)||
+            self.usage.contains_key(&a.scope.lease){return Err(deny());}
+        let unused=a.reservation.compute_units-used_cpu_us;
+        let next=self.window.remaining.compute_units.checked_add(unused)
+            .filter(|n|*n<=JSON_SAFE_MAX).ok_or_else(deny)?;
         let result=self.window.finish(a,digest,now);
-        if result.is_ok(){self.usage.insert(a.scope.lease.clone(),used_cpu_us);}
+        if result.is_ok(){
+            self.window.remaining.compute_units=next;
+            self.usage.insert(a.scope.lease.clone(),used_cpu_us);
+        }
         self.commit(result)
     }
 }
@@ -231,7 +246,7 @@ mod tests{
     // Offline cross-layer regression using a synthetic worker outcome and
     // independently supplied fixture Hub/local grant. No network or
     // process launch. Covers immutable submission and restart readback.
-    #[test]fn fixed_turn_journal_preserves_original_debit_and_receipt(){
+    #[test]fn fixed_turn_journal_preserves_measured_debit_and_receipt(){
         let t=Temp::new();let(mut d,a)=charged(&t.0);
         let digest=super::super::ed25519_seed::sha256(crate::worker_contract::fixed_artifact().as_bytes());
         let CpuProgress::Candidate(c)=d.settle_after_job(&a,CpuWorkerResult::Completed{digest,used_cpu_us:7},
@@ -255,7 +270,8 @@ mod tests{
         assert!(d.stage_fixed_return(&b,&g,origin,handle,key,107,30).is_err());
         drop(d);
         let d=WindowsCpuDevice::open(&t.0).unwrap();
-        assert_eq!(d.window.remaining().compute_units,80);
+        assert_eq!(d.window.remaining().compute_units,93);
+        assert_eq!(d.window.compute_sample.remaining,Some(80));
         assert_eq!(d.usage.get("lease"),Some(&7));
         d.files.with_return_spool(&c,|original,intent|{
             assert_eq!(original,raw.as_slice());
@@ -271,7 +287,8 @@ mod tests{
         }).unwrap().unwrap();
         drop(d);
         let d=WindowsCpuDevice::open(&t.0).unwrap();
-        assert_eq!(d.window.remaining().compute_units,80);
+        assert_eq!(d.window.remaining().compute_units,93);
+        assert_eq!(d.window.compute_sample.remaining,Some(80));
         assert_eq!(d.usage.get("lease"),Some(&7));
         assert_eq!(super::super::snapshot::cpu_recovery_candidates(&d.window,&d.usage).unwrap(),vec![c]);
     }
@@ -325,8 +342,10 @@ mod tests{
         d.reserve_fixed_return(&b,&g,"https://fixture.invalid","trial-agent","trial-return",&raw,clock(),60_000).unwrap();
         drop(d);
         let d=WindowsCpuDevice::open(&t.0).unwrap();
-        assert_eq!(d.window.remaining().compute_units,0);
-        assert!(d.usage.get(&c.attempt.scope.lease).is_some_and(|u|*u>0&&*u<=reserved));
+        let used=*d.usage.get(&c.attempt.scope.lease).unwrap();
+        assert!(used>0&&used<=reserved);
+        assert_eq!(d.window.remaining().compute_units,reserved-used);
+        assert_eq!(d.window.compute_sample.remaining,Some(0));
         assert!(d.files.with_return_spool(&c,|r,_|assert_eq!(r,raw.as_slice())).unwrap().is_some());
     }
     #[test]fn inspection_never_confuses_candidate_or_recovery_with_available_worker(){
@@ -348,19 +367,35 @@ mod tests{
         assert_eq!(d.window.remaining().compute_units,80);
         drop(d);assert!(matches!(WindowsCpuDevice::open(&t.0),Err(StoreError::RecoveryRequired)));
     }
-    #[test]fn job_completion_and_proven_stop_persist_without_refund(){
+    #[test]fn job_completion_settles_measured_cpu_and_proven_stop_retains_full_debit(){
         for late in [false,true]{
             let t=Temp::new();let(mut d,a)=charged(&t.0);
             let result=d.settle_after_job(&a,CpuWorkerResult::Completed{digest:[1;32],used_cpu_us:7},
                 102,700,if late{700}else{103}).unwrap();
             if late{assert_eq!(result,CpuProgress::Interrupted);}
             else{assert!(matches!(result,CpuProgress::Candidate(_)));}
-            assert_eq!(d.window.remaining().compute_units,80);
+            let expected=if late{80}else{93};
+            assert_eq!(d.window.remaining().compute_units,expected);
+            assert_eq!(d.window.compute_sample.remaining,Some(80));
             assert!(d.settle_after_job(&a,CpuWorkerResult::ProvenStopped,102,700,104).is_err());
-            drop(d);let d=WindowsCpuDevice::open(&t.0).unwrap();
-            assert_eq!(d.window.remaining().compute_units,80);
+            assert!(d.finish_after_reap(&a,[1;32],7,104).is_err());
+            drop(d);let mut d=WindowsCpuDevice::open(&t.0).unwrap();
+            assert_eq!(d.window.remaining().compute_units,expected);
+            assert_eq!(d.window.compute_sample.remaining,Some(80));
             assert_eq!(d.usage.get("lease").copied(),if late{None}else{Some(7)});
+            assert!(d.finish_after_reap(&a,[1;32],7,105).is_err());
+            assert_eq!(d.window.remaining().compute_units,expected);
         }
+    }
+    #[test]fn invalid_measured_completion_does_not_refund(){
+        let t=Temp::new();let(mut d,a)=charged(&t.0);
+        for used in [0,21]{
+            assert!(d.finish_after_reap(&a,[1;32],used,103).is_err());
+            assert_eq!(d.window.remaining().compute_units,80);
+            assert!(d.usage.is_empty());
+        }
+        assert_eq!(d.settle_after_job(&a,CpuWorkerResult::ProvenStopped,102,700,104).unwrap(),CpuProgress::Interrupted);
+        assert_eq!(d.window.remaining().compute_units,80);
     }
     #[test]fn same_unit_hold_is_persisted_and_fenced_on_restart(){
         let t=Temp::new();

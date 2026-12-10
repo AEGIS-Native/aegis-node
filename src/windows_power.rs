@@ -44,7 +44,11 @@ impl PowerRecovery {
             if n<=20{self.low=true;}else if n>=30{self.low=false;}
             if !s.ac&&self.low{return Err(PowerBlock::BatteryRecovery);}
             if policy.owner_minimum_battery.is_some_and(|min|n<min){return Err(PowerBlock::OwnerMinimum);}
-        }else{self.low=true;}
+        }else{
+            self.low=true;
+            // No battery plus absent AC is not evidence of a safe source.
+            if !s.ac{return Err(PowerBlock::Unknown);}
+        }
         if policy.require_ac&&!s.ac{return Err(PowerBlock::AcRequired);}
         if s.saver&&!policy.allow_power_saver{return Err(PowerBlock::PowerSaver);}
         Ok(())
@@ -70,6 +74,7 @@ mod tests{
         assert_eq!(p.owner_minimum_battery,None);
         let mut r=PowerRecovery::default();
         assert_eq!(r.check(p,PowerSample::decode(1,128,255,0)),Ok(()));
+        assert_eq!(r.check(ContinuousPowerPolicy{require_ac:false,..p},PowerSample::decode(0,128,255,0)),Err(PowerBlock::Unknown));
         assert_eq!(r.check(p,s(1,25)),Ok(()));
         assert_eq!(r.check(p,s(0,90)),Err(PowerBlock::AcRequired));
     }
