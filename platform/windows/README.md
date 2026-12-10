@@ -83,9 +83,17 @@ first live mutation is authorized by the package, manifest or source verdict.
 2. On that host verify signed provenance and exact file hashes. Run the
    qualifier directly from a non-job process under explicit owner approval.
    Capture at least five independent JSON stdout reports, retaining each
-   stderr log. Aggregate with the included script and the independently
-   verified source SHA256. Never transfer another host's measurements.
-   The aggregator output is not an approved grant.
+   stderr log. Each report includes its own embedded source SHA256,
+   actual executable SHA256 and pseudonymous MachineGuid-derived host id.
+   Aggregate with -Report, -ToolSource, -ExpectedToolSha256, -ToolBinary
+   and -ExpectedBinarySha256 from the independently verified exact package
+   (after any signing). Mixed host, source or binary identity is denied.
+   The host hash correlates reports; it is not independent device
+   attestation. Owner and REX still verify the same actual machine and
+   tool provenance. Never transfer another host's measurements or retrofit
+   identities onto legacy reports. The aggregator output is not a grant.
+   Use an LF checkout; package-trial checks source bytes against the exact
+   Git blob and refuses CRLF/filter changes before compiling the qualifier.
 3. Use existing install-check and, only for an explicitly confirmed new
    installation, install-pair; otherwise status and original reconciliation.
    Verify actual browser consent, return/focus, exact node/agent binding and
