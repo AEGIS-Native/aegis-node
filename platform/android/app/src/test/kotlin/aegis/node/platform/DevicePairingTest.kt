@@ -36,9 +36,12 @@ class DevicePairingTest {
         val pkce = DevicePairing.generatePkceRequest(nowMs = 1_000_000L)
         var slot: PkcePairingRequest? = pkce
         fun take(url:String, now:Long=8_200_000L) = DevicePairing.takeReturn(url,{slot},{slot=null;true},now)
-        val good="$origin/device/return?code=abc&state=${pkce.state}"
+        val code="devc_"+"a".repeat(64)
+        val good="$origin/device/return?code=$code&state=${pkce.state}&iss=$origin"
         for (bad in listOf(
-            "$origin/device/return?code=abc&state=old",
+            "$origin/device/return?code=$code&state=old&iss=$origin",
+            good.substringBefore("&iss="), good.replace("&iss=$origin","&iss=https://wrong.example"),
+            good.replace(code,"abc"), good.replace("state=${pkce.state}","state=%20${pkce.state}"),
             "$good&state=${pkce.state}", "$good&error=access_denied", "$good#fragment",
             "https://evil.example/device/return?code=abc&state=${pkce.state}")) {
             try { take(bad);fail("invalid callback accepted") }
@@ -46,14 +49,14 @@ class DevicePairingTest {
         }
         try { take(good,999_999L);fail("clock rollback accepted") }
         catch (e:DevicePairingException) { assertEquals("DEVICE_CLOCK_SKEW",e.code);assertEquals(pkce,slot) }
-        assertEquals("abc",take(good).second.code)
+        assertEquals(code,take(good).second.code)
         assertEquals(null,slot)
         try { take(good);fail("duplicate accepted") }
         catch (e:DevicePairingException) { assertEquals("MISSING_VERIFIER",e.code) }
         slot=pkce
         try { DevicePairing.takeReturn(good,{slot},{false},8_200_000L);fail("failed consume accepted") }
         catch(e:DevicePairingException){assertEquals("PENDING_CONSUME_FAILED",e.code)}
-        try { take("$origin/device/return?error=access_denied&state=${pkce.state}");fail("cancel accepted") }
+        try { take("$origin/device/return?error=access_denied&state=${pkce.state}&iss=$origin");fail("cancel accepted") }
         catch(e:DevicePairingException){assertEquals("CONSENT_DENIED",e.code);assertEquals(null,slot)}
     }
 
@@ -62,7 +65,7 @@ class DevicePairingTest {
         val pkce = DevicePairing.generatePkceRequest(nowMs = 1_000_000L)
         try {
             DevicePairing.parseReturnLink(
-                "$origin/device/return?code=abc123&state=wrong-state",
+                "$origin/device/return?code=abc123&state=wrong-state&iss=$origin",
                 origin,
                 pkce,
                 nowMs = 1_005_000L
@@ -105,7 +108,7 @@ class DevicePairingTest {
 
         try {
             DevicePairing.parseReturnLink(
-                "$origin/device/return?error=CONSENT_DENIED&state=${pkce.state}",
+                "$origin/device/return?error=CONSENT_DENIED&state=${pkce.state}&iss=$origin",
                 origin,
                 pkce,
                 nowMs = 1_005_000L

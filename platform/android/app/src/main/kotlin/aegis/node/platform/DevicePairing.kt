@@ -166,11 +166,11 @@ internal object DevicePairing {
 
         val params = try { parseQueryParams(parsed.rawQuery) }
         catch (_: IllegalArgumentException) { throw DevicePairingException("RETURN_URI_INVALID") }
-        val iss = params["iss"]?.trim()?.takeIf { it.isNotEmpty() }
-        if (iss != null && iss != safeOrigin) {
+        // Hub authorizationResponse always supplies the exact canonical issuer (RFC 9207).
+        if (params["iss"] != safeOrigin) {
             throw DevicePairingException("RETURN_URI_INVALID")
         }
-        val state = params["state"]?.trim().orEmpty()
+        val state = params["state"].orEmpty()
         if (state.isEmpty() || !MessageDigest.isEqual(
                 state.toByteArray(Charsets.UTF_8),
                 pending.state.toByteArray(Charsets.UTF_8)
@@ -190,7 +190,7 @@ internal object DevicePairing {
             throw DevicePairingException(mapped)
         }
 
-        val code = params["code"]?.trim()?.takeIf { it.isNotEmpty() }
+        val code = params["code"]?.takeIf { Regex("^devc_[0-9a-f]{64}$").matches(it) }
             ?: throw DevicePairingException("DEVICE_CODE_INVALID")
         return ReturnLinkResult(code = code, state = state, errorCode = null)
     }
