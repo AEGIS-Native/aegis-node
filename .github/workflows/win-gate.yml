@@ -54,6 +54,12 @@ jobs:
         continue-on-error: true
         run: |
           set +e
+          cat > "$RUNNER_TEMP/jobprobe.ps1" <<'PSEOF2'
+          Add-Type -Namespace W -Name K -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool IsProcessInJob(IntPtr p, IntPtr j, out bool r);'
+          $r=$false; [void][W.K]::IsProcessInJob([System.Diagnostics.Process]::GetCurrentProcess().Handle,[IntPtr]::Zero,[ref]$r)
+          Write-Host ('JOBPROBE in_job='+$r+' procs='+$env:NUMBER_OF_PROCESSORS+' os='+[System.Environment]::OSVersion.VersionString)
+          PSEOF2
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$RUNNER_TEMP/jobprobe.ps1")" 2>&1 | tee -a "$RUNNER_TEMP/qual.log"
           cat > "$RUNNER_TEMP/mkpin.ps1" <<'PSEOF'
           $ErrorActionPreference='Stop'
           $dir=Join-Path $env:TEMP ('aegis-pinned-'+[guid]::NewGuid().ToString('N').Substring(0,12))
@@ -92,7 +98,7 @@ jobs:
         if: always()
         run: |
           echo "root=${{ steps.root.outcome }} rc=${{ steps.root.outputs.cargo_rc }} adapter=${{ steps.adapter.outcome }} rc=${{ steps.adapter.outputs.cargo_rc }} fwbuild=${{ steps.fwbuild.outcome }} rc=${{ steps.fwbuild.outputs.cargo_rc }} fwtest=${{ steps.fwtest.outcome }} rc=${{ steps.fwtest.outputs.cargo_rc }} qual=${{ steps.qual.outcome }} rc=${{ steps.qual.outputs.cargo_rc }}"
-          for f in root adapter fwbuild fwtest qual; do echo "== $f"; grep -E "^QUAL_ENV|^trial_turn|^test result|^error(\[E[0-9]+\])?:|running [0-9]+ tests|FAILED|panicked|CARGO_RC|ignored|^EXE |Finished|Compiling aegis" "$RUNNER_TEMP/$f.log" | head -60 || true; done
+          for f in root adapter fwbuild fwtest qual; do echo "== $f"; grep -E "^QUAL_ENV|^JOBPROBE|^trial_turn|^test result|^error(\[E[0-9]+\])?:|running [0-9]+ tests|FAILED|panicked|CARGO_RC|ignored|^EXE |Finished|Compiling aegis" "$RUNNER_TEMP/$f.log" | head -60 || true; done
       - name: the job follows every cargo exit code
         if: steps.root.outcome != 'success' || steps.adapter.outcome != 'success' || steps.fwbuild.outcome != 'success' || steps.fwtest.outcome != 'success'
         run: exit 1
