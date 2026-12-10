@@ -5,8 +5,9 @@ $sha=(Get-FileHash -LiteralPath $tool -Algorithm SHA256).Hash.ToLowerInvariant()
 Write-Host ('TOOL_SHA256 '+$sha)
 $f=@('job4','job5','job6','job7','job8') | ForEach-Object { 'ci_fixtures/'+$_+'.json' }
 function Run($name,[string[]]$reports,[string]$expected){
-  $out=& pwsh -NoProfile -File $script -Report $reports -ExpectedToolSha256 $expected -ToolSource $tool 2>&1 | Out-String
-  return @{ rc=$LASTEXITCODE; out=$out }
+  $o=''; $rc=0
+  try{ $o=(& $script -Report $reports -ExpectedToolSha256 $expected -ToolSource $tool | Out-String) }catch{ $rc=1; $o=$_.Exception.Message }
+  return @{ rc=$rc; out=$o }
 }
 $fail=0
 function Check($name,$cond,$detail){ if($cond){ Write-Host ('PASS '+$name) } else { Write-Host ('FAIL '+$name+' :: '+$detail); $script:fail++ } }

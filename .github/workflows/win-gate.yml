@@ -9,6 +9,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
+      - name: LF checkout (the tool hash is over LF bytes)
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
       - name: aggregate-qualification fixtures
         shell: pwsh
