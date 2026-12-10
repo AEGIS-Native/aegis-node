@@ -281,7 +281,8 @@ impl WindowsHost{
         let i=&self.installation;
         let mut source=crate::windows_owner_consent::OwnerConsent::open(&i.receipt_dir,&i.slot_tag,&i.owner,&i.agent,clock)
             .map_err(|_|HostError::Configuration)?;
-        windows_browser::first_fixed_turn(self.selection(),&i.receipt_dir,&i.key_dir,&i.slot_tag,
+        let selection=Selection{owner:&i.owner,agent:&i.agent,label:&i.label};
+        windows_browser::first_fixed_turn(selection,&i.receipt_dir,&i.key_dir,&i.slot_tag,
             &self._guard,issue,claim_key,return_key,limits,power_policy,&mut self.power_recovery,&mut source,clock,stop_clear)
             .map_err(|_|HostError::StatusUnverified)
     }
