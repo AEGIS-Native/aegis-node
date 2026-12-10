@@ -10,7 +10,7 @@ import java.nio.ByteOrder
 internal interface AndroidEnrollmentTransport {
     fun dispatch(originAndPayload: ByteArray): ByteArray
     fun status(originAndPayload: ByteArray): ByteArray
-    fun reportCapacity(frame: AndroidCapacityFrame, credential: String) =
+    fun reportCapacity(frame: AndroidCapacityFrame, credential: String): Unit =
         throw UnsupportedOperationException("Node capacity report unavailable")
     fun sessionOp(op: Int, requestBytes: ByteArray, agentCredential: String, agentId: String): ByteArray =
         throw UnsupportedOperationException("SessionTransport op not supported")
@@ -65,18 +65,23 @@ internal object AndroidCapacityReporter {
     @Synchronized fun publish(vault:AndroidEnrollmentVault,transport:AndroidEnrollmentTransport,
         frame:AndroidCapacityFrame) {
         require(frame.valid())
-        val record=vault.readExisting()
+        // Positive frames arrive only after native recover_binding; a
+        // negative frame is derived from that same verified binding.
+        // Do not decrypt the vault again for an unchanged observation.
+        lastVerified=frame
+        if(!gate.reserve(frame,android.os.SystemClock.elapsedRealtime()))return
+        var record=ByteArray(0)
         try {
+            record=vault.readExisting()
             val x=org.json.JSONObject(record.toString(Charsets.UTF_8))
             check(x.getString("origin")==frame.origin && x.getString("owner_id")==frame.owner &&
                 x.getString("agent_id")==frame.agent && x.getString("node_id")==frame.node &&
                 x.getString("credential_id")==frame.credentialId && x.getLong("key_generation")==frame.keyGeneration &&
-                x.getString("platform")=="android" && x.getLong("expires_at_ms")>=frame.expires)
-            lastVerified=frame
-            if(!gate.reserve(frame,android.os.SystemClock.elapsedRealtime()))return
-            try { transport.reportCapacity(frame,x.getString("credential")) }
-            finally {gate.complete(android.os.SystemClock.elapsedRealtime())}
-        } finally {record.fill(0)}
+                x.getString("platform")=="android")
+            val expiry=minOf(frame.expires,x.getLong("expires_at_ms"))
+            check(expiry>frame.observed)
+            transport.reportCapacity(frame.copy(expires=expiry),x.getString("credential"))
+        } finally {record.fill(0);gate.complete(android.os.SystemClock.elapsedRealtime())}
     }
     /** Safety loss uses only the prior verified binding in this process.
      * Never fabricate capacity when there was no verified positive turn.
