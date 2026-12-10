@@ -58,7 +58,12 @@ where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64{
 // MUST be the authenticated pinned identity.node.status transport, not a
 // reply from a mission, peer or cache. No new enrollment or work grant.
 pub(crate) fn verify_existing_status<C,F,T>(binding:&EnrollmentBinding,bearer:&str,public:[u8;32],
-    started:u64,crypto:&mut C,mut clock:T,dispatch:F)->Result<StatusEvidence,EnrollError>
+    started:u64,crypto:&mut C,clock:T,dispatch:F)->Result<StatusEvidence,EnrollError>
+where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64{
+    verify_existing_status_with_activation(binding,bearer,public,started,crypto,clock,dispatch).map(|(e,_)|e)
+}
+pub(crate) fn verify_existing_status_with_activation<C,F,T>(binding:&EnrollmentBinding,bearer:&str,public:[u8;32],
+    started:u64,crypto:&mut C,mut clock:T,dispatch:F)->Result<(StatusEvidence,Option<node_enrollment::WindowsActivationEvidence>),EnrollError>
 where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64{
     let (prefix,tail)=bearer.rsplit_once('_').ok_or(EnrollError::Invalid)?;
     if !prefix.strip_prefix("aaw_nod_").is_some_and(|s|s.len()==12&&s.bytes().all(node_enrollment::lower_hex))||
@@ -78,7 +83,7 @@ where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64{
     let reply=dispatch(&binding.identity.origin,&payload);payload.fill(0);
     let raw=reply.map_err(|_|EnrollError::Uncertain)?;
     let received=clock();
-    let evidence=node_enrollment::validate_status(&raw,binding,sent,received,20_000)
+    let evidence=node_enrollment::validate_status_with_activation(&raw,binding,sent,received,20_000)
         .map_err(|_|EnrollError::Uncertain)?;
     let v:serde_json::Value=serde_json::from_slice(&raw).map_err(|_|EnrollError::Uncertain)?;
     if v["credential_record"]["key_prefix"].as_str()!=Some(prefix){return Err(EnrollError::Uncertain);}

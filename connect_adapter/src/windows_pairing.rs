@@ -207,19 +207,24 @@ pub(crate) fn reopen_native<C:DeviceCrypto>(dir:&std::path::Path,origin:&str,own
 // No token returned; only the exact authenticated status operation receives
 // the original node bearer through the existing common status verifier.
 fn recover_saved_status<C,F,T>(record:&[u8],origin:&str,owner:&str,agent:&str,
-    crypto:&mut C,mut clock:T,dispatch:F)->Result<(PairingReceipt,node_enrollment::StatusEvidence),EnrollError>
+    crypto:&mut C,clock:T,dispatch:F)->Result<(PairingReceipt,node_enrollment::StatusEvidence),EnrollError>
+where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64{
+    recover_saved_status_with_activation(record,origin,owner,agent,crypto,clock,dispatch).map(|(r,e,_)|(r,e))
+}
+fn recover_saved_status_with_activation<C,F,T>(record:&[u8],origin:&str,owner:&str,agent:&str,
+    crypto:&mut C,mut clock:T,dispatch:F)->Result<(PairingReceipt,node_enrollment::StatusEvidence,Option<node_enrollment::WindowsActivationEvidence>),EnrollError>
 where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64{
     let started=clock();
     let receipt=inspect_saved(record,origin,owner,agent,crypto,started)?;
     let public=crypto.public_key().map_err(|_|EnrollError::Uncertain)?;
     let saved:SavedRecord=serde_json::from_slice(record).map_err(|_|EnrollError::Uncertain)?;
     let bearer=saved.oauth.get("node_credential").and_then(Value::as_str).ok_or(EnrollError::Uncertain)?;
-    let evidence=crate::personal_recovery::verify_existing_status(&receipt.binding,bearer,public,
+    let (evidence,activation)=crate::personal_recovery::verify_existing_status_with_activation(&receipt.binding,bearer,public,
         started,crypto,&mut clock,dispatch)?;
     let now=clock();
     if now<evidence.checked_at_ms||now>=evidence.expires_at_ms||now>=receipt.agent_expires_at_ms||
         now-evidence.checked_at_ms>=20_000{return Err(EnrollError::Uncertain);}
-    Ok((receipt,evidence))
+    Ok((receipt,evidence,activation))
 }
 
 // Bind the independent STANDARD agent session to the same sealed receipt.
@@ -262,10 +267,19 @@ where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64{
 }
 #[cfg(windows)]
 pub(crate) fn recover_native_read<C,F,T,R,Q>(dir:&std::path::Path,origin:&str,owner:&str,agent:&str,
-    crypto:&mut C,mut clock:T,dispatch:F,read:Q)
+    crypto:&mut C,clock:T,dispatch:F,read:Q)
     ->Result<(PairingReceipt,node_enrollment::StatusEvidence,R),EnrollError>
 where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64,
     Q:FnOnce(&PairingReceipt,&node_enrollment::StatusEvidence,&str,&str)->Result<R,EnrollError>{
+    recover_native_read_with_activation(dir,origin,owner,agent,crypto,clock,dispatch,
+        |r,e,_activation,bearer,handle|read(r,e,bearer,handle))
+}
+#[cfg(windows)]
+pub(crate) fn recover_native_read_with_activation<C,F,T,R,Q>(dir:&std::path::Path,origin:&str,owner:&str,agent:&str,
+    crypto:&mut C,mut clock:T,dispatch:F,read:Q)
+    ->Result<(PairingReceipt,node_enrollment::StatusEvidence,R),EnrollError>
+where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64,
+    Q:FnOnce(&PairingReceipt,&node_enrollment::StatusEvidence,Option<&node_enrollment::WindowsActivationEvidence>,&str,&str)->Result<R,EnrollError>{
     if !node_pop::origin_ok(origin)||!node_enrollment::id(owner,"own_")||
         !node_enrollment::id(agent,"agt_"){return Err(EnrollError::Invalid);}
     let key=crypto.public_key().map_err(|_|EnrollError::Invalid)?;
@@ -273,12 +287,12 @@ where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64,
     let tag=pair_tag(crypto,origin,&node_pop::base64(&key))?;
     aegis_node_core::device::windows_credential::CredentialVault::inspect_existing(dir,&tag,|record|{
         if crypto.public_key().map_err(|_|EnrollError::Uncertain)?!=key{return Err(EnrollError::Uncertain);}
-        let (r,e)=recover_saved_status(record,origin,owner,agent,crypto,&mut clock,dispatch)?;
+        let (r,e,activation)=recover_saved_status_with_activation(record,origin,owner,agent,crypto,&mut clock,dispatch)?;
         attest_saved_agent(record,origin,agent,crate::windows_https::dispatch_agent_settings)?;
         let saved:SavedRecord=serde_json::from_slice(record).map_err(|_|EnrollError::Uncertain)?;
         let bearer=saved.oauth.get("agent_credential").and_then(Value::as_str).ok_or(EnrollError::Uncertain)?;
         let handle=saved.oauth.get("agent").and_then(|a|a.get("handle")).and_then(|v|v.as_str()).ok_or(EnrollError::Uncertain)?;
-        let selected=read(&r,&e,bearer,handle)?;
+        let selected=read(&r,&e,activation.as_ref(),bearer,handle)?;
         let at=clock();
         if at<e.checked_at_ms||at>=e.expires_at_ms||at>=r.agent_expires_at_ms||
             at-e.checked_at_ms>=20_000||crypto.public_key().map_err(|_|EnrollError::Uncertain)?!=key{
