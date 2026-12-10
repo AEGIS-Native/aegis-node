@@ -10,10 +10,87 @@ import java.nio.ByteOrder
 internal interface AndroidEnrollmentTransport {
     fun dispatch(originAndPayload: ByteArray): ByteArray
     fun status(originAndPayload: ByteArray): ByteArray
+    fun reportCapacity(frame: AndroidCapacityFrame, credential: String) =
+        throw UnsupportedOperationException("Node capacity report unavailable")
     fun sessionOp(op: Int, requestBytes: ByteArray, agentCredential: String, agentId: String): ByteArray =
         throw UnsupportedOperationException("SessionTransport op not supported")
 }
 
+/** Only nonsecret fields of the already verified binding + native ledger.
+ * Timestamps do not form the change key: expiry cannot cause a heartbeat. */
+internal data class AndroidCapacityFrame(
+    val origin:String,val owner:String,val agent:String,val node:String,val credentialId:String,
+    val keyGeneration:Long,val policyGeneration:Long,val dayStart:Long,val dayEnd:Long,
+    val ownerLimit:Long,val remaining:Long,val observed:Long,val expires:Long
+) {
+    fun key()=copy(observed=0L,expires=0L)
+    fun valid()=origin==ConnectCodeParser.STAGING_ORIGIN &&
+        owner.matches(Regex("own_[0-9a-f]{16}")) && agent.matches(Regex("agt_[0-9a-f]{16}")) &&
+        node.matches(Regex("nod_[0-9a-f]{16}")) && credentialId.matches(Regex("nodcred_[0-9a-f]{16}")) &&
+        keyGeneration>0 && policyGeneration>0 && dayStart>0 && dayEnd>dayStart &&
+        dayEnd-dayStart<=86_400_000L && ownerLimit in 1L..9_007_199_254_740_991L &&
+        remaining in 0L..ownerLimit && observed in dayStart until dayEnd &&
+        expires>observed && expires<=dayEnd && expires-observed<=60_000L
+    companion object {
+        fun parse(bytes:ByteArray):AndroidCapacityFrame {
+            require(bytes.size in 1..4096)
+            val x=org.json.JSONObject(bytes.toString(Charsets.UTF_8))
+            require(x.length()==13)
+            return AndroidCapacityFrame(x.getString("origin"),x.getString("owner_id"),x.getString("agent_id"),
+                x.getString("node_id"),x.getString("credential_id"),x.getLong("key_generation"),
+                x.getLong("policy_generation"),x.getLong("day_start_ms"),x.getLong("day_end_ms"),
+                x.getLong("owner_limit"),x.getLong("remaining"),x.getLong("observed_at_ms"),
+                x.getLong("expires_at_ms")).also{require(it.valid())}
+        }
+    }
+}
+/** One bounded state slot, no clock wake. Reserve before dispatch so an
+ * uncertain response is not retried on every discovery. A changed state
+ * within the existing server rate window is coalesced on the next turn. */
+internal class AndroidCapacityReportGate {
+    private var last:AndroidCapacityFrame?=null
+    private var finishedAt:Long?=null
+    fun reserve(frame:AndroidCapacityFrame,tick:Long):Boolean {
+        if(tick<0 || frame.key()==last)return false
+        val previous=finishedAt
+        if(previous!=null && (tick<previous || tick-previous<30_000L))return false
+        last=frame.key();finishedAt=tick;return true
+    }
+    fun complete(tick:Long){if(tick>=0)finishedAt=maxOf(finishedAt?:tick,tick)}
+    fun invalidateState(){last=null}
+}
+internal object AndroidCapacityReporter {
+    private val gate=AndroidCapacityReportGate()
+    private var lastVerified:AndroidCapacityFrame?=null
+    @Synchronized fun publish(vault:AndroidEnrollmentVault,transport:AndroidEnrollmentTransport,
+        frame:AndroidCapacityFrame) {
+        require(frame.valid())
+        val record=vault.readExisting()
+        try {
+            val x=org.json.JSONObject(record.toString(Charsets.UTF_8))
+            check(x.getString("origin")==frame.origin && x.getString("owner_id")==frame.owner &&
+                x.getString("agent_id")==frame.agent && x.getString("node_id")==frame.node &&
+                x.getString("credential_id")==frame.credentialId && x.getLong("key_generation")==frame.keyGeneration &&
+                x.getString("platform")=="android" && x.getLong("expires_at_ms")>=frame.expires)
+            lastVerified=frame
+            if(!gate.reserve(frame,android.os.SystemClock.elapsedRealtime()))return
+            try { transport.reportCapacity(frame,x.getString("credential")) }
+            finally {gate.complete(android.os.SystemClock.elapsedRealtime())}
+        } finally {record.fill(0)}
+    }
+    /** Safety loss uses only the prior verified binding in this process.
+     * Never fabricate capacity when there was no verified positive turn.
+     * Zero is the existing wire's insufficient quantity, not an auth grant.
+     * If rate-limited, the prior advisory observation expires in <=60 s. */
+    @Synchronized fun safetyLost(vault:AndroidEnrollmentVault,transport:AndroidEnrollmentTransport,
+        generation:Long,now:Long) {
+        gate.invalidateState()
+        val f=lastVerified?.takeIf{it.policyGeneration==generation} ?: return
+        val expiry=minOf(now+60_000L,f.dayEnd)
+        if(now !in f.dayStart until f.dayEnd || expiry<=now)return
+        publish(vault,transport,f.copy(remaining=0L,observed=now,expires=expiry))
+    }
+}
 /** In-process callback composition. No public Activity entry point.
  * The approved installer supplies the existing key for this vault.
  * Do not expose this host to Intents, WebView, or mission content. */
@@ -32,6 +109,8 @@ internal class AndroidEnrollmentHost(
     private var backgroundActive=false
     var callbackFailure: String?=null
         private set
+    var eligibilityReasons: List<String> = emptyList()
+        private set
     fun operation(op: Int, data: ByteArray): ByteArray = try {
         operationInner(op,data)
     } catch (e: Exception) {
@@ -41,6 +120,7 @@ internal class AndroidEnrollmentHost(
             9 -> "Hub node status transport"
             in 10..16 -> "agent credential or Connect transport"
             7 -> "device clock"
+            20 -> "node capacity report"
             else -> "local callback"
         }
         throw e
@@ -92,6 +172,26 @@ internal class AndroidEnrollmentHost(
             val duty = if (data.isEmpty()) runCatching { thermalDuty() }.getOrDefault(0) else 0
             byteArrayOf(if (duty in listOf(25,50,100)) duty.toByte() else 0)
         }
+        20 -> {
+            check(backgroundActive && stopClear())
+            AndroidCapacityReporter.publish(vault,transport,AndroidCapacityFrame.parse(data))
+            byteArrayOf()
+        }
+        21 -> {
+            check(backgroundActive && data.size in 1..8)
+            eligibilityReasons=data.map { when(it.toInt()) {
+                1 -> "No matching CPU opportunity"
+                2 -> "Discovery page partial"
+                3 -> "Discovery index not ready"
+                4 -> "Parallel mission unsupported"
+                5 -> "Owner CPU limit too low"
+                6 -> "Remaining CPU allowance too low"
+                7 -> "Pinned mission not in page"
+                8 -> "Original lease not yet reconciled"
+                else -> error("Invalid eligibility reason")
+            }}.distinct()
+            byteArrayOf()
+        }
         else -> error("Unsupported native operation")
     }
     private external fun enroll(request: ByteArray): Int
@@ -118,6 +218,7 @@ internal class AndroidEnrollmentHost(
         check(AndroidProofBridge.libraryLoaded())
         completedCpuUs = null
         callbackFailure=null
+        eligibilityReasons=emptyList()
         backgroundActive=true
         try { backgroundTurn(request) } finally { backgroundActive=false }
     }

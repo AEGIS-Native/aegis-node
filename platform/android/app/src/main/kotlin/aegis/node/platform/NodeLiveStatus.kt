@@ -64,6 +64,8 @@ internal object NodeLiveStatus {
     fun badgeText(state: NodeUiState, blockedReason: String?): String =
         if (state == NodeUiState.BLOCKED && !blockedReason.isNullOrBlank()) {
             "Blocked: $blockedReason"
+        } else if (state == NodeUiState.WAITING && !blockedReason.isNullOrBlank()) {
+            "Waiting: $blockedReason"
         } else {
             state.label
         }

@@ -63,6 +63,36 @@ impl Host {
     pub fn stop_clear(&self) -> bool {
         self.op(17, &[], 0).is_ok()
     }
+
+    /// Advisory report, never a reservation or permission. Only the
+    /// authenticated live Android turn can project the original ledger.
+    /// The host coalesces unchanged observations without an expiry timer.
+    pub fn report_android_capacity(&self,r:&TurnRequest,b:&EnrollmentBinding,s:&StatusEvidence,
+        device:&aegis_node_core::device::store::CpuTimeDevice)->Result<(),()>{
+        let now=self.clock_ms();
+        let generation=r.owner_policy_generation.ok_or(())?;
+        let remaining=device.remaining_cpu_us();
+        let expiry=now.saturating_add(60_000).min(s.expires_at_ms).min(b.expires_at_ms)
+            .min(r.consent_expires_at_ms).min(device.expires_at_ms());
+        if !self.stop_clear()||b.identity.node!=r.node_id||b.identity.owner!=r.owner_id||
+            b.identity.agent.as_deref()!=Some(r.agent_id.as_str())||device.node_id()!=r.node_id||
+            !r.supply().matches_device(device)||remaining>r.per_day_cpu_us||
+            now==0||now<s.checked_at_ms||expiry<=now{return Err(());}
+        let bytes=serde_json::to_vec(&serde_json::json!({
+            "origin":r.origin,"owner_id":r.owner_id,"agent_id":r.agent_id,"node_id":r.node_id,
+            "credential_id":b.credential_id,"key_generation":b.identity.key_generation,
+            "policy_generation":generation,"day_start_ms":device.starts_at_ms(),
+            "day_end_ms":device.expires_at_ms(),"owner_limit":r.per_day_cpu_us,
+            "remaining":remaining,"observed_at_ms":now,"expires_at_ms":expiry
+        })).map_err(|_|())?;
+        self.op(20,&bytes,0).map(|_|())
+    }
+    /// Closed local reason codes; no remote titles, text, IDs or secrets.
+    pub fn report_eligibility(&self,reasons:&[u8]){
+        if !reasons.is_empty()&&reasons.len()<=8&&reasons.iter().all(|&r|(1..=8).contains(&r)){
+            let _=self.op(21,reasons,0);
+        }
+    }
 }
 
 impl crate::native_device_crypto::NativeKeyOps for Host {

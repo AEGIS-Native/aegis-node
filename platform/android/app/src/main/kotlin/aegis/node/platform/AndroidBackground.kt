@@ -326,6 +326,9 @@ class NodeForegroundService : Service() {
                 val safety=observeBackground(policy,sample,now)
                 if (safety!=BackgroundObservation.SAFE_OBSERVED || sample==null) {
                     if(safety!=lastSafety) AndroidBackground.record(this,policy,sample,run)
+                    if(lastSafety==BackgroundObservation.SAFE_OBSERVED && active()) {
+                        AndroidNativeTurn.reportSafetyLost(this,policy)
+                    }
                     lastSafety=safety
                     // Local safety evidence only, no network polling while blocked.
                     waitWhileActive(1000L);continue
@@ -357,6 +360,19 @@ class NodeForegroundService : Service() {
 }
 
 internal object AndroidNativeTurn {
+    /** No new timer, network request or ledger open on stable unsafe state.
+     * Reuse the existing local safety transition and the verified node seal. */
+    fun reportSafetyLost(c:Context,policy:BackgroundPolicy) {
+        runCatching {
+            val slot=java.io.File(c.noBackupFilesDir,"aegis-enrollment-v1/node_id")
+            check(slot.isFile && slot.length() in 1L..64L)
+            val node=slot.readText(Charsets.UTF_8).trim()
+            check(node.matches(Regex("nod_[0-9a-f]{16}")))
+            val vault=AndroidEnrollmentVault(c,node)
+            AndroidCapacityReporter.safetyLost(vault,AndroidConnectEnrollment(ConnectCodeParser.STAGING_ORIGIN),
+                policy.generation,System.currentTimeMillis())
+        }
+    }
     fun runNativeTurnOnce(
         c: Context,
         policy: BackgroundPolicy,
@@ -477,11 +493,16 @@ internal object AndroidNativeTurn {
                     )
                     if (measured!=null) NativeTurnOutcome.SUBMITTED else NativeTurnOutcome.REFUSED
                 }
-                1 -> { AndroidBackground.updateTurnState(c,policy,stop,NodeUiState.WAITING);NativeTurnOutcome.IDLE }
+                1 -> {
+                    AndroidBackground.updateTurnState(c,policy,stop,NodeUiState.WAITING,
+                        blockedReason=host.eligibilityReasons.takeIf{it.isNotEmpty()}?.joinToString("; "))
+                    NativeTurnOutcome.IDLE
+                }
                 2 -> {
                     // Exact proven stop, not a lost or ambiguous mutation.
                     // Rust still fences the original unexpired lease/debit.
-                    AndroidBackground.updateTurnState(c,policy,stop,NodeUiState.WAITING)
+                    AndroidBackground.updateTurnState(c,policy,stop,NodeUiState.WAITING,
+                        blockedReason=host.eligibilityReasons.takeIf{it.isNotEmpty()}?.joinToString("; "))
                     NativeTurnOutcome.IDLE
                 }
                 else -> refuse(TurnDiagnostics.failure(rc,host.callbackFailure))

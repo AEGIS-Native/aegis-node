@@ -14,9 +14,9 @@ internal object TurnDiagnostics {
         -29 to "Resource ledger Busy (own process lock observed)",
         -30 to "Resource ledger IO (permission denied)", -31 to "Resource ledger IO (locking unsupported)",
         -32 to "Resource ledger IO (interrupted)", -33 to "Resource ledger IO (invalid argument/data)",
-        -34 to "Resource ledger IO (ENOLCK)", -35 to "Resource ledger IO (EBADF)")
+        -34 to "Resource ledger IO (ENOLCK)", -35 to "Resource ledger IO (EBADF)", -36 to "CPU availability report")
     private val callbacks=setOf("device key","sealed node record","Hub node status transport",
-        "agent credential or Connect transport","device clock","local callback")
+        "agent credential or Connect transport","device clock","local callback","node capacity report")
     fun failure(rc:Int,callback:String?):String {
         val stage=stages[rc] ?: "Native turn unavailable"
         val detail=callback?.takeIf{it in callbacks}?.let{" ($it)"} ?: ""

@@ -29,7 +29,7 @@ enum TurnStage { Request=-10, Safety=-11, Binding=-12, Store=-13, ReturnRecovery
     Allocation=-15, ClaimRecovery=-16, Discovery=-17, WorkerProof=-18, Claim=-19,
     Execute=-20, Settlement=-21, Submit=-22,
     StoreBusy=-23,StoreMissing=-24,StoreDecode=-25,StoreProfile=-26,StoreIo=-27,StoreUnsafe=-28,StoreBusySelf=-29,StoreIoPermission=-30,StoreIoUnsupported=-31,
-    StoreIoInterrupted=-32,StoreIoInvalid=-33,StoreIoNoLocks=-34,StoreIoBadFd=-35 }
+    StoreIoInterrupted=-32,StoreIoInvalid=-33,StoreIoNoLocks=-34,StoreIoBadFd=-35,Capacity=-36 }
 impl TurnStage{
     fn ledger(e:LedgerOpenFailure)->Self{match e{
         LedgerOpenFailure::Busy=>Self::StoreBusy,LedgerOpenFailure::BusySelf=>Self::StoreBusySelf,LedgerOpenFailure::Missing=>Self::StoreMissing,
@@ -43,6 +43,12 @@ impl TurnStage{
 const MAX_AGE_MS: u64 = 60_000;
 static PROBE_CACHE: Mutex<Option<FixedWorkerProbe>> = Mutex::new(None);
 
+// Bounded local screening only; existing measured worker admission,
+// durable hold, consent, lease and receipt verification remain authoritative.
+fn cpu_selection_reason(parallel:bool,required:u64,owner:u64,remaining:u64)->u8{
+    if parallel{4}else if required==0{1}else if required>owner{5}
+    else if required>remaining{6}else{0}
+}
 fn invalidate_probe() {
     if let Ok(mut guard) = PROBE_CACHE.lock() {
         if let Some(mut p) = guard.take() {
@@ -404,6 +410,7 @@ fn run_turn(host: Host, raw: &[u8], stage: &mut TurnStage) -> Result<i32, ()> {
     if device.has_unexpired_stopped_lease(host.clock_ms()).map_err(|_| ())?{
         // The original remote lease may still be held. No new claim while
         // it remains valid; let the service return to its idle/safety loop.
+        host.report_eligibility(&[8]);
         return Ok(2);
     }
     // Nonoverlapping rollover only after authenticated binding recovery.
@@ -468,20 +475,32 @@ fn run_turn(host: Host, raw: &[u8], stage: &mut TurnStage) -> Result<i32, ()> {
         );
     }
 
-    // Discover BEFORE probing: never run fixed-worker probe when no mission is available.
+    // The local owner permission is derived from the already authenticated
+    // enrollment + explicit current policy (make_consent); no Hub grant is
+    // manufactured by this observation. One report on changed state only.
+    *stage=TurnStage::Capacity;
+    host.report_android_capacity(&r,&binding,&status,&device)?;
+    if !host.stop_clear(){*stage=TurnStage::Safety;return Err(());}
+    // One bounded page, not 20 requests. Avoid hiding CPU opportunities
+    // behind a first row of a different profile/revision. No extra polling.
     *stage=TurnStage::Discovery;
-    let page = session.discover_cpu_time(1, None).map_err(|_| ())?;
-    let selected = match r.pinned_issue.as_deref().filter(|s| !s.is_empty()) {
-        Some(issue) => page
-            .opportunities
-            .into_iter()
-            .find(|o| o.issue_id() == issue && !o.parallel() && o.required_cpu_us() > 0),
-        None => page
-            .opportunities
-            .into_iter()
-            .find(|o| !o.parallel() && o.required_cpu_us() > 0),
-    };
-    let Some(selected) = selected else {
+    let page = session.discover_cpu_time(20, None).map_err(|_| ())?;
+    let pinned=r.pinned_issue.as_deref().filter(|s|!s.is_empty());
+    let mut reasons=Vec::new();
+    if !page.index_ready{reasons.push(3);}
+    if page.partial{reasons.push(2);}
+    let mut selected=None;
+    let mut saw_pinned=false;
+    for o in page.opportunities {
+        if pinned.is_some_and(|p|p!=o.issue_id()){continue;}
+        saw_pinned=true;
+        let reason=cpu_selection_reason(o.parallel(),o.required_cpu_us(),r.per_day_cpu_us,device.remaining_cpu_us());
+        if reason==0{selected=Some(o);break;}
+        if !reasons.contains(&reason){reasons.push(reason);}
+    }
+    let Some(selected)=selected else{
+        if !saw_pinned{reasons.push(if pinned.is_some(){7}else{1});}
+        host.report_eligibility(&reasons);
         return Ok(1);
     };
     let issue_id = selected.issue_id().to_string();
@@ -629,6 +648,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn local_cpu_screen_never_admits_over_owner_or_remaining_limit(){
+        assert_eq!(cpu_selection_reason(false,2,10,10),0);
+        assert_eq!(cpu_selection_reason(true,2,10,10),4);
+        assert_eq!(cpu_selection_reason(false,11,10,10),5);
+        assert_eq!(cpu_selection_reason(false,9,10,8),6);
+        assert_eq!(cpu_selection_reason(false,0,10,10),1);
+    }
     #[test]
     fn measured_cpu_telemetry_is_exact_and_failure_does_not_retry() {
         unsafe extern "C" fn capture(ctx: *mut c_void, op: u32, input: *const u8, len: usize, _out: *mut u8, cap: usize) -> i32 {

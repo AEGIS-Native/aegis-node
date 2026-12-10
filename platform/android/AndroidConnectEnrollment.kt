@@ -72,6 +72,32 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
         }
     }
 
+    /** Use only the existing NODE credential and capacity verb. The
+     * reported quantity is advisory, never a new local or remote grant. */
+    override fun reportCapacity(frame: AndroidCapacityFrame, credential: String) {
+        require(frame.origin==origin && credential.matches(Regex("aaw_nod_[0-9a-f]{12}_[0-9a-f]{48}")))
+        val id="req_"+UUID.randomUUID()
+        val bytes=JSONObject().put("schema_version","aegis.hearthwork.v0")
+            .put("request_id",id).put("idempotency_key",id)
+            .put("expected_revision",JSONObject.NULL).put("capability_requirements",JSONArray())
+            .put("payload",JSONObject().put("profile","cpu_time_us_v1")
+                .put("compute_units",frame.remaining).put("ai_tokens",0)
+                .put("observed_at_ms",frame.observed).put("expires_at_ms",frame.expires))
+            .toString().toByteArray(Charsets.UTF_8)
+        var raw=ByteArray(0)
+        try {
+            raw=postHttps("$origin/api/v2/hw/identity.node.capacity.report",credential,bytes)
+            val hw=JSONObject(raw.toString(Charsets.UTF_8))
+            check(hw.getString("schema_version")=="aegis.hearthwork.v0" && hw.getString("status")=="OK" &&
+                hw.isNull("error") && hw.getJSONObject("provenance").getString("source_of_truth")=="c05_do")
+            val d=hw.getJSONObject("data")
+            check(d.getString("node_id")==frame.node && d.getLong("observed_at_ms")==frame.observed &&
+                d.getLong("expires_at_ms") in (frame.observed+1)..frame.expires &&
+                d.get("recorded") is Boolean && d.get("admission_authority")==false &&
+                d.getString("capacity_source")=="NODE_REPORTED")
+        } finally { bytes.fill(0);raw.fill(0) }
+    }
+
     /** Redeem an independent STANDARD agent Connect code against the staging origin. */
     fun redeemAgentConnectCode(connectCode: String, agentId: String): ByteArray {
         require(ConnectCodeParser.isValidConnectCode(connectCode))
