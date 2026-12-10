@@ -52,6 +52,17 @@ impl InitialCpuAllocation{
             self.cpu_us>0&&self.cpu_us<=JSON_SAFE_MAX&&self.max_leases>0
     }
 }
+fn event_tag(slot:&[u8;32],id:&crate::device_authority::DeviceIdentity)->[u8;32]{
+    let mut data=b"aegis.windows.event-cursor.v1\0".to_vec();
+    data.extend_from_slice(slot);
+    for value in [&id.origin,&id.owner,&id.node]{
+        data.extend_from_slice(value.as_bytes());data.push(0);
+    }
+    if let Some(agent)=&id.agent{data.extend_from_slice(agent.as_bytes());}
+    data.push(0);data.extend_from_slice(&id.key_generation.to_le_bytes());
+    data.extend_from_slice(&id.public_key_fingerprint);
+    aegis_node_core::device::windows_key::DeviceKeyVault::sha256(&data)
+}
 pub struct WindowsHost{installation:WindowsInstallation,_guard:InstallationGuard,
     fresh_pairing:Option<EnrollmentBinding>,
     // One conservative latch per owner host; never reset between turns.
@@ -159,6 +170,12 @@ impl WindowsHost{
             allocation.expires_at_ms>r.agent_expires_at_ms||
             !self._guard.initialize_fresh_ledger(&r.binding.identity.node,allocation.cpu_us,now,
                 allocation.expires_at_ms,allocation.max_leases){
+            return Err(HostError::InitialLedgerUnverified);
+        }
+        // The cursor is bound to this original enrollment and private slot.
+        // Failure preserves the original ledger; do not repeat installation.
+        if !self._guard.initialize_event_cursor(&r.binding.identity.node,
+            event_tag(&i.slot_tag,&r.binding.identity),clock()){
             return Err(HostError::InitialLedgerUnverified);
         }
         Ok(())

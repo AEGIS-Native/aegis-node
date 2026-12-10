@@ -5,6 +5,7 @@ use super::{windows_cpu_device::WindowsCpuDevice,windows_fixed_image::PinnedFixe
     snapshot::StoreError};
 use crate::admission::JSON_SAFE_MAX;
 use std::{path::{Path,PathBuf},fs::File};
+pub use super::windows_snapshot::EventCursor;
 
 /// Explicit first-install roots, under an already verified private NTFS
 /// parent. No existing ACL changes, credentials, network or activation.
@@ -88,6 +89,15 @@ impl InstallationGuard{
         let result=publish(remaining,end);
         drop(device);
         Some(result)
+    }
+    /// Fresh install only after the original ledger has been published.
+    /// Existing or uncertain cursor state is never reset or repaired here.
+    pub fn initialize_event_cursor(&self,node:&str,tag:[u8;32],now:u64)->bool{
+        self.with_reconciled_owner_allocation(node,now,|_,_|
+            EventCursor::acquire(&self.ledger,tag,true).is_ok()).unwrap_or(false)
+    }
+    pub fn open_event_cursor(&self,tag:[u8;32])->Option<EventCursor>{
+        EventCursor::acquire(&self.ledger,tag,false).ok()
     }
     pub fn first_fixed_turn(&self,id:FixedTurnIdentity<'_>,limits:&FixedTurnLimits,
         hold:super::ClaimHold,return_key:&str,wire:&mut impl FirstFixedTurnWire,

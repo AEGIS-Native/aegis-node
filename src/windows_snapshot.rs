@@ -360,6 +360,93 @@ impl SnapshotFiles {
         result
     }
 }
+/// Separate lifetime event lock in the original private ledger directory.
+/// This lock is never the CPU ledger lock, so a serial turn can use the
+/// existing engine. A permanent marker and staged write fence ambiguity.
+/// A cursor is not a lease, proof of settlement or work grant.
+pub struct EventCursor{
+    dir:PathBuf,_directories:Vec<File>,_lock:File,volume:u32,
+    tag:[u8;32],after:u64,pending:u64,poisoned:bool,
+}
+impl EventCursor{
+    const MAGIC:&'static [u8;8]=b"AEGEVT01";
+    fn encode(tag:[u8;32],after:u64,pending:u64)->Vec<u8>{
+        let mut b=Self::MAGIC.to_vec();
+        b.extend_from_slice(&tag);b.extend_from_slice(&after.to_le_bytes());
+        b.extend_from_slice(&pending.to_le_bytes());
+        b.extend_from_slice(&super::ed25519_seed::sha256(&b));
+        b
+    }
+    fn decode(b:&[u8],tag:[u8;32])->Result<(u64,u64)>{
+        if b.len()!=88||b.get(..8)!=Some(Self::MAGIC.as_slice())||
+            b[8..40]!=tag||b[56..]!=super::ed25519_seed::sha256(&b[..56]){
+            return Err(StoreError::Corrupt);
+        }
+        let after=u64::from_le_bytes(b[40..48].try_into().map_err(|_|StoreError::Corrupt)?);
+        let pending=u64::from_le_bytes(b[48..56].try_into().map_err(|_|StoreError::Corrupt)?);
+        if after>crate::admission::JSON_SAFE_MAX||pending>crate::admission::JSON_SAFE_MAX||
+            (pending!=0&&after.checked_add(1)!=Some(pending)){return Err(StoreError::Corrupt);}
+        Ok((after,pending))
+    }
+    pub(super) fn acquire(dir:&Path,tag:[u8;32],fresh:bool)->Result<Self>{
+        if tag==[0;32]{return Err(StoreError::Corrupt);}
+        let (directories,volume)=directory_chain(dir)?;
+        let state=dir.join("event.state");let next=dir.join("event.next");
+        if fresh&&(!absent(&state)?||!absent(&next)?){return Err(StoreError::Exists);}
+        let lock=file(&dir.join("event.lock"),fresh,true,volume)?;
+        let mut cursor=Self{dir:dir.to_owned(),_directories:directories,_lock:lock,volume,tag,after:0,pending:0,poisoned:false};
+        if fresh{
+            cursor._lock.sync_all()?;
+            cursor.write(0,0,false)?;
+        }else{
+            if !absent(&next)?||absent(&state)?{return Err(StoreError::RecoveryRequired);}
+            let mut f=file(&state,false,false,volume)?;
+            let (after,pending)=Self::decode(&read_bytes(&mut f)?,tag)?;
+            cursor.after=after;cursor.pending=pending;
+        }
+        Ok(cursor)
+    }
+    fn write(&mut self,after:u64,pending:u64,replace:bool)->Result<()>{
+        if self.poisoned{return Err(StoreError::Poisoned);}
+        let result=(||{
+            let state=self.dir.join("event.state");let next=self.dir.join("event.next");
+            if !absent(&next)?{return Err(StoreError::RecoveryRequired);}
+            if replace{
+                let mut old=file(&state,false,false,self.volume)?;
+                if Self::decode(&read_bytes(&mut old)?,self.tag)?!=(self.after,self.pending){
+                    return Err(StoreError::RecoveryRequired);
+                }
+            }else if !absent(&state)?{return Err(StoreError::Exists);}
+            let bytes=Self::encode(self.tag,after,pending);
+            let mut f=file(&next,true,true,self.volume)?;
+            f.write_all(&bytes)?;f.sync_all()?;drop(f);
+            let flags=MOVE_WRITE_THROUGH|if replace{MOVE_REPLACE}else{0};
+            if unsafe{MoveFileExW(wide(&next)?.as_ptr(),wide(&state)?.as_ptr(),flags)}==0{
+                return Err(std::io::Error::last_os_error().into());
+            }
+            let mut f=file(&state,false,true,self.volume)?;
+            f.sync_all()?;
+            if read_bytes(&mut f)?!=bytes{return Err(StoreError::Corrupt);}
+            Ok(())
+        })();
+        if result.is_err(){self.poisoned=true;}else{self.after=after;self.pending=pending;}
+        result
+    }
+    pub fn confirmed(&self)->Option<u64>{(!self.poisoned&&self.pending==0).then_some(self.after)}
+    pub fn pending(&self)->Option<u64>{(self.pending!=0).then_some(self.pending)}
+    /// Persist uncertainty BEFORE entering the existing claim/return engine.
+    /// A restart with a pending event must reconcile, never retry it.
+    pub fn begin(&mut self,seq:u64)->bool{
+        if self.confirmed().and_then(|v|v.checked_add(1))!=Some(seq)||seq>crate::admission::JSON_SAFE_MAX{return false;}
+        self.write(self.after,seq,true).is_ok()
+    }
+    /// Trusted adapter only, after the original durable verified return or
+    /// explicit non-work handling. No pending sequence can be skipped.
+    pub fn confirm(&mut self,old:u64,seq:u64)->bool{
+        if self.poisoned||self.after!=old||self.pending!=seq||seq==0||old.checked_add(1)!=Some(seq){return false;}
+        self.write(seq,0,true).is_ok()
+    }
+}
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -373,6 +460,25 @@ mod tests{
         super::super::windows_acl::create_test_directory(&p,false);Self(p)
     }}
     impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    #[test]
+    fn event_cursor_durable_pending_and_exact_confirmation(){
+        let temp=Temp::new();let tag=[7;32];
+        let mut c=EventCursor::acquire(&temp.0,tag,true).unwrap();
+        assert_eq!(c.confirmed(),Some(0));assert!(!c.begin(2));
+        assert!(c.begin(1));assert_eq!(c.confirmed(),None);
+        assert!(EventCursor::acquire(&temp.0,tag,false).is_err());
+        drop(c);
+        let mut c=EventCursor::acquire(&temp.0,tag,false).unwrap();
+        assert_eq!(c.pending(),Some(1));assert!(!c.begin(1));
+        assert!(!c.confirm(0,2));assert!(c.confirm(0,1));
+        drop(c);
+        assert!(EventCursor::acquire(&temp.0,[8;32],false).is_err());
+        assert!(EventCursor::acquire(&temp.0,tag,true).is_err());
+        let c=EventCursor::acquire(&temp.0,tag,false).unwrap();
+        assert_eq!(c.confirmed(),Some(1));drop(c);
+        fs::write(temp.0.join("event.next"),b"interrupted").unwrap();
+        assert!(EventCursor::acquire(&temp.0,tag,false).is_err());
+    }
     fn window()->DeviceWindow{
         DeviceWindow::new("node".into(),Budget{compute_units:100,ai_tokens:0},100,1000,10).unwrap()
     }
