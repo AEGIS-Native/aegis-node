@@ -8,7 +8,8 @@ internal data class WorkerQualificationDiagnostic(val reason:String,val uncertai
             "exec denied","exec format unsupported","process limit / parent protection",
             "child exit or workload mismatch","timeout","CPU or memory measurement",
             "stop proof failed","worker identity / evidence changed","local safety",
-            "clock / observation expired","diagnostic budget","child outcome uncertain")
+            "clock / observation expired","diagnostic budget","child outcome uncertain",
+            "resident memory limit exceeded","resident memory measurement unavailable")
         fun parse(code:Int,uncertainty:Int,phase:Int=0,waitKind:Int=0,waitValue:Int=0):WorkerQualificationDiagnostic? =
             if(code in 1..reasons.size && uncertainty in 0..1 && phase in 0..3 &&
                 ((waitKind==0 && waitValue==0) ||

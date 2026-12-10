@@ -96,6 +96,9 @@ fn controlled_compute(parent:u32,deadline:Instant)->bool{
         std::thread::sleep(Duration::from_millis(5));
     })
 }
+// Android's allocator reserves virtual address space independently of RSS.
+// Only this fixed, non-extensible workload uses the Android RSS supervisor.
+fn uses_address_space_limit(android:bool)->bool{!android}
 fn child_inner(parent:u32,guard:u32,memory:u64,wall_ms:u64,controlled:bool)->i32{
     if parent<2||guard==0||memory==0||wall_ms==0||wall_ms>60_000||
         unsafe{libc::geteuid()}==0{return 21;}
@@ -117,7 +120,9 @@ fn child_inner(parent:u32,guard:u32,memory:u64,wall_ms:u64,controlled:bool)->i32
     }};}
     limit!(libc::RLIMIT_CORE,0u64);
     limit!(libc::RLIMIT_CPU,u64::from(guard));
-    limit!(libc::RLIMIT_AS,memory);
+    if uses_address_space_limit(cfg!(target_os="android")){limit!(libc::RLIMIT_AS,memory);}
+    #[cfg(target_os="android")]
+    if !controlled{return 23;} // no unsupervised Android workload
     #[cfg(target_os="macos")]
     let done=compute_checked(Instant::now()+Duration::from_millis(wall_ms),||macos_worker::parent_live(parent));
     #[cfg(not(target_os="macos"))]
@@ -135,7 +140,7 @@ fn trusted_worker(dir:&Path)->Option<std::path::PathBuf>{
 }
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 #[repr(u8)]
-pub enum ProbeFailure { Unknown=1, Missing=2, UnsafePath=3, ExecDenied=4, ExecFormat=5, Limits=6, ChildExit=7, Timeout=8, Measurement=9, StopProof=10, ImageChanged=11, Safety=12, Clock=13, Budget=14, Uncertain=15 }
+pub enum ProbeFailure { Unknown=1, Missing=2, UnsafePath=3, ExecDenied=4, ExecFormat=5, Limits=6, ChildExit=7, Timeout=8, Measurement=9, StopProof=10, ImageChanged=11, Safety=12, Clock=13, Budget=14, Uncertain=15, RssExceeded=16, RssUnavailable=17 }
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 enum WorkerWaitStatus { None, Exit(u8), Signal(u8) }
 impl WorkerWaitStatus {
@@ -178,6 +183,33 @@ fn run_bounded_inner(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
     safe:impl FnMut()->bool,duty:Option<impl FnMut()->u8>)->(CpuWorkerResult,bool){
     run_bounded_diagnosed(dir,reserved,now,deadline,memory,safe,duty,&mut ProbeDiagnostic::new())
 }
+#[cfg(any(target_os="android",test))]
+fn rss_guard(read:impl FnOnce()->Option<u64>,memory:u64)->Result<(),ProbeFailure>{
+    match read(){
+        Some(rss) if rss>0 && rss<=memory=>Ok(()),
+        Some(rss) if rss>memory=>Err(ProbeFailure::RssExceeded),
+        _=>Err(ProbeFailure::RssUnavailable)
+    }
+}
+#[cfg(any(target_os="android",test))]
+fn parse_statm(data:&[u8],page:u64)->Option<u64>{
+    if page==0{return None;}
+    let s=std::str::from_utf8(data).ok()?;
+    let mut fields=s.split_ascii_whitespace();
+    let size=fields.next()?.parse::<u64>().ok()?;
+    let resident=fields.next()?.parse::<u64>().ok()?;
+    if resident==0||resident>size{return None;}
+    resident.checked_mul(page)
+}
+#[cfg(target_os="android")]
+fn read_child_rss(pid:libc::pid_t,page:u64)->Option<u64>{
+    use std::io::Read;
+    let mut data=[0u8;256];
+    let mut f=std::fs::File::open(format!("/proc/{pid}/statm")).ok()?;
+    let n=f.read(&mut data).ok()?;
+    if n==0||n==data.len(){return None;}
+    parse_statm(&data[..n],page)
+}
 fn run_bounded_diagnosed(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
     mut safe:impl FnMut()->bool,mut duty:Option<impl FnMut()->u8>,failure:&mut ProbeDiagnostic)->(CpuWorkerResult,bool){
     use CpuWorkerResult::*;
@@ -190,6 +222,12 @@ fn run_bounded_diagnosed(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
     let end=Instant::now()+Duration::from_millis(wall);
     let initial=duty.as_mut().map(|f|f());
     if initial.is_some_and(|d|!valid_duty(d)){failure.reason=ProbeFailure::Safety;return (ProvenStopped,false);}
+    #[cfg(target_os="android")]
+    let page=match u64::try_from(unsafe{libc::sysconf(libc::_SC_PAGESIZE)}){
+        Ok(n) if n>0=>n,_=>{failure.reason=ProbeFailure::RssUnavailable;return (ProvenStopped,false);}
+    };
+    #[cfg(target_os="android")]
+    if duty.is_none(){failure.reason=ProbeFailure::Limits;return (ProvenStopped,false);}
     let mut command=Command::new(path);
     command.args([std::process::id().to_string(),guard.to_string(),memory.to_string(),wall.to_string()]);
     if duty.is_some(){command.arg("duty-v1").stdin(Stdio::piped());}else{command.stdin(Stdio::null());}
@@ -212,6 +250,7 @@ fn run_bounded_diagnosed(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
     let mut control_ok=duty.is_none()||pipe_ready;
     // Child handle is retained; only this function waits on its PID.
     let mut killed=false;let mut kill_sent=false;let mut stop_by=None;
+    let mut memory_failure:Option<ProbeFailure>=None;
     loop{
         let mut status=0;
         let mut usage=std::mem::MaybeUninit::<libc::rusage>::zeroed();
@@ -227,7 +266,7 @@ fn run_bounded_diagnosed(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
                 return (Completed{digest:Sha256::digest(artifact().as_bytes()).into(),used_cpu_us:used.unwrap()},false);
             }
             let stop_reaped=kill_sent&&libc::WIFSIGNALED(status)&&libc::WTERMSIG(status)==libc::SIGKILL;
-            failure.reason=if killed{if stop_reaped{ProbeFailure::StopProof}else{ProbeFailure::Uncertain}}
+            failure.reason=if killed{if stop_reaped{memory_failure.unwrap_or(ProbeFailure::StopProof)}else{ProbeFailure::Uncertain}}
                 else if Instant::now()>=end{ProbeFailure::Timeout}
                 else if libc::WIFEXITED(status){match libc::WEXITSTATUS(status){
                     0=>ProbeFailure::Measurement,22|23=>ProbeFailure::Limits,24=>ProbeFailure::ChildExit,_=>ProbeFailure::ChildExit}}
@@ -238,6 +277,14 @@ fn run_bounded_diagnosed(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
             if std::io::Error::last_os_error().raw_os_error()!=Some(libc::EINTR){failure.reason=ProbeFailure::Uncertain;return (Uncertain,false);}
         }else if rc==0&&!killed{
             let permitted=Instant::now()<end&&safe();
+            // No extra timer: sample on the existing exact-child wait loop,
+            // before releasing any workload duty. Missing evidence stops work.
+            #[cfg(target_os="android")]
+            if permitted && control_ok {
+                if let Err(e)=rss_guard(||read_child_rss(pid,page),memory){
+                    memory_failure=Some(e);control_ok=false;
+                }
+            }
             if permitted&&control_ok{
                 if let Some(get)=duty.as_mut(){
                     let d=get();
@@ -473,6 +520,19 @@ mod tests{
         let (outcome,reason)=probe_fixed_worker_diagnosed(Path::new("/nonexistent-aegis-test-worker"),16*1024*1024,4_000_000,||1,||true,||100);
         assert!(matches!(outcome,ProbeOutcome::Unavailable));
         assert_eq!(reason.wire(false),[ProbeFailure::Missing as u8,0,0,0,0]);
+    }
+    #[test]fn android_uses_resident_guard_not_address_space_limit(){
+        assert!(!uses_address_space_limit(true));assert!(uses_address_space_limit(false));
+        assert_eq!(parse_statm(b"1000000 100 20 0 0 0 0\n",4096),Some(409600));
+        assert_eq!(parse_statm(b"1000000 100 20",16384),Some(1638400));
+        assert_eq!(parse_statm(b"1 2",4096),None);
+        assert_eq!(parse_statm(b"10 0",4096),None);
+        assert_eq!(parse_statm(b"bad",4096),None);
+        assert_eq!(parse_statm(b"18446744073709551615 18446744073709551615",4096),None);
+        assert_eq!(rss_guard(||Some(4096),4096),Ok(()));
+        assert_eq!(rss_guard(||Some(4097),4096),Err(ProbeFailure::RssExceeded));
+        assert_eq!(rss_guard(||None,4096),Err(ProbeFailure::RssUnavailable));
+        assert_eq!(rss_guard(||Some(0),4096),Err(ProbeFailure::RssUnavailable));
     }
     #[test]fn wait_status_diagnostics_preserve_exit_signal_and_phase(){
         let mut d=ProbeDiagnostic::new();d.reason=ProbeFailure::ChildExit;d.phase=1;
