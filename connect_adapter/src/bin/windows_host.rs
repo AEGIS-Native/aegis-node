@@ -117,7 +117,7 @@ mod windows{
                 println!("private_workspace_prepared=true execution_enabled=false");0
             }else{eprintln!("workspace_unverified; preserve partial state and reconcile");1};
         }
-        if !matches!(command,"pair"|"install-pair"|"resume-pair"|"renew-allocation"|"status"|"install-check"|"activation-check"|"trial-report"|"event-wake"|"turn-preflight"|"recover-claim"|"recover-return"|"settle-return"|"consent-init"|"consent-reauthorize"|"consent-stop"){return usage();}
+        if !matches!(command,"pair"|"install-pair"|"resume-pair"|"renew-allocation"|"status"|"install-check"|"activation-check"|"trial-report"|"event-wake"|"event-drain"|"turn-preflight"|"recover-claim"|"recover-return"|"settle-return"|"consent-init"|"consent-reauthorize"|"consent-stop"){return usage();}
         // No installation guard, Worker image, ledger, credential exchange
         // or network access is required to stop the canonical generation.
         if command=="consent-stop"{
@@ -163,7 +163,7 @@ mod windows{
                 Err(_)=>{eprintln!("trial_evidence_unverified; do not retry automatically");1}
             };
         }
-        if command=="event-wake"{
+        if matches!(command,"event-wake"|"event-drain"){
             // Diagnostic/supervised entry: the hint is only a sequence,
             // not an execution grant. Actual stream integration is separate.
             if args.len()!=14{return usage();}
@@ -174,14 +174,15 @@ mod windows{
             let Some((hint,memory,expiry))=parsed else{return usage();};
             if hint==0||memory==0||expiry<=now()||expiry>aegis_node_core::admission::JSON_SAFE_MAX{return usage();}
             let title=wide("AEGIS Node - supervised approved event");
-            let text=wide("Process this addressed event only if staff approval, actual qualification, original allocation and protected consent all match? A mission may be claimed and executed. Stop remains independent.");
+            let text=wide(if command=="event-drain"{"Process a bounded slice of addressed events through this sequence only, subject to the existing staff approval, actual qualification, allocation and protected consent? Missions may be claimed and executed. Stop remains independent."}else{"Process this addressed event only if staff approval, actual qualification, original allocation and protected consent all match? A mission may be claimed and executed. Stop remains independent."});
             if unsafe{MessageBoxW(ptr::null_mut(),text.as_ptr(),title.as_ptr(),0x1|0x30|0x100)}!=1{return 2;}
             let Ok(mut host)=WindowsHost::open_installation(i)else{return 1;};
             let limits=aegis_node_core::device::windows_runtime::FixedTurnLimits{
                 owner_cpu_us:aegis_node_core::admission::JSON_SAFE_MAX,memory_bytes:memory,
                 rate_basis_points:0,processors:0,observe_stop_us:0,burst_accounting_us:0,measured_at_ms:0,
                 qualification_expires_at_ms:expiry,consent_expires_at_ms:expiry};
-            return match host.wake_once(&evidence,Some(hint),limits,Default::default(),now,||true){
+            let result=if command=="event-drain"{host.wake_batch(&evidence,Some(hint),8,limits,Default::default(),now,||true)}else{host.wake_once(&evidence,Some(hint),limits,Default::default(),now,||true)};
+            return match result{
                 Ok(v)=>{println!("event_turn={v:?}");match v{
                     aegis_node_connect_adapter::windows_host::WakeResult::Confirmed{..}|
                     aegis_node_connect_adapter::windows_host::WakeResult::AlreadyConfirmed=>0,_=>3}},
@@ -280,7 +281,7 @@ mod windows{
         }
     }
     fn usage()->i32{
-        eprintln!("TEST ONLY: aegis-node-windows-host <install-check|install-pair|resume-pair|renew-allocation|pair|status|activation-check|trial-report|event-wake|turn-preflight|recover-claim|recover-return|settle-return|consent-init|consent-reauthorize> <key-dir> <receipt-dir> <ledger-dir> <worker-dir> <slot-tag-hex> <worker-sha256> <owner-id> <agent-id> <label> [evidence-dir for activation-check/trial-report | evidence-dir hint-seq memory-bytes expiry-ms for event-wake | issue-id for turn-preflight | lease-id for recover-return/settle-return | cpu-us expiry-ms max-leases for install-pair/resume-pair/renew-allocation | cpu-us expiry-ms for consent-init/consent-reauthorize] OR consent-stop <receipt-dir> <slot-tag-hex> <owner-id> <agent-id> OR prepare-owner-root <new-workspace>");
+        eprintln!("TEST ONLY: aegis-node-windows-host <install-check|install-pair|resume-pair|renew-allocation|pair|status|activation-check|trial-report|event-wake|event-drain|turn-preflight|recover-claim|recover-return|settle-return|consent-init|consent-reauthorize> <key-dir> <receipt-dir> <ledger-dir> <worker-dir> <slot-tag-hex> <worker-sha256> <owner-id> <agent-id> <label> [evidence-dir for activation-check/trial-report | evidence-dir hint-seq memory-bytes expiry-ms for event-wake/event-drain | issue-id for turn-preflight | lease-id for recover-return/settle-return | cpu-us expiry-ms max-leases for install-pair/resume-pair/renew-allocation | cpu-us expiry-ms for consent-init/consent-reauthorize] OR consent-stop <receipt-dir> <slot-tag-hex> <owner-id> <agent-id> OR prepare-owner-root <new-workspace>");
         2
     }
     #[cfg(test)]mod tests{

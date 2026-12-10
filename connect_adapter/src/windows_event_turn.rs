@@ -56,6 +56,33 @@ pub(crate) fn wake_one(
     if persist(after,e.seq).is_err(){return ReconcileRequired;}
     Confirmed{after:e.seq,more:e.seq<p.head}
 }
+/// Drain only through the authenticated hint, in bounded serial slices.
+/// A slice boundary is not a mission cap: the caller can continue from the
+/// retained hint without sleeping or polling. Never retry an unknown outcome.
+pub(crate) fn drain_hint<E>(hint:Option<u64>,max_turns:u8,
+    mut wake:impl FnMut(u64)->Result<WakeResult,E>)->Result<WakeResult,E>{
+    let Some(head)=hint else{return Ok(WakeResult::Idle);};
+    if head==0||head>JSON_SAFE_MAX||!(1..=16).contains(&max_turns){
+        return Ok(WakeResult::ReconcileRequired);
+    }
+    let mut previous=None;
+    for n in 0..max_turns{
+        match wake(head)?{
+            WakeResult::Confirmed{after,more}=>{
+                if after>head||previous.is_some_and(|p:u64|p.checked_add(1)!=Some(after)){
+                    return Ok(WakeResult::ReconcileRequired);
+                }
+                if after==head{return Ok(WakeResult::Confirmed{after,more});}
+                if !more{return Ok(WakeResult::ReconcileRequired);}
+                if n+1==max_turns{return Ok(WakeResult::Confirmed{after,more:true});}
+                previous=Some(after);
+            }
+            WakeResult::AlreadyConfirmed if previous.is_none()=>return Ok(WakeResult::AlreadyConfirmed),
+            _=>return Ok(WakeResult::ReconcileRequired),
+        }
+    }
+    Ok(WakeResult::ReconcileRequired)
+}
 #[cfg(test)]
 mod tests{
     use super::*;use serde_json::json;use std::cell::Cell;
@@ -73,6 +100,24 @@ mod tests{
         assert_eq!(reads.get(),0);
         assert_eq!(wake_one(7,Some(9),101,read,handle,save),WakeResult::Confirmed{after:8,more:true});
         assert_eq!(reads.get(),1);assert_eq!(saved.get(),8);
+    }
+    #[test]
+    fn catch_up_is_bounded_by_hint_slice_and_receipt(){
+        let calls=Cell::new(0);
+        let wake=|head|{assert_eq!(head,10);let n=calls.get()+1;calls.set(n);
+            Ok::<_,()>(WakeResult::Confirmed{after:7+n,more:true})};
+        assert_eq!(drain_hint(None,8,wake),Ok(WakeResult::Idle));
+        assert_eq!(calls.get(),0);
+        assert_eq!(drain_hint(Some(10),2,wake),Ok(WakeResult::Confirmed{after:9,more:true}));
+        assert_eq!(calls.get(),2);
+        assert_eq!(drain_hint(Some(10),8,wake),Ok(WakeResult::Confirmed{after:10,more:true}));
+        assert_eq!(calls.get(),3);
+        let n=Cell::new(0);
+        assert_eq!(drain_hint(Some(10),8,|_|{n.set(n.get()+1);Ok::<_,()>(WakeResult::ReconcileRequired)}),
+            Ok(WakeResult::ReconcileRequired));assert_eq!(n.get(),1);
+        assert_eq!(drain_hint(Some(10),8,|_|Ok::<_,()>(WakeResult::AlreadyConfirmed)),Ok(WakeResult::AlreadyConfirmed));
+        assert_eq!(drain_hint(Some(10),8,|_|Ok::<_,()>(WakeResult::Confirmed{after:8,more:false})),Ok(WakeResult::ReconcileRequired));
+        assert_eq!(drain_hint(Some(10),8,|_|Ok::<_,()>(WakeResult::Confirmed{after:8,more:true})),Ok(WakeResult::ReconcileRequired));
     }
     #[test]
     fn unknown_or_unsettled_never_advances(){

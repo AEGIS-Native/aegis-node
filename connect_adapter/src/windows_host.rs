@@ -352,6 +352,17 @@ impl WindowsHost{
             &consent.identity,&mut cursor,hint,limits,&evidence,power_policy,&mut self.power_recovery,
             &mut source,clock,stop_clear).map_err(|_|HostError::StatusUnverified)
     }
+    /// Existing event receiver drives this continuation, not an idle timer.
+    /// Each turn rechecks protected consent, power, activation, cursor and
+    /// original ledger. No replay after an uncertain or unhandled event.
+    pub fn wake_batch<T>(&mut self,evidence_dir:&std::path::Path,hint:Option<u64>,max_turns:u8,
+        limits:aegis_node_core::device::windows_runtime::FixedTurnLimits,
+        power_policy:aegis_node_core::windows_power::ContinuousPowerPolicy,
+        clock:T,mut stop_clear:impl FnMut()->bool)->Result<WakeResult,HostError>
+    where T:Fn()->u64+Copy{
+        crate::windows_event_turn::drain_hint(hint,max_turns,|seq|
+            self.wake_once(evidence_dir,Some(seq),limits,power_policy,clock,&mut stop_clear))
+    }
     /// Explicit owner action to send only the measured trial hashes through
     /// the existing capacity report. The raw reports stay private and are
     /// independently reviewed before the staff approves.
