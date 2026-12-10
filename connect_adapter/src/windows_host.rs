@@ -225,6 +225,14 @@ impl WindowsHost{
     pub fn create_owner_consent(&mut self,dir:&std::path::Path,cpu_us:u64,expires_at_ms:u64,
         confirm:impl FnOnce(u64,u64)->bool,clock:impl Fn()->u64)->Result<(),HostError>{
         let root=self._guard.owner_consent_root(dir).ok_or(HostError::Configuration)?;
+        let before=clock();
+        if before==0||cpu_us==0||cpu_us>aegis_node_core::admission::JSON_SAFE_MAX||
+            expires_at_ms<=before||expires_at_ms>aegis_node_core::admission::JSON_SAFE_MAX{
+            return Err(HostError::Configuration);
+        }
+        // Ask the owner before the status read, not during its 20 s freshness
+        // window. Fresh identity/ledger verification follows confirmation.
+        if !confirm(cpu_us,expires_at_ms){return Err(HostError::Cancelled);}
         let v=self.inspect_selected(None,&clock,20_000)?;
         let WorkerInspection::InspectedDisabled{remaining_cpu_us,expires_at_ms:window_end}=v.worker
             else{return Err(HostError::InitialLedgerUnverified);};
@@ -234,9 +242,8 @@ impl WindowsHost{
             verified_status_deadline(&v.binding,&v.node_status,20_000,now).is_none(){
             return Err(HostError::Configuration);
         }
-        if !confirm(cpu_us,expires_at_ms){return Err(HostError::Cancelled);}
         let at=clock();
-        if at<now||at>=expires_at_ms||verified_status_deadline(&v.binding,&v.node_status,20_000,at).is_none(){
+        if now<before||at<now||at>=expires_at_ms||verified_status_deadline(&v.binding,&v.node_status,20_000,at).is_none(){
             return Err(HostError::StatusUnverified);
         }
         crate::windows_owner_consent::create(root,&self.installation.slot_tag,&v.binding.identity,

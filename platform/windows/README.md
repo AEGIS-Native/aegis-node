@@ -71,6 +71,22 @@ Host commands (explicit owner actions):
   read only, then report the blocked turn, exit 3. No remote claims,
   execution, submissions or capability advertisements.
 
+- consent-init: supply a fifth, already created empty owner-private NTFS
+  consent directory distinct from all four original roots, then the explicit
+  CPU ceiling and expiry-ms. The owner confirms via default-Cancel native
+  dialog. Fresh sealed node/agent status and original unspent allocation
+  bound the policy. Store one immutable DPAPI-protected generation, no launch,
+  no new identity or ledger. A missing, incomplete or stopped generation
+  cannot be overwritten or automatically resumed.
+- consent-stop: supply the same consent directory. This offline action
+  creates a permanent stop marker without acquiring the consent vault lock.
+  The active protected source checks the marker on every existing safety
+  check; unknown/missing policy, expiry, clock regression or wrong binding
+  denies work. Stop never clears the original ledger or credentials.
+  Reauthorization requires a new explicit owner-confirmed generation after
+  reconciliation, never deletion of the stop marker. No live execution
+  command is exposed and the activation flag remains false.
+
 ## Actual-device acceptance (not automatic)
 The existing Hub CPU contract is approved for reuse; the integration source
 received ATLAS T2 PASS at a3cf4d63 (MAIL-20D77FC2). That verdict is source-only.
