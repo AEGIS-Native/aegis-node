@@ -191,6 +191,20 @@ fn rss_guard(read:impl FnOnce()->Option<u64>,memory:u64)->Result<(),ProbeFailure
         _=>Err(ProbeFailure::RssUnavailable)
     }
 }
+// A completed child may have zero resident pages before it is reaped.
+// Recheck the exact child once, never accept missing RSS on a live child.
+#[cfg(any(target_os="android",test))]
+fn rss_or_reap(read:impl FnOnce()->Option<u64>,memory:u64,
+    recheck:impl FnOnce()->libc::pid_t)->Result<Option<libc::pid_t>,ProbeFailure>{
+    match rss_guard(read,memory){
+        Ok(())=>Ok(None),
+        Err(ProbeFailure::RssUnavailable)=>{
+            let rc=recheck();
+            if rc==0{Err(ProbeFailure::RssUnavailable)}else{Ok(Some(rc))}
+        }
+        Err(e)=>Err(e)
+    }
+}
 #[cfg(any(target_os="android",test))]
 fn parse_statm(data:&[u8],page:u64)->Option<u64>{
     if page==0{return None;}
@@ -254,7 +268,18 @@ fn run_bounded_diagnosed(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
     loop{
         let mut status=0;
         let mut usage=std::mem::MaybeUninit::<libc::rusage>::zeroed();
-        let rc=unsafe{libc::wait4(pid,&mut status,libc::WNOHANG,usage.as_mut_ptr())};
+        let mut rc=unsafe{libc::wait4(pid,&mut status,libc::WNOHANG,usage.as_mut_ptr())};
+        let permitted=rc==0&&!killed&&Instant::now()<end&&safe();
+        #[cfg(target_os="android")]
+        if permitted&&control_ok{
+            match rss_or_reap(||read_child_rss(pid,page),memory,||
+                unsafe{libc::wait4(pid,&mut status,libc::WNOHANG,usage.as_mut_ptr())}){
+                Ok(Some(reaped))=>rc=reaped,
+                Ok(None)=>{},
+                Err(e)=>{memory_failure=Some(e);control_ok=false;}
+            }
+        }
+        // Both wait calls share this single reap and measurement path.
         if rc==pid{
             failure.wait=WorkerWaitStatus::from_wait(status);
             let usage=unsafe{usage.assume_init()};
@@ -276,15 +301,6 @@ fn run_bounded_diagnosed(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
         if rc<0{
             if std::io::Error::last_os_error().raw_os_error()!=Some(libc::EINTR){failure.reason=ProbeFailure::Uncertain;return (Uncertain,false);}
         }else if rc==0&&!killed{
-            let permitted=Instant::now()<end&&safe();
-            // No extra timer: sample on the existing exact-child wait loop,
-            // before releasing any workload duty. Missing evidence stops work.
-            #[cfg(target_os="android")]
-            if permitted && control_ok {
-                if let Err(e)=rss_guard(||read_child_rss(pid,page),memory){
-                    memory_failure=Some(e);control_ok=false;
-                }
-            }
             if permitted&&control_ok{
                 if let Some(get)=duty.as_mut(){
                     let d=get();
@@ -533,6 +549,13 @@ mod tests{
         assert_eq!(rss_guard(||Some(4097),4096),Err(ProbeFailure::RssExceeded));
         assert_eq!(rss_guard(||None,4096),Err(ProbeFailure::RssUnavailable));
         assert_eq!(rss_guard(||Some(0),4096),Err(ProbeFailure::RssUnavailable));
+    }
+    #[test]fn rss_missing_after_exit_reaps_once_but_live_child_is_denied(){
+        assert_eq!(rss_or_reap(||None,4096,||123),Ok(Some(123)));
+        assert_eq!(rss_or_reap(||Some(0),4096,||0),Err(ProbeFailure::RssUnavailable));
+        assert_eq!(rss_or_reap(||None,4096,||-1),Ok(Some(-1)));
+        assert_eq!(rss_or_reap(||Some(4097),4096,||panic!("over limit must stop")),Err(ProbeFailure::RssExceeded));
+        assert_eq!(rss_or_reap(||Some(4096),4096,||panic!("no redundant reap")),Ok(None));
     }
     #[test]fn wait_status_diagnostics_preserve_exit_signal_and_phase(){
         let mut d=ProbeDiagnostic::new();d.reason=ProbeFailure::ChildExit;d.phase=1;
