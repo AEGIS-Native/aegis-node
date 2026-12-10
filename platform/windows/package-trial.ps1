@@ -27,17 +27,26 @@ if ($LASTEXITCODE -ne 0) { throw 'Worker build failed' }
 $hostExe = Join-Path $hostTarget "$Target/release/aegis-node-windows-host.exe"
 $workerExe = Join-Path $workerTarget "$Target/release/aegis-node-cpu-worker.exe"
 if (!(Test-Path -LiteralPath $hostExe -PathType Leaf) -or !(Test-Path -LiteralPath $workerExe -PathType Leaf)) { throw 'Exact build outputs missing' }
+# Build the original reviewed standalone qualifier from the same exact
+# source; do NOT execute it, aggregate evidence, sign or enable work here.
+$qualifier = Join-Path $out 'qualify_cpu.exe'
+& rustc --edition 2021 -O --target $Target (Join-Path $PSScriptRoot 'qualify_cpu.rs') -o $qualifier
+if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $qualifier -PathType Leaf)) { throw 'Qualification tool build failed' }
 $stage = Join-Path $out 'AEGISNode-Windows-TEST-ONLY'
 New-Item -ItemType Directory -Path $stage | Out-Null
 Copy-Item -LiteralPath $hostExe -Destination $stage
 Copy-Item -LiteralPath $workerExe -Destination $stage
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Destination $stage
+Copy-Item -LiteralPath $qualifier -Destination $stage
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'qualify_cpu.rs') -Destination $stage
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'aggregate-qualification.ps1') -Destination $stage
 $files = @{}
-foreach ($name in @('aegis-node-windows-host.exe','aegis-node-cpu-worker.exe','README.md')) {
+foreach ($name in @('aegis-node-windows-host.exe','aegis-node-cpu-worker.exe','qualify_cpu.exe',
+    'qualify_cpu.rs','aggregate-qualification.ps1','README.md')) {
     $files[$name] = (Get-FileHash -LiteralPath (Join-Path $stage $name) -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 [ordered]@{ source_head=$head; target=$Target; test_only=$true; signed=$false;
-    execution_enabled=$false; sha256=$files } | ConvertTo-Json -Depth 4 |
+    execution_enabled=$false; qualification_approved=$false; sha256=$files } | ConvertTo-Json -Depth 4 |
     Set-Content -LiteralPath (Join-Path $stage 'BUILD-MANIFEST.json') -Encoding UTF8
 $zip = Join-Path $out "AEGISNode-Windows-$Target-TEST-ONLY.zip"
 Compress-Archive -LiteralPath $stage -DestinationPath $zip

@@ -7,7 +7,10 @@ Use the existing locked adapter and fixed-worker builds on an explicitly
 approved Windows runner. Fetch the reviewed locks before the offline build
 using the existing runner procedure. Run package-trial.ps1 with the exact
 approved HEAD, target and a new output directory; it does not run tests.
-The archive manifest records hashes, not trust. Independently confirm the
+The archive also contains the exact reviewed standalone CPU qualifier, its
+source and offline aggregation script. Packaging never executes a qualifier
+or claims host qualification. The manifest records hashes, not trust.
+Independently confirm the
 source, executable and DLL/package provenance before any installation.
 Signing requires Founder approval. Never bypass Windows security warnings.
 
@@ -56,8 +59,8 @@ Host commands (explicit owner actions):
   intent, validates original hashes and sealed identity, then reads review.get.
   No intent means UNKNOWN; incomplete or different records fail closed.
   No spool creation, submit, credit, settlement or capability advertisement.
-  The shared Windows spool and send-intent writer is fixture-gated;
-  no production first-submission caller exists yet.
+  The guarded first-submission caller exists in the integration source,
+  but remains disabled and is not exposed by this read-only command.
 - settle-return: same original lease argument. A positive authenticated
   historical receipt may be recorded once in the original private
   journal. Rechecks exact candidate and both original byte hashes after
@@ -68,8 +71,34 @@ Host commands (explicit owner actions):
   read only, then report the blocked turn, exit 3. No remote claims,
   execution, submissions or capability advertisements.
 
-No Windows tests, build, install or LAND have been performed by this
-source change. The approved bounded combined CPU semantics are disabled
-until Hub support, measured qualification, independent review, signed
-provenance and fresh local authority are established. No auto-start or
-unattended background service is installed.
+## Actual-device acceptance (not automatic)
+The existing Hub CPU contract is approved for reuse; the integration source
+received ATLAS T2 PASS at a3cf4d63 (MAIL-20D77FC2). That verdict is source-only.
+This package path remains unsigned and inactive. No installation, LAND or
+first live mutation is authorized by the package, manifest or source verdict.
+
+1. Owner and REX identify one actual Windows host and architecture; obtain
+   explicit approval for the exact test package, signing and local execution.
+   Keep the original key, receipt and ledger; no reset to pass a test.
+2. On that host verify signed provenance and exact file hashes. Run the
+   qualifier directly from a non-job process under explicit owner approval.
+   Capture at least five independent JSON stdout reports, retaining each
+   stderr log. Aggregate with the included script and the independently
+   verified source SHA256. Never transfer another host's measurements.
+   The aggregator output is not an approved grant.
+3. Use existing install-check and, only for an explicitly confirmed new
+   installation, install-pair; otherwise status and original reconciliation.
+   Verify actual browser consent, return/focus, exact node/agent binding and
+   sealed status after reopen. No first mutation during pairing.
+4. Before any first mutation: independently verify actual protected local
+   consent/stop source and host qualification; select an existing authorized
+   exact fixed-workload mission with sufficient reservation under that host's
+   measured envelope, and obtain ATLAS explicit GO naming the host and exact
+   activated build. Do not mint or resize a mission simply to pass the gate.
+5. After GO only: capture one original claim, actual Job CPU, exact submission
+   receipt and durable local settlement; repeat using a distinct authorized
+   mission and fresh sample. Stop and reconcile on unknown outcome. Preserve
+   independent review; submission is not acceptance or XP.
+
+No auto-start, unattended background service or activation is installed.
+FIRST_WINDOWS_MUTATION_ENABLED remains false in this package candidate.
