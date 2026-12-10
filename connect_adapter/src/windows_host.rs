@@ -26,7 +26,7 @@ pub struct WindowsInstallation{
     pub label:String,
 }
 #[derive(Debug,PartialEq,Eq)]
-pub enum HostError{Configuration,Cancelled,PairingUnverified,StatusUnverified,InitialLedgerUnverified,InitialDeviceUnverified}
+pub enum HostError{Configuration,Cancelled,PairingUnverified,StatusUnverified,InitialLedgerUnverified,InitialDeviceUnverified,RenewalUnverified}
 #[derive(Debug)]
 pub struct HostInspection{
     pub binding:EnrollmentBinding,
@@ -157,6 +157,32 @@ impl WindowsHost{
             !self._guard.initialize_fresh_ledger(&r.binding.identity.node,allocation.cpu_us,now,
                 allocation.expires_at_ms,allocation.max_leases){
             return Err(HostError::InitialLedgerUnverified);
+        }
+        Ok(())
+    }
+    /// Explicit owner-confirmed local renewal, not a new pairing or work
+    /// grant. The caller is the trusted interactive installer. A new window
+    /// may start only after the old one ended and all receipts reconcile.
+    pub fn renew_owner_allocation(&mut self,allocation:InitialCpuAllocation,
+        confirm:impl FnOnce(&InitialCpuAllocation)->bool,mut clock:impl FnMut()->u64)->Result<(),HostError>{
+        if !allocation.valid_at(clock()){return Err(HostError::Configuration);}
+        if !confirm(&allocation){return Err(HostError::Cancelled);}
+        let i=&self.installation;
+        let (r,e)=windows_browser::recover_native(self.selection(),&i.receipt_dir,&i.key_dir,
+            &i.slot_tag,&mut clock).map_err(|_|HostError::StatusUnverified)?;
+        let now=clock();
+        let deadline=verified_status_deadline(&r.binding,&e,20_000,now)
+            .ok_or(HostError::StatusUnverified)?.min(r.agent_expires_at_ms);
+        if !allocation.valid_at(now)||now>=deadline||
+            r.binding.identity.agent.as_deref()!=Some(i.agent.as_str())||
+            r.binding.identity.owner!=i.owner||
+            allocation.expires_at_ms>r.binding.expires_at_ms||
+            allocation.expires_at_ms>r.agent_expires_at_ms{
+            return Err(HostError::RenewalUnverified);
+        }
+        if !self._guard.renew_original_allocation(&r.binding.identity.node,&i.agent,
+            allocation.cpu_us,allocation.expires_at_ms,allocation.max_leases,deadline,clock){
+            return Err(HostError::RenewalUnverified);
         }
         Ok(())
     }

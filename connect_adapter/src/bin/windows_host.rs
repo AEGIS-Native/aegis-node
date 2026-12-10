@@ -107,8 +107,8 @@ mod windows{
     pub fn run()->i32{
         let args:Vec<_>=std::env::args_os().skip(1).collect();
         let Some(command)=args.first().and_then(|a|a.to_str())else{return usage();};
-        if !matches!(command,"pair"|"install-pair"|"resume-pair"|"status"|"install-check"|"turn-preflight"|"recover-claim"|"recover-return"|"settle-return"){return usage();}
-        let allocation=if matches!(command,"install-pair"|"resume-pair"){
+        if !matches!(command,"pair"|"install-pair"|"resume-pair"|"renew-allocation"|"status"|"install-check"|"turn-preflight"|"recover-claim"|"recover-return"|"settle-return"){return usage();}
+        let allocation=if matches!(command,"install-pair"|"resume-pair"|"renew-allocation"){
             if args.len()!=13{return usage();}
             let parsed=(||Some(InitialCpuAllocation{cpu_us:args[10].to_str()?.parse().ok()?,
                 expires_at_ms:args[11].to_str()?.parse().ok()?,max_leases:args[12].to_str()?.parse().ok()?}))();
@@ -119,7 +119,7 @@ mod windows{
         let issue=if matches!(command,"turn-preflight"|"recover-return"|"settle-return"){
             if args.len()!=11{return usage();}
             match args[10].to_str(){Some(v)=>Some(v),None=>return usage()}
-        }else{if !matches!(command,"install-pair"|"resume-pair")&&args.len()!=10{return usage();}None};
+        }else{if !matches!(command,"install-pair"|"resume-pair"|"renew-allocation")&&args.len()!=10{return usage();}None};
         let Some(i)=config(&args[1..10])else{return usage();};
         let Ok(mut host)=WindowsHost::open_installation(i)else{eprintln!("installation_unverified");return 1;};
         if command=="install-check"{
@@ -127,6 +127,20 @@ mod windows{
             return 0;
         }
         if matches!(command,"pair"|"install-pair"|"resume-pair"){return pair(host,allocation,command=="resume-pair");}
+        if command=="renew-allocation"{
+            let Some(a)=allocation else{return usage();};
+            let result=host.renew_owner_allocation(a,|v|{
+                let title=wide("AEGIS Node - renew existing allocation (TEST ONLY)");
+                let text=wide(&format!("Authorize a new local allocation of {} CPU microseconds, expiry {} UTC epoch ms, {} lease slots. Only after the original period and leases end with verified reconciliation. Existing ledger and identity retained. No worker will run.",
+                    v.cpu_us,v.expires_at_ms,v.max_leases));
+                unsafe{MessageBoxW(ptr::null_mut(),text.as_ptr(),title.as_ptr(),0x1|0x30|0x100)}==1
+            },now);
+            return match result{
+                Ok(())=>{println!("allocation_renewed=true original_history_retained=true execution_enabled=false");0},
+                Err(HostError::Cancelled)=>2,
+                Err(_)=>{eprintln!("allocation_renewal_unverified existing_data_preserved=true execution_enabled=false");1}
+            };
+        }
         if command=="recover-claim"{
             return match host.recover_claim_receipt(now){
                 Ok(aegis_node_connect_adapter::windows_host::ClaimReceipt::Unknown)=>{
@@ -174,7 +188,7 @@ mod windows{
         }
     }
     fn usage()->i32{
-        eprintln!("TEST ONLY: aegis-node-windows-host <install-check|install-pair|resume-pair|pair|status|turn-preflight|recover-claim|recover-return|settle-return> <key-dir> <receipt-dir> <ledger-dir> <worker-dir> <slot-tag-hex> <worker-sha256> <owner-id> <agent-id> <label> [issue-id for turn-preflight | lease-id for recover-return/settle-return | cpu-us expiry-ms max-leases for install-pair/resume-pair]");
+        eprintln!("TEST ONLY: aegis-node-windows-host <install-check|install-pair|resume-pair|renew-allocation|pair|status|turn-preflight|recover-claim|recover-return|settle-return> <key-dir> <receipt-dir> <ledger-dir> <worker-dir> <slot-tag-hex> <worker-sha256> <owner-id> <agent-id> <label> [issue-id for turn-preflight | lease-id for recover-return/settle-return | cpu-us expiry-ms max-leases for install-pair/resume-pair/renew-allocation]");
         2
     }
     #[cfg(test)]mod tests{

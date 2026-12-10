@@ -189,6 +189,17 @@ impl InstallationGuard{
         })();
         result.is_some()
     }
+    /// Explicit local allocation renewal only. Trusted owner host verifies
+    /// fresh consent and sealed node/agent status before calling. Reopen the
+    /// original locked ledger, never initialize or repair on failure.
+    /// No capacity report, lease, launch permission or remote mutation.
+    pub fn renew_original_allocation(&self,node:&str,agent:&str,cpu_us:u64,
+        expires:u64,new_slots:usize,authority_deadline:u64,mut clock:impl FnMut()->u64)->bool{
+        let Ok(mut device)=WindowsCpuDevice::open(&self.ledger)else{return false;};
+        let now=clock();
+        if now==0||now>=authority_deadline||expires<=now{return false;}
+        device.renew_reconciled_allocation(node,agent,now,expires,cpu_us,new_slots,now).is_ok()
+    }
     pub fn inspect_original_recovery(&self,node:&str,agent:&str)->Option<RecoveryInspection>{
         if node.is_empty()||agent.is_empty(){return None;}
         let files=super::windows_snapshot::SnapshotFiles::acquire_private_installer_directory(&self.ledger,false).ok()?;
