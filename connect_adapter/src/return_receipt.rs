@@ -79,6 +79,30 @@ pub(crate) fn fixed_return_payload(raw:&[u8],intent:&[u8],c:&Candidate,origin:&s
         "artifact_sha256":digest,"retry_key":v.retry_key,"content":v.content,
         "resource_profile":aegis_node_core::admission::CPU_TIME_US_V1}}))
 }
+// Build first submission from the exact original immutable journal.
+#[cfg(any(windows,test))]
+pub(crate) fn first_fixed_return_payload(raw:&[u8],intent:&[u8],c:&Candidate,origin:&str,handle:&str,
+    hash:impl Fn(&[u8])->[u8;32])->Result<(String,serde_json::Value),()>{
+    let v=fixed_return_payload(raw,intent,c,origin,handle,hash)?;
+    let e=&v["execution_receipt"];
+    let key=e["retry_key"].as_str().ok_or(())?.to_owned();
+    let payload=serde_json::json!({"issue_id":v["issue_id"],"criteria_revision":e["criteria_revision"],
+        "content":e["content"],"execution_return":{"lease_id":e["lease_id"],
+        "artifact_sha256":e["artifact_sha256"],"resource_profile":e["resource_profile"]}});
+    Ok((key,payload))
+}
+#[cfg(any(windows,test))]
+pub(crate) fn parse_first_fixed_return(raw:&[u8],c:&Candidate)->Result<ReturnState,()>{
+    let v:serde_json::Value=serde_json::from_slice(raw).map_err(|_|())?;
+    let digest=hex(&c.artifact_sha256);
+    if v["issue_id"].as_str()!=Some(c.attempt.scope.mission.as_str())||
+        v["artifact_sha256"].as_str()!=Some(digest.as_str())||
+        v["criteria_revision"].as_u64()!=c.policy_revision||
+        v["resource_profile"].as_str()!=Some(aegis_node_core::admission::CPU_TIME_US_V1)||
+        v.get("uses").is_some(){return Err(());}
+    // Not durable receipt authority: an exact historical review.get is required.
+    Ok(ReturnState::SubmittedForReview)
+}
 pub(crate) fn parse_fixed_return(raw:&[u8],c:&Candidate)->Result<ReturnState,()>{
     let v:serde_json::Value=serde_json::from_slice(raw).map_err(|_|())?;
     let receipt=serde_json::from_value(v.get("execution_receipt").cloned().ok_or(())?).map_err(|_|())?;

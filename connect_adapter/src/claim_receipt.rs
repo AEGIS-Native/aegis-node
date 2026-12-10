@@ -42,6 +42,22 @@ pub(crate) fn validate_claim_receipt(receipt:WireClaimReceipt,selected:&str,agen
         }
     }
 }
+// Exact first serial claim, projected into the existing receipt validator.
+#[cfg(any(windows,test))]
+pub(crate) fn parse_first_cpu_claim(raw:&[u8],hold:&aegis_node_core::device::ClaimHold)->Result<ClaimedLease,()>{
+    use aegis_node_core::admission::CPU_TIME_US_V1;
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct First{issue_id:String,holder:String,lease_id:String,expires_at:u64,resource_profile:String}
+    let v:First=serde_json::from_slice(raw).map_err(|_|())?;
+    if hold.required.ai_tokens!=0||hold.required.compute_units==0||
+        hold.required.compute_units>JSON_SAFE_MAX||hold.policy_revision==0||hold.policy_revision>JSON_SAFE_MAX{return Err(());}
+    let wire=WireClaimReceipt::Claimed{issue_id:v.issue_id,agent_id:v.holder,lease_id:v.lease_id,
+        expires_at:v.expires_at,mission_id:None,candidate:None,resource_profile:Some(v.resource_profile)};
+    match validate_claim_receipt(wire,&hold.mission,&hold.agent,Some(CPU_TIME_US_V1),true)?{
+        ClaimReceipt::Claimed(v)=>Ok(v),_=>Err(())
+    }
+}
 pub(crate) fn parse_cpu_claim_data(raw:&[u8],hold:&aegis_node_core::device::ClaimHold)->Result<ClaimReceipt,()>{
     if hold.required.ai_tokens!=0||hold.required.compute_units==0||
         hold.required.compute_units>JSON_SAFE_MAX||hold.policy_revision==0||hold.policy_revision>JSON_SAFE_MAX{

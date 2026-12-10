@@ -46,6 +46,30 @@ pub(crate) fn parse_exact_cpu_data(raw:&[u8],issue:&str)->Result<ExactCpuSelecti
     let b:ExactCpuContract=serde_json::from_slice(raw).map_err(|_|())?;
     validate_exact_cpu_contract(b,issue)
 }
+// Existing CURRENT_LEASE contract. No authority from a listing.
+#[cfg(any(windows,test))]
+pub(crate) fn parse_windows_execution_binding(raw:&[u8],selected:&ExactCpuSelection,
+    lease:&crate::claim_receipt::ClaimedLease,now:u64,max_age_ms:u64)
+    ->Result<aegis_node_core::hub_binding::HubBinding,()>{
+    use aegis_node_core::{Budget,hub_binding::HubBinding,admission::CPU_TIME_US_V1};
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Binding{status:String,issue_id:String,agent_id:String,lease_id:String,policy_revision:u64,
+        required:WireBudget,checked_at:u64,expires_at:u64}
+    let data:serde_json::Value=serde_json::from_slice(raw).map_err(|_|())?;
+    let b:Binding=serde_json::from_value(data.get("execution_binding").cloned().ok_or(())?).map_err(|_|())?;
+    if b.status!="CURRENT_LEASE"||b.issue_id!=selected.issue_id||b.issue_id!=lease.issue_id||
+        b.agent_id!=lease.agent_id||b.lease_id!=lease.lease_id||
+        b.policy_revision!=selected.policy_revision||b.policy_revision==0||b.policy_revision>JSON_SAFE_MAX||
+        b.required.profile.as_deref()!=Some(CPU_TIME_US_V1)||!b.required.valid_profile()||
+        b.required.compute_units!=selected.required_cpu_us||b.required.compute_units>JSON_SAFE_MAX||
+        b.expires_at!=lease.expires_at_ms||b.expires_at>JSON_SAFE_MAX||
+        now==0||now>JSON_SAFE_MAX||b.checked_at==0||b.checked_at>now||b.expires_at<=now||
+        !(1..=60_000).contains(&max_age_ms)||now-b.checked_at>=max_age_ms{return Err(());}
+    Ok(HubBinding{issue_id:b.issue_id,agent_id:b.agent_id,lease_id:b.lease_id,
+        policy_revision:b.policy_revision,required:Budget{compute_units:b.required.compute_units,ai_tokens:0},
+        checked_at_ms:b.checked_at,expires_at_ms:b.expires_at})
+}
 #[cfg(test)]
 mod tests{
     use super::*;

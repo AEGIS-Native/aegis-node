@@ -54,6 +54,13 @@ fn envelope_body(request_id:&str,payload:serde_json::Value)->Result<Body,()>{
         "capability_requirements":[],"payload":payload
     })).map_err(|_|())?))
 }
+fn mutation_body(request_id:&str,key:&str,payload:serde_json::Value)->Result<Body,()>{
+    if !(8..=80).contains(&key.len())||!key.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-')){return Err(());}
+    let read=envelope_body(request_id,payload)?;
+    let mut v:serde_json::Value=serde_json::from_slice(&read.0).map_err(|_|())?;
+    v["idempotency_key"]=serde_json::Value::String(key.to_owned());
+    Ok(Body(serde_json::to_vec(&v).map_err(|_|())?))
+}
 fn status_data(raw:&[u8])->Result<Vec<u8>,()>{
     if raw.is_empty()||raw.len()>12_000{return Err(());}
     let v:serde_json::Value=serde_json::from_slice(raw).map_err(|_|())?;
@@ -100,10 +107,10 @@ mod native{
     struct Header(Vec<u16>);
     impl Drop for Header{fn drop(&mut self){for n in &mut self.0{unsafe{std::ptr::write_volatile(n,0);}}}}
     #[derive(Clone,Copy)]
-    enum Endpoint{Token,NodeStatus,AgentSettings,ExactIssue,ExecutionReceipt}
+    enum Endpoint{Token,NodeStatus,AgentSettings,ExactIssue,ExecutionReceipt,FirstClaim,FirstReturn}
     impl Endpoint{
-        fn path(&self)->&'static str{match self{Self::Token=>"/oauth/token",Self::NodeStatus=>"/api/v2/hw/identity.node.status",Self::AgentSettings=>"/api/v2/hw/agent.settings.get",Self::ExactIssue=>"/api/v2/hw/contract.get",Self::ExecutionReceipt=>"/api/v2/hw/review.get"}}
-        fn content_type(&self)->&'static str{match self{Self::Token=>"application/x-www-form-urlencoded",Self::NodeStatus|Self::AgentSettings|Self::ExactIssue|Self::ExecutionReceipt=>"application/json"}}
+        fn path(&self)->&'static str{match self{Self::Token=>"/oauth/token",Self::NodeStatus=>"/api/v2/hw/identity.node.status",Self::AgentSettings=>"/api/v2/hw/agent.settings.get",Self::ExactIssue=>"/api/v2/hw/contract.get",Self::ExecutionReceipt=>"/api/v2/hw/review.get",Self::FirstClaim=>"/api/v2/hw/lease.claim",Self::FirstReturn=>"/api/v2/hw/review.submit"}}
+        fn content_type(&self)->&'static str{match self{Self::Token=>"application/x-www-form-urlencoded",Self::NodeStatus|Self::AgentSettings|Self::ExactIssue|Self::ExecutionReceipt|Self::FirstClaim|Self::FirstReturn=>"application/json"}}
     }
     pub(crate) fn dispatch(origin:&str,fields:&[(&str,&str)])->Result<Vec<u8>,()>{
         post(Endpoint::Token,form(origin,fields)?,None)
@@ -144,6 +151,35 @@ mod native{
         if body.0.len()>262144{return Err(());}
         let raw=Body(post(Endpoint::ExecutionReceipt,body,Some(credential))?);
         status_data(&raw.0)
+    }
+    // Private first-mutation transport. Caller must own the original locked
+    // hold or reserved send intent. No CLI route, fallback or auto retry.
+    pub(crate) fn dispatch_first_claim(origin:&str,credential:&str,hold:&aegis_node_core::device::ClaimHold)
+        ->Result<crate::claim_receipt::ClaimedLease,()>{
+        if origin!=ORIGIN||!valid_bearer(credential,"aaw_agt_")||
+            !crate::exact_cpu_contract::safe_id(&hold.mission)||!crate::exact_cpu_contract::safe_id(&hold.agent)||
+            hold.required.ai_tokens!=0||hold.required.compute_units==0||
+            hold.required.compute_units>aegis_node_core::admission::JSON_SAFE_MAX||
+            hold.policy_revision==0||hold.policy_revision>aegis_node_core::admission::JSON_SAFE_MAX{return Err(());}
+        let body=mutation_body(&request_id()?,&hold.key,serde_json::json!({"issue_id":hold.mission,
+            "resource_profile":aegis_node_core::admission::CPU_TIME_US_V1}))?;
+        let raw=Body(post(Endpoint::FirstClaim,body,Some(credential))?);
+        crate::claim_receipt::parse_first_cpu_claim(&status_data(&raw.0)?,hold)
+    }
+    pub(crate) fn dispatch_execution_binding(origin:&str,credential:&str,issue:&str)->Result<Vec<u8>,()>{
+        if origin!=ORIGIN||!valid_bearer(credential,"aaw_agt_")||!crate::exact_cpu_contract::safe_id(issue){return Err(());}
+        let body=envelope_body(&request_id()?,serde_json::json!({"issue_id":issue,"execution_binding":true}))?;
+        let raw=Body(post(Endpoint::ExactIssue,body,Some(credential))?);
+        status_data(&raw.0)
+    }
+    pub(crate) fn dispatch_first_return(origin:&str,credential:&str,handle:&str,
+        c:&aegis_node_core::Candidate,spool:&[u8],intent:&[u8])->Result<crate::return_receipt::ReturnState,()>{
+        if origin!=ORIGIN||!valid_bearer(credential,"aaw_agt_"){return Err(());}
+        let (key,payload)=crate::return_receipt::first_fixed_return_payload(spool,intent,c,origin,handle,
+            aegis_node_core::device::windows_key::DeviceKeyVault::sha256)?;
+        let body=mutation_body(&request_id()?,&key,payload)?;
+        let raw=Body(post(Endpoint::FirstReturn,body,Some(credential))?);
+        crate::return_receipt::parse_first_fixed_return(&status_data(&raw.0)?,c)
     }
     fn request_id()->Result<String,()>{
         #[link(name="bcrypt")]
@@ -213,7 +249,7 @@ mod native{
     }
 }
 #[cfg(windows)]
-pub(crate) use native::{dispatch,dispatch_status,dispatch_agent_settings,dispatch_exact_issue,dispatch_claim_receipt,dispatch_return_receipt};
+pub(crate) use native::{dispatch,dispatch_status,dispatch_agent_settings,dispatch_exact_issue,dispatch_claim_receipt,dispatch_return_receipt,dispatch_first_claim,dispatch_execution_binding,dispatch_first_return};
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -244,6 +280,13 @@ mod tests{
             let mut bad=v.clone();bad[field]=value;
             assert!(status_data(&serde_json::to_vec(&bad).unwrap()).is_err());
         }
+    }
+    #[test]fn mutation_envelope_uses_only_original_key(){
+        let id=format!("req_{}","1".repeat(64));
+        let body=mutation_body(&id,"original_key",serde_json::json!({"issue_id":"m1","resource_profile":"cpu_time_us_v1"})).unwrap();
+        let v:serde_json::Value=serde_json::from_slice(&body.0).unwrap();
+        assert_eq!(v["request_id"],id);assert_eq!(v["idempotency_key"],"original_key");
+        for bad in ["","short","invalid key","invalid/key"]{assert!(mutation_body(&id,bad,serde_json::json!({})).is_err());}
     }
     #[test]fn exact_form_and_encoding(){
         let body=form(ORIGIN,&fields()).unwrap();
