@@ -66,6 +66,11 @@ pub struct FixedTurnIdentity<'a>{
 /// Trusted adapter only, bound to the sealed agent credential. The original
 /// hold and send intent are persisted by the core before either mutation.
 pub trait FirstFixedTurnWire{
+    // Trusted native Connect adapter only. Default is deny; an old wire
+    // cannot acquire activation by implementing the other operations.
+    // This is a library trust boundary, not a remote or public grant API.
+    fn activation_matches(&self,_id:&FixedTurnIdentity<'_>,_limits:&FixedTurnLimits,
+        _worker:&[u8;32],_now:u64)->bool{false}
     fn claim_once(&mut self,hold:&super::ClaimHold)->std::result::Result<(),()>;
     fn current_binding(&mut self)->std::result::Result<crate::hub_binding::HubBinding,()>;
     fn submit_once_and_verify(&mut self,c:&crate::Candidate,raw:&[u8],intent:&[u8])->std::result::Result<bool,()>;
@@ -87,7 +92,20 @@ impl InstallationGuard{
     pub fn first_fixed_turn(&self,id:FixedTurnIdentity<'_>,limits:&FixedTurnLimits,
         hold:super::ClaimHold,return_key:&str,wire:&mut impl FirstFixedTurnWire,
         clock:impl FnMut()->u64,safe:impl FnMut()->bool)->FixedTurnResult{
-        if !FIRST_WINDOWS_MUTATION_ENABLED{return FixedTurnResult::Disabled;}
+        // Legacy entry is deliberately disabled forever. Only the
+        // separately validated per-host path can enter the same engine.
+        let _=(id,limits,hold,return_key,wire,clock,safe);
+        FixedTurnResult::Disabled
+    }
+    /// Trusted native Connect adapter, with fresh authenticated per-node
+    /// approval, exact local qualification and protected consent. No global
+    /// flag, no new worker engine, no override of the original ledger.
+    pub fn approved_fixed_turn(&self,id:FixedTurnIdentity<'_>,limits:&FixedTurnLimits,
+        hold:super::ClaimHold,return_key:&str,wire:&mut impl FirstFixedTurnWire,
+        mut clock:impl FnMut()->u64,mut safe:impl FnMut()->bool)->FixedTurnResult{
+        let now=clock();
+        if now==0||now>=id.authority_deadline||!safe()||
+            !wire.activation_matches(&id,limits,&self.release_sha256,now){return FixedTurnResult::Disabled;}
         self.first_fixed_turn_inner(id,limits,hold,return_key,wire,clock,safe)
             .unwrap_or(FixedTurnResult::ReconcileRequired)
     }

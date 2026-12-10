@@ -271,8 +271,25 @@ impl WindowsHost{
         clock:T,stop_clear:impl FnMut()->bool)
         ->Result<aegis_node_core::device::windows_runtime::FixedTurnResult,HostError>
     where T:Fn()->u64+Copy{
-        use aegis_node_core::device::windows_runtime::{FIRST_WINDOWS_MUTATION_ENABLED,FixedTurnResult};
-        if !FIRST_WINDOWS_MUTATION_ENABLED{return Ok(FixedTurnResult::Disabled);}
+        // Old entry remains disabled, regardless of caller arguments.
+        let _=(issue,claim_key,return_key,limits,power_policy,clock,stop_clear);
+        Ok(aegis_node_core::device::windows_runtime::FixedTurnResult::Disabled)
+    }
+    /// One explicit owner-selected turn. Fresh approval, original evidence,
+    /// original ledger and protected local consent are required on every call.
+    pub fn approved_fixed_turn<T>(&mut self,evidence_dir:&std::path::Path,
+        issue:&str,claim_key:&str,return_key:&str,
+        limits:aegis_node_core::device::windows_runtime::FixedTurnLimits,
+        power_policy:aegis_node_core::windows_power::ContinuousPowerPolicy,
+        clock:T,mut stop_clear:impl FnMut()->bool)
+        ->Result<aegis_node_core::device::windows_runtime::FixedTurnResult,HostError>
+    where T:Fn()->u64+Copy{
+        use aegis_node_core::device::windows_runtime::FixedTurnResult;
+        if !stop_clear(){return Ok(FixedTurnResult::Disabled);}
+        let evidence=crate::windows_trial_evidence::load_running_trial(evidence_dir,clock())
+            .ok_or(HostError::Configuration)?;
+        let worker:String=self.installation.worker_release_sha256.iter().map(|b|format!("{b:02x}")).collect();
+        if evidence.worker_sha256!=worker{return Ok(FixedTurnResult::Disabled);}
         // Check current power before any remote read/claim. Retain the
         // same recovery state through this turn and the next turn.
         if self.power_recovery.check(power_policy,aegis_node_core::windows_power::observe()).is_err(){
@@ -282,8 +299,8 @@ impl WindowsHost{
         let mut source=crate::windows_owner_consent::OwnerConsent::open(&i.receipt_dir,&i.slot_tag,&i.owner,&i.agent,clock)
             .map_err(|_|HostError::Configuration)?;
         let selection=Selection{owner:&i.owner,agent:&i.agent,label:&i.label};
-        windows_browser::first_fixed_turn(selection,&i.receipt_dir,&i.key_dir,&i.slot_tag,
-            &self._guard,issue,claim_key,return_key,limits,power_policy,&mut self.power_recovery,&mut source,clock,stop_clear)
+        windows_browser::approved_fixed_turn(selection,&i.receipt_dir,&i.key_dir,&i.slot_tag,
+            &self._guard,issue,claim_key,return_key,limits,&evidence,power_policy,&mut self.power_recovery,&mut source,clock,stop_clear)
             .map_err(|_|HostError::StatusUnverified)
     }
     /// Owner-local evidence and fresh authenticated approval diagnostic.

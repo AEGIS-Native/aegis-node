@@ -212,8 +212,23 @@ mod native{
     struct FixedWire<'a,T>{
         bearer:&'a str,handle:&'a str,selected:crate::exact_cpu_contract::ExactCpuSelection,
         lease:Option<crate::claim_receipt::ClaimedLease>,claim_sent:bool,return_sent:bool,clock:T,
+        activation:&'a node_enrollment::WindowsActivationEvidence,
+        evidence:&'a crate::windows_trial_evidence::TrialEvidence,
+        identity:&'a crate::device_authority::DeviceIdentity,deadline:u64,
     }
     impl<T:Fn()->u64> aegis_node_core::device::windows_runtime::FirstFixedTurnWire for FixedWire<'_,T>{
+        fn activation_matches(&self,id:&aegis_node_core::device::windows_runtime::FixedTurnIdentity<'_>,
+            limits:&aegis_node_core::device::windows_runtime::FixedTurnLimits,worker:&[u8;32],now:u64)->bool{
+            let expected:String=worker.iter().map(|b|format!("{b:02x}")).collect();
+            self.evidence.matches_approval(self.activation)&&self.evidence.worker_sha256==expected&&
+                id.node==self.identity.node&&self.identity.agent.as_deref()==Some(id.agent)&&
+                id.origin==self.identity.origin&&id.handle==self.handle&&id.epoch==self.identity.key_generation&&
+                id.authority_deadline==self.deadline&&now<self.deadline&&now>=self.evidence.newest_ms&&
+                limits.processors==self.evidence.processors&&limits.rate_basis_points==self.evidence.rate_basis_points&&
+                limits.observe_stop_us==self.evidence.observe_stop_us&&limits.burst_accounting_us==self.evidence.burst_accounting_us&&
+                limits.measured_at_ms==self.evidence.oldest_ms&&now<limits.qualification_expires_at_ms&&
+                self.selected.required_cpu_us>=self.evidence.minimum_reservation_us
+        }
         fn claim_once(&mut self,hold:&aegis_node_core::device::ClaimHold)->Result<(),()>{
             if self.claim_sent||hold.mission!=self.selected.issue_id||
                 hold.policy_revision!=self.selected.policy_revision||
@@ -259,23 +274,26 @@ mod native{
             })?;
         Ok(matched)
     }
-    pub(crate) fn first_fixed_turn<T,S>(
+    pub(crate) fn approved_fixed_turn<T,S>(
         selection:Selection<'_>,receipt_dir:&Path,key_dir:&Path,slot_tag:&[u8;32],
         installation:&aegis_node_core::device::windows_runtime::InstallationGuard,
         issue:&str,claim_key:&str,return_key:&str,
         limits:aegis_node_core::device::windows_runtime::FixedTurnLimits,
+        evidence:&crate::windows_trial_evidence::TrialEvidence,
         power_policy:aegis_node_core::windows_power::ContinuousPowerPolicy,
         power:&mut aegis_node_core::windows_power::PowerRecovery,
         source:&mut S,clock:T,mut stop_clear:impl FnMut()->bool,
     )->Result<aegis_node_core::device::windows_runtime::FixedTurnResult,EnrollError>
     where T:Fn()->u64+Copy,S:crate::device_authority::DeviceConsentSource{
-        use aegis_node_core::{Budget,device::{ClaimHold,windows_runtime::{FixedTurnResult,FixedTurnIdentity,FIRST_WINDOWS_MUTATION_ENABLED}}};
+        use aegis_node_core::{Budget,device::{ClaimHold,windows_runtime::{FixedTurnResult,FixedTurnIdentity}}};
         use crate::device_authority::{check_consent,verified_status_deadline};
-        if !FIRST_WINDOWS_MUTATION_ENABLED{return Ok(FixedTurnResult::Disabled);}
         if receipt_dir==key_dir||!crate::exact_cpu_contract::safe_id(issue)||!stop_clear(){return Err(EnrollError::Invalid);}
         let mut crypto=bind_existing(key_dir,slot_tag)?;
-        let (_,_,result)=windows_pairing::recover_native_read(receipt_dir,ORIGIN,selection.owner,selection.agent,
-            &mut crypto,clock,crate::windows_https::dispatch_status,|r,status,bearer,handle|{
+        let (_,_,result)=windows_pairing::recover_native_read_with_activation(receipt_dir,ORIGIN,selection.owner,selection.agent,
+            &mut crypto,clock,crate::windows_https::dispatch_status,|r,status,activation,bearer,handle|{
+                let Some(activation)=activation.filter(|a|evidence.matches_approval(a))else{return Ok(FixedTurnResult::Disabled);};
+                let now=clock();
+                if !stop_clear()||verified_status_deadline(&r.binding,status,20_000,now).is_none(){return Ok(FixedTurnResult::Disabled);}
                 let raw=crate::windows_https::dispatch_exact_issue(ORIGIN,bearer,issue).map_err(|_|EnrollError::Uncertain)?;
                 let selected=crate::exact_cpu_contract::parse_exact_cpu_data(&raw,issue).map_err(|_|EnrollError::Invalid)?;
                 let now=clock();
@@ -290,12 +308,17 @@ mod native{
                 let limits=aegis_node_core::device::windows_runtime::FixedTurnLimits{
                     owner_cpu_us:limits.owner_cpu_us.min(window.limit.compute_units),
                     consent_expires_at_ms:limits.consent_expires_at_ms.min(window.expires_at_ms).min(window.fresh_until_ms),
+                    processors:evidence.processors,rate_basis_points:evidence.rate_basis_points,
+                    observe_stop_us:evidence.observe_stop_us,burst_accounting_us:evidence.burst_accounting_us,
+                    measured_at_ms:evidence.oldest_ms,
+                    qualification_expires_at_ms:limits.qualification_expires_at_ms.min(window.expires_at_ms),
                     ..limits};
                 let hold=ClaimHold{key:claim_key.to_owned(),mission:issue.to_owned(),agent:selection.agent.to_owned(),
                     policy_revision:selected.policy_revision,required};
-                let mut wire=FixedWire{bearer,handle,selected,lease:None,claim_sent:false,return_sent:false,clock};
+                let mut wire=FixedWire{bearer,handle,selected,lease:None,claim_sent:false,return_sent:false,clock,
+                    activation,evidence,identity,deadline};
                 // The owner host owns this latch across successive turns.
-                let result=installation.first_fixed_turn(FixedTurnIdentity{node:&identity.node,agent:selection.agent,
+                let result=installation.approved_fixed_turn(FixedTurnIdentity{node:&identity.node,agent:selection.agent,
                     origin:ORIGIN,handle,epoch:identity.key_generation,authority_deadline:deadline},
                     &limits,hold,return_key,&mut wire,clock,||{
                         let at=clock();
@@ -363,7 +386,7 @@ mod native{
 
 // Internal trusted host entry points; no public remote or CLI signer API.
 #[cfg(windows)]
-pub(crate) use native::{pair_native,recover_native,recover_selected,recover_claim,recover_return,first_fixed_turn,inspect_activation};
+pub(crate) use native::{pair_native,recover_native,recover_selected,recover_claim,recover_return,approved_fixed_turn,inspect_activation};
 
 #[cfg(test)]
 mod tests{
