@@ -422,34 +422,71 @@ mod tests{
         let sha=std::env::var("AEGIS_TRIAL_WORKER_SHA256").expect("owner verified digest");
         assert!(sha.len()==64&&sha.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f')));
         let mut expected=[0u8;32];for (i,b) in expected.iter_mut().enumerate(){*b=u8::from_str_radix(&sha[i*2..i*2+2],16).unwrap();}
-        let image=super::super::windows_fixed_image::PinnedFixedImage::open(&path,expected).unwrap();
+        // Two real, serial Job invocations in the same private ledger.
+        // The total ceiling must be explicitly approved for this test;
+        // never multiply an existing one-turn authorization silently.
+        let total=n("AEGIS_TRIAL_TOTAL_CPU_US");
+        assert!(reserved.checked_mul(2).is_some_and(|v|v<=total)&&total<=JSON_SAFE_MAX);
         let t=Temp::new();
-        let mut d=WindowsCpuDevice::create(&t.0,"trial-node".into(),budget(reserved),now,end,1).unwrap();
-        let scope=Scope{mission:"trial-mission".into(),agent:"trial-agent".into(),node:"trial-node".into(),
-            lease:"trial-lease".into(),epoch:1,expires_at_ms:end};
-        let a=Attempt{scope:scope.clone(),id:1,reservation:budget(reserved).budget};
-        let g=AdmissionGrant{scope,policy_revision:1,required:a.reservation,owner_limit:a.reservation,allowed:true,expires_at_ms:end};
-        let mut b=crate::hub_binding::HubBinding{issue_id:a.scope.mission.clone(),agent_id:a.scope.agent.clone(),
-            lease_id:a.scope.lease.clone(),policy_revision:1,required:a.reservation,checked_at_ms:now,expires_at_ms:end};
-        let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:Resources{compute:Some(Observation{
-            availability:Availability::Available(reserved),observed_at_ms:now,expires_at_ms:end}),ai:None}};
-        let hold=ClaimHold{key:"trial-claim".into(),mission:a.scope.mission.clone(),agent:a.scope.agent.clone(),
-            policy_revision:1,required:a.reservation};
-        d.hold_claim(hold,budget(reserved),budget(reserved),sample,sample,clock()).unwrap();
-        let result=d.execute_fixed_held_candidate("trial-claim",a.clone(),&b,&g,sample,sample,
-            end,60_000,image,n("AEGIS_TRIAL_MEMORY_BYTES"),q,clock,||true).unwrap();
-        let CpuProgress::Candidate(c)=result else{panic!("qualified fixed worker did not complete")};
-        let at=clock();assert!(at<end);
-        b.checked_at_ms=at;
-        let raw=d.stage_fixed_return(&b,&g,"https://fixture.invalid","trial-agent","trial-return",at,60_000).unwrap();
-        d.reserve_fixed_return(&b,&g,"https://fixture.invalid","trial-agent","trial-return",&raw,clock(),60_000).unwrap();
-        drop(d);
-        let d=WindowsCpuDevice::open(&t.0).unwrap();
-        let used=*d.usage.get(&c.attempt.scope.lease).unwrap();
-        assert!(used>0&&used<=reserved);
-        assert_eq!(d.window.remaining().compute_units,reserved-used);
-        assert_eq!(d.window.compute_sample.remaining,Some(0));
-        assert!(d.files.with_return_spool(&c,|r,_|assert_eq!(r,raw.as_slice())).unwrap().is_some());
+        let mut d=WindowsCpuDevice::create(&t.0,"trial-node".into(),budget(total),now,end,2).unwrap();
+        let policy=crate::windows_power::ContinuousPowerPolicy::default();
+        let mut power=crate::windows_power::PowerRecovery::default();
+        let mut used_total=0u64;
+        for turn in 1..=2 {
+            let image=super::super::windows_fixed_image::PinnedFixedImage::open(&path,expected).unwrap();
+            // Sample real local power and idle counters; no synthetic
+            // capacity advertisement. Fixture grant below is intentionally
+            // NOT a live admission sample or Hub claim. The fresh interval
+            // requirement is the existing 2000 ms observation bound.
+            if turn>1{
+                let earliest=d.window.last_now_ms.checked_add(2000).unwrap();
+                while clock()<earliest{
+                    assert!(clock()<end);
+                    assert!(power.check(policy,crate::windows_power::observe()).is_ok());
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+            let observed=crate::windows_observation::observe(||power.check(policy,crate::windows_power::observe()).is_ok())
+                .expect("real idle observation unavailable");
+            let at=clock();assert!(at<end&&observed.valid_at(at)&&q.stop_at(reserved,at).is_some());
+            let scope=Scope{mission:format!("trial-mission-{turn}"),agent:"trial-agent".into(),node:"trial-node".into(),
+                lease:format!("trial-lease-{turn}"),epoch:1,expires_at_ms:end};
+            let a=Attempt{scope:scope.clone(),id:1,reservation:budget(reserved).budget};
+            let g=AdmissionGrant{scope,policy_revision:1,required:a.reservation,owner_limit:budget(total).budget,allowed:true,expires_at_ms:end};
+            let mut b=crate::hub_binding::HubBinding{issue_id:a.scope.mission.clone(),agent_id:a.scope.agent.clone(),
+                lease_id:a.scope.lease.clone(),policy_revision:1,required:a.reservation,checked_at_ms:at,expires_at_ms:end};
+            let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:Resources{compute:Some(Observation{
+                availability:Availability::Available(reserved),observed_at_ms:at,expires_at_ms:end}),ai:None}};
+            let claim_key=format!("trial-claim-{turn}");let return_key=format!("trial-return-{turn}");
+            let hold=ClaimHold{key:claim_key.clone(),mission:a.scope.mission.clone(),agent:a.scope.agent.clone(),
+                policy_revision:1,required:a.reservation};
+            d.hold_claim(hold,budget(reserved),budget(total),sample,sample,clock()).unwrap();
+            let result=d.execute_fixed_held_candidate(&claim_key,a.clone(),&b,&g,sample,sample,
+                end,60_000,image,n("AEGIS_TRIAL_MEMORY_BYTES"),q,clock,
+                ||power.check(policy,crate::windows_power::observe()).is_ok()).unwrap();
+            let CpuProgress::Candidate(c)=result else{panic!("qualified fixed worker did not complete")};
+            let at=clock();assert!(at<end);
+            b.checked_at_ms=at;
+            let raw=d.stage_fixed_return(&b,&g,"https://fixture.invalid","trial-agent",&return_key,at,60_000).unwrap();
+            d.reserve_fixed_return(&b,&g,"https://fixture.invalid","trial-agent",&return_key,&raw,clock(),60_000).unwrap();
+            // Synthetic positive receipt exists ONLY inside this isolated
+            // test; no Hub credential, remote mutation or contribution.
+            let name=super::super::return_journal::return_name(&c).unwrap();
+            let receipt=super::super::return_journal::encode_verified_receipt(&c,
+                super::super::ed25519_seed::sha256(&raw)).unwrap();
+            d.files.publish_return_record(&format!("{name}.receipt"),receipt.as_bytes()).unwrap();
+            drop(d);
+            d=WindowsCpuDevice::open(&t.0).unwrap();
+            let used=*d.usage.get(&c.attempt.scope.lease).unwrap();
+            assert!(used>0&&used<=reserved);
+            used_total=used_total.checked_add(used).unwrap();
+            assert_eq!(d.window.remaining().compute_units,total-used_total);
+            assert_eq!(d.window.compute_sample.remaining,Some(0));
+            assert!(d.all_terminal(clock()).unwrap());
+            assert_eq!(d.window.lease_count(),turn as usize);
+            println!("trial_turn={turn} measured_cpu_us={used} remaining_cpu_us={}",d.window.remaining().compute_units);
+        }
+        assert_eq!(d.usage.len(),2);
     }
     #[test]fn inspection_never_confuses_candidate_or_recovery_with_available_worker(){
         use super::super::windows_runtime::WorkerInspection::*;

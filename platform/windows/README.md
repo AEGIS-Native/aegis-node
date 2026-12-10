@@ -41,6 +41,12 @@ Host commands (explicit owner actions):
   the validated dual receipt. Close the window to cancel before exchange;
   after exchange begins preserve the durable outcome. Do not retry
   uncertain exchanges.
+- renew-allocation: after the normal arguments supply cpu-us, expiry-ms and
+  max-leases. Explicit confirmation of the exact new local allocation, fresh
+  sealed node/agent status, original locked ledger and exact terminal receipts
+  are required. No overlapping period, missing ledger, credential expiry or
+  unresolved attempt is accepted. Preserves old snapshots and all history.
+  Local renewal is not a worker grant; no worker starts.
 - status: fresh authenticated node status, original ledger inspection and
   pinned Worker hash verification. Prints only diagnostic state.
 - recover-claim: historical claim receipt for the original locked CPU hold.
