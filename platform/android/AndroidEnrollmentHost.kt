@@ -125,10 +125,21 @@ internal class AndroidEnrollmentHost(
             9 -> "Hub node status transport"
             in 10..16 -> "agent credential or Connect transport"
             7 -> "device clock"
-            20 -> "node capacity report"
+            20 -> returnCapacityFailure(e)
             else -> "local callback"
         }
         throw e
+    }
+    private fun returnCapacityFailure(e:Exception):String? {
+        val kind=when(e) {
+            is java.net.SocketTimeoutException -> "timeout"
+            is java.io.IOException -> "transport"
+            is IllegalArgumentException -> "invalid local observation"
+            is IllegalStateException -> "report refused or unverified"
+            else -> "unavailable"
+        }
+        eligibilityReasons=(eligibilityReasons+"CPU availability report: $kind").distinct()
+        return null // never mislabel a subsequent independent failure
     }
     private fun operationInner(op: Int, data: ByteArray): ByteArray = when (op) {
         1 -> { require(data.isEmpty()); key.publicKey() }
@@ -183,8 +194,8 @@ internal class AndroidEnrollmentHost(
             byteArrayOf()
         }
         21 -> {
-            check(backgroundActive && data.size in 1..8)
-            eligibilityReasons=data.map { when(it.toInt()) {
+            check(backgroundActive && data.size in 1..10)
+            eligibilityReasons=(eligibilityReasons+data.map { when(it.toInt()) {
                 1 -> "No matching CPU opportunity"
                 2 -> "Discovery page partial"
                 3 -> "Discovery index not ready"
@@ -193,8 +204,11 @@ internal class AndroidEnrollmentHost(
                 6 -> "Remaining CPU allowance too low"
                 7 -> "Pinned mission not in page"
                 8 -> "Original lease not yet reconciled"
+                9 -> "CPU availability report: invalid local observation"
+                10 -> eligibilityReasons.firstOrNull{it.startsWith("CPU availability report:")}
+                    ?: "CPU availability report: transport or receipt unavailable"
                 else -> error("Invalid eligibility reason")
-            }}.distinct()
+            }}).distinct()
             byteArrayOf()
         }
         else -> error("Unsupported native operation")

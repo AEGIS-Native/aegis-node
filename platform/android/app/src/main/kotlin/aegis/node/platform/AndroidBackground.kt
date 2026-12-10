@@ -505,7 +505,7 @@ internal object AndroidNativeTurn {
                         blockedReason=host.eligibilityReasons.takeIf{it.isNotEmpty()}?.joinToString("; "))
                     NativeTurnOutcome.IDLE
                 }
-                else -> refuse(TurnDiagnostics.failure(rc,host.callbackFailure))
+                else -> refuse((listOf(TurnDiagnostics.failure(rc,host.callbackFailure))+host.eligibilityReasons).distinct().joinToString("; "))
             }
         } catch (_: Exception) {
             return refuse("$stage refused; existing data preserved")

@@ -29,7 +29,7 @@ enum TurnStage { Request=-10, Safety=-11, Binding=-12, Store=-13, ReturnRecovery
     Allocation=-15, ClaimRecovery=-16, Discovery=-17, WorkerProof=-18, Claim=-19,
     Execute=-20, Settlement=-21, Submit=-22,
     StoreBusy=-23,StoreMissing=-24,StoreDecode=-25,StoreProfile=-26,StoreIo=-27,StoreUnsafe=-28,StoreBusySelf=-29,StoreIoPermission=-30,StoreIoUnsupported=-31,
-    StoreIoInterrupted=-32,StoreIoInvalid=-33,StoreIoNoLocks=-34,StoreIoBadFd=-35,Capacity=-36 }
+    StoreIoInterrupted=-32,StoreIoInvalid=-33,StoreIoNoLocks=-34,StoreIoBadFd=-35 }
 impl TurnStage{
     fn ledger(e:LedgerOpenFailure)->Self{match e{
         LedgerOpenFailure::Busy=>Self::StoreBusy,LedgerOpenFailure::BusySelf=>Self::StoreBusySelf,LedgerOpenFailure::Missing=>Self::StoreMissing,
@@ -478,8 +478,12 @@ fn run_turn(host: Host, raw: &[u8], stage: &mut TurnStage) -> Result<i32, ()> {
     // The local owner permission is derived from the already authenticated
     // enrollment + explicit current policy (make_consent); no Hub grant is
     // manufactured by this observation. One report on changed state only.
-    *stage=TurnStage::Capacity;
-    host.report_android_capacity(&r,&binding,&status,&device)?;
+    // Advisory transport failure cannot authorize OR prevent local work.
+    // Report a bounded diagnostic; the independent safety/claim gates
+    // below still decide whether execution is allowed.
+    if let Err(reason)=host.report_android_capacity(&r,&binding,&status,&device){
+        host.report_eligibility(&[reason]);
+    }
     if !host.stop_clear(){*stage=TurnStage::Safety;return Err(());}
     // One bounded page, not 20 requests. Avoid hiding CPU opportunities
     // behind a first row of a different profile/revision. No extra polling.
@@ -914,15 +918,28 @@ mod tests {
                     write_bytes(reply.as_bytes())
                 }
                 17 => 0,
+                20 => {
+                    assert_eq!(cap,0);
+                    let raw=unsafe{std::slice::from_raw_parts(_input,_len)};
+                    let frame=std::str::from_utf8(raw).unwrap();
+                    assert!(frame.contains("\"remaining\":600000000"));
+                    if state.borrow().stop_clear {0}else{-1}
+                }
+                21 => {
+                    let reasons=unsafe{std::slice::from_raw_parts(_input,_len)};
+                    state.borrow_mut().ops.extend(reasons.iter().map(|&r|100+u32::from(r)));
+                    0
+                }
                 _ => -1,
             }
         }
+        for report_ok in [true,false] {
         let dir = Temp::new();
         let req = format!(
-            r#"{{"origin":"{STAGING_ORIGIN}","store_dir":"{}/store","native_dir":"/nonexistent-probe-not-called","owner_id":"own_1111111111111111","agent_id":"agt_2222222222222222","node_id":"nod_1111111111111111","pinned_issue":null,"claim_key":"claim_key_1","consent_age_ms":1000,"status_age_ms":1000,"memory_bytes":16777216,"diagnostic_budget_cpu_us":4000000,"per_wake_cpu_us":2000000,"per_day_cpu_us":600000000,"day_start_ms":100,"day_end_ms":86400100,"consent_checked_at_ms":140,"consent_expires_at_ms":500}}"#,
+            r#"{{"origin":"{STAGING_ORIGIN}","store_dir":"{}/store","native_dir":"/nonexistent-probe-not-called","owner_id":"own_1111111111111111","agent_id":"agt_2222222222222222","node_id":"nod_1111111111111111","pinned_issue":null,"claim_key":"claim_key_1","consent_age_ms":1000,"status_age_ms":1000,"memory_bytes":16777216,"diagnostic_budget_cpu_us":4000000,"per_wake_cpu_us":2000000,"per_day_cpu_us":600000000,"day_start_ms":100,"day_end_ms":86400100,"consent_checked_at_ms":140,"consent_expires_at_ms":500,"owner_policy_generation":1}}"#,
             dir.0.to_str().unwrap()
         );
-        let host = RefCell::new(MockHost { stop_clear: true, ops: vec![] });
+        let host = RefCell::new(MockHost { stop_clear: report_ok, ops: vec![] });
         let rc = unsafe {
             aegis_node_android_background_turn_v1(
                 (&host as *const RefCell<MockHost>).cast_mut().cast(),
@@ -933,7 +950,14 @@ mod tests {
         };
         // Returns 1 (no eligible mission) without failing on /nonexistent-probe-not-called, proving probe was NOT run.
         assert_eq!(rc, 1, "ops={:?}", host.borrow().ops);
-        assert!(host.borrow().ops.contains(&10));
+        let state=host.borrow();let ops=&state.ops;
+        assert_eq!(ops.iter().filter(|&&op|op==20).count(),1);
+        assert_eq!(ops.iter().filter(|&&op|op==10).count(),1);
+        assert!(ops.contains(&101));
+        assert_eq!(ops.contains(&110),!report_ok);
+        assert!(!ops.contains(&12));
+        assert!(ops.iter().position(|&op|op==20)<ops.iter().position(|&op|op==10));
+        }
     }
 
     #[test]
