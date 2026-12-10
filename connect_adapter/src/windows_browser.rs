@@ -375,6 +375,36 @@ mod native{
             })?;
         Ok(result)
     }
+    /// Open the socket inside the existing sealed receipt callback and read
+    /// the cursor head AFTER upgrade. Only the handle and numeric head escape;
+    /// no bearer is returned to the host. Every later turn revalidates authority.
+    pub(crate) fn open_hint_stream<T,S>(selection:Selection<'_>,receipt_dir:&Path,key_dir:&Path,slot_tag:&[u8;32],
+        expected:&crate::device_authority::DeviceIdentity,after:u64,
+        evidence:&crate::windows_trial_evidence::TrialEvidence,source:&mut S,clock:T,
+        mut stop_clear:impl FnMut()->bool)->Result<(crate::windows_https::HintStream,u64,u64),EnrollError>
+    where T:Fn()->u64+Copy,S:crate::device_authority::DeviceConsentSource{
+        if receipt_dir==key_dir||!stop_clear(){return Err(EnrollError::Invalid);}
+        let mut crypto=bind_existing(key_dir,slot_tag)?;
+        let (_,_,result)=windows_pairing::recover_native_read_with_activation(
+            receipt_dir,ORIGIN,selection.owner,selection.agent,&mut crypto,clock,
+            crate::windows_https::dispatch_status,|r,status,activation,bearer,_|{
+                let now=clock();
+                let consent=source.current_cpu_time(selection.agent).ok_or(EnrollError::Invalid)?;
+                let window=crate::device_authority::check_consent(expected,selection.agent,&consent,now,20_000)
+                    .ok_or(EnrollError::Invalid)?;
+                if &r.binding.identity!=expected||!activation.is_some_and(|a|evidence.matches_approval(a))||
+                    crate::device_authority::verified_status_deadline(&r.binding,status,20_000,now).is_none()||
+                    !stop_clear(){return Err(EnrollError::Invalid);}
+                let expiry=window.expires_at_ms.min(r.agent_expires_at_ms).min(r.binding.expires_at_ms);
+                if expiry<=now{return Err(EnrollError::Invalid);}
+                let stream=crate::windows_https::connect_hint_stream(ORIGIN,bearer).map_err(|_|EnrollError::Uncertain)?;
+                if !stop_clear(){return Err(EnrollError::Invalid);}
+                let raw=crate::windows_https::dispatch_next_event(ORIGIN,bearer,after).map_err(|_|EnrollError::Uncertain)?;
+                let head=crate::windows_event_turn::catchup_head(&raw,after).map_err(|_|EnrollError::Uncertain)?;
+                Ok((stream,head,expiry))
+            })?;
+        Ok(result)
+    }
     /// A hint is not permission. Read one addressed event under the same
     /// verified status/vault callback that will perform the fixed turn.
     /// The cursor lock survives the entire turn; no duplicate claim on crash.
@@ -484,7 +514,7 @@ mod native{
 
 // Internal trusted host entry points; no public remote or CLI signer API.
 #[cfg(windows)]
-pub(crate) use native::{pair_native,recover_native,recover_selected,recover_claim,recover_return,approved_fixed_turn,approved_event,report_trial,inspect_activation};
+pub(crate) use native::{pair_native,recover_native,recover_selected,recover_claim,recover_return,approved_fixed_turn,approved_event,report_trial,inspect_activation,open_hint_stream};
 
 #[cfg(test)]
 mod tests{

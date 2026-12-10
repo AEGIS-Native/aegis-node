@@ -56,6 +56,30 @@ pub(crate) fn wake_one(
     if persist(after,e.seq).is_err(){return ReconcileRequired;}
     Confirmed{after:e.seq,more:e.seq<p.head}
 }
+/// Actual Hub stream wire: sequence hints only, never execution grants.
+#[derive(Deserialize)]
+#[serde(tag="t",rename_all="snake_case",deny_unknown_fields)]
+enum Hint{Seq{seq:u64},Changed}
+pub(crate) fn parse_hint(raw:&[u8])->Result<Option<u64>,()>{
+    if raw.is_empty()||raw.len()>128{return Err(());}
+    match serde_json::from_slice::<Hint>(raw).map_err(|_|())?{
+        Hint::Seq{seq} if seq>0&&seq<=JSON_SAFE_MAX=>Ok(Some(seq)),
+        Hint::Changed=>Ok(None),
+        _=>Err(())
+    }
+}
+/// One authenticated cursor read AFTER upgrade closes the lost-hint gap.
+pub(crate) fn catchup_head(raw:&[u8],after:u64)->Result<u64,()>{
+    if raw.is_empty()||raw.len()>12_000||after>JSON_SAFE_MAX{return Err(());}
+    let p:Page=serde_json::from_slice(raw).map_err(|_|())?;
+    if p.trimmed.is_some()||p.head<after||p.head>JSON_SAFE_MAX{return Err(());}
+    if p.head==after{
+        if !p.events.is_empty()||p.next_after!=after{return Err(());}
+    }else if p.events.len()!=1||p.next_after!=after+1||p.events[0].seq!=p.next_after{
+        return Err(());
+    }
+    Ok(p.head)
+}
 /// Drain only through the authenticated hint, in bounded serial slices.
 /// A slice boundary is not a mission cap: the caller can continue from the
 /// retained hint without sleeping or polling. Never retry an unknown outcome.
@@ -100,6 +124,22 @@ mod tests{
         assert_eq!(reads.get(),0);
         assert_eq!(wake_one(7,Some(9),101,read,handle,save),WakeResult::Confirmed{after:8,more:true});
         assert_eq!(reads.get(),1);assert_eq!(saved.get(),8);
+    }
+    #[test]
+    fn stream_wire_and_reconnect_head_are_exact(){
+        assert_eq!(parse_hint(br#"{"t":"seq","seq":9}"#),Ok(Some(9)));
+        assert_eq!(parse_hint(br#"{"t":"changed"}"#),Ok(None));
+        for bad in [br#"{"t":"seq","seq":0}"#.as_slice(),br#"{"t":"seq","seq":9,"claim":true}"#,
+            br#"{"t":"seq","seq":9,"seq":10}"#,br#"{"t":"feed_head"}"#]{
+            assert!(parse_hint(bad).is_err());
+        }
+        assert!(parse_hint(&[b'x';129]).is_err());
+        assert_eq!(catchup_head(page().to_string().as_bytes(),7),Ok(9));
+        assert_eq!(catchup_head(br#"{"events":[],"head":7,"next_after":7}"#,7),Ok(7));
+        assert!(catchup_head(br#"{"events":[],"head":9,"next_after":7}"#,7).is_err());
+        assert!(catchup_head(br#"{"events":[],"head":6,"next_after":6}"#,7).is_err());
+        let mut trimmed=page();trimmed["trimmed"]=json!({"oldest_seq":8});
+        assert!(catchup_head(trimmed.to_string().as_bytes(),7).is_err());
     }
     #[test]
     fn catch_up_is_bounded_by_hint_slice_and_receipt(){

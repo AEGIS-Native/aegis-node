@@ -91,6 +91,8 @@ mod native{
         fn WinHttpQueryHeaders(h:H,level:u32,name:*const u16,buffer:*mut c_void,len:*mut u32,index:*mut u32)->i32;
         fn WinHttpReadData(h:H,buffer:*mut c_void,len:u32,read:*mut u32)->i32;
         fn WinHttpCloseHandle(h:H)->i32;
+        fn WinHttpWebSocketCompleteUpgrade(request:H,context:usize)->H;
+        fn WinHttpWebSocketReceive(socket:H,buffer:*mut c_void,length:u32,read:*mut u32,kind:*mut u32)->u32;
     }
     struct Handle(H);
     impl Handle{fn new(h:H)->Result<Self,()>{if h.is_null(){Err(())}else{Ok(Self(h))}}}
@@ -211,6 +213,66 @@ mod native{
         let raw=Body(post(Endpoint::FirstReturn,body,Some(credential))?);
         crate::return_receipt::parse_first_fixed_return(&status_data(&raw.0)?,c)
     }
+    // Separate opt-in URL: an older Hub refuses it, rather than replacing
+    // another client at the old endpoint. Existing cap and agent read scope.
+    pub(crate) struct HintStream{socket:Handle,_connection:Handle,_session:Handle}
+    impl HintStream{
+        // One blocking receive bounded by remaining owner/credential authority.
+        // No application ping, sleep loop, polling request or retry.
+        pub(crate) fn receive(&self,remaining_ms:u64)->Result<Option<Option<u64>>,()>{
+            let timeout=u32::try_from(remaining_ms.min(i32::MAX as u64)).map_err(|_|())?;
+            if timeout==0{return Ok(None);}
+            option(&self.socket,6,timeout)?;
+            let start=Instant::now();
+            let mut data=[0u8;128];let mut used=0usize;
+            loop{
+                if start.elapsed().as_millis()>=u128::from(timeout)||used==data.len(){return Err(());}
+                let mut n=0u32;let mut kind=0u32;
+                let rc=unsafe{WinHttpWebSocketReceive(self.socket.0,data[used..].as_mut_ptr().cast(),
+                    (data.len()-used) as u32,&mut n,&mut kind)};
+                if rc!=0{return Err(());}
+                if n as usize>data.len()-used{return Err(());}
+                if kind==4{return Ok(None);} // close frame
+                if !matches!(kind,2|3){return Err(());} // UTF-8 only
+                used+=n as usize;
+                if kind==2{return crate::windows_event_turn::parse_hint(&data[..used]).map(Some);}
+                if n==0{return Err(());}
+            }
+        }
+    }
+    pub(crate) fn connect_hint_stream(origin:&str,bearer:&str)->Result<HintStream,()>{
+        if origin!=ORIGIN||!valid_bearer(bearer,"aaw_agt_"){return Err(());}
+        let start=Instant::now();
+        let agent=wide("AegisNode-Windows/0.1");
+        let session=Handle::new(unsafe{WinHttpOpen(agent.as_ptr(),1,ptr::null(),ptr::null(),0)})?;
+        ok(unsafe{WinHttpSetTimeouts(session.0,4000,4000,4000,4000)})?;
+        option(&session,84,0x00000800|0x00002000)?;
+        let host=wide(HOST);
+        let connection=Handle::new(unsafe{WinHttpConnect(session.0,host.as_ptr(),443,0)})?;
+        let method=wide("GET");let path=wide("/api/v2/hub/stream/non-displacing");
+        let request=Handle::new(unsafe{WinHttpOpenRequest(connection.0,method.as_ptr(),path.as_ptr(),
+            ptr::null(),ptr::null(),ptr::null(),0x00800000)})?;
+        // Disable cookies, redirects and automatic authentication. Do not
+        // disable keepalive for the actual protocol upgrade.
+        option(&request,63,1|2|4)?;
+        ok(unsafe{WinHttpSetOption(request.0,114,ptr::null(),0)})?;
+        let mut headers=Header("Authorization: Bearer ".encode_utf16().collect());
+        headers.0.extend(bearer.encode_utf16());headers.0.extend("\r\nCache-Control: no-store\r\n".encode_utf16());headers.0.push(0);
+        deadline(start)?;
+        ok(unsafe{WinHttpSendRequest(request.0,headers.0.as_ptr(),(headers.0.len()-1) as u32,
+            ptr::null_mut(),0,0,0)})?;
+        deadline(start)?;
+        ok(unsafe{WinHttpReceiveResponse(request.0,ptr::null_mut())})?;
+        deadline(start)?;
+        let mut status=0u32;let mut n=4u32;
+        ok(unsafe{WinHttpQueryHeaders(request.0,19|0x20000000,ptr::null(),
+            (&mut status as *mut u32).cast(),&mut n,ptr::null_mut())})?;
+        if n!=4||status!=101{return Err(());}
+        let socket=Handle::new(unsafe{WinHttpWebSocketCompleteUpgrade(request.0,0)})?;
+        drop(request);
+        deadline(start)?;
+        Ok(HintStream{socket,_connection:connection,_session:session})
+    }
     fn request_id()->Result<String,()>{
         #[link(name="bcrypt")]
         extern "system"{fn BCryptGenRandom(algorithm:*mut c_void,buffer:*mut u8,length:u32,flags:u32)->i32;}
@@ -279,7 +341,7 @@ mod native{
     }
 }
 #[cfg(windows)]
-pub(crate) use native::{dispatch,dispatch_status,dispatch_agent_settings,dispatch_exact_issue,dispatch_claim_receipt,dispatch_return_receipt,dispatch_first_claim,dispatch_execution_binding,dispatch_first_return,dispatch_next_event,dispatch_trial_evidence};
+pub(crate) use native::{dispatch,dispatch_status,dispatch_agent_settings,dispatch_exact_issue,dispatch_claim_receipt,dispatch_return_receipt,dispatch_first_claim,dispatch_execution_binding,dispatch_first_return,dispatch_next_event,dispatch_trial_evidence,connect_hint_stream,HintStream};
 #[cfg(test)]
 mod tests{
     use super::*;

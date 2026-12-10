@@ -363,6 +363,62 @@ impl WindowsHost{
         crate::windows_event_turn::drain_hint(hint,max_turns,|seq|
             self.wake_once(evidence_dir,Some(seq),limits,power_policy,clock,&mut stop_clear))
     }
+    /// One explicit stream session, no automatic reconnect. An ended socket
+    /// leaves the durable cursor intact; the next authorized Start catches up.
+    /// Stop/expiry fences every turn even while the transport is blocked.
+    pub fn run_event_stream<T>(&mut self,evidence_dir:&std::path::Path,
+        limits:aegis_node_core::device::windows_runtime::FixedTurnLimits,
+        power_policy:aegis_node_core::windows_power::ContinuousPowerPolicy,
+        clock:T,mut stop_clear:impl FnMut()->bool)->Result<WakeResult,HostError>
+    where T:Fn()->u64+Copy{
+        use crate::device_authority::DeviceConsentSource;
+        if !stop_clear(){return Ok(WakeResult::Idle);}
+        let (stream,head,expiry)={
+            let i=&self.installation;
+            let mut source=crate::windows_owner_consent::OwnerConsent::open(&i.receipt_dir,&i.slot_tag,&i.owner,&i.agent,clock)
+                .map_err(|_|HostError::Configuration)?;
+            let consent=source.current_cpu_time(&i.agent).ok_or(HostError::Configuration)?;
+            let cursor=self._guard.open_event_cursor(event_tag(&i.slot_tag,&consent.identity))
+                .ok_or(HostError::InitialLedgerUnverified)?;
+            let Some(after)=cursor.confirmed()else{return Ok(WakeResult::ReconcileRequired);};
+            let evidence=crate::windows_trial_evidence::load_running_trial(evidence_dir,clock()).ok_or(HostError::Configuration)?;
+            let worker:String=i.worker_release_sha256.iter().map(|b|format!("{b:02x}")).collect();
+            if evidence.worker_sha256!=worker||self.power_recovery.check(power_policy,aegis_node_core::windows_power::observe()).is_err(){
+                return Ok(WakeResult::ReconcileRequired);
+            }
+            windows_browser::open_hint_stream(self.selection(),&i.receipt_dir,&i.key_dir,&i.slot_tag,
+                &consent.identity,after,&evidence,&mut source,clock,&mut stop_clear)
+                .map_err(|_|HostError::StatusUnverified)?
+        };
+        let expiry=expiry.min(limits.consent_expires_at_ms).min(limits.qualification_expires_at_ms);
+        let mut hint=Some(head).filter(|s|*s>0);
+        let mut last_clock=clock();
+        loop{
+            let at=clock();
+            if at<last_clock||at>=expiry||!stop_clear(){return Ok(WakeResult::Idle);}
+            last_clock=at;
+            // Independently read the original local consent (and stop marker)
+            // on actual transport events or turn continuations only.
+            {
+                let i=&self.installation;
+                let mut source=crate::windows_owner_consent::OwnerConsent::open(&i.receipt_dir,&i.slot_tag,&i.owner,&i.agent,clock)
+                    .map_err(|_|HostError::Configuration)?;
+                if source.current_cpu_time(&i.agent).is_none(){return Ok(WakeResult::Idle);}
+            }
+            if let Some(seq)=hint.take(){
+                match self.wake_batch(evidence_dir,Some(seq),8,limits,power_policy,clock,&mut stop_clear)?{
+                    WakeResult::AlreadyConfirmed=>{},
+                    WakeResult::Confirmed{after,..} if after==seq=>{},
+                    WakeResult::Confirmed{after,more:true} if after<seq=>{hint=Some(seq);continue;},
+                    _=>return Ok(WakeResult::ReconcileRequired)
+                }
+            }
+            match stream.receive(expiry.saturating_sub(clock())).map_err(|_|HostError::StatusUnverified)?{
+                None=>return Ok(WakeResult::Idle),
+                Some(next)=>hint=next,
+            }
+        }
+    }
     /// Explicit owner action to send only the measured trial hashes through
     /// the existing capacity report. The raw reports stay private and are
     /// independently reviewed before the staff approves.
