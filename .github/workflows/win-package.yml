@@ -1,5 +1,5 @@
 name: win-package
-# AKI CMT-2F002958 / Founder: package-only build of aegis-node df49c3bf42389c5437e5689ac87a70e4e1a575aa (TEST-ONLY, unsigned, execution=false, qualification=false). No suites, no qualification, no signing, no install. The product is checked out clean in its own directory; this file lives outside it.
+# AKI CMT-2F002958 / Founder: package-only build of aegis-node 66a5753d2671794200650969301161913e9c6c96 (TEST-ONLY, unsigned, execution=false, qualification=false). No suites, no qualification, no signing, no install. The product is checked out clean in its own directory; this file lives outside it.
 on:
   push:
     branches: ['rex/ci-pkg-**']
@@ -13,7 +13,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: AEGIS-Native/aegis-node
-          ref: df49c3bf42389c5437e5689ac87a70e4e1a575aa
+          ref: 66a5753d2671794200650969301161913e9c6c96
           path: product
           fetch-depth: 1
       - name: source identity
@@ -32,7 +32,7 @@ jobs:
           cargo fetch --locked --manifest-path platform/fixed-worker/Cargo.toml
           rustc -vV
           $out="$env:RUNNER_TEMP\pkg"
-          ./platform/windows/package-trial.ps1 -ExpectedHead df49c3bf42389c5437e5689ac87a70e4e1a575aa -Target x86_64-pc-windows-msvc -OutDir $out 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\package-build.log"
+          ./platform/windows/package-trial.ps1 -ExpectedHead 66a5753d2671794200650969301161913e9c6c96 -Target x86_64-pc-windows-msvc -OutDir $out 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\package-build.log"
           if(-not (Test-Path "$out\AEGISNode-Windows-x86_64-pc-windows-msvc-TEST-ONLY.zip")){ throw 'package missing' }
           New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\keep" | Out-Null
           Copy-Item "$out\AEGISNode-Windows-x86_64-pc-windows-msvc-TEST-ONLY.zip" "$env:RUNNER_TEMP\keep\"
@@ -43,7 +43,7 @@ jobs:
       - name: retain
         uses: actions/upload-artifact@v4
         with:
-          name: aegis-node-windows-trial-df49c3bf
+          name: aegis-node-windows-trial-v2
           path: ${{ runner.temp }}/keep/*
           retention-days: 30
           if-no-files-found: error
