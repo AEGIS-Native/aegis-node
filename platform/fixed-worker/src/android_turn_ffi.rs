@@ -317,7 +317,13 @@ fn open_existing_or_create_uninitialized(
         let mut entries=std::fs::read_dir(store_path).map_err(|_|LedgerOpenFailure::Io)?;
         if let Some(entry)=entries.next(){
             entry.map_err(|_|LedgerOpenFailure::Io)?;
-            // Never create on an occupied, corrupt, or busy ledger.
+            // Only an exact one-use marker explicitly archived by the
+            // stopped owner after verified enrollment can authorize create.
+            #[cfg(any(target_os="linux",target_os="android"))]
+            if let Some(device)=CpuTimeDevice::initialize_repaired_marker(store_path,node_id,
+                ProfiledBudget{profile:CPU_TIME_US_V1,budget:Budget{compute_units:per_day_cpu_us,ai_tokens:0}},
+                day_start_ms,day_end_ms,8).map_err(|e|LedgerOpenFailure::from_store(&e))?{return Ok(device);}
+            // Never create on any other occupied/corrupt/busy ledger.
             return CpuTimeDevice::open_diagnostic(store_path);
         }
     }
@@ -350,6 +356,24 @@ fn open_existing_or_create_uninitialized(
     .map_err(|e|LedgerOpenFailure::from_store(&e))
 }
 
+/// Private JNI stopped-owner repair. No credential, grant or mission call.
+/// The Android host already verified the exact binding and holds its runner
+/// gate + enrollment vault lock. Never expose this to an Intent.
+/// # Safety
+/// Both buffers must be valid for the duration of this synchronous call.
+#[cfg(any(target_os="android",test))]
+#[no_mangle]
+pub unsafe extern "C" fn aegis_node_android_archive_failed_marker_v1(
+    path:*const u8,n:usize,node:*const u8,m:usize,now:u64)->i32{
+    if path.is_null()||node.is_null()||!(1..=4096).contains(&n)||m!=20{return -10;}
+    match catch_unwind(AssertUnwindSafe(||{
+        let p=std::str::from_utf8(unsafe{std::slice::from_raw_parts(path,n)}).map_err(|_|TurnStage::Request)?;
+        let node=std::str::from_utf8(unsafe{std::slice::from_raw_parts(node,m)}).map_err(|_|TurnStage::Request)?;
+        let p=Path::new(p);
+        if !p.is_absolute()||p.file_name().and_then(|v|v.to_str())!=Some("cpu-device-v1"){return Err(TurnStage::Request);}
+        CpuTimeDevice::archive_failed_init_marker(p,node,now).map_err(|e|TurnStage::ledger(LedgerOpenFailure::from_store(&e)))
+    })){Ok(Ok(()))=>0,Ok(Err(stage))=>stage as i32,Err(_)=>-1}
+}
 fn run_turn(host: Host, raw: &[u8], stage: &mut TurnStage) -> Result<i32, ()> {
     *stage=TurnStage::Request;
     let r = TurnRequest::parse(raw)?;

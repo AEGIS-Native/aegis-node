@@ -341,7 +341,7 @@ class TrialActivity : Activity() {
         limitsCard.addView(charging)
         limitsCard.addView(saver)
         limitsCard.addView(actionRow)
-        val repairBtn=Button(this).apply { text="Repair node ledger (empty folder permissions only)" }
+        val repairBtn=Button(this).apply { text="Repair node ledger (failed initialization)" }
         limitsCard.addView(repairBtn)
         limitsCard.addView(limitsFeedback)
         body.addView(limitsCard)
@@ -615,10 +615,10 @@ class TrialActivity : Activity() {
         repairBtn.setOnClickListener {
             hideKeyboard()
             android.app.AlertDialog.Builder(this)
-                .setTitle("Repair node ledger permissions")
-                .setMessage("Only an existing empty app-private CPU ledger folder may have its permissions restricted. No record, key, receipt or allocation is deleted or reset. Stop the service first. Nonempty or ambiguous state is refused.")
+                .setTitle("Repair known failed initialization")
+                .setMessage("Confirm only if this test installation has never initialized its ledger or executed a mission, and no ledger data was removed. Stop the service first. An empty folder may be made private, or its sole empty failed-start lock marker may be set aside, once. Any state, receipt, other file or busy lock is refused. Existing keys and files are preserved. If history is uncertain, Cancel.")
                 .setNegativeButton("Cancel",null)
-                .setPositiveButton("Repair") { _,_ ->
+                .setPositiveButton("Confirm never initialized / Repair") { _,_ ->
                     repairBtn.isEnabled=false
                     enableBtn.isEnabled=false
                     ioExecutor.execute {

@@ -96,7 +96,7 @@ internal object AndroidBackground {
         c.stopService(Intent(c,NodeForegroundService::class.java))
         committed
     }
-    /** One stopped, explicitly requested, permission-only repair. The
+    /** One stopped, explicitly requested trial repair. The
      * runner gate excludes a still-reaping service; no restart or claim. */
     fun repairEmptyLedgerPermissions(c: Context): String {
         val token=synchronized(lock) {
@@ -124,9 +124,19 @@ internal object AndroidBackground {
             host.recoverStatus(req)
             synchronized(lock) {
                 check(!serviceActive && read(c)==null && !token.get())
-                check(vault.repairEmptyCpuDirectoryPermissions())
+                when (vault.cpuStoreDir().list()?.toList()) {
+                    emptyList<String>() -> {
+                        check(vault.repairEmptyCpuDirectoryPermissions())
+                        "Empty ledger directory permissions verified; no records or allocation reset. Start only after review."
+                    }
+                    listOf("device.lock") -> {
+                        val rc=vault.archiveKnownFailedInitMarker(node)
+                        if (rc==0) "Repaired: failed-start empty ledger marker set aside. Start once to initialize."
+                        else "Repair refused: "+TurnDiagnostics.failure(rc,null)
+                    }
+                    else -> "Repair refused: existing or ambiguous ledger preserved"
+                }
             }
-            "Empty ledger directory permissions verified; no records or allocation reset. Start only after review."
         } catch (_: Exception) {
             "Repair refused; existing data preserved. Nonempty, missing or ambiguous ledger requires reconciliation."
         } catch (_: LinkageError) {

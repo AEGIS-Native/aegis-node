@@ -244,6 +244,16 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
     // Never mkdirs with the platform umask or alter existing permissions here.
     fun cpuStoreDir(): File = File(dir, "cpu-device-v1")
 
+    private external fun archiveFailedMarker(path: ByteArray, node: ByteArray, now: Long): Int
+    /** Explicit stopped-owner trial repair, never an automatic reset.
+     * The caller verified the existing Hub binding and the owner confirmed
+     * the known failed-start history. The native helper holds the original
+     * flock, checks exact contents and preserves the inode in place. */
+    fun archiveKnownFailedInitMarker(verifiedNode: String): Int = locked {
+        check(verifiedNode.matches(Regex("nod_[0-9a-f]{16}")))
+        archiveFailedMarker(cpuStoreDir().absolutePath.toByteArray(Charsets.UTF_8),
+            verifiedNode.toByteArray(Charsets.UTF_8),System.currentTimeMillis())
+    }
     /** Permission-only repair, NOT a reset. Called only by the explicit
      * stopped-owner action after authenticated status recovery. A nonempty
      * namespace (even lock-only), unknown permissions or absent directory

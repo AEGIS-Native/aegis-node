@@ -43,7 +43,8 @@ mod native_flock{
     const LOCK_EX:c_int=2;
     const LOCK_NB:c_int=4;
     const LOCK_UN:c_int=8;
-    extern "C"{fn flock(fd:c_int,operation:c_int)->c_int;}
+    extern "C"{fn flock(fd:c_int,operation:c_int)->c_int;fn geteuid()->u32;}
+    pub(super) fn uid()->u32{unsafe{geteuid()}}
     fn call(f:&File,op:c_int)->io::Result<()>{
         // SAFETY: File owns the descriptor throughout this synchronous call.
         // No pointer or descriptor ownership is passed to C.
@@ -151,12 +152,19 @@ impl DurableDevice {
         let path=dir.join("device.lock");let exists=private_regular(&path)?;
         if fresh && (exists||private_regular(&dir.join("device.state"))?||private_regular(&dir.join("device.next"))?){return Err(StoreError::Exists)}
         if !fresh&&!exists{return Err(StoreError::Missing)}
-        let f=OpenOptions::new().read(true).write(true).create_new(fresh).mode(0o600).open(path)?;
+        let f=OpenOptions::new().read(true).write(true).create_new(fresh).mode(0o600).open(&path)?;
         if let Err(e)=try_exclusive(&f){
             if matches!(&e,StoreError::Locked)&&self_holds_lock(&f){*detail=LedgerOpenFailure::BusySelf;}
             return Err(e);
         }
         let lock=DeviceLock(f);
+        // Reject an opener that had the old inode before a stopped-owner
+        // marker archive renamed it. A new ledger must use its own lock.
+        use std::os::unix::fs::MetadataExt;
+        let pinned=lock.0.metadata()?;let named=fs::symlink_metadata(&path)?;
+        if !named.is_file()||named.dev()!=pinned.dev()||named.ino()!=pinned.ino(){
+            return Err(StoreError::UntrustedDirectory);
+        }
         // Persistent initialization marker: even a lost snapshot cannot be
         // mistaken for a fresh allocation. Never unlink this lock inode.
         if fresh{lock.0.sync_all()?;File::open(dir)?.sync_all()?}
@@ -474,7 +482,103 @@ impl DurableDevice {
 /// DeviceWindow reservation engine. No legacy open, mutable inner access,
 /// migration, refund, alternate queue or second allocation ledger.
 pub struct CpuTimeDevice(DurableDevice);
+
+// Android TEST-ONLY stopped-owner recovery (ATLAS MAIL-D3D34567).
+// A bare marker can also result from data loss; the caller must have
+// independently confirmed this installation's failed-init history and
+// explicit owner authorization. This is not a general corruption remedy.
+#[cfg(any(target_os="android",target_os="linux"))]
+mod failed_init_marker{
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+    const PREFIX:&str="device.lock.never-initialized-";
+    fn valid_node(node:&str)->bool{
+        node.strip_prefix("nod_").is_some_and(|s|s.len()==16&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)))
+    }
+    fn sole_entry(dir:&Path)->Result<Option<PathBuf>>{
+        let mut it=fs::read_dir(dir)?;
+        let first=it.next().transpose()?.map(|e|e.path());
+        if it.next().transpose()?.is_some(){return Ok(None);}
+        Ok(first)
+    }
+    fn dir_pin(dir:&Path)->Result<File>{
+        let m=fs::symlink_metadata(dir)?;
+        if !m.is_dir()||m.mode()&0o077!=0||m.uid()!=native_flock::uid(){return Err(StoreError::UntrustedDirectory);}
+        let f=File::open(dir)?;let pinned=f.metadata()?;
+        if pinned.dev()!=m.dev()||pinned.ino()!=m.ino(){return Err(StoreError::UntrustedDirectory);}
+        Ok(f)
+    }
+    fn exact_dir(dir:&Path,f:&File)->Result<()>{
+        let a=fs::symlink_metadata(dir)?;let b=f.metadata()?;
+        if !a.is_dir()||a.dev()!=b.dev()||a.ino()!=b.ino()||a.uid()!=native_flock::uid()||a.mode()&0o077!=0{
+            return Err(StoreError::UntrustedDirectory);
+        }Ok(())
+    }
+    fn valid_marker(m:&fs::Metadata)->bool{
+        m.is_file()&&m.uid()==native_flock::uid()&&m.mode()&0o777==0o600&&m.len()==0&&m.nlink()==1
+    }
+    fn exact_marker(path:&Path,held:&DeviceLock)->Result<()>{
+        let a=fs::symlink_metadata(path)?;let b=held.0.metadata()?;
+        if !valid_marker(&a)||!valid_marker(&b)||a.dev()!=b.dev()||a.ino()!=b.ino(){return Err(StoreError::UntrustedDirectory);}
+        Ok(())
+    }
+    fn acquire_marker(path:&Path)->Result<DeviceLock>{
+        if !valid_marker(&fs::symlink_metadata(path)?){return Err(StoreError::UntrustedDirectory);}
+        // Linux/Bionic O_NOFOLLOW. Never follow a substituted symlink.
+        let f=OpenOptions::new().read(true).write(true).custom_flags(0x20000).open(path)?;
+        try_exclusive(&f)?;let held=DeviceLock(f);
+        exact_marker(path,&held)?;Ok(held)
+    }
+    fn move_marker(dir:&Path,pin:&File,path:&Path,to:&Path,held:&DeviceLock)->Result<()>{
+        exact_dir(dir,pin)?;exact_marker(path,held)?;
+        if sole_entry(dir)?.as_deref()!=Some(path){return Err(StoreError::Exists);}
+        match fs::symlink_metadata(to){
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+            Err(e)=>return Err(e.into()),Ok(_)=>return Err(StoreError::Exists)
+        }
+        // Trusted private single-supervisor namespace; the original flock
+        // stays held through the rename and directory durability barrier.
+        fs::rename(path,to)?;exact_marker(to,held)?;held.0.sync_all()?;pin.sync_all()?;Ok(())
+    }
+    pub(super) fn archive(dir:&Path,node:&str,now:u64)->Result<()>{
+        if !valid_node(node)||now==0{return corrupt();}
+        let pin=dir_pin(dir)?;let path=dir.join("device.lock");
+        if sole_entry(dir)?.as_deref()!=Some(path.as_path()){return Err(StoreError::Exists);}
+        let held=acquire_marker(&path)?;
+        let to=dir.join(format!("{PREFIX}{node}-{now}.pending"));
+        move_marker(dir,&pin,&path,&to,&held)
+    }
+    pub(super) fn consume_and_create(dir:&Path,node:&str,budget:ProfiledBudget,start:u64,end:u64,max_leases:usize)
+        ->Result<Option<CpuTimeDevice>>{
+        if !valid_node(node){return corrupt();}
+        let Some(path)=sole_entry(dir)?else{return Ok(None);};
+        let Some(name)=path.file_name().and_then(|s|s.to_str())else{return Ok(None);};
+        if !name.starts_with(PREFIX)||!name.ends_with(".pending"){return Ok(None);}
+        let base=format!("{PREFIX}{node}-");
+        let time=name.strip_prefix(&base).and_then(|v|v.strip_suffix(".pending"))
+            .and_then(|v|v.parse::<u64>().ok()).filter(|&v|v>0);
+        if time.is_none(){return Err(StoreError::UntrustedDirectory);}
+        let pin=dir_pin(dir)?;let held=acquire_marker(&path)?;
+        let used=dir.join(format!("{}{}",name.trim_end_matches(".pending"),".used"));
+        // Consume exactly once BEFORE fresh create. If interrupted, a sole
+        // .used marker never authorizes another allocation; fail closed.
+        move_marker(dir,&pin,&path,&used,&held)?;
+        let device=CpuTimeDevice::create(dir,node.into(),budget,start,end,max_leases)?;
+        Ok(Some(device))
+    }
+}
 impl CpuTimeDevice{
+    /// Only for the explicitly authorized Android failed-init trial.
+    /// Never infer historical absence from a missing state file alone.
+    #[cfg(any(target_os="android",target_os="linux"))]
+    pub fn archive_failed_init_marker(dir:&Path,node:&str,now:u64)->Result<()>{
+        failed_init_marker::archive(dir,node,now)
+    }
+    /// Existing authenticated Start consumes an owner-repaired marker once.
+    #[cfg(any(target_os="android",target_os="linux"))]
+    pub fn initialize_repaired_marker(dir:&Path,node:&str,budget:ProfiledBudget,start:u64,end:u64,max_leases:usize)->Result<Option<Self>>{
+        failed_init_marker::consume_and_create(dir,node,budget,start,end,max_leases)
+    }
     /// Explicit installer allocation; caller must authenticate this window.
     /// No default allocation or reinterpretation of preexisting state.
     pub fn create(dir:&Path,node:String,allocation:ProfiledBudget<'_>,starts:u64,expires:u64,max_leases:usize)->Result<Self>{
@@ -1300,6 +1404,48 @@ mod tests{
     }
     // Run this exact test binary on an Android target via adb in an
     // authorized test environment. Cross compilation alone is NOT a pass.
+    #[cfg(any(target_os="linux",target_os="android"))]
+    #[test] fn failed_init_marker_archive_is_one_shot_and_preserves_inode(){
+        use std::os::unix::fs::MetadataExt;
+        let t=Temp::new();let lock=t.0.join("device.lock");
+        let marker=OpenOptions::new().write(true).create_new(true).mode(0o600).open(&lock).unwrap();
+        let inode=marker.metadata().unwrap().ino();let node="nod_1111111111111111";
+        let budget=ProfiledBudget{profile:CPU_TIME_US_V1,budget:b(100,0)};
+        try_exclusive(&marker).unwrap();
+        assert!(matches!(CpuTimeDevice::archive_failed_init_marker(&t.0,node,123),Err(StoreError::Locked)));
+        release_exclusive(&marker).unwrap();drop(marker);
+        CpuTimeDevice::archive_failed_init_marker(&t.0,node,123).unwrap();
+        let pending=t.0.join(format!("device.lock.never-initialized-{node}-123.pending"));
+        assert_eq!(fs::metadata(&pending).unwrap().ino(),inode);
+        assert!(CpuTimeDevice::initialize_repaired_marker(&t.0,"nod_2222222222222222",budget,100,200,8).is_err());
+        let device=CpuTimeDevice::initialize_repaired_marker(&t.0,node,budget,100,200,8).unwrap().unwrap();
+        let used=t.0.join(format!("device.lock.never-initialized-{node}-123.used"));
+        assert_eq!(fs::metadata(&used).unwrap().ino(),inode);
+        assert!(!pending.exists());assert_eq!(device.remaining_cpu_us(),100);drop(device);
+        let state=fs::read(t.0.join("device.state")).unwrap();
+        assert!(CpuTimeDevice::archive_failed_init_marker(&t.0,node,124).is_err());
+        assert_eq!(fs::read(t.0.join("device.state")).unwrap(),state);
+        // Simulate missing canonical data in a test fixture only.
+        fs::remove_file(t.0.join("device.state")).unwrap();fs::remove_file(lock).unwrap();
+        assert!(CpuTimeDevice::initialize_repaired_marker(&t.0,node,budget,100,200,8).unwrap().is_none());
+        assert!(CpuTimeDevice::open(&t.0).is_err());
+        assert_eq!(fs::metadata(used).unwrap().ino(),inode);
+    }
+    #[cfg(any(target_os="linux",target_os="android"))]
+    #[test] fn failed_init_marker_refuses_state_staging_extra_or_nonempty(){
+        for extra in ["device.state","device.next","receipt"]{
+            let t=Temp::new();let lock=t.0.join("device.lock");
+            OpenOptions::new().write(true).create_new(true).mode(0o600).open(&lock).unwrap();
+            fs::write(t.0.join(extra),b"preserve").unwrap();
+            assert!(CpuTimeDevice::archive_failed_init_marker(&t.0,"nod_1111111111111111",123).is_err());
+            assert!(lock.exists());assert_eq!(fs::read(t.0.join(extra)).unwrap(),b"preserve");
+        }
+        let t=Temp::new();let lock=t.0.join("device.lock");
+        let mut f=OpenOptions::new().write(true).create_new(true).mode(0o600).open(&lock).unwrap();
+        f.write_all(b"not our empty marker").unwrap();
+        assert!(CpuTimeDevice::archive_failed_init_marker(&t.0,"nod_1111111111111111",123).is_err());
+        assert_eq!(fs::read(lock).unwrap(),b"not our empty marker");
+    }
     #[cfg(any(target_os="linux",target_os="android"))]
     #[test] fn native_flock_roundtrip_preserves_cpu_ledger(){
         use std::os::unix::fs::MetadataExt;

@@ -6,6 +6,20 @@ typedef int32_t (*enroll_callback)(void*,uint32_t,const uint8_t*,size_t,uint8_t*
 extern int32_t aegis_node_android_enroll_v1(void*,enroll_callback,const uint8_t*,size_t);
 extern int32_t aegis_node_android_recover_v1(void*,enroll_callback,const uint8_t*,size_t);
 extern int32_t aegis_node_android_background_turn_v1(void*,enroll_callback,const uint8_t*,size_t);
+extern int32_t aegis_node_android_archive_failed_marker_v1(const uint8_t*,size_t,const uint8_t*,size_t,uint64_t);
+JNIEXPORT jint JNICALL Java_aegis_node_platform_AndroidEnrollmentVault_archiveFailedMarker(
+    JNIEnv *e,jobject self,jbyteArray path,jbyteArray node,jlong now){
+    (void)self;
+    if(!path||!node||now<=0)return -10;
+    jsize n=(*e)->GetArrayLength(e,path),m=(*e)->GetArrayLength(e,node);
+    if(n<1||n>4096||m!=20)return -10;
+    uint8_t p[4096],id[20];
+    (*e)->GetByteArrayRegion(e,path,0,n,(jbyte*)p);
+    (*e)->GetByteArrayRegion(e,node,0,m,(jbyte*)id);
+    if((*e)->ExceptionCheck(e))return -10;
+    jint rc=aegis_node_android_archive_failed_marker_v1(p,(size_t)n,id,(size_t)m,(uint64_t)now);
+    memset(p,0,sizeof p);memset(id,0,sizeof id);return rc;
+}
 struct host { JNIEnv *env; jobject object; jmethodID op; int background; };
 static int32_t dispatch(void *opaque,uint32_t op,const uint8_t *input,size_t len,uint8_t *out,size_t cap){
     struct host *h=opaque; JNIEnv *e=h->env;
