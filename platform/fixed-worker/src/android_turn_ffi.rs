@@ -28,12 +28,16 @@ use std::{
 enum TurnStage { Request=-10, Safety=-11, Binding=-12, Store=-13, ReturnRecovery=-14,
     Allocation=-15, ClaimRecovery=-16, Discovery=-17, WorkerProof=-18, Claim=-19,
     Execute=-20, Settlement=-21, Submit=-22,
-    StoreBusy=-23,StoreMissing=-24,StoreDecode=-25,StoreProfile=-26,StoreIo=-27,StoreUnsafe=-28 }
+    StoreBusy=-23,StoreMissing=-24,StoreDecode=-25,StoreProfile=-26,StoreIo=-27,StoreUnsafe=-28,StoreBusySelf=-29,StoreIoPermission=-30,StoreIoUnsupported=-31,
+    StoreIoInterrupted=-32,StoreIoInvalid=-33,StoreIoNoLocks=-34,StoreIoBadFd=-35 }
 impl TurnStage{
     fn ledger(e:LedgerOpenFailure)->Self{match e{
-        LedgerOpenFailure::Busy=>Self::StoreBusy,LedgerOpenFailure::Missing=>Self::StoreMissing,
+        LedgerOpenFailure::Busy=>Self::StoreBusy,LedgerOpenFailure::BusySelf=>Self::StoreBusySelf,LedgerOpenFailure::Missing=>Self::StoreMissing,
         LedgerOpenFailure::Decode=>Self::StoreDecode,LedgerOpenFailure::Profile=>Self::StoreProfile,
-        LedgerOpenFailure::Io=>Self::StoreIo,LedgerOpenFailure::Unsafe=>Self::StoreUnsafe,
+        LedgerOpenFailure::Io=>Self::StoreIo,LedgerOpenFailure::IoPermission=>Self::StoreIoPermission,
+        LedgerOpenFailure::IoUnsupported=>Self::StoreIoUnsupported,LedgerOpenFailure::IoInterrupted=>Self::StoreIoInterrupted,
+        LedgerOpenFailure::IoInvalid=>Self::StoreIoInvalid,LedgerOpenFailure::IoNoLocks=>Self::StoreIoNoLocks,
+        LedgerOpenFailure::IoBadFd=>Self::StoreIoBadFd,LedgerOpenFailure::Unsafe=>Self::StoreUnsafe,
         LedgerOpenFailure::Other=>Self::Store}}
 }
 const MAX_AGE_MS: u64 = 60_000;
@@ -682,7 +686,7 @@ mod tests {
         let t=Temp::new();let path=t.0.join("store");
         let open=||open_existing_or_create_uninitialized(&path,"nod_1111111111111111",600_000_000,100,86_400_100);
         let d=open().unwrap();
-        assert!(matches!(open(),Err(LedgerOpenFailure::Busy)));
+        assert!(matches!(open(),Err(LedgerOpenFailure::Busy|LedgerOpenFailure::BusySelf)));
         drop(d);
         assert!(open().is_ok());
         std::fs::write(path.join("device.state"),b"bad").unwrap();

@@ -8,13 +8,61 @@ use crate::admission::{CPU_TIME_US_V1,ProfiledBudget,ProfiledResources};
 pub use super::snapshot::StoreError;
 /// Bounded diagnostic: never expose raw paths, file contents or credentials.
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
-pub enum LedgerOpenFailure{Busy,Missing,Decode,Profile,Unsafe,Io,Other}
+pub enum LedgerOpenFailure{Busy,BusySelf,Missing,Decode,Profile,Unsafe,Io,IoPermission,IoUnsupported,IoInterrupted,IoInvalid,IoNoLocks,IoBadFd,Other}
 impl LedgerOpenFailure{
     pub fn from_store(e:&StoreError)->Self{match e{
         StoreError::Locked=>Self::Busy,StoreError::Missing=>Self::Missing,
         StoreError::Corrupt=>Self::Decode,StoreError::UntrustedDirectory=>Self::Unsafe,
-        StoreError::Io(_)=>Self::Io,_=>Self::Other}}
+        StoreError::Io(e)=>Self::io_class(e),_=>Self::Other}}
+    fn io_class(e:&std::io::Error)->Self{
+        use std::io::ErrorKind::*;
+        #[cfg(any(target_os="linux",target_os="android"))]
+        match e.raw_os_error(){
+            Some(37)=>return Self::IoNoLocks, // ENOLCK
+            Some(9)=>return Self::IoBadFd, // EBADF
+            Some(38|95)=>return Self::IoUnsupported, // ENOSYS/EOPNOTSUPP
+            _=>{}
+        }
+        match e.kind(){PermissionDenied=>Self::IoPermission,Unsupported=>Self::IoUnsupported,
+            Interrupted=>Self::IoInterrupted,InvalidInput|InvalidData=>Self::IoInvalid,_=>Self::Io}
+    }
 }
+fn lock_error(e:std::fs::TryLockError)->StoreError{
+    match e{std::fs::TryLockError::WouldBlock=>StoreError::Locked,
+        std::fs::TryLockError::Error(e)=>StoreError::Io(e)}
+}
+// Positive self-holder evidence only, on actual contention. Never scan
+// other processes or expose fd numbers, paths, contents, or PIDs to UI.
+// Unavailable procfs, races, or other holder => unknown, not "external".
+#[cfg(any(target_os="linux",target_os="android"))]
+fn own_flock_record(raw:&str,pid:u32)->bool{
+    raw.lines().any(|line|{
+        let mut fields=line.split_whitespace();
+        fields.next()==Some("lock:")&&fields.next().is_some()&&fields.next()==Some("FLOCK")&&
+            fields.next()==Some("ADVISORY")&&fields.next()==Some("WRITE")&&
+            fields.next().and_then(|s|s.parse::<u32>().ok())==Some(pid)
+    })
+}
+#[cfg(any(target_os="linux",target_os="android"))]
+fn self_holds_lock(f:&File)->bool{
+    use std::os::unix::fs::MetadataExt;
+    let Ok(target)=f.metadata()else{return false;};
+    let Ok(entries)=fs::read_dir("/proc/self/fdinfo")else{return false;};
+    let same=|m:&fs::Metadata|m.dev()==target.dev()&&m.ino()==target.ino();
+    for entry in entries.take(256).flatten(){
+        let name=entry.file_name();let Some(name)=name.to_str()else{continue;};
+        if name.is_empty()||!name.bytes().all(|b|b.is_ascii_digit()){continue;}
+        let fd=Path::new("/proc/self/fd").join(name);
+        if !fs::metadata(&fd).ok().is_some_and(|m|same(&m)){continue;}
+        let mut raw=String::new();
+        if File::open(entry.path()).and_then(|f|f.take(4096).read_to_string(&mut raw)).is_ok()&&
+            fs::metadata(&fd).ok().is_some_and(|m|same(&m))&&own_flock_record(&raw,std::process::id()){return true;}
+    }
+    false
+}
+#[cfg(not(any(target_os="linux",target_os="android")))]
+fn self_holds_lock(_: &File)->bool{false}
+
 use super::snapshot::{Result,corrupt,encode,decode,MAX_BYTES};
 #[cfg(test)]
 use super::snapshot::{MAGIC,HOLD_MAGIC,CPU_MAGIC};
@@ -58,14 +106,18 @@ pub struct DurableDevice {
     cpu:bool,cpu_usage:BTreeMap<String,u64>,
 }
 impl DurableDevice {
-    fn lock(dir:&Path,fresh:bool)->Result<DeviceLock>{
+    fn lock(dir:&Path,fresh:bool,detail:&mut LedgerOpenFailure)->Result<DeviceLock>{
         let m=fs::symlink_metadata(dir)?;
         if !m.file_type().is_dir()||m.permissions().mode()&0o077!=0{return Err(StoreError::UntrustedDirectory)}
         let path=dir.join("device.lock");let exists=private_regular(&path)?;
         if fresh && (exists||private_regular(&dir.join("device.state"))?||private_regular(&dir.join("device.next"))?){return Err(StoreError::Exists)}
         if !fresh&&!exists{return Err(StoreError::Missing)}
         let f=OpenOptions::new().read(true).write(true).create_new(fresh).mode(0o600).open(path)?;
-        f.try_lock().map_err(|_|StoreError::Locked)?;
+        if let Err(e)=f.try_lock(){
+            let e=lock_error(e);
+            if matches!(&e,StoreError::Locked)&&self_holds_lock(&f){*detail=LedgerOpenFailure::BusySelf;}
+            return Err(e);
+        }
         let lock=DeviceLock(f);
         // Persistent initialization marker: even a lost snapshot cannot be
         // mistaken for a fresh allocation. Never unlink this lock inode.
@@ -76,7 +128,7 @@ impl DurableDevice {
         Self::create_inner(dir,window,false)
     }
     fn create_inner(dir:&Path,window:DeviceWindow,cpu:bool)->Result<Self>{
-        let lock=Self::lock(dir,true)?;
+        let lock=Self::lock(dir,true,&mut LedgerOpenFailure::Other)?;
         // A fresh allocation may only be created by the authenticated adapter,
         // never as recovery or after a denied/uncertain previous allocation.
         if !window.leases.is_empty()||window.claim_hold.is_some()||window.last_now_ms!=window.starts_at_ms{return corrupt()}
@@ -89,7 +141,7 @@ impl DurableDevice {
         Self::open_classified(dir,expected_cpu,&mut LedgerOpenFailure::Other)
     }
     fn open_classified(dir:&Path,expected_cpu:bool,detail:&mut LedgerOpenFailure)->Result<Self>{
-        let lock=Self::lock(dir,false)?;let path=dir.join("device.state");
+        let lock=Self::lock(dir,false,detail)?;let path=dir.join("device.state");
         if !private_regular(&path)?{return Err(StoreError::Missing)}
         let mut bytes=Vec::new();File::open(path)?.take((MAX_BYTES+1) as u64).read_to_end(&mut bytes)?;
         let (window,cpu,cpu_usage)=decode(&bytes)?;
@@ -398,7 +450,7 @@ impl CpuTimeDevice{
     pub fn open_diagnostic(dir:&Path)->std::result::Result<Self,LedgerOpenFailure>{
         let mut detail=LedgerOpenFailure::Other;
         DurableDevice::open_classified(dir,true,&mut detail).map(Self).map_err(|e|
-            if detail==LedgerOpenFailure::Profile{detail}else{LedgerOpenFailure::from_store(&e)})
+            if detail!=LedgerOpenFailure::Other{detail}else{LedgerOpenFailure::from_store(&e)})
     }
     pub fn remaining_cpu_us(&self)->u64{self.0.remaining().compute_units}
     pub fn starts_at_ms(&self)->u64{self.0.window.starts_at_ms}
@@ -1163,6 +1215,50 @@ mod tests{
         assert!(matches!(s.dispatch_return("l","https://example.invalid","agent","retry_key","abc",d,30,
             |_|Some((binding.clone(),g.clone(),105)),|_|panic!("uncertain must reconcile")),
             Err(StoreError::RecoveryRequired)));
+    }
+    #[test] fn lock_error_does_not_disguise_os_failure_as_contention(){
+        use std::fs::TryLockError;
+        assert!(matches!(lock_error(TryLockError::WouldBlock),StoreError::Locked));
+        let e=lock_error(TryLockError::Error(std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
+        assert_eq!(LedgerOpenFailure::from_store(&e),LedgerOpenFailure::IoPermission);
+        let e=lock_error(TryLockError::Error(std::io::Error::from(std::io::ErrorKind::Unsupported)));
+        assert_eq!(LedgerOpenFailure::from_store(&e),LedgerOpenFailure::IoUnsupported);
+        #[cfg(any(target_os="linux",target_os="android"))]
+        for (errno,kind) in [(37,LedgerOpenFailure::IoNoLocks),(9,LedgerOpenFailure::IoBadFd),
+            (38,LedgerOpenFailure::IoUnsupported),(95,LedgerOpenFailure::IoUnsupported)]{
+            let e=lock_error(TryLockError::Error(std::io::Error::from_raw_os_error(errno)));
+            assert_eq!(LedgerOpenFailure::from_store(&e),kind);
+        }
+    }
+    #[cfg(any(target_os="linux",target_os="android"))]
+    #[test] fn self_holder_requires_exact_flock_pid_and_write(){
+        assert!(own_flock_record("lock: 1: FLOCK ADVISORY WRITE 12 00:01:33 0 EOF",12));
+        assert!(!own_flock_record("lock: 1: FLOCK ADVISORY WRITE 13 00:01:33 0 EOF",12));
+        assert!(!own_flock_record("lock: 1: POSIX ADVISORY WRITE 12 00:01:33 0 EOF",12));
+        assert!(!own_flock_record("lock: 1: FLOCK ADVISORY READ 12 00:01:33 0 EOF",12));
+        let t=Temp::new();let s=DurableDevice::create(&t.0,w()).unwrap();
+        let second=File::open(t.0.join("device.lock")).unwrap();
+        // Kernel evidence is optional on constrained Android/procfs. On
+        // an ordinary Linux test host, check it when fdinfo is readable.
+        use std::os::fd::AsRawFd;
+        let info=fs::read_to_string(format!("/proc/self/fdinfo/{}",s._lock.0.as_raw_fd()));
+        if info.ok().is_some_and(|raw|own_flock_record(&raw,std::process::id())){
+            assert!(self_holds_lock(&second));
+        }
+        drop(s);assert!(!self_holds_lock(&second));
+    }
+    #[test] fn failed_decode_and_profile_release_original_lock(){
+        let t=Temp::new();let s=DurableDevice::create(&t.0,w()).unwrap();drop(s);
+        let path=t.0.join("device.state");let before=fs::read(&path).unwrap();
+        assert!(matches!(CpuTimeDevice::open_diagnostic(&t.0),Err(LedgerOpenFailure::Profile)));
+        assert!(DurableDevice::open(&t.0).is_ok());
+        fs::write(&path,b"invalid").unwrap();
+        for _ in 0..2{assert!(matches!(CpuTimeDevice::open_diagnostic(&t.0),Err(LedgerOpenFailure::Decode)));}
+        assert_eq!(fs::read(&path).unwrap(),b"invalid");
+        // Test fixture restores original bytes; production never rewrites
+        // a corrupt ledger as a diagnostic or lock remedy.
+        fs::write(&path,&before).unwrap();
+        assert!(DurableDevice::open(&t.0).is_ok());
     }
     #[test] fn exclusive_lock_and_no_reset(){
         let t=Temp::new();let s=DurableDevice::create(&t.0,w()).unwrap();
