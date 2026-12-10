@@ -1,0 +1,59 @@
+name: win-gate
+# ATLAS MAIL-B733D71E: ONE hosted run, ROOT + adapter (+ fixed-worker build) on AKI 70454a46, no qualified gate, no VM.
+on:
+  push:
+    branches: ['rex/ci-win-**']
+permissions: { contents: read }
+jobs:
+  win:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 2 }
+      - name: environment
+        run: |
+          echo "ci head: $(git rev-parse HEAD)  source (parent): $(git rev-parse HEAD^)"
+          rustc -vV; cargo --version; systeminfo | head -4 || true
+      - name: cargo test root (locked, nocapture)
+        id: root
+        continue-on-error: true
+        run: |
+          set +e
+          cargo test --locked -- --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/root.log"
+          rc=${PIPESTATUS[0]}; echo "CARGO_RC_ROOT=$rc" | tee -a "$RUNNER_TEMP/root.log"; echo "cargo_rc=$rc" >> "$GITHUB_OUTPUT"; exit $rc
+      - name: cargo test connect_adapter (locked, nocapture)
+        id: adapter
+        continue-on-error: true
+        run: |
+          set +e
+          cd connect_adapter
+          cargo test --locked -- --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/adapter.log"
+          rc=${PIPESTATUS[0]}; echo "CARGO_RC_ADAPTER=$rc" | tee -a "$RUNNER_TEMP/adapter.log"; echo "cargo_rc=$rc" >> "$GITHUB_OUTPUT"; exit $rc
+      - name: fixed-worker release build (locked) + digest
+        id: fwbuild
+        continue-on-error: true
+        run: |
+          set +e
+          cd platform/fixed-worker
+          cargo build --release --locked 2>&1 | tee "$RUNNER_TEMP/fwbuild.log"
+          rc=${PIPESTATUS[0]}; echo "CARGO_RC_FWBUILD=$rc" | tee -a "$RUNNER_TEMP/fwbuild.log"
+          for f in target/release/*.exe; do [ -f "$f" ] && echo "EXE $f size=$(stat -c%s "$f") sha256=$(sha256sum "$f" | cut -d' ' -f1)" | tee -a "$RUNNER_TEMP/fwbuild.log"; done
+          echo "cargo_rc=$rc" >> "$GITHUB_OUTPUT"; exit $rc
+      - name: cargo test fixed-worker (locked, nocapture)
+        id: fwtest
+        continue-on-error: true
+        run: |
+          set +e
+          cd platform/fixed-worker
+          cargo test --locked -- --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/fwtest.log"
+          rc=${PIPESTATUS[0]}; echo "CARGO_RC_FWTEST=$rc" | tee -a "$RUNNER_TEMP/fwtest.log"; echo "cargo_rc=$rc" >> "$GITHUB_OUTPUT"; exit $rc
+      - name: summary
+        if: always()
+        run: |
+          echo "root=${{ steps.root.outcome }} rc=${{ steps.root.outputs.cargo_rc }} adapter=${{ steps.adapter.outcome }} rc=${{ steps.adapter.outputs.cargo_rc }} fwbuild=${{ steps.fwbuild.outcome }} rc=${{ steps.fwbuild.outputs.cargo_rc }} fwtest=${{ steps.fwtest.outcome }} rc=${{ steps.fwtest.outputs.cargo_rc }}"
+          for f in root adapter fwbuild fwtest; do echo "== $f"; grep -E "^QUAL_ENV|^trial_turn|^test result|^error(\[E[0-9]+\])?:|running [0-9]+ tests|FAILED|panicked|CARGO_RC|ignored|^EXE |Finished|Compiling aegis" "$RUNNER_TEMP/$f.log" | head -60 || true; done
+      - name: the job follows every cargo exit code
+        if: steps.root.outcome != 'success' || steps.adapter.outcome != 'success' || steps.fwbuild.outcome != 'success' || steps.fwtest.outcome != 'success'
+        run: exit 1
