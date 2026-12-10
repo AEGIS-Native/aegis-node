@@ -27,9 +27,48 @@ impl LedgerOpenFailure{
             Interrupted=>Self::IoInterrupted,InvalidInput|InvalidData=>Self::IoInvalid,_=>Self::Io}
     }
 }
+#[cfg(any(test,not(any(target_os="linux",target_os="android"))))]
 fn lock_error(e:std::fs::TryLockError)->StoreError{
     match e{std::fs::TryLockError::WouldBlock=>StoreError::Locked,
         std::fs::TryLockError::Error(e)=>StoreError::Io(e)}
+}
+// Rust's initial File::try_lock implementation excluded Android
+// (rust-lang/rust#148325). Use the same native advisory flock primitive
+// on Linux and Android, independent of the compiler's target allowlist.
+// Linux/Bionic sys/file.h defines LOCK_EX=2, LOCK_NB=4, LOCK_UN=8.
+// The root core is dependency-free; no alternate lock protocol or crate.
+#[cfg(any(target_os="linux",target_os="android"))]
+mod native_flock{
+    use std::{ffi::c_int,fs::File,io,os::fd::AsRawFd};
+    const LOCK_EX:c_int=2;
+    const LOCK_NB:c_int=4;
+    const LOCK_UN:c_int=8;
+    extern "C"{fn flock(fd:c_int,operation:c_int)->c_int;}
+    fn call(f:&File,op:c_int)->io::Result<()>{
+        // SAFETY: File owns the descriptor throughout this synchronous call.
+        // No pointer or descriptor ownership is passed to C.
+        if unsafe{flock(f.as_raw_fd(),op)}==0{Ok(())}
+        else{Err(io::Error::last_os_error())}
+    }
+    pub(super) fn try_exclusive(f:&File)->super::Result<()>{
+        call(f,LOCK_EX|LOCK_NB).map_err(|e|{
+            if e.kind()==io::ErrorKind::WouldBlock{super::StoreError::Locked}
+            else{super::StoreError::Io(e)}
+        })
+    }
+    pub(super) fn unlock(f:&File)->io::Result<()>{call(f,LOCK_UN)}
+}
+fn try_exclusive(f:&File)->Result<()>{
+    #[cfg(any(target_os="linux",target_os="android"))]
+    {native_flock::try_exclusive(f)}
+    #[cfg(not(any(target_os="linux",target_os="android")))]
+    {f.try_lock().map_err(lock_error)}
+}
+fn release_exclusive(f:&File)->std::io::Result<()>{
+    #[cfg(any(target_os="linux",target_os="android"))]
+    {native_flock::unlock(f)}
+    #[cfg(not(any(target_os="linux",target_os="android")))]
+    {f.unlock()}
 }
 // Positive self-holder evidence only, on actual contention. Never scan
 // other processes or expose fd numbers, paths, contents, or PIDs to UI.
@@ -96,7 +135,7 @@ impl Drop for DeviceLock {
         // exec. Explicitly release at the end of the owner's lifetime rather
         // than waiting for all transient descriptors to close.
         // On failure the File still closes; never unlink the lock inode.
-        let _=self.0.unlock();
+        let _=release_exclusive(&self.0);
     }
 }
 /// Store directory must already exist, be private and be controlled exclusively
@@ -113,8 +152,7 @@ impl DurableDevice {
         if fresh && (exists||private_regular(&dir.join("device.state"))?||private_regular(&dir.join("device.next"))?){return Err(StoreError::Exists)}
         if !fresh&&!exists{return Err(StoreError::Missing)}
         let f=OpenOptions::new().read(true).write(true).create_new(fresh).mode(0o600).open(path)?;
-        if let Err(e)=f.try_lock(){
-            let e=lock_error(e);
+        if let Err(e)=try_exclusive(&f){
             if matches!(&e,StoreError::Locked)&&self_holds_lock(&f){*detail=LedgerOpenFailure::BusySelf;}
             return Err(e);
         }
@@ -1259,6 +1297,26 @@ mod tests{
         // a corrupt ledger as a diagnostic or lock remedy.
         fs::write(&path,&before).unwrap();
         assert!(DurableDevice::open(&t.0).is_ok());
+    }
+    // Run this exact test binary on an Android target via adb in an
+    // authorized test environment. Cross compilation alone is NOT a pass.
+    #[cfg(any(target_os="linux",target_os="android"))]
+    #[test] fn native_flock_roundtrip_preserves_cpu_ledger(){
+        use std::os::unix::fs::MetadataExt;
+        let t=Temp::new();
+        let budget=ProfiledBudget{profile:CPU_TIME_US_V1,budget:b(100,0)};
+        let owner=CpuTimeDevice::create(&t.0,"node".into(),budget,100,200,8).unwrap();
+        let lock=t.0.join("device.lock");let state=t.0.join("device.state");
+        let inode=fs::metadata(&lock).unwrap().ino();let bytes=fs::read(&state).unwrap();
+        assert!(matches!(CpuTimeDevice::open(&t.0),Err(StoreError::Locked)));
+        drop(owner);
+        let reopened=CpuTimeDevice::open(&t.0).unwrap();
+        assert_eq!(reopened.remaining_cpu_us(),100);
+        assert!(matches!(CpuTimeDevice::open(&t.0),Err(StoreError::Locked)));
+        drop(reopened);
+        assert!(CpuTimeDevice::open(&t.0).is_ok());
+        assert_eq!(fs::metadata(&lock).unwrap().ino(),inode);
+        assert_eq!(fs::read(&state).unwrap(),bytes);
     }
     #[test] fn exclusive_lock_and_no_reset(){
         let t=Temp::new();let s=DurableDevice::create(&t.0,w()).unwrap();
