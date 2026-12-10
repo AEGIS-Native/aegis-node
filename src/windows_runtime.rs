@@ -73,6 +73,17 @@ pub trait FirstFixedTurnWire{
 #[derive(Debug,PartialEq,Eq)]
 pub enum FixedTurnResult{Disabled,SubmittedForReview,Interrupted,ReconcileRequired}
 impl InstallationGuard{
+    /// Recheck the original allocation under its exclusive ledger lock,
+    /// retaining the lock until the new owner policy is durably published.
+    /// No network calls, no budget changes. Lock contention fails closed.
+    pub fn with_reconciled_owner_allocation<T>(&self,node:&str,now:u64,
+        publish:impl FnOnce(u64,u64)->T)->Option<T>{
+        let device=WindowsCpuDevice::open(&self.ledger).ok()?;
+        let (remaining,end)=device.local_allocation(node,now).ok()?;
+        let result=publish(remaining,end);
+        drop(device);
+        Some(result)
+    }
     pub fn first_fixed_turn(&self,id:FixedTurnIdentity<'_>,limits:&FixedTurnLimits,
         hold:super::ClaimHold,return_key:&str,wire:&mut impl FirstFixedTurnWire,
         clock:impl FnMut()->u64,safe:impl FnMut()->bool)->FixedTurnResult{

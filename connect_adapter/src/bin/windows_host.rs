@@ -107,24 +107,30 @@ mod windows{
     pub fn run()->i32{
         let args:Vec<_>=std::env::args_os().skip(1).collect();
         let Some(command)=args.first().and_then(|a|a.to_str())else{return usage();};
-        if !matches!(command,"pair"|"install-pair"|"resume-pair"|"renew-allocation"|"status"|"install-check"|"turn-preflight"|"recover-claim"|"recover-return"|"settle-return"|"consent-init"|"consent-stop"){return usage();}
-        if matches!(command,"consent-init"|"consent-stop"){
-            let expected=if command=="consent-init"{13}else{11};
-            if args.len()!=expected{return usage();}
+        if !matches!(command,"pair"|"install-pair"|"resume-pair"|"renew-allocation"|"status"|"install-check"|"turn-preflight"|"recover-claim"|"recover-return"|"settle-return"|"consent-init"|"consent-reauthorize"|"consent-stop"){return usage();}
+        // No installation guard, Worker image, ledger, credential exchange
+        // or network access is required to stop the canonical generation.
+        if command=="consent-stop"{
+            if args.len()!=5{return usage();}
+            let receipt=PathBuf::from(&args[1]);
+            let Some(slot)=args[2].to_str().and_then(hex32)else{return usage();};
+            let (Some(owner),Some(agent))=(args[3].to_str(),args[4].to_str())else{return usage();};
+            return match WindowsHost::stop_owner_consent(&receipt,&slot,owner,agent){
+                Ok(())=>{println!("owner_consent_stopped=true generation_irreversible=true execution_enabled=false");0},
+                Err(_)=>{eprintln!("stop_unverified; close the active owner host and reconcile");1}
+            };
+        }
+        if matches!(command,"consent-init"|"consent-reauthorize"){
+            if args.len()!=12{return usage();}
             let Some(i)=config(&args[1..10])else{return usage();};
             let Ok(mut host)=WindowsHost::open_installation(i)else{eprintln!("installation_unverified");return 1;};
-            let dir=PathBuf::from(&args[10]);
-            if command=="consent-stop"{
-                return match host.stop_owner_consent(&dir){
-                    Ok(())=>{println!("owner_consent_stopped=true generation_irreversible=true execution_enabled=false");0},
-                    Err(_)=>{eprintln!("stop_unverified; close the active owner host and reconcile");1}
-                };
-            }
-            let parsed=(||Some((args[11].to_str()?.parse::<u64>().ok()?,args[12].to_str()?.parse::<u64>().ok()?)))();
+            let reauthorize=command=="consent-reauthorize";
+            let parsed=(||Some((args[10].to_str()?.parse::<u64>().ok()?,args[11].to_str()?.parse::<u64>().ok()?)))();
             let Some((cpu,expiry))=parsed else{return usage();};
-            let result=host.create_owner_consent(&dir,cpu,expiry,|cpu,expiry|{
+            let result=host.create_owner_consent(reauthorize,cpu,expiry,|cpu,expiry|{
                 let title=wide("AEGIS Node - local CPU consent (TEST ONLY)");
-                let text=wide(&format!("Authorize this installed agent's CPU-only local policy: ceiling {cpu} CPU microseconds, expires {expiry} UTC epoch ms. The original ledger and Hub permissions remain binding. Stop permanently revokes this generation. No work is activated."));
+                let action=if reauthorize{"Reauthorize after the prior generation was stopped and all work reconciled."}else{"Authorize the first local policy."};
+                let text=wide(&format!("{action} CPU ceiling {cpu} microseconds, expires {expiry} UTC epoch ms. Original ledger and Hub permissions remain binding. Stop permanently revokes this generation. No work is activated."));
                 let confirmed=unsafe{MessageBoxW(ptr::null_mut(),text.as_ptr(),title.as_ptr(),0x1|0x30|0x100)};
                 confirmed==1
             },now);
@@ -215,7 +221,7 @@ mod windows{
         }
     }
     fn usage()->i32{
-        eprintln!("TEST ONLY: aegis-node-windows-host <install-check|install-pair|resume-pair|renew-allocation|pair|status|turn-preflight|recover-claim|recover-return|settle-return|consent-init|consent-stop> <key-dir> <receipt-dir> <ledger-dir> <worker-dir> <slot-tag-hex> <worker-sha256> <owner-id> <agent-id> <label> [issue-id for turn-preflight | lease-id for recover-return/settle-return | cpu-us expiry-ms max-leases for install-pair/resume-pair/renew-allocation | consent-dir cpu-us expiry-ms for consent-init | consent-dir for consent-stop]");
+        eprintln!("TEST ONLY: aegis-node-windows-host <install-check|install-pair|resume-pair|renew-allocation|pair|status|turn-preflight|recover-claim|recover-return|settle-return|consent-init|consent-reauthorize> <key-dir> <receipt-dir> <ledger-dir> <worker-dir> <slot-tag-hex> <worker-sha256> <owner-id> <agent-id> <label> [issue-id for turn-preflight | lease-id for recover-return/settle-return | cpu-us expiry-ms max-leases for install-pair/resume-pair/renew-allocation | cpu-us expiry-ms for consent-init/consent-reauthorize] OR consent-stop <receipt-dir> <slot-tag-hex> <owner-id> <agent-id>");
         2
     }
     #[cfg(test)]mod tests{

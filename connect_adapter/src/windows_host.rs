@@ -222,9 +222,8 @@ impl WindowsHost{
     // Separate owner-confirmed policy generation, bounded by the original
     // local allocation and exact authenticated identity. No mutation of
     // enrollment or CPU ledger and no Worker execution.
-    pub fn create_owner_consent(&mut self,dir:&std::path::Path,cpu_us:u64,expires_at_ms:u64,
+    pub fn create_owner_consent(&mut self,reauthorize:bool,cpu_us:u64,expires_at_ms:u64,
         confirm:impl FnOnce(u64,u64)->bool,clock:impl Fn()->u64)->Result<(),HostError>{
-        let root=self._guard.owner_consent_root(dir).ok_or(HostError::Configuration)?;
         let before=clock();
         if before==0||cpu_us==0||cpu_us>aegis_node_core::admission::JSON_SAFE_MAX||
             expires_at_ms<=before||expires_at_ms>aegis_node_core::admission::JSON_SAFE_MAX{
@@ -246,15 +245,24 @@ impl WindowsHost{
         if now<before||at<now||at>=expires_at_ms||verified_status_deadline(&v.binding,&v.node_status,20_000,at).is_none(){
             return Err(HostError::StatusUnverified);
         }
-        crate::windows_owner_consent::create(root,&self.installation.slot_tag,&v.binding.identity,
-            &self.installation.agent,cpu_us,expires_at_ms,at).map_err(|_|HostError::Configuration)
+        // Prevent a race with claim/reconciliation between the earlier
+        // read-only inspection and publication of a new generation.
+        self._guard.with_reconciled_owner_allocation(&v.binding.identity.node,at,|remaining,end|{
+            let finished=clock();
+            if finished<at||finished>=expires_at_ms||cpu_us>remaining||expires_at_ms>end||
+                verified_status_deadline(&v.binding,&v.node_status,20_000,finished).is_none(){
+                return Err(HostError::StatusUnverified);
+            }
+            crate::windows_owner_consent::create(&self.installation.receipt_dir,&self.installation.slot_tag,
+                &v.binding.identity,&self.installation.agent,cpu_us,expires_at_ms,finished,reauthorize)
+                .map_err(|_|HostError::Configuration)
+        }).ok_or(HostError::InitialLedgerUnverified)?
     }
     /// Stop needs no live Hub access and never clears old policy or history.
-    pub fn stop_owner_consent(&self,dir:&std::path::Path)->Result<(),HostError>{
-        self._guard.owner_consent_root(dir).ok_or(HostError::Configuration)?
-            .stop().map_err(|_|HostError::Configuration)
+    pub fn stop_owner_consent(receipt:&std::path::Path,slot:&[u8;32],owner:&str,agent:&str)->Result<(),HostError>{
+        crate::windows_owner_consent::stop(receipt,slot,owner,agent).map_err(|_|HostError::Configuration)
     }
-    pub fn first_fixed_turn<T>(&mut self,consent_dir:&std::path::Path,issue:&str,claim_key:&str,return_key:&str,
+    pub fn first_fixed_turn<T>(&mut self,issue:&str,claim_key:&str,return_key:&str,
         limits:aegis_node_core::device::windows_runtime::FixedTurnLimits,
         power_policy:aegis_node_core::windows_power::ContinuousPowerPolicy,
         clock:T,stop_clear:impl FnMut()->bool)
@@ -263,8 +271,7 @@ impl WindowsHost{
         use aegis_node_core::device::windows_runtime::{FIRST_WINDOWS_MUTATION_ENABLED,FixedTurnResult};
         if !FIRST_WINDOWS_MUTATION_ENABLED{return Ok(FixedTurnResult::Disabled);}
         let i=&self.installation;
-        let root=self._guard.owner_consent_root(consent_dir).ok_or(HostError::Configuration)?;
-        let mut source=crate::windows_owner_consent::OwnerConsent::open(root,&i.slot_tag,&i.owner,&i.agent,clock)
+        let mut source=crate::windows_owner_consent::OwnerConsent::open(&i.receipt_dir,&i.slot_tag,&i.owner,&i.agent,clock)
             .map_err(|_|HostError::Configuration)?;
         windows_browser::first_fixed_turn(self.selection(),&i.receipt_dir,&i.key_dir,&i.slot_tag,
             &self._guard,issue,claim_key,return_key,limits,power_policy,&mut source,clock,stop_clear)

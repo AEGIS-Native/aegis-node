@@ -71,21 +71,27 @@ Host commands (explicit owner actions):
   read only, then report the blocked turn, exit 3. No remote claims,
   execution, submissions or capability advertisements.
 
-- consent-init: supply a fifth, already created empty owner-private NTFS
-  consent directory distinct from all four original roots, then the explicit
-  CPU ceiling and expiry-ms. The owner confirms via default-Cancel native
-  dialog. Fresh sealed node/agent status and original unspent allocation
-  bound the policy. Store one immutable DPAPI-protected generation, no launch,
-  no new identity or ledger. A missing, incomplete or stopped generation
-  cannot be overwritten or automatically resumed.
-- consent-stop: supply the same consent directory. This offline action
-  creates a permanent stop marker without acquiring the consent vault lock.
-  The active protected source checks the marker on every existing safety
-  check; unknown/missing policy, expiry, clock regression or wrong binding
-  denies work. Stop never clears the original ledger or credentials.
-  Reauthorization requires a new explicit owner-confirmed generation after
-  reconciliation, never deletion of the stop marker. No live execution
-  command is exposed and the activation flag remains false.
+- consent-init: use the original installation arguments plus explicit CPU
+  ceiling and expiry-ms. No policy-directory argument. A default-Cancel native
+  dialog precedes fresh sealed identity/status and the original locked
+  allocation check. The fixed receipt-root owner-consent-v1 directory has
+  a slot/owner/agent identity record and serialized append-only generation
+  selector. Store exactly one immutable DPAPI-protected first generation.
+- consent-stop: separate command, only original receipt-dir, slot-tag-hex,
+  owner-id and agent-id. No Worker image, installation guard, ledger or
+  network required. Under the selector lock mark the current generation
+  permanently stopped without acquiring its running vault lock. Unknown
+  or missing policy denies work; failed stop reports unverified (close the
+  active owner host and reconcile). Existing history is never deleted.
+- consent-reauthorize: original installation arguments plus explicit CPU
+  ceiling and expiry. Requires explicit confirmation, fresh exact identity,
+  original terminal ledger held locked through publication, a verified
+  stopped prior generation and its released exclusive vault lock. Preserve
+  all generations and stop markers. A partial newest generation never
+  falls back to an older policy. No caller-selected path, automatic restart
+  or live execution CLI. FIRST_WINDOWS_MUTATION_ENABLED remains false.
+  The protected NTFS/DPAPI threat model excludes malicious same-user
+  administration and external rollback; no hardware attestation claimed.
 
 ## Actual-device acceptance (not automatic)
 The existing Hub CPU contract is approved for reuse; the integration source
