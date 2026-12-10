@@ -33,6 +33,8 @@ mod windows_cancel;
 mod windows_https;
 #[cfg(windows)]
 pub mod windows_host;
+#[cfg(windows)]
+mod windows_owner_consent;
 
 #[cfg(unix)]
 pub mod personal_cpu;

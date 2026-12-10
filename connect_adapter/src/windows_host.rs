@@ -219,15 +219,48 @@ impl WindowsHost{
     /// Not exposed through CLI. The trusted caller must independently verify
     /// signed release, real qualification, consent source and the fixed
     /// workload's mission criteria. Core gate stays disabled until T2/GO.
-    pub fn first_fixed_turn<T,S>(&mut self,issue:&str,claim_key:&str,return_key:&str,
+    // Separate owner-confirmed policy generation, bounded by the original
+    // local allocation and exact authenticated identity. No mutation of
+    // enrollment or CPU ledger and no Worker execution.
+    pub fn create_owner_consent(&mut self,dir:&std::path::Path,cpu_us:u64,expires_at_ms:u64,
+        confirm:impl FnOnce(u64,u64)->bool,clock:impl Fn()->u64)->Result<(),HostError>{
+        let root=self._guard.owner_consent_root(dir).ok_or(HostError::Configuration)?;
+        let v=self.inspect_selected(None,&clock,20_000)?;
+        let WorkerInspection::InspectedDisabled{remaining_cpu_us,expires_at_ms:window_end}=v.worker
+            else{return Err(HostError::InitialLedgerUnverified);};
+        let now=clock();
+        if cpu_us==0||cpu_us>remaining_cpu_us||expires_at_ms<=now||expires_at_ms>window_end||
+            expires_at_ms>v.binding.expires_at_ms||expires_at_ms>v.agent_expires_at_ms||
+            verified_status_deadline(&v.binding,&v.node_status,20_000,now).is_none(){
+            return Err(HostError::Configuration);
+        }
+        if !confirm(cpu_us,expires_at_ms){return Err(HostError::Cancelled);}
+        let at=clock();
+        if at<now||at>=expires_at_ms||verified_status_deadline(&v.binding,&v.node_status,20_000,at).is_none(){
+            return Err(HostError::StatusUnverified);
+        }
+        crate::windows_owner_consent::create(root,&self.installation.slot_tag,&v.binding.identity,
+            &self.installation.agent,cpu_us,expires_at_ms,at).map_err(|_|HostError::Configuration)
+    }
+    /// Stop needs no live Hub access and never clears old policy or history.
+    pub fn stop_owner_consent(&self,dir:&std::path::Path)->Result<(),HostError>{
+        self._guard.owner_consent_root(dir).ok_or(HostError::Configuration)?
+            .stop().map_err(|_|HostError::Configuration)
+    }
+    pub fn first_fixed_turn<T>(&mut self,consent_dir:&std::path::Path,issue:&str,claim_key:&str,return_key:&str,
         limits:aegis_node_core::device::windows_runtime::FixedTurnLimits,
         power_policy:aegis_node_core::windows_power::ContinuousPowerPolicy,
-        source:&mut S,clock:T,stop_clear:impl FnMut()->bool)
+        clock:T,stop_clear:impl FnMut()->bool)
         ->Result<aegis_node_core::device::windows_runtime::FixedTurnResult,HostError>
-    where T:Fn()->u64+Copy,S:crate::device_authority::DeviceConsentSource{
+    where T:Fn()->u64+Copy{
+        use aegis_node_core::device::windows_runtime::{FIRST_WINDOWS_MUTATION_ENABLED,FixedTurnResult};
+        if !FIRST_WINDOWS_MUTATION_ENABLED{return Ok(FixedTurnResult::Disabled);}
         let i=&self.installation;
+        let root=self._guard.owner_consent_root(consent_dir).ok_or(HostError::Configuration)?;
+        let mut source=crate::windows_owner_consent::OwnerConsent::open(root,&i.slot_tag,&i.owner,&i.agent,clock)
+            .map_err(|_|HostError::Configuration)?;
         windows_browser::first_fixed_turn(self.selection(),&i.receipt_dir,&i.key_dir,&i.slot_tag,
-            &self._guard,issue,claim_key,return_key,limits,power_policy,source,clock,stop_clear)
+            &self._guard,issue,claim_key,return_key,limits,power_policy,&mut source,clock,stop_clear)
             .map_err(|_|HostError::StatusUnverified)
     }
     /// One owner-pinned read-only mission selection. No claim or execution.
