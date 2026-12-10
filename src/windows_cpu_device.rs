@@ -47,7 +47,7 @@ impl WindowsCpuDevice{
     // A completed candidate is not a completed turn until the exact
     // authenticated receipt is durably recorded. A proven stopped worker
     // retains its full debit and original lease fence until expiry.
-    fn all_terminal(&self,now:u64)->Result<bool>{
+    pub(super) fn all_terminal(&self,now:u64)->Result<bool>{
         if self.window.pending_claim().is_some(){return Ok(false);}
         for c in self.window.leases.values(){
             if c.active.is_some(){return Ok(false);}
@@ -85,6 +85,21 @@ impl WindowsCpuDevice{
         self.window.compute_sample=Sample::default();self.window.ai_sample=Sample::default();
         self.window.max_leases=slots;
         self.commit(Ok(()))
+    }
+    pub(super) fn local_allocation(&self,node:&str,now:u64)->Result<(u64,u64)>{
+        self.ready()?;
+        if self.window.node_id()!=node||now<self.window.last_now_ms||now<self.window.starts_at_ms||
+            now>=self.window.expires_at_ms||!self.all_terminal(now)?{return Err(StoreError::RecoveryRequired);}
+        Ok((self.window.remaining.compute_units,self.window.expires_at_ms))
+    }
+    pub(super) fn with_reserved_return<T>(&self,c:&Candidate,
+        read:impl FnOnce(&[u8],&[u8])->T)->Result<Option<T>>{
+        self.files.with_return_spool(c,read)
+    }
+    pub(super) fn publish_verified_receipt(&self,c:&Candidate,raw_sha:[u8;32])->Result<()>{
+        let name=super::return_journal::return_name(c)?;
+        let receipt=super::return_journal::encode_verified_receipt(c,raw_sha)?;
+        self.files.publish_return_record(&format!("{name}.receipt"),receipt.as_bytes())
     }
     fn ready(&self)->Result<()>{
         if self.poisoned{return Err(StoreError::Poisoned);}Ok(())
@@ -144,8 +159,7 @@ impl WindowsCpuDevice{
     // the SAME persisted hold and settlement. No production route until an
     // independently verified hard combined CPU cap and package trust exist.
     // An observed/enforced sample in a fixture is NOT a runtime capability.
-    #[cfg(test)]
-    fn execute_fixed_held_candidate(&mut self,key:&str,a:Attempt,
+    pub(super) fn execute_fixed_held_candidate(&mut self,key:&str,a:Attempt,
         binding:&crate::hub_binding::HubBinding,local:&AdmissionGrant,
         observed:ProfiledResources<'_>,enforced:ProfiledResources<'_>,
         authority_deadline:u64,max_age_ms:u64,
@@ -199,8 +213,7 @@ impl WindowsCpuDevice{
     }
     // Test-only first-return composition with the same fresh grant and
     // exact candidate checks as Unix. Never called by the shipping host.
-    #[cfg(test)]
-    fn stage_fixed_return(&self,binding:&crate::hub_binding::HubBinding,grant:&AdmissionGrant,
+    pub(super) fn stage_fixed_return(&self,binding:&crate::hub_binding::HubBinding,grant:&AdmissionGrant,
         origin:&str,handle:&str,retry_key:&str,now:u64,max_age_ms:u64)->Result<Vec<u8>>{
         self.ready()?;
         if now<self.window.last_now_ms||now>=self.window.expires_at_ms||
@@ -218,8 +231,7 @@ impl WindowsCpuDevice{
     }
     // One original send reservation after a second independently refreshed
     // binding/grant. No remote mutation in this fixture path.
-    #[cfg(test)]
-    fn reserve_fixed_return(&self,binding:&crate::hub_binding::HubBinding,grant:&AdmissionGrant,
+    pub(super) fn reserve_fixed_return(&self,binding:&crate::hub_binding::HubBinding,grant:&AdmissionGrant,
         origin:&str,handle:&str,retry_key:&str,raw:&[u8],now:u64,max_age_ms:u64)->Result<()>{
         self.ready()?;
         if now<self.window.last_now_ms||now>=self.window.expires_at_ms||

@@ -35,6 +35,8 @@ pub struct InstallationGuard{
     _roots:Vec<Vec<File>>,
     _image:PinnedFixedImage,
     ledger:std::path::PathBuf,
+    package:PathBuf,
+    release_sha256:[u8;32],
     device:PathBuf,
     receipt:PathBuf,
 }
@@ -43,7 +45,110 @@ pub fn inspect_installation_roots(key:&Path,receipt:&Path,ledger:&Path,package:&
     let roots=super::windows_snapshot::distinct_private_roots(&[key,receipt,ledger,package]).ok()?;
     let image=PinnedFixedImage::open(package,release_sha256).ok()?;
     Some(InstallationGuard{_roots:roots,_image:image,ledger:ledger.to_owned(),
-        device:key.to_owned(),receipt:receipt.to_owned()})
+        package:package.to_owned(),release_sha256,device:key.to_owned(),receipt:receipt.to_owned()})
+}
+/// Reviewed source candidate only. No live mutation until independent
+/// exact-head T2, actual host qualification and explicit ATLAS activation.
+pub const FIRST_WINDOWS_MUTATION_ENABLED:bool=false;
+/// Inputs from the trusted installer and separately measured host
+/// qualification, never from mission text or Hub discovery.
+pub struct FixedTurnLimits{
+    pub owner_cpu_us:u64,pub memory_bytes:u64,pub rate_basis_points:u32,
+    pub processors:u32,pub observe_stop_us:u64,pub burst_accounting_us:u64,
+    pub measured_at_ms:u64,pub qualification_expires_at_ms:u64,
+    pub consent_expires_at_ms:u64,
+}
+pub struct FixedTurnIdentity<'a>{
+    pub node:&'a str,pub agent:&'a str,pub origin:&'a str,pub handle:&'a str,
+    pub epoch:u64,pub authority_deadline:u64,
+}
+/// Trusted adapter only, bound to the sealed agent credential. The original
+/// hold and send intent are persisted by the core before either mutation.
+pub trait FirstFixedTurnWire{
+    fn claim_once(&mut self,hold:&super::ClaimHold)->std::result::Result<(),()>;
+    fn current_binding(&mut self)->std::result::Result<crate::hub_binding::HubBinding,()>;
+    fn submit_once_and_verify(&mut self,c:&crate::Candidate,raw:&[u8],intent:&[u8])->std::result::Result<bool,()>;
+}
+#[derive(Debug,PartialEq,Eq)]
+pub enum FixedTurnResult{Disabled,SubmittedForReview,Interrupted,ReconcileRequired}
+impl InstallationGuard{
+    pub fn first_fixed_turn(&self,id:FixedTurnIdentity<'_>,limits:&FixedTurnLimits,
+        hold:super::ClaimHold,return_key:&str,wire:&mut impl FirstFixedTurnWire,
+        clock:impl FnMut()->u64,safe:impl FnMut()->bool)->FixedTurnResult{
+        if !FIRST_WINDOWS_MUTATION_ENABLED{return FixedTurnResult::Disabled;}
+        self.first_fixed_turn_inner(id,limits,hold,return_key,wire,clock,safe)
+            .unwrap_or(FixedTurnResult::ReconcileRequired)
+    }
+    fn first_fixed_turn_inner(&self,id:FixedTurnIdentity<'_>,limits:&FixedTurnLimits,
+        hold:super::ClaimHold,return_key:&str,wire:&mut impl FirstFixedTurnWire,
+        mut clock:impl FnMut()->u64,mut safe:impl FnMut()->bool)->super::snapshot::Result<FixedTurnResult>{
+        use crate::{Attempt,Scope,Budget,worker_contract::CpuProgress};
+        use crate::admission::{ProfiledBudget,ProfiledResources,Resources,Observation,Availability,AdmissionGrant,CPU_TIME_US_V1};
+        let deny=||StoreError::RecoveryRequired;
+        let required=hold.required;
+        let valid_key=|k:&str|(8..=80).contains(&k.len())&&k.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'));
+        if id.node.is_empty()||id.agent!=hold.agent||id.epoch==0||id.handle.is_empty()||
+            required.ai_tokens!=0||required.compute_units==0||required.compute_units>limits.owner_cpu_us||
+            !valid_key(&hold.key)||!valid_key(return_key)||return_key==hold.key||!safe(){return Err(deny());}
+        let mut d=WindowsCpuDevice::open(&self.ledger)?;
+        let now=clock();let (remaining,window_end)=d.local_allocation(id.node,now)?;
+        let authority=id.authority_deadline.min(limits.consent_expires_at_ms).min(window_end);
+        let q=crate::windows_job::CpuQualification{rate_basis_points:limits.rate_basis_points,
+            processors:limits.processors,observe_stop_us:limits.observe_stop_us,
+            burst_accounting_us:limits.burst_accounting_us,measured_at_ms:limits.measured_at_ms,
+            expires_at_ms:limits.qualification_expires_at_ms};
+        let cpu=required.compute_units;
+        let owner=Budget{compute_units:remaining.min(limits.owner_cpu_us),ai_tokens:0};
+        if cpu>owner.compute_units||now>=authority||
+            !crate::windows_job::native::preflight_qualified(limits.memory_bytes,cpu,q,now){return Err(deny());}
+        let image=PinnedFixedImage::open(&self.package,self.release_sha256)?;
+        let p=|budget|ProfiledBudget{profile:CPU_TIME_US_V1,budget};
+        let resources=|observation|ProfiledResources{profile:CPU_TIME_US_V1,resources:Resources{compute:Some(observation),ai:None}};
+        let enforced=|o:Observation|resources(Observation{availability:Availability::Available(cpu),
+            expires_at_ms:o.expires_at_ms.min(q.expires_at_ms),..o});
+        let observed=crate::windows_observation::observe(&mut safe).ok_or_else(deny)?;
+        let at=clock();
+        if at>=authority||!observed.valid_at(at)||q.stop_at(cpu,at).is_none()||!safe(){return Err(deny());}
+        d.hold_claim(hold.clone(),p(required),p(owner),resources(observed),enforced(observed),at)?;
+        let at=clock();
+        // No first mutation on stale sample or after local stop. The original
+        // hold remains for explicit reconciliation; no automatic retry.
+        if at>=authority||!observed.valid_at(at)||!safe(){return Err(deny());}
+        wire.claim_once(&hold).map_err(|_|deny())?;
+        let binding=wire.current_binding().map_err(|_|deny())?;
+        let at=clock();
+        if at>=authority||!safe(){return Err(deny());}
+        let scope=Scope{mission:hold.mission.clone(),agent:id.agent.to_owned(),node:id.node.to_owned(),
+            lease:binding.lease_id.clone(),epoch:id.epoch,expires_at_ms:binding.expires_at_ms};
+        let a=Attempt{scope:scope.clone(),id:1,reservation:required};
+        let grant=AdmissionGrant{scope,policy_revision:hold.policy_revision,required,owner_limit:owner,
+            allowed:true,expires_at_ms:authority.min(binding.expires_at_ms)};
+        // Reobserve after claim latency; previous sample is never extended.
+        let observed=crate::windows_observation::observe(&mut safe).ok_or_else(deny)?;
+        let result=d.execute_fixed_held_candidate(&hold.key,a,&binding,&grant,resources(observed),
+            enforced(observed),authority,20_000,image,limits.memory_bytes,q,&mut clock,&mut safe)?;
+        let c=match result{
+            CpuProgress::Candidate(c)=>c,
+            CpuProgress::Interrupted=>return Ok(FixedTurnResult::Interrupted),
+            CpuProgress::Uncertain=>return Err(deny()),
+        };
+        let b=wire.current_binding().map_err(|_|deny())?;
+        let now=clock();
+        if now>=authority||!safe(){return Err(deny());}
+        let raw=d.stage_fixed_return(&b,&grant,id.origin,id.handle,return_key,now,20_000)?;
+        let b=wire.current_binding().map_err(|_|deny())?;
+        let now=clock();
+        if now>=authority||!safe(){return Err(deny());}
+        d.reserve_fixed_return(&b,&grant,id.origin,id.handle,return_key,&raw,now,20_000)?;
+        let now=clock();
+        if now>=authority||b.admission(&grant,now,20_000).is_err()||!safe(){return Err(deny());}
+        let verified=d.with_reserved_return(&c,|raw,intent|{
+            wire.submit_once_and_verify(&c,raw,intent).map(|ok|(ok,super::ed25519_seed::sha256(raw)))
+        })?.ok_or_else(deny)?.map_err(|_|deny())?;
+        if !verified.0||clock()>=authority||!safe(){return Err(deny());}
+        d.publish_verified_receipt(&c,verified.1)?;
+        Ok(FixedTurnResult::SubmittedForReview)
+    }
 }
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum InstallStage{

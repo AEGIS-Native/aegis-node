@@ -471,6 +471,13 @@ pub(crate) mod native {
         }
     }
 
+    // Check actual topology, unnested host, empty Job and configured limits
+    // before any remote claim. This is not a new qualification measurement.
+    pub(crate) fn preflight_qualified(memory:u64,reserved:u64,q:CpuQualification,now:u64)->bool{
+        let Some(stop)=q.stop_at(reserved,now)else{return false;};
+        let Ok(job)=JobGuard::qualified(memory,stop,q)else{return false;};
+        job.rate_matches(q)&&job.accounting().is_ok_and(|a|a.total_processes==0&&a.active_processes==0)
+    }
     // A pinned release image and its directory handles stay alive for the
     // entire invocation. Numeric arguments only; no mission text, shell,
     // inherited handles or environment. Candidate path, NOT hard-cap proof.

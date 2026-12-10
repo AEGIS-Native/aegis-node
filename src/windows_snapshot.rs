@@ -207,7 +207,6 @@ impl SnapshotFiles {
     }
     // First-submission storage primitive. Still not an authorization or
     // dispatch. No production caller until independent Windows gates.
-    #[cfg(test)]
     pub(super) fn stage_return(&self,c:&crate::Candidate,bytes:&[u8])->Result<()>{
         let name=super::return_journal::return_name(c)?;
         if !self.loaded||!absent(&self.dir.join(format!("{name}.intent")))?||
@@ -218,7 +217,6 @@ impl SnapshotFiles {
     }
     // Reserve the one original send before a future network mutation.
     // Source fixture only; no caller can dispatch review.submit yet.
-    #[cfg(test)]
     pub(super) fn reserve_fixed_send(&self,c:&crate::Candidate,raw:&[u8],retry_key:&str)->Result<()>{
         let name=super::return_journal::return_name(c)?;
         if !self.loaded||!absent(&self.dir.join(format!("{name}.receipt")))?||
