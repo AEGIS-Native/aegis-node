@@ -33,7 +33,19 @@ owner-pinned dalek/sha2 closure before the approved offline build.
    OS scheduling/termination guarantees beyond measured evidence.
    A fixture number is NOT qualification. Unknown/exceeded fails.
    REX MAIL-9FA8BD91 reports a199be3a passed two actual Jobs on a GCP VM
-   (171875 and 125000 cpu-us); this is not transferable host qualification.
+   (171875 and 125000 cpu-us). Exact original qualify_cpu v2 source and
+   receipt are preserved from 5d5c619f (tool blob c8401b81, receipt blob
+   92cc835d); original binary/raw logs stay in that REX native ref.
+   The passing gate used the quiet job8 envelope, not the final worst-of
+   five envelope. At four processors the latter is observe+stop 495274 us
+   and burst 1093750 us, giving a 3074846 us stop margin and minimum
+   reservation 4074846 us under current stop_at. The existing 2000000 us
+   phone mission cannot qualify on that envelope. Do not weaken the bound
+   or reuse VM qualification for a different device. The offline
+   platform/windows/aggregate-qualification.ps1 tool emits worst-of >=5
+   x2 evidence, refuses duplicate or incompatible reports, and never
+   marks its output approved. Actual same-host/tool provenance, expiry
+   and independent qualification approval remain required.
    Under explicit approval only, run the ignored test
    qualified_fixed_worker_full_local_turn using the exact pinned Worker
    release and measured envelope. It exercises real Job containment and
