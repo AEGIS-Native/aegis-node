@@ -259,6 +259,44 @@ impl SnapshotFiles {
         // Keep both pinned handles until the authenticated read returns.
         Ok(Some(read(&raw,&marker)))
     }
+    // Read only the exact canonical receipt written after authenticated
+    // reconciliation. Existing spool and intent stay pinned during the check.
+    // This is a private durable completion marker, not a new grant.
+    pub(super) fn has_verified_return(&self,c:&crate::Candidate)->Result<bool>{
+        let name=super::return_journal::return_name(c)?;
+        let path=self.dir.join(format!("{name}.receipt"));
+        let checked=self.with_return_spool(c,|raw,_intent|->Result<bool>{
+            if absent(&path)?{return Ok(false);}
+            let expected=super::return_journal::encode_verified_receipt(c,super::ed25519_seed::sha256(raw))?;
+            let mut f=pin_read_only_file(&path,self.volume)?;
+            let mut bytes=Vec::new();(&mut f).take(4097).read_to_end(&mut bytes)?;
+            if bytes!=expected.as_bytes(){return Err(StoreError::ReturnDenied);}
+            Ok(true)
+        })?;
+        checked.unwrap_or(Ok(false))
+    }
+    // Preserve the committed previous window before publishing a new one.
+    // NTFS private-file checks forbid hardlinks; use the existing create-new,
+    // sync, no-replace publication and exact readback pattern instead.
+    pub(super) fn archive_window(&self,w:&DeviceWindow,usage:&BTreeMap<String,u64>)->Result<()>{
+        if self.poisoned||!self.published||!self.loaded{return Err(StoreError::RecoveryRequired);}
+        let bytes=snapshot::encode(w,true,usage)?;
+        let mut state=file(&self.dir.join("device.state"),false,false,self.volume)?;
+        if read_bytes(&mut state)?!=bytes{return Err(StoreError::Corrupt);}
+        drop(state);
+        let archive=self.dir.join(format!("cpu-window-{}-{}.state",w.starts_at_ms,w.expires_at_ms));
+        let next=archive.with_extension("state.next");
+        if !absent(&next)?{return Err(StoreError::RecoveryRequired);}
+        if absent(&archive)?{
+            let mut f=file(&next,true,true,self.volume)?;
+            f.write_all(&bytes)?;f.sync_all()?;drop(f);
+            publish_new(&next,&archive)?;
+        }
+        let mut f=file(&archive,false,true,self.volume)?;
+        f.sync_all()?;
+        if read_bytes(&mut f)?!=bytes{return Err(StoreError::Corrupt);}
+        Ok(())
+    }
     // Read-only recovery view while holding the original exclusive lock.
     // Never sets loaded, never authorizes persist or clears an ambiguity.
     pub(super) fn inspect_recovery(&self,expected_cpu:bool)->Result<(DeviceWindow,BTreeMap<String,u64>)>{

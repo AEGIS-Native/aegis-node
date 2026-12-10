@@ -33,12 +33,58 @@ impl WindowsCpuDevice{
         if self.poisoned||self.window.pending_claim().is_some()||
             self.window.leases.values().any(|c|c.active.is_some()){return RecoveryRequired;}
         if self.window.node_id()!=expected_node{return WrongNode;}
-        if self.window.leases.values().any(|c|c.candidate.is_some()){return CandidatePending;}
         if now==0||now<self.window.starts_at_ms||now<self.window.last_now_ms||
             now>=self.window.expires_at_ms{return ClosedWindow;}
+        match self.all_terminal(now){
+            Ok(true)=>{},
+            Ok(false)=>return CandidatePending,
+            Err(_)=>return RecoveryRequired,
+        }
         let remaining=self.window.remaining().compute_units;
         if remaining==0{return NoCapacity;}
         InspectedDisabled{remaining_cpu_us:remaining,expires_at_ms:self.window.expires_at_ms}
+    }
+    // A completed candidate is not a completed turn until the exact
+    // authenticated receipt is durably recorded. A proven stopped worker
+    // retains its full debit and original lease fence until expiry.
+    fn all_terminal(&self,now:u64)->Result<bool>{
+        if self.window.pending_claim().is_some(){return Ok(false);}
+        for c in self.window.leases.values(){
+            if c.active.is_some(){return Ok(false);}
+            if let Some(candidate)=&c.candidate{
+                if c.phase!=Phase::Candidate||!self.usage.contains_key(&c.scope.lease)||
+                    !self.files.has_verified_return(candidate)?{return Ok(false);}
+            }else if c.phase!=Phase::Ready||c.last_id==0||c.scope.expires_at_ms>now{
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    // Owner-selected NEW allocation only, never inferred from old remaining
+    // CPU or a short measured idle observation. Preserve every lease and
+    // measured usage, archive exact previous bytes, no overlapping periods.
+    // Internal primitive; trusted host must establish fresh consent, binding,
+    // credential expiry and qualified capacity before enabling a caller.
+    pub(super) fn renew_reconciled_allocation(&mut self,node:&str,agent:&str,
+        start:u64,end:u64,cpu_us:u64,new_slots:usize,now:u64)->Result<()>{
+        self.ready()?;
+        let w=&self.window;
+        if node!=w.node_id()||agent.is_empty()||start<w.expires_at_ms||
+            start==0||start>now||now<w.last_now_ms||now>=end||end>JSON_SAFE_MAX||
+            cpu_us==0||cpu_us>JSON_SAFE_MAX||new_slots==0||w.remaining.ai_tokens!=0||
+            w.leases.values().any(|c|c.scope.agent!=agent||c.scope.node!=node||c.scope.expires_at_ms>start)||
+            !self.all_terminal(now)?{return Err(StoreError::RecoveryRequired);}
+        let slots=w.leases.len().checked_add(new_slots).ok_or(StoreError::Device(DeviceDeny::LeaseLimit))?;
+        let bytes=super::snapshot::encode(w,true,&self.usage)?;
+        if bytes.len().checked_add(4096).is_none_or(|n|n>super::snapshot::MAX_BYTES){
+            return Err(StoreError::Device(DeviceDeny::LeaseLimit));
+        }
+        self.files.archive_window(w,&self.usage)?;
+        self.window.starts_at_ms=start;self.window.expires_at_ms=end;self.window.last_now_ms=now;
+        self.window.remaining=Budget{compute_units:cpu_us,ai_tokens:0};
+        self.window.compute_sample=Sample::default();self.window.ai_sample=Sample::default();
+        self.window.max_leases=slots;
+        self.commit(Ok(()))
     }
     fn ready(&self)->Result<()>{
         if self.poisoned{return Err(StoreError::Poisoned);}Ok(())
@@ -56,6 +102,29 @@ impl WindowsCpuDevice{
         self.ready()?;
         if h.required!=required.budget{return Err(StoreError::Device(DeviceDeny::ClaimMismatch));}
         let projected=super::cpu_projection(required,owner,observed,enforced,now)?;
+        if !self.all_terminal(now)?||self.window.leases.values().any(|c|c.scope.agent!=h.agent){
+            return Err(StoreError::RecoveryRequired);
+        }
+        // After exact completion, replace a spent idle sample only with a
+        // genuinely later observation. The existing provider measures at
+        // most 2000 ms; require its entire interval after the last durable
+        // transition, so a previous interval cannot be counted twice.
+        // Never refill the owner allocation or silently raise its lease cap.
+        if let Some(last)=self.window.compute_sample.last{
+            if !self.window.leases.is_empty(){
+                let next=projected.compute.ok_or(StoreError::RecoveryRequired)?;
+                if next.observed_at_ms<=last.observed_at_ms||
+                    next.observed_at_ms.checked_sub(self.window.last_now_ms).is_none_or(|n|n<2000){
+                    return Err(StoreError::RecoveryRequired);
+                }
+                if now>=self.window.expires_at_ms||now<self.window.last_now_ms||
+                    self.window.leases.len()>=self.window.max_leases||
+                    required.budget.compute_units>self.window.remaining.compute_units{
+                    return Err(StoreError::RecoveryRequired);
+                }
+                self.window.compute_sample=Sample::default();
+            }
+        }
         let r=self.window.hold_claim(h,projected,now);
         self.commit(r)
     }
@@ -290,7 +359,30 @@ mod tests{
         assert_eq!(d.window.remaining().compute_units,93);
         assert_eq!(d.window.compute_sample.remaining,Some(80));
         assert_eq!(d.usage.get("lease"),Some(&7));
-        assert_eq!(super::super::snapshot::cpu_recovery_candidates(&d.window,&d.usage).unwrap(),vec![c]);
+        assert_eq!(super::super::snapshot::cpu_recovery_candidates(&d.window,&d.usage).unwrap(),vec![c.clone()]);
+        assert!(d.all_terminal(107).unwrap());
+        assert_eq!(d.inspect_existing("node",107),super::super::windows_runtime::WorkerInspection::InspectedDisabled{remaining_cpu_us:93,expires_at_ms:1000});
+        let original=std::fs::read(t.0.join("device.state")).unwrap();
+        let mut d=d;
+        assert!(d.renew_reconciled_allocation("node","agent",999,2000,100,10,1000).is_err());
+        assert!(d.renew_reconciled_allocation("node","wrong",1000,2000,100,10,1000).is_err());
+        assert!(d.renew_reconciled_allocation("node","agent",1000,2000,100,0,1000).is_err());
+        d.renew_reconciled_allocation("node","agent",1000,5000,100,10,1000).unwrap();
+        assert_eq!(std::fs::read(t.0.join("cpu-window-100-1000.state")).unwrap(),original);
+        assert_eq!(d.window.remaining().compute_units,100);
+        assert_eq!(d.usage.get("lease"),Some(&7));
+        assert_eq!(d.window.lease_count(),1);
+        assert!(d.renew_reconciled_allocation("node","agent",1000,5000,100,10,1001).is_err());
+        drop(d);
+        let mut d=WindowsCpuDevice::open(&t.0).unwrap();
+        let next=ProfiledResources{profile:CPU_TIME_US_V1,resources:Resources{
+            compute:Some(Observation{availability:Availability::Available(100),
+                observed_at_ms:3100,expires_at_ms:4100}),ai:None}};
+        let h=ClaimHold{key:"next-task".into(),mission:"next-mission".into(),..hold()};
+        d.hold_claim(h,budget(20),budget(100),next,next,3101).unwrap();
+        assert_eq!(d.window.pending_claim().unwrap().key,"next-task");
+        assert_eq!(d.window.remaining().compute_units,100);
+        assert_eq!(d.usage.get("lease"),Some(&7));
     }
 
     // This gate is deliberately ignored by the ordinary suite. The owner
@@ -354,6 +446,8 @@ mod tests{
         assert_eq!(d.inspect_existing("node",103),RecoveryRequired);
         d.settle_after_job(&a,CpuWorkerResult::Completed{digest:[1;32],used_cpu_us:7},102,700,103).unwrap();
         assert_eq!(d.inspect_existing("node",104),CandidatePending);
+        assert!(d.renew_reconciled_allocation("node","agent",1000,2000,100,10,1000).is_err());
+        assert!(d.hold_claim(hold(),budget(20),budget(100),observed(100),observed(100),105).is_err());
         drop(d);
         let d=WindowsCpuDevice::open(&t.0).unwrap();
         assert_eq!(d.inspect_existing("wrong",104),WrongNode);

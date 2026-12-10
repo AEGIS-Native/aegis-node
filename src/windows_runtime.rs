@@ -143,8 +143,12 @@ impl InstallationGuard{
             c.active.is_some()||c.scope.agent!=agent||c.scope.node!=node){
             return None;
         }
-        // Serial device recovery: do not conceal a pending candidate.
-        if !super::snapshot::cpu_recovery_candidates(&window,&usage).ok()?.is_empty(){return None;}
+        // Historical completed candidates remain in the ledger. Only
+        // an unverified return, not an exact positive durable receipt,
+        // prevents recovery of the next original claim.
+        for candidate in super::snapshot::cpu_recovery_candidates(&window,&usage).ok()?{
+            if !files.has_verified_return(&candidate).ok()?{return None;}
+        }
         let hold=window.pending_claim()?;
         if hold.agent!=agent||hold.required.ai_tokens!=0||hold.required.compute_units==0{return None;}
         Some(read(hold))
