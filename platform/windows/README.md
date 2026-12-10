@@ -36,6 +36,25 @@ acceptance below. Keep all other acceptance requirements unchanged.
 Execution of Hub work stays disabled until ATLAS explicitly names the host
 and exact activated build; this package does not enable that execution.
 
+## Integrated owner trial setup (source candidate)
+
+After independent ZIP/manifest provenance verification, run the packaged
+setup-owner-trial.ps1 once with the approved manifest SHA256, a NEW absolute
+local workspace, selected owner/agent/label and explicit CPU microseconds,
+memory bytes, expiry UTC epoch milliseconds and lease slots. The script
+requires interactive owner confirmations, provisions a new protected NTFS
+workspace without altering existing ACLs, copies and verifies the exact
+package, generates the original slot once, and retains owner-config.json.
+It reuses install-pair, the native consent dialog, the existing five-run
+qualifier and trial-report. The raw evidence stays in the private evidence
+directory. Hub receives only hashes through the existing capacity report;
+unknown available capacity stays unknown. Staff independently reviews
+the actual reports before writing the per-node approval. No automatic
+retry, re-enrollment, reset, trust-store modification or work activation.
+Failure preserves the partial installation. Do not run this against v2
+or any prior partial workspace. The integrated source is not yet T2 tested.
+
+The old explicit installer path remains for controlled recovery.
 The owner installer must provide four distinct, absolute private NTFS
 directories (key, receipt, original CPU ledger, worker), the existing
 protected device slot identifier, independently authenticated worker release

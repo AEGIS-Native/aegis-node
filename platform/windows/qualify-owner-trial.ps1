@@ -4,7 +4,8 @@
 [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
 param(
  [Parameter(Mandatory=$true)][ValidatePattern('^[a-f0-9]{64}$')][string]$ExpectedManifestSha256,
- [Parameter(Mandatory=$true)][string]$EvidenceDir
+ [Parameter(Mandatory=$true)][string]$EvidenceDir,
+ [switch]$PreparedPrivateEvidenceDir
 )
 $ErrorActionPreference='Stop'
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or
@@ -25,7 +26,7 @@ if ($m.source_head -cnotmatch '^[a-f0-9]{40}$' -or $m.target -cne 'x86_64-pc-win
  throw 'Wrong trial manifest'
 }
 $names = @('README.md','aggregate-qualification.ps1','aegis-node-windows-host.exe',
- 'qualify_cpu.exe','aegis-node-cpu-worker.exe','qualify_cpu.rs','qualify-owner-trial.ps1')
+ 'qualify_cpu.exe','aegis-node-cpu-worker.exe','qualify_cpu.rs','qualify-owner-trial.ps1','setup-owner-trial.ps1')
 if (@($m.sha256.PSObject.Properties).Count -ne $names.Count) { throw 'Unexpected manifest files' }
 foreach ($name in $names) {
  $expected = $m.sha256.PSObject.Properties[$name]
@@ -33,22 +34,27 @@ foreach ($name in $names) {
      (Hash (Join-Path $root $name)) -cne $expected.Value) { throw "File hash mismatch: $name" }
 }
 $out = [IO.Path]::GetFullPath($EvidenceDir)
-if (Test-Path -LiteralPath $out) { throw 'Use a new evidence directory; preserve prior evidence' }
+if ($PreparedPrivateEvidenceDir) {
+ $item=Get-Item -LiteralPath $out
+ if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+     @(Get-ChildItem -LiteralPath $out -Force).Count -ne 0) { throw 'Prepared evidence directory not fresh' }
+} elseif (Test-Path -LiteralPath $out) { throw 'Use a new evidence directory; preserve prior evidence' }
 if ($out -ieq $root -or $out.StartsWith($root + [IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)) {
  throw 'Evidence must not alter the package directory'
 }
 if (-not $PSCmdlet.ShouldProcess($out,'Run five independent CPU qualification measurements on this computer')) { return }
 # The existing standalone qualifier rejects nested Job environments.
 # Invoke directly, with raw stdout and separate stderr retained for every run.
-New-Item -ItemType Directory -Path $out -ErrorAction Stop | Out-Null
+if (-not $PreparedPrivateEvidenceDir) { New-Item -ItemType Directory -Path $out -ErrorAction Stop | Out-Null }
 $tool = Join-Path $root 'qualify_cpu.exe'
 $reports = @()
 for ($i=1;$i -le 5;$i++) {
  $report = Join-Path $out ("report-{0}.json" -f $i)
  $stderr = Join-Path $out ("report-{0}.stderr.log" -f $i)
  if ((Hash $tool) -cne $m.sha256.'qualify_cpu.exe') { throw 'Qualifier changed' }
- & $tool 1> $report 2> $stderr
- if ($LASTEXITCODE -ne 0) { throw "Measurement $i failed; preserve evidence and reconcile" }
+ # Native file redirection avoids Windows PowerShell's UTF-16 text pipeline.
+ $p=Start-Process -FilePath $tool -NoNewWindow -Wait -PassThru -RedirectStandardOutput $report -RedirectStandardError $stderr
+ if ($p.ExitCode -ne 0) { throw "Measurement $i failed; preserve evidence and reconcile" }
  $reports += $report
 }
 $aggregate = Join-Path $out 'qualification-aggregate.json'

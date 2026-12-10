@@ -48,9 +48,10 @@ Copy-Item -LiteralPath $qualifier -Destination $stage
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'qualify_cpu.rs') -Destination $stage
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'aggregate-qualification.ps1') -Destination $stage
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'qualify-owner-trial.ps1') -Destination $stage
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'setup-owner-trial.ps1') -Destination $stage
 $files = @{}
 foreach ($name in @('aegis-node-windows-host.exe','aegis-node-cpu-worker.exe','qualify_cpu.exe',
-    'qualify_cpu.rs','aggregate-qualification.ps1','qualify-owner-trial.ps1','README.md')) {
+    'qualify_cpu.rs','aggregate-qualification.ps1','qualify-owner-trial.ps1','setup-owner-trial.ps1','README.md')) {
     $files[$name] = (Get-FileHash -LiteralPath (Join-Path $stage $name) -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 [ordered]@{ source_head=$head; target=$Target; test_only=$true; signed=$false;
