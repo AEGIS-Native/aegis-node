@@ -107,7 +107,7 @@ mod windows{
     pub fn run()->i32{
         let args:Vec<_>=std::env::args_os().skip(1).collect();
         let Some(command)=args.first().and_then(|a|a.to_str())else{return usage();};
-        if !matches!(command,"pair"|"install-pair"|"resume-pair"|"renew-allocation"|"status"|"install-check"|"turn-preflight"|"recover-claim"|"recover-return"|"settle-return"|"consent-init"|"consent-reauthorize"|"consent-stop"){return usage();}
+        if !matches!(command,"pair"|"install-pair"|"resume-pair"|"renew-allocation"|"status"|"install-check"|"activation-check"|"turn-preflight"|"recover-claim"|"recover-return"|"settle-return"|"consent-init"|"consent-reauthorize"|"consent-stop"){return usage();}
         // No installation guard, Worker image, ledger, credential exchange
         // or network access is required to stop the canonical generation.
         if command=="consent-stop"{
@@ -138,6 +138,17 @@ mod windows{
                 Ok(())=>{println!("owner_consent_saved=true execution_enabled=false");0},
                 Err(HostError::Cancelled)=>2,
                 Err(_)=>{eprintln!("owner_consent_unverified execution_enabled=false");1}
+            };
+        }
+        if command=="activation-check"{
+            if args.len()!=11{return usage();}
+            let Some(i)=config(&args[1..10])else{return usage();};
+            let evidence=PathBuf::from(&args[10]);
+            let Ok(mut host)=WindowsHost::open_installation(i)else{eprintln!("installation_unverified");return 1;};
+            return match host.inspect_activation(&evidence,now){
+                Ok(true)=>{println!("activation_evidence_matched=true execution_enabled=false");0},
+                Ok(false)=>{println!("activation_evidence_matched=false execution_enabled=false");3},
+                Err(_)=>{eprintln!("activation_evidence_unverified execution_enabled=false");1}
             };
         }
         let allocation=if matches!(command,"install-pair"|"resume-pair"|"renew-allocation"){
@@ -221,7 +232,7 @@ mod windows{
         }
     }
     fn usage()->i32{
-        eprintln!("TEST ONLY: aegis-node-windows-host <install-check|install-pair|resume-pair|renew-allocation|pair|status|turn-preflight|recover-claim|recover-return|settle-return|consent-init|consent-reauthorize> <key-dir> <receipt-dir> <ledger-dir> <worker-dir> <slot-tag-hex> <worker-sha256> <owner-id> <agent-id> <label> [issue-id for turn-preflight | lease-id for recover-return/settle-return | cpu-us expiry-ms max-leases for install-pair/resume-pair/renew-allocation | cpu-us expiry-ms for consent-init/consent-reauthorize] OR consent-stop <receipt-dir> <slot-tag-hex> <owner-id> <agent-id>");
+        eprintln!("TEST ONLY: aegis-node-windows-host <install-check|install-pair|resume-pair|renew-allocation|pair|status|activation-check|turn-preflight|recover-claim|recover-return|settle-return|consent-init|consent-reauthorize> <key-dir> <receipt-dir> <ledger-dir> <worker-dir> <slot-tag-hex> <worker-sha256> <owner-id> <agent-id> <label> [evidence-dir for activation-check | issue-id for turn-preflight | lease-id for recover-return/settle-return | cpu-us expiry-ms max-leases for install-pair/resume-pair/renew-allocation | cpu-us expiry-ms for consent-init/consent-reauthorize] OR consent-stop <receipt-dir> <slot-tag-hex> <owner-id> <agent-id>");
         2
     }
     #[cfg(test)]mod tests{
