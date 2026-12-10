@@ -1,0 +1,1 @@
+{"processors":4,"unnested":true,"rate_bp_set":5000,"rate_bp_readback":5000,"effective_rate_bp":5583,"trials":300,"observe_stop_us_max":5260,"observe_stop_us_p99":3344,"burst_accounting_us_max":500000,"burst_accounting_us_p99":390625,"poll_period_us_max":217220,"poll_period_us_p99":211608,"observe_stop_with_period_us_max":222480,"measured_at_ms":1796871886366}

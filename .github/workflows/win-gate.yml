@@ -1,0 +1,17 @@
+name: win-gate
+# AKI MAIL-6251D35A / ATLAS: fixture + syntax test of platform/windows/aggregate-qualification.ps1 on a3cf4d63 (offline, no worker, no VM, no measurement).
+on:
+  push:
+    branches: ['rex/ci-win-**']
+permissions: { contents: read }
+jobs:
+  agg:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: aggregate-qualification fixtures
+        shell: pwsh
+        run: |
+          $PSVersionTable.PSVersion.ToString()
+          ./ci_fixtures/aggtest.ps1
