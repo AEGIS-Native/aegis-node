@@ -5,7 +5,7 @@ use serde::Deserialize;
 use std::collections::{BTreeMap,BTreeSet};
 use aegis_node_core::admission::JSON_SAFE_MAX;
 const MAX:u64=JSON_SAFE_MAX;
-const FILES:[&str;6]=["README.md","aggregate-qualification.ps1","aegis-node-windows-host.exe","qualify_cpu.exe","aegis-node-cpu-worker.exe","qualify_cpu.rs"];
+const FILES:[&str;7]=["README.md","aggregate-qualification.ps1","aegis-node-windows-host.exe","qualify_cpu.exe","aegis-node-cpu-worker.exe","qualify_cpu.rs","qualify-owner-trial.ps1"];
 fn hash(s:&str)->bool{s.len()==64&&s.bytes().all(crate::node_enrollment::lower_hex)&&s.bytes().any(|b|b!=b'0')}
 fn positive(v:u64)->bool{v>0&&v<=MAX}
 fn without_bom(raw:&[u8])->&[u8]{raw.strip_prefix(&[0xef,0xbb,0xbf]).unwrap_or(raw)}
