@@ -107,7 +107,17 @@ mod windows{
     pub fn run()->i32{
         let args:Vec<_>=std::env::args_os().skip(1).collect();
         let Some(command)=args.first().and_then(|a|a.to_str())else{return usage();};
-        if !matches!(command,"pair"|"install-pair"|"resume-pair"|"renew-allocation"|"status"|"install-check"|"activation-check"|"turn-preflight"|"recover-claim"|"recover-return"|"settle-return"|"consent-init"|"consent-reauthorize"|"consent-stop"){return usage();}
+        if command=="prepare-owner-root"{
+            if args.len()!=2{return usage();}
+            let root=PathBuf::from(&args[1]);
+            let title=wide("AEGIS Node - prepare private test workspace");
+            let text=wide("Create a NEW private local NTFS workspace for the verified Windows trial? Existing paths and ACLs will not be changed. No enrollment or work.");
+            if unsafe{MessageBoxW(ptr::null_mut(),text.as_ptr(),title.as_ptr(),0x1|0x30|0x100)}!=1{return 2;}
+            return if aegis_node_core::device::windows_runtime::prepare_owner_trial_workspace(&root){
+                println!("private_workspace_prepared=true execution_enabled=false");0
+            }else{eprintln!("workspace_unverified; preserve partial state and reconcile");1};
+        }
+        if !matches!(command,"pair"|"install-pair"|"resume-pair"|"renew-allocation"|"status"|"install-check"|"activation-check"|"trial-report"|"event-wake"|"turn-preflight"|"recover-claim"|"recover-return"|"settle-return"|"consent-init"|"consent-reauthorize"|"consent-stop"){return usage();}
         // No installation guard, Worker image, ledger, credential exchange
         // or network access is required to stop the canonical generation.
         if command=="consent-stop"{
@@ -138,6 +148,44 @@ mod windows{
                 Ok(())=>{println!("owner_consent_saved=true execution_enabled=false");0},
                 Err(HostError::Cancelled)=>2,
                 Err(_)=>{eprintln!("owner_consent_unverified execution_enabled=false");1}
+            };
+        }
+        if command=="trial-report"{
+            if args.len()!=11{return usage();}
+            let Some(i)=config(&args[1..10])else{return usage();};
+            let evidence=PathBuf::from(&args[10]);
+            let title=wide("AEGIS Node - report trial evidence");
+            let text=wide("Send only the verified package and CPU qualification hashes to the Hub for staff review? Capacity remains unknown. No work activation.");
+            if unsafe{MessageBoxW(ptr::null_mut(),text.as_ptr(),title.as_ptr(),0x1|0x30|0x100)}!=1{return 2;}
+            let Ok(mut host)=WindowsHost::open_installation(i)else{return 1;};
+            return match host.report_trial(&evidence,now){
+                Ok((m,a))=>{println!("trial_evidence_recorded=true build_manifest_sha256={m} qualification_aggregate_sha256={a} execution_enabled=false");0},
+                Err(_)=>{eprintln!("trial_evidence_unverified; do not retry automatically");1}
+            };
+        }
+        if command=="event-wake"{
+            // Diagnostic/supervised entry: the hint is only a sequence,
+            // not an execution grant. Actual stream integration is separate.
+            if args.len()!=14{return usage();}
+            let Some(i)=config(&args[1..10])else{return usage();};
+            let evidence=PathBuf::from(&args[10]);
+            let parsed=(||Some((args[11].to_str()?.parse::<u64>().ok()?,
+                args[12].to_str()?.parse::<u64>().ok()?,args[13].to_str()?.parse::<u64>().ok()?)))();
+            let Some((hint,memory,expiry))=parsed else{return usage();};
+            if hint==0||memory==0||expiry<=now()||expiry>aegis_node_core::admission::JSON_SAFE_MAX{return usage();}
+            let title=wide("AEGIS Node - supervised approved event");
+            let text=wide("Process this addressed event only if staff approval, actual qualification, original allocation and protected consent all match? A mission may be claimed and executed. Stop remains independent.");
+            if unsafe{MessageBoxW(ptr::null_mut(),text.as_ptr(),title.as_ptr(),0x1|0x30|0x100)}!=1{return 2;}
+            let Ok(mut host)=WindowsHost::open_installation(i)else{return 1;};
+            let limits=aegis_node_core::device::windows_runtime::FixedTurnLimits{
+                owner_cpu_us:aegis_node_core::admission::JSON_SAFE_MAX,memory_bytes:memory,
+                rate_basis_points:0,processors:0,observe_stop_us:0,burst_accounting_us:0,measured_at_ms:0,
+                qualification_expires_at_ms:expiry,consent_expires_at_ms:expiry};
+            return match host.wake_once(&evidence,Some(hint),limits,Default::default(),now,||true){
+                Ok(v)=>{println!("event_turn={v:?}");match v{
+                    aegis_node_connect_adapter::windows_host::WakeResult::Confirmed{..}|
+                    aegis_node_connect_adapter::windows_host::WakeResult::AlreadyConfirmed=>0,_=>3}},
+                Err(_)=>{eprintln!("event_turn_unverified; preserve original state");1}
             };
         }
         if command=="activation-check"{
@@ -232,7 +280,7 @@ mod windows{
         }
     }
     fn usage()->i32{
-        eprintln!("TEST ONLY: aegis-node-windows-host <install-check|install-pair|resume-pair|renew-allocation|pair|status|activation-check|turn-preflight|recover-claim|recover-return|settle-return|consent-init|consent-reauthorize> <key-dir> <receipt-dir> <ledger-dir> <worker-dir> <slot-tag-hex> <worker-sha256> <owner-id> <agent-id> <label> [evidence-dir for activation-check | issue-id for turn-preflight | lease-id for recover-return/settle-return | cpu-us expiry-ms max-leases for install-pair/resume-pair/renew-allocation | cpu-us expiry-ms for consent-init/consent-reauthorize] OR consent-stop <receipt-dir> <slot-tag-hex> <owner-id> <agent-id>");
+        eprintln!("TEST ONLY: aegis-node-windows-host <install-check|install-pair|resume-pair|renew-allocation|pair|status|activation-check|trial-report|event-wake|turn-preflight|recover-claim|recover-return|settle-return|consent-init|consent-reauthorize> <key-dir> <receipt-dir> <ledger-dir> <worker-dir> <slot-tag-hex> <worker-sha256> <owner-id> <agent-id> <label> [evidence-dir for activation-check/trial-report | evidence-dir hint-seq memory-bytes expiry-ms for event-wake | issue-id for turn-preflight | lease-id for recover-return/settle-return | cpu-us expiry-ms max-leases for install-pair/resume-pair/renew-allocation | cpu-us expiry-ms for consent-init/consent-reauthorize] OR consent-stop <receipt-dir> <slot-tag-hex> <owner-id> <agent-id> OR prepare-owner-root <new-workspace>");
         2
     }
     #[cfg(test)]mod tests{

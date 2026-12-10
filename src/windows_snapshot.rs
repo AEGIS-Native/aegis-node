@@ -97,6 +97,14 @@ fn read_bytes(f:&mut File)->Result<Vec<u8>>{
 // by ordinary file operations. The private installer ACL is still mandatory;
 // this is NOT a sandbox for adversarial same-user processes.
 pub(super) fn directory_chain(path:&Path)->Result<(Vec<File>,u32)>{
+    directory_chain_inner(path,true)
+}
+/// Only for provisioning a new protected child, not for opening data.
+/// Still pin the full non-reparse, fixed local NTFS ancestor chain.
+pub(super) fn provisioning_parent(path:&Path)->Result<(Vec<File>,u32)>{
+    directory_chain_inner(path,false)
+}
+fn directory_chain_inner(path:&Path,private_root:bool)->Result<(Vec<File>,u32)>{
     if !path.is_absolute(){return Err(StoreError::UntrustedDirectory);}
     let mut components=path.components();
     if !matches!(components.next(),Some(Component::Prefix(p))
@@ -118,7 +126,7 @@ pub(super) fn directory_chain(path:&Path)->Result<(Vec<File>,u32)>{
         volume=Some(info.volume);handles.push(f);
     }
     let dir=handles.last().ok_or(StoreError::UntrustedDirectory)?;
-    verify_private_acl(dir,true)?;
+    if private_root{verify_private_acl(dir,true)?;}
     let mut fs_name=[0u16;32];let mut flags=0;
     if unsafe{GetVolumeInformationByHandleW(dir.as_raw_handle(),std::ptr::null_mut(),0,
         std::ptr::null_mut(),std::ptr::null_mut(),&mut flags,fs_name.as_mut_ptr(),fs_name.len() as u32)}==0||

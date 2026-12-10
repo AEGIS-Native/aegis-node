@@ -30,6 +30,32 @@ pub fn create_fresh_runtime_roots(parent:&Path)->Option<FreshRuntimeRoots>{
 }
 
 
+/// Explicit fresh workspace provisioning. Only new directories are created;
+/// no existing ACL is changed and partial failure is never auto-cleaned.
+pub fn prepare_owner_trial_workspace(root:&Path)->bool{
+    let result=(||{
+        let parent=root.parent()?;
+        let name=root.file_name()?;
+        if name.is_empty()||!matches!(root.components().last(),Some(std::path::Component::Normal(_))){
+            return None;
+        }
+        let (_parents,volume)=super::windows_snapshot::provisioning_parent(parent).ok()?;
+        if !super::windows_snapshot::absent(root).ok()?{return None;}
+        super::windows_acl::create_private_directory(root).ok()?;
+        let (_root,actual)=super::windows_snapshot::directory_chain(root).ok()?;
+        if actual!=volume{return None;}
+        for name in ["data","package","evidence"]{
+            let child=root.join(name);
+            super::windows_acl::create_private_directory(&child).ok()?;
+            let (_child,actual)=super::windows_snapshot::directory_chain(&child).ok()?;
+            if actual!=volume{return None;}
+        }
+        create_fresh_runtime_roots(&root.join("data"))?;
+        Some(())
+    })();
+    result.is_some()
+}
+
 /// Holds validated owner-private roots and the expected Worker image.
 /// This is inspection, not signed package provenance or launch authority.
 pub struct InstallationGuard{
