@@ -153,6 +153,12 @@ mod windows{
                 Err(_)=>{eprintln!("return_receipt_unverified candidate_retained=true execution_enabled=false");1}
             };
         }
+        // Actual local power observation; diagnostic only. The runtime
+        // must keep the recovery latch and resample during actual work.
+        let power_policy=aegis_node_core::windows_power::ContinuousPowerPolicy::default();
+        let power=aegis_node_core::windows_power::PowerRecovery::default()
+            .check(power_policy,aegis_node_core::windows_power::observe());
+        println!("continuous_default=true owner_battery_minimum=unset power_gate={:?} execution_enabled=false",power);
         // Fresh node state and installed worker/ledger, never claim or
         // submit. No IDs, filesystem paths, slot tags or credentials printed.
         match host.inspect_selected(issue,now,20_000){
