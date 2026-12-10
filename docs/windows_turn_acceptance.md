@@ -30,8 +30,17 @@ owner-pinned dalek/sha2 closure before the approved offline build.
    usage, power/idle observation, synthetic local/Hub grants and synthetic
    completion markers (no real credentials, Hub claim or submit). Reopens
    the same ledger between turns; checks exact measured debit and tombstones.
-   This does NOT prove live idle admission: native idle observations expire
-   after 1 s, so the real admission/lease timing contract remains a gate.
+   Approved launch/runtime split (ATLAS MAIL-58EC9F14): fixture admission
+   samples expire after 1 s, matching the native observation TTL. The held
+   plan validates samples before durable admission; recheck before process
+   creation and first resume. Expiry before resume stops and retains debit.
+   Once resumed, original lease/grant/status/credential/device/qualification
+   deadlines bound the same invocation, with existing Job monitor, power,
+   CPU/memory and clock checks. No sample TTL inflation or new network cadence.
+   Pure CpuExecutionWindow regressions cover start expiry, running expiry,
+   unknown/insufficient evidence, safety denial and no deadline extension.
+   This is still a fixture grant/receipt gate, not live Hub admission or
+   independently measured qualification. No production mutation enabled.
    Inputs: AEGIS_TRIAL_RATE_BP,
    AEGIS_TRIAL_PROCESSORS, AEGIS_TRIAL_OBSERVE_STOP_US,
    AEGIS_TRIAL_BURST_US, AEGIS_TRIAL_MEASURED_AT_MS,
