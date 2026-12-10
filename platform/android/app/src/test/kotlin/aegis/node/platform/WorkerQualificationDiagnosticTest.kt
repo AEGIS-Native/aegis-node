@@ -18,7 +18,10 @@ class WorkerQualificationDiagnosticTest {
         assertEquals("Worker qualification: not extracted / missing worker",missing.text())
         assertTrue(WorkerQualificationDiagnostic.parse(4,1)!!.uncertain)
         assertTrue(WorkerQualificationDiagnostic.parse(15,0)!!.uncertain)
-        assertNull(WorkerQualificationDiagnostic.parse(16,0))
+        assertEquals("Worker qualification: resident memory limit exceeded [completion probe]; child signal 9",
+            WorkerQualificationDiagnostic.parse(16,0,1,2,9)!!.text())
+        assertEquals("resident memory measurement unavailable",WorkerQualificationDiagnostic.parse(17,0)!!.reason)
+        assertNull(WorkerQualificationDiagnostic.parse(18,0))
         assertNull(WorkerQualificationDiagnostic.parse(1,2))
     }
 }
