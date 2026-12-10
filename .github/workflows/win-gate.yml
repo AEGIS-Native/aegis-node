@@ -1,0 +1,46 @@
+name: win-gate
+# AKI MAIL-76741C3C / ATLAS: targeted regression of 9e2d5bd4 + .gitattributes: compile + package-trial.ps1 on a hosted runner (DEFAULT checkout, autocrlf left alone) + aggregator fixtures (synthesized v2 reports from the five measured value sets). No measurement, no VM, no signing, no install.
+on:
+  push:
+    branches: ['rex/ci-win-**']
+permissions: { contents: read }
+jobs:
+  win:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: line endings and source hash under the default checkout
+        shell: pwsh
+        run: |
+          git config --get core.autocrlf
+          git ls-files --eol platform/windows/qualify_cpu.rs
+          git check-attr -a platform/windows/qualify_cpu.rs
+          'FILE_SHA256 ' + (Get-FileHash platform/windows/qualify_cpu.rs -Algorithm SHA256).Hash.ToLowerInvariant()
+          'BLOB ' + (git rev-parse HEAD:platform/windows/qualify_cpu.rs)
+          'HEAD ' + (git rev-parse HEAD)
+      - name: fetch locked crates because package-trial builds offline
+        shell: pwsh
+        run: |
+          cargo fetch --locked --manifest-path connect_adapter/Cargo.toml
+          cargo fetch --locked --manifest-path platform/fixed-worker/Cargo.toml
+          'FETCH_RC=' + $LASTEXITCODE
+      - name: package-trial.ps1 exact HEAD x86_64-pc-windows-msvc TEST-ONLY unsigned
+        id: pkg
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $h=(git rev-parse HEAD).Trim()
+          ./platform/windows/package-trial.ps1 -ExpectedHead $h -Target x86_64-pc-windows-msvc -OutDir "$env:RUNNER_TEMP\pkg"
+          'PACKAGE_RC=' + $LASTEXITCODE
+          Get-ChildItem "$env:RUNNER_TEMP\pkg" -Recurse -File | Where-Object { $_.Name -match 'BUILD-MANIFEST|TEST-ONLY.zip|qualify_cpu|aegis-node-' } | ForEach-Object { 'PKGFILE ' + $_.Name + ' size=' + $_.Length + ' sha256=' + (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
+          Get-Content "$env:RUNNER_TEMP\pkg\AEGISNode-Windows-TEST-ONLY\BUILD-MANIFEST.json"
+      - name: run the qualifier once - hosted runner is nested so it must refuse (informational)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP\pkg\AEGISNode-Windows-TEST-ONLY\qualify_cpu.exe" --rate 5000 --trials 5 --limit 250000
+          'QUALIFIER_RC=' + $LASTEXITCODE
+      - name: aggregator fixture regression
+        shell: pwsh
+        run: ./ci_fixtures/aggtest2.ps1
