@@ -2,7 +2,7 @@
 //! (`probe_fixed_worker` + `execute_personal_fixed_held` + `wait4`),
 //! decision 29042 `CpuSupply::OwnerAllocated`, fail-closed device open/create,
 //! and original receipt recovery.
-use crate::{artifact, execute_personal_fixed_held, probe_fixed_worker_with_duty, FixedWorkerProbe, ProbeOutcome};
+use crate::{artifact, execute_personal_fixed_held, probe_fixed_worker_diagnosed, FixedWorkerProbe, ProbeOutcome, ProbeFailure, ANDROID_FIXED_QUALIFIED_CPU_US};
 use aegis_node_connect_adapter::{
     android_turn_wire::{make_consent, recover_binding, Call, Host, HostLocal, HostSafety, TurnRequest},
     node_enrollment::{EnrollmentBinding, StatusEvidence},
@@ -47,7 +47,7 @@ static PROBE_CACHE: Mutex<Option<FixedWorkerProbe>> = Mutex::new(None);
 // durable hold, consent, lease and receipt verification remain authoritative.
 fn cpu_selection_reason(parallel:bool,required:u64,owner:u64,remaining:u64)->u8{
     if parallel{4}else if required==0{1}else if required>owner{5}
-    else if required>remaining{6}else{0}
+    else if required>remaining{6}else if required!=ANDROID_FIXED_QUALIFIED_CPU_US{11}else{0}
 }
 fn invalidate_probe() {
     if let Ok(mut guard) = PROBE_CACHE.lock() {
@@ -151,17 +151,18 @@ fn acquire_or_probe(
     match reusable {
         Some(cached) => Ok(cached),
         None => {
-            let ProbeOutcome::Verified(fresh) = probe_fixed_worker_with_duty(
-                native_dir,
-                memory_bytes,
-                diagnostic_budget_cpu_us,
-                || host.clock_ms(),
-                || host.stop_clear(),
-                || host_duty(host),
-            ) else {
-                return Err(());
-            };
-            Ok(fresh)
+            let (outcome,reason)=probe_fixed_worker_diagnosed(
+                native_dir,memory_bytes,diagnostic_budget_cpu_us,
+                ||host.clock_ms(),||host.stop_clear(),||host_duty(host));
+            match outcome{
+                ProbeOutcome::Verified(fresh)=>Ok(fresh),
+                other=>{
+                    // Do not retry an uncertain child. The UI can distinguish
+                    // a known unavailable proof from an unresolved outcome.
+                    let _=host.op(22,&[reason as u8, u8::from(matches!(other,ProbeOutcome::Uncertain))],0);
+                    Err(())
+                }
+            }
         }
     }
 }
@@ -456,6 +457,7 @@ fn run_turn(host: Host, raw: &[u8], stage: &mut TurnStage) -> Result<i32, ()> {
             .is_none()
         {
             probe.invalidate();
+            let _=host.op(22,&[ProbeFailure::ImageChanged as u8,0],0);
             return Err(());
         }
         return execute_and_dispatch(
@@ -521,6 +523,7 @@ fn run_turn(host: Host, raw: &[u8], stage: &mut TurnStage) -> Result<i32, ()> {
     let now = host.clock_ms();
     let Some(_) = probe.android_evidence(native_dir, r.memory_bytes, selected.required_cpu_us(), supply, now) else {
         probe.invalidate();
+        let _=host.op(22,&[ProbeFailure::ImageChanged as u8,0],0);
         return Err(());
     };
     let consent = make_consent(host, &binding, &r);
@@ -654,7 +657,8 @@ mod tests {
 
     #[test]
     fn local_cpu_screen_never_admits_over_owner_or_remaining_limit(){
-        assert_eq!(cpu_selection_reason(false,2,10,10),0);
+        assert_eq!(cpu_selection_reason(false,2_000_000,10_000_000,10_000_000),0);
+        assert_eq!(cpu_selection_reason(false,3_000_000,10_000_000,10_000_000),11);
         assert_eq!(cpu_selection_reason(true,2,10,10),4);
         assert_eq!(cpu_selection_reason(false,11,10,10),5);
         assert_eq!(cpu_selection_reason(false,9,10,8),6);
