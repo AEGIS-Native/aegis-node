@@ -244,6 +244,31 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
     // Never mkdirs with the platform umask or alter existing permissions here.
     fun cpuStoreDir(): File = File(dir, "cpu-device-v1")
 
+    /** Permission-only repair, NOT a reset. Called only by the explicit
+     * stopped-owner action after authenticated status recovery. A nonempty
+     * namespace (even lock-only), unknown permissions or absent directory
+     * is never altered. Keep the inode, identity, and all files unchanged. */
+    fun repairEmptyCpuDirectoryPermissions(): Boolean = locked {
+        val root=cpuStoreDir()
+        val before=Os.lstat(root.absolutePath)
+        check(OsConstants.S_ISDIR(before.st_mode) && before.st_uid==android.os.Process.myUid())
+        val fd=Os.open(root.absolutePath,OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW,0)
+        try {
+            val pinned=Os.fstat(fd)
+            check(OsConstants.S_ISDIR(pinned.st_mode) && pinned.st_uid==before.st_uid &&
+                pinned.st_dev==before.st_dev && pinned.st_ino==before.st_ino)
+            check(root.list()?.isEmpty()==true)
+            // Only restrict this exact existing empty directory; no file,
+            // allocation, credential or receipt is created/deleted/moved.
+            if ((pinned.st_mode and 511)!=448) Os.fchmod(fd,448) // 0700
+            val after=Os.fstat(fd);val named=Os.lstat(root.absolutePath)
+            check((after.st_mode and 511)==448 && after.st_uid==before.st_uid &&
+                named.st_dev==after.st_dev && named.st_ino==after.st_ino &&
+                root.list()?.isEmpty()==true)
+            Os.fsync(fd);syncDir();true
+        } finally { Os.close(fd) }
+    }
+
     /** Seal the independent STANDARD agent credential in noBackupFilesDir via AndroidKeyStore AES-GCM.
      * Never written to logs, SharedPreferences, or backups. */
     fun storeAgentCredential(record: ByteArray) = locked {

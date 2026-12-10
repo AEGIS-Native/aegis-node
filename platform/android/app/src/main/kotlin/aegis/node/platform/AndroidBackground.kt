@@ -25,6 +25,8 @@ internal object AndroidBackground {
     val turns = BackgroundTurnGate()
     @Volatile var serviceActive = false
         private set
+    @Volatile var ledgerRepairActive=false
+        private set
     @Volatile var foregroundConfirmed=false
         private set
     fun confirmForeground() { foregroundConfirmed=true }
@@ -60,7 +62,7 @@ internal object AndroidBackground {
     ): Boolean = synchronized(lock) {
         val p = prefs(c)
         val old = p.getLong("generation",0)
-        if (serviceActive || old < 0 || old >= Long.MAX_VALUE - 1 || !ContinuousAllocation.valid(cpuMinutes)) return@synchronized false
+        if (serviceActive || ledgerRepairActive || old < 0 || old >= Long.MAX_VALUE - 1 || !ContinuousAllocation.valid(cpuMinutes)) return@synchronized false
         val policy = BackgroundPolicy(old + 1,battery,charging,saver,memory)
         if (!policy.valid()) return@synchronized false
         if (!p.edit().putBoolean("enabled",true).putString("runner","foreground-v1").putLong("generation",policy.generation)
@@ -93,6 +95,45 @@ internal object AndroidBackground {
         scheduler(c)?.cancel(JOB)
         c.stopService(Intent(c,NodeForegroundService::class.java))
         committed
+    }
+    /** One stopped, explicitly requested, permission-only repair. The
+     * runner gate excludes a still-reaping service; no restart or claim. */
+    fun repairEmptyLedgerPermissions(c: Context): String {
+        val token=synchronized(lock) {
+            if (serviceActive || ledgerRepairActive || read(c)!=null) return "Pause and let the service stop first"
+            val slot=turns.acquire() ?: return "Previous native worker is still stopping"
+            ledgerRepairActive=true;slot
+        }
+        return try {
+            val base=java.io.File(c.noBackupFilesDir,"aegis-enrollment-v1")
+            val slot=java.io.File(base,"node_id")
+            check(slot.isFile && slot.length() in 1L..64L)
+            val local=slot.readText(Charsets.UTF_8).trim()
+            check(local.matches(Regex("nod_[0-9a-f]{16}")))
+            val vault=AndroidEnrollmentVault(c,local)
+            check(vault.hasExistingNode() && vault.hasAgentCredential())
+            val meta=org.json.JSONObject(java.io.File(base,"meta.json").readText(Charsets.UTF_8))
+            val owner=meta.getString("owner_id");val agent=meta.getString("agent_id")
+            val node=meta.optString("node_id","").ifEmpty{local}
+            check(owner.matches(Regex("own_[0-9a-f]{16}")) && agent.matches(Regex("agt_[0-9a-f]{16}")) &&
+                node.matches(Regex("nod_[0-9a-f]{16}")))
+            val host=AndroidEnrollmentHost(vault,AndroidConnectEnrollment(ConnectCodeParser.STAGING_ORIGIN))
+            val req=org.json.JSONObject().put("origin",ConnectCodeParser.STAGING_ORIGIN)
+                .put("owner_id",owner).put("agent_id",agent).put("node_id",node)
+                .toString().toByteArray(Charsets.UTF_8)
+            host.recoverStatus(req)
+            synchronized(lock) {
+                check(!serviceActive && read(c)==null && !token.get())
+                check(vault.repairEmptyCpuDirectoryPermissions())
+            }
+            "Empty ledger directory permissions verified; no records or allocation reset. Start only after review."
+        } catch (_: Exception) {
+            "Repair refused; existing data preserved. Nonempty, missing or ambiguous ledger requires reconciliation."
+        } catch (_: LinkageError) {
+            "Repair unavailable; existing data preserved"
+        } finally {
+            synchronized(lock) { turns.release(token);ledgerRepairActive=false }
+        }
     }
     fun serviceFinished(c: Context, expected: BackgroundPolicy, reason: String?) = synchronized(lock) {
         serviceActive = false

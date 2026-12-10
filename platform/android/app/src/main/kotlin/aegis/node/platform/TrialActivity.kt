@@ -341,6 +341,8 @@ class TrialActivity : Activity() {
         limitsCard.addView(charging)
         limitsCard.addView(saver)
         limitsCard.addView(actionRow)
+        val repairBtn=Button(this).apply { text="Repair node ledger (empty folder permissions only)" }
+        limitsCard.addView(repairBtn)
         limitsCard.addView(limitsFeedback)
         body.addView(limitsCard)
 
@@ -529,7 +531,8 @@ class TrialActivity : Activity() {
 
             val isRunning = AndroidBackground.serviceActive
             enableBtn.text = if (isRunning) "Enabled" else "Start"
-            enableBtn.isEnabled = !isRunning
+            enableBtn.isEnabled = !isRunning && !AndroidBackground.ledgerRepairActive
+            repairBtn.isEnabled = !isRunning && !AndroidBackground.ledgerRepairActive && AndroidBackground.current(this)==null
             pauseBtn.isEnabled = isRunning || AndroidBackground.current(this)!=null
 
             val nodeId = AndroidEnrollmentVault.loadOrCreateNodeId(this)
@@ -607,6 +610,25 @@ class TrialActivity : Activity() {
             }
             showResult(limitsFeedback, msg)
             refresh()
+        }
+
+        repairBtn.setOnClickListener {
+            hideKeyboard()
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Repair node ledger permissions")
+                .setMessage("Only an existing empty app-private CPU ledger folder may have its permissions restricted. No record, key, receipt or allocation is deleted or reset. Stop the service first. Nonempty or ambiguous state is refused.")
+                .setNegativeButton("Cancel",null)
+                .setPositiveButton("Repair") { _,_ ->
+                    repairBtn.isEnabled=false
+                    enableBtn.isEnabled=false
+                    ioExecutor.execute {
+                        val result=AndroidBackground.repairEmptyLedgerPermissions(this@TrialActivity)
+                        runOnUiThread {
+                            showResult(limitsFeedback,result)
+                            refresh()
+                        }
+                    }
+                }.show()
         }
 
         enrollBtn.setOnClickListener {
