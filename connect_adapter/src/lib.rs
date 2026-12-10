@@ -35,6 +35,8 @@ mod windows_https;
 pub mod windows_host;
 #[cfg(windows)]
 mod windows_owner_consent;
+#[cfg(any(windows,test))]
+mod windows_trial_evidence;
 
 #[cfg(unix)]
 pub mod personal_cpu;

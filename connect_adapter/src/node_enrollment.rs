@@ -63,6 +63,7 @@ impl WindowsActivationEvidence{
     }
     /// Compare only independently verified local bytes, never values copied
     /// from the approval record. This is one prerequisite, not a grant.
+    pub(crate) fn approved_at(&self)->u64{self.approved_at}
     pub(crate) fn matches_local(&self,manifest:&str,aggregate:&str)->bool{
         Self::hash_ok(manifest)&&Self::hash_ok(aggregate)&&
             self.build_manifest_sha256==manifest&&self.qualification_aggregate_sha256==aggregate
