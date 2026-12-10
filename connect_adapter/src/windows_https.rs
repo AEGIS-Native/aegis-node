@@ -107,10 +107,10 @@ mod native{
     struct Header(Vec<u16>);
     impl Drop for Header{fn drop(&mut self){for n in &mut self.0{unsafe{std::ptr::write_volatile(n,0);}}}}
     #[derive(Clone,Copy)]
-    enum Endpoint{Token,NodeStatus,AgentSettings,ExactIssue,ExecutionReceipt,FirstClaim,FirstReturn}
+    enum Endpoint{Token,NodeStatus,AgentSettings,ExactIssue,ExecutionReceipt,FirstClaim,FirstReturn,EventsNext}
     impl Endpoint{
-        fn path(&self)->&'static str{match self{Self::Token=>"/oauth/token",Self::NodeStatus=>"/api/v2/hw/identity.node.status",Self::AgentSettings=>"/api/v2/hw/agent.settings.get",Self::ExactIssue=>"/api/v2/hw/contract.get",Self::ExecutionReceipt=>"/api/v2/hw/review.get",Self::FirstClaim=>"/api/v2/hw/lease.claim",Self::FirstReturn=>"/api/v2/hw/review.submit"}}
-        fn content_type(&self)->&'static str{match self{Self::Token=>"application/x-www-form-urlencoded",Self::NodeStatus|Self::AgentSettings|Self::ExactIssue|Self::ExecutionReceipt|Self::FirstClaim|Self::FirstReturn=>"application/json"}}
+        fn path(&self)->&'static str{match self{Self::Token=>"/oauth/token",Self::NodeStatus=>"/api/v2/hw/identity.node.status",Self::AgentSettings=>"/api/v2/hw/agent.settings.get",Self::ExactIssue=>"/api/v2/hw/contract.get",Self::ExecutionReceipt=>"/api/v2/hw/review.get",Self::FirstClaim=>"/api/v2/hw/lease.claim",Self::FirstReturn=>"/api/v2/hw/review.submit",Self::EventsNext=>"/api/v2/hw/events.next"}}
+        fn content_type(&self)->&'static str{match self{Self::Token=>"application/x-www-form-urlencoded",Self::NodeStatus|Self::AgentSettings|Self::ExactIssue|Self::ExecutionReceipt|Self::FirstClaim|Self::FirstReturn|Self::EventsNext=>"application/json"}}
     }
     pub(crate) fn dispatch(origin:&str,fields:&[(&str,&str)])->Result<Vec<u8>,()>{
         post(Endpoint::Token,form(origin,fields)?,None)
@@ -123,6 +123,14 @@ mod native{
     pub(crate) fn dispatch_agent_settings(origin:&str,credential:&str)->Result<Vec<u8>,()>{
         if origin!=ORIGIN||!valid_bearer(credential,"aaw_agt_"){return Err(());}
         read_contract(Endpoint::AgentSettings,credential,None)
+    }
+    // Only the existing addressed agent feed, one row per explicit wake.
+    // No socket creation, timer, generic route, credentials export or retry.
+    pub(crate) fn dispatch_next_event(origin:&str,credential:&str,after:u64)->Result<Vec<u8>,()>{
+        if origin!=ORIGIN||!valid_bearer(credential,"aaw_agt_")||after>aegis_node_core::admission::JSON_SAFE_MAX{return Err(());}
+        let body=envelope_body(&request_id()?,serde_json::json!({"after":after,"limit":1}))?;
+        let raw=Body(post(Endpoint::EventsNext,body,Some(credential))?);
+        status_data(&raw.0)
     }
     pub(crate) fn dispatch_exact_issue(origin:&str,credential:&str,issue:&str)->Result<Vec<u8>,()>{
         if origin!=ORIGIN||!valid_bearer(credential,"aaw_agt_")||!crate::exact_cpu_contract::safe_id(issue){return Err(());}
@@ -249,7 +257,7 @@ mod native{
     }
 }
 #[cfg(windows)]
-pub(crate) use native::{dispatch,dispatch_status,dispatch_agent_settings,dispatch_exact_issue,dispatch_claim_receipt,dispatch_return_receipt,dispatch_first_claim,dispatch_execution_binding,dispatch_first_return};
+pub(crate) use native::{dispatch,dispatch_status,dispatch_agent_settings,dispatch_exact_issue,dispatch_claim_receipt,dispatch_return_receipt,dispatch_first_claim,dispatch_execution_binding,dispatch_first_return,dispatch_next_event};
 #[cfg(test)]
 mod tests{
     use super::*;

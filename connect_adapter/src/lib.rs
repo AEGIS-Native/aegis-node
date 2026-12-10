@@ -37,6 +37,8 @@ pub mod windows_host;
 mod windows_owner_consent;
 #[cfg(any(windows,test))]
 mod windows_trial_evidence;
+#[cfg(any(windows,test))]
+mod windows_event_turn;
 
 #[cfg(unix)]
 pub mod personal_cpu;
