@@ -1,0 +1,49 @@
+name: win-package
+# AKI MAIL-768BAC1F / Founder: package-only build of aegis-node c9382aeef3c20ada3119e0f2d9054d9a0486e793 (TEST-ONLY, unsigned, execution=false, qualification=false). No suites, no qualification, no signing, no install. The product is checked out clean in its own directory; this file lives outside it.
+on:
+  push:
+    branches: ['rex/ci-pkg-**']
+permissions: { contents: read }
+jobs:
+  pkg:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: product checkout at the exact head, default line endings
+        uses: actions/checkout@v4
+        with:
+          repository: AEGIS-Native/aegis-node
+          ref: c9382aeef3c20ada3119e0f2d9054d9a0486e793
+          path: product
+          fetch-depth: 1
+      - name: source identity
+        shell: pwsh
+        working-directory: product
+        run: |
+          'HEAD ' + (git rev-parse HEAD)
+          'STATUS ' + ((git status --porcelain --untracked-files=normal | Measure-Object).Count)
+          git ls-files --eol platform/windows/qualify_cpu.rs
+          'SRC_SHA256 ' + (Get-FileHash platform/windows/qualify_cpu.rs -Algorithm SHA256).Hash.ToLowerInvariant()
+      - name: locked fetch then offline package build
+        shell: pwsh
+        working-directory: product
+        run: |
+          cargo fetch --locked --manifest-path connect_adapter/Cargo.toml
+          cargo fetch --locked --manifest-path platform/fixed-worker/Cargo.toml
+          rustc -vV
+          $out="$env:RUNNER_TEMP\pkg"
+          ./platform/windows/package-trial.ps1 -ExpectedHead c9382aeef3c20ada3119e0f2d9054d9a0486e793 -Target x86_64-pc-windows-msvc -OutDir $out 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\package-build.log"
+          if(-not (Test-Path "$out\AEGISNode-Windows-x86_64-pc-windows-msvc-TEST-ONLY.zip")){ throw 'package missing' }
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\keep" | Out-Null
+          Copy-Item "$out\AEGISNode-Windows-x86_64-pc-windows-msvc-TEST-ONLY.zip" "$env:RUNNER_TEMP\keep\"
+          Copy-Item "$out\AEGISNode-Windows-TEST-ONLY\BUILD-MANIFEST.json" "$env:RUNNER_TEMP\keep\"
+          Copy-Item "$env:RUNNER_TEMP\package-build.log" "$env:RUNNER_TEMP\keep\"
+          Get-ChildItem "$env:RUNNER_TEMP\keep" | ForEach-Object { 'KEEP ' + $_.Name + ' size=' + $_.Length + ' sha256=' + (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
+          Get-Content "$out\AEGISNode-Windows-TEST-ONLY\BUILD-MANIFEST.json"
+      - name: retain
+        uses: actions/upload-artifact@v4
+        with:
+          name: aegis-node-windows-trial-c9382aee
+          path: ${{ runner.temp }}/keep/*
+          retention-days: 30
+          if-no-files-found: error
