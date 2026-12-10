@@ -1,0 +1,92 @@
+name: ne13-gate
+# REX 12-10 (AKI OPS-006 MAIL-88D864BD, Founder: org Actions minutes remain; no new GCP cost): ONE bounded run of the exact Native head on a hosted Linux runner:
+# root + connect_adapter + fixed-worker host tests, then the Android arm64 native build and the Gradle debug APK + JVM unit tests, with the SAME pinned toolchain as the
+# gcpbuild android lane (ci/android_pins.json = /srv/aegis-home/tools/gcpbuild/android_pins.json, every archive sha256-verified). TEST-ONLY; the APK is unsigned debug;
+# signing stays on the REX host. Artifact retention 1 day. No cache, no secrets, no deploy.
+on:
+  push:
+    branches: ['rex/ci-ne13-**']
+permissions: { contents: read }
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: exact head
+        run: |
+          git rev-parse HEAD; git log -1 --format=%P
+          sha256sum ci/android_pins.json
+      - name: host tests (root, connect_adapter, fixed-worker)
+        run: |
+          set -o pipefail
+          rustc -V; cargo -V
+          for d in . connect_adapter platform/fixed-worker; do
+            echo "=== cargo test --locked in $d"
+            (cd "$d" && cargo test --locked 2>&1 | tee "$RUNNER_TEMP/test_$(echo "$d" | tr '/.' '__').log" | grep -E "^test result|^error|FAILED|panicked" ) || echo "TEST_FAIL $d"
+          done
+          echo "HOST_TEST_SUMMARY"; grep -h "^test result" "$RUNNER_TEMP"/test_*.log
+      - name: pinned Android toolchain (sha256-verified)
+        run: |
+          set -eu
+          SDK=$HOME/android-sdk; mkdir -p "$SDK" "$HOME/dl"
+          python3 - <<'PY' > "$HOME/pins.tsv"
+          import json
+          p = json.load(open("ci/android_pins.json"))
+          g = p["gradle"]
+          print("\t".join(["gradle", g["url"], g["sha256"], "-", "gradle-" + g["version"]]))
+          for s in p["sdk"]:
+              print("\t".join(["sdk", s["url"], s["sha256"], s["top"] or "-", s["dest"]]))
+          PY
+          while IFS=$'\t' read -r kind url sha top dest; do
+            f=$HOME/dl/$(basename "$url")
+            curl -fsSL --proto '=https' --retry 3 --max-time 1500 -o "$f" "$url"
+            got=$(sha256sum "$f" | cut -d' ' -f1)
+            [ "$got" = "$sha" ] || { echo "PIN_SHA_MISMATCH $(basename "$url") want=$sha got=$got"; exit 1; }
+            tmp=$(mktemp -d); unzip -q "$f" -d "$tmp"
+            if [ "$kind" = gradle ]; then mv "$tmp/$dest" "$HOME/$dest"
+            else mkdir -p "$SDK/$(dirname "$dest")"; if [ "$top" = - ]; then mv "$tmp" "$SDK/$dest"; else mv "$tmp/$top" "$SDK/$dest"; fi; fi
+            rm -f "$f"; echo "PIN_OK $(basename "$url") $sha"
+          done < "$HOME/pins.tsv"
+          mkdir -p "$SDK/licenses"; python3 -c 'import json;print("\n".join(json.load(open("ci/android_pins.json"))["licenses"]))' > "$SDK/licenses/android-sdk-license"
+          NDK=$(python3 -c 'import json;print(json.load(open("ci/android_pins.json"))["ndk_dest"])')
+          echo "SDK=$SDK" >> "$GITHUB_ENV"; echo "ANDROID_NDK_HOME=$SDK/$NDK" >> "$GITHUB_ENV"
+          echo "GRADLE_BIN=$(ls -d "$HOME"/gradle-*/bin/gradle | head -1)" >> "$GITHUB_ENV"
+          ls "$SDK" "$SDK/ndk" 2>&1 | head
+      - name: Rust android targets + locked crates
+        run: |
+          set -eu
+          TC=$(python3 -c 'import json;print(json.load(open("ci/android_pins.json"))["rust"]["toolchain"])')
+          rustup toolchain install "$TC" --profile minimal -t aarch64-linux-android x86_64-linux-android
+          rustup default "$TC"; rustc -V
+          cargo fetch --locked --manifest-path platform/fixed-worker/Cargo.toml
+      - name: native arm64 build + Gradle assembleDebug testDebugUnitTest
+        run: |
+          set -o pipefail
+          export ANDROID_HOME="$SDK" ANDROID_SDK_ROOT="$SDK" AEGIS_ANDROID_ABI=arm64-v8a JAVA_HOME="$JAVA_HOME_17_X64"
+          export AEGIS_NATIVE_OUT="$RUNNER_TEMP/native"
+          bash platform/build-native.sh android 2>&1 | tail -15
+          cd platform/android
+          "$GRADLE_BIN" --no-daemon --console=plain --max-workers=1 -PaegisAbi=arm64-v8a -PaegisNativeDir="$AEGIS_NATIVE_OUT/ndk" assembleDebug testDebugUnitTest 2>&1 | tail -40
+      - name: evidence (JUnit totals, APK report)
+        run: |
+          set -eu
+          python3 - platform/android <<'PY'
+          import glob, sys, xml.etree.ElementTree as ET
+          t = f = 0
+          for p in glob.glob(sys.argv[1] + "/**/build/test-results/**/TEST-*.xml", recursive=True):
+              r = ET.parse(p).getroot()
+              t += int(r.get("tests", 0)); f += int(r.get("failures", 0)) + int(r.get("errors", 0))
+          print("ANDROID_TESTS pass=%d fail=%d" % (t - f, f))
+          PY
+          apk=$(find platform/android -path '*/build/outputs/apk/debug/*.apk' -type f | sort | head -1)
+          mkdir -p "$RUNNER_TEMP/out"; cp "$apk" "$RUNNER_TEMP/out/unsigned-debug.apk"
+          echo "APK size=$(stat -c %s "$apk") sha256=$(sha256sum "$apk" | cut -d' ' -f1)"
+          AAPT2=$(ls "$SDK"/build-tools/*/aapt2 | head -1)
+          "$AAPT2" dump badging "$apk" | grep -E '^(package|sdkVersion|targetSdkVersion|native-code)' || true
+          unzip -Z1 "$apk" | grep -E '^lib/' || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ne13-unsigned-debug-apk
+          path: ${{ runner.temp }}/out/unsigned-debug.apk
+          retention-days: 1
