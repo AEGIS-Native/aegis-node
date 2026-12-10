@@ -1,0 +1,2 @@
+# qualify_cpu.rs is hashed by the qualification receipts: never convert its line endings on checkout
+platform/windows/qualify_cpu.rs -text
