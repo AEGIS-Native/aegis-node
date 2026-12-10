@@ -40,6 +40,33 @@ struct Node{
     public_key_b64:String,public_fingerprint:String,key_generation:u64,status:String,credential_id:String,
     created_at:u64,updated_at:u64,#[serde(deserialize_with="required_nullable")] rotated_at:Option<u64>,
     #[serde(deserialize_with="required_nullable")] revoked_at:Option<u64>,
+    // Only the authenticated status of an explicitly approved Windows
+    // node may carry this optional record. Old responses remain valid.
+    #[serde(default)] activation:Option<WindowsActivationEvidence>,
+}
+#[derive(Debug,Clone,PartialEq,Eq,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WindowsActivationEvidence{
+    node_id:String,owner_id:String,build_manifest_sha256:String,
+    qualification_aggregate_sha256:String,approved_by:String,
+    decision_ref:String,approved_at:u64,
+}
+impl WindowsActivationEvidence{
+    fn hash_ok(s:&str)->bool{s.len()==64&&s.bytes().all(lower_hex)&&s.bytes().any(|b|b!=b'0')}
+    fn reference_ok(s:&str)->bool{!s.is_empty()&&s.len()<=128&&s.trim()==s&&!s.chars().any(char::is_control)}
+    fn valid_for(&self,n:&Node,received:u64)->bool{
+        n.platform=="windows"&&n.agent_id.is_some()&&self.node_id==n.node_id&&self.owner_id==n.owner_id&&
+            Self::hash_ok(&self.build_manifest_sha256)&&Self::hash_ok(&self.qualification_aggregate_sha256)&&
+            Self::reference_ok(&self.approved_by)&&Self::reference_ok(&self.decision_ref)&&
+            self.approved_at>=n.created_at&&self.approved_at<=received&&
+            n.rotated_at.is_none_or(|t|self.approved_at>=t)
+    }
+    /// Compare only independently verified local bytes, never values copied
+    /// from the approval record. This is one prerequisite, not a grant.
+    pub(crate) fn matches_local(&self,manifest:&str,aggregate:&str)->bool{
+        Self::hash_ok(manifest)&&Self::hash_ok(aggregate)&&
+            self.build_manifest_sha256==manifest&&self.qualification_aggregate_sha256==aggregate
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,6 +93,13 @@ pub struct StatusEvidence{pub checked_at_ms:u64,pub expires_at_ms:u64}
 /// existing bounded check cadence; this function performs no network call.
 pub fn validate_status(raw_data:&[u8],binding:&EnrollmentBinding,request_started_ms:u64,
     received_ms:u64,max_roundtrip_ms:u64)->Result<StatusEvidence,EnrollmentError>{
+    validate_status_with_activation(raw_data,binding,request_started_ms,received_ms,max_roundtrip_ms)
+        .map(|(status,_)|status)
+}
+/// One parse of the existing authenticated status. No new transport call,
+/// cached grant, local approval source or automatic activation.
+pub(crate) fn validate_status_with_activation(raw_data:&[u8],binding:&EnrollmentBinding,request_started_ms:u64,
+    received_ms:u64,max_roundtrip_ms:u64)->Result<(StatusEvidence,Option<WindowsActivationEvidence>),EnrollmentError>{
     let deny=EnrollmentError::Invalid;
     if raw_data.len()>16384||request_started_ms==0||received_ms<request_started_ms||
         received_ms>JSON_SAFE_MAX||max_roundtrip_ms==0||max_roundtrip_ms>60_000||
@@ -89,7 +123,8 @@ pub fn validate_status(raw_data:&[u8],binding:&EnrollmentBinding,request_started
     if tail.len()!=12||!tail.bytes().all(lower_hex){return Err(deny);}
     // Age starts at request initiation, not at completion. A slow response
     // cannot extend the freshness window.
-    Ok(StatusEvidence{checked_at_ms:request_started_ms,expires_at_ms:r.expires_at})
+    if n.activation.as_ref().is_some_and(|a|!a.valid_for(n,received_ms)){return Err(deny);}
+    Ok((StatusEvidence{checked_at_ms:request_started_ms,expires_at_ms:r.expires_at},d.node.activation))
 }
 pub(super) fn id(s:&str,prefix:&str)->bool{
     s.strip_prefix(prefix).is_some_and(|v|v.len()==16&&v.bytes().all(lower_hex))
@@ -135,7 +170,7 @@ fn validate_initial_record(raw_data:&[u8],expected:&DeviceIdentity,public_key_b6
     let d:Data=serde_json::from_slice(raw_data).map_err(|_|EnrollmentError::Invalid)?;
     let n=&d.node;let r=&d.credential_record;
     let fp=fingerprint(expected.public_key_fingerprint);
-    if d.bound_tenant!=expected.owner||n.owner_id!=expected.owner||r.owner_id!=expected.owner||
+    if n.activation.is_some()||d.bound_tenant!=expected.owner||n.owner_id!=expected.owner||r.owner_id!=expected.owner||
         n.node_id!=expected.node||r.node_id!=expected.node||
         n.agent_id!=expected.agent||r.agent_id!=expected.agent||
         n.platform!=platform.wire()||n.public_key_b64!=public_key_b64||r.public_key_b64!=public_key_b64||
@@ -233,6 +268,35 @@ mod tests{
         assert!(validate_status(status.to_string().as_bytes(),&b,110,170,60).is_err());
         assert!(validate_status(status.to_string().as_bytes(),&b,110,109,60).is_err());
         assert!(validate_status(status.to_string().as_bytes(),&b,199,200,60).is_err());
+    }
+    #[test]
+    fn windows_activation_is_optional_and_bound_to_exact_status_and_local_hashes(){
+        let(mut x,mut v)=fixture();let mut s=Store::default();
+        x.agent=Some(format!("agt_{}","7".repeat(16)));
+        v["node"]["agent_id"]=json!(x.agent);v["credential_record"]["agent_id"]=json!(x.agent);
+        let mut b=accept(&x,&v,&mut s).unwrap();b.platform=Platform::Windows;
+        v["node"]["platform"]=json!("windows");
+        let mut w=json!({"node":v["node"],"credential_record":v["credential_record"]});
+        let raw=|v:&Value|v.to_string().into_bytes();
+        assert!(validate_status_with_activation(&raw(&w),&b,110,111,60).unwrap().1.is_none());
+        let manifest="a".repeat(64);let aggregate="b".repeat(64);
+        w["node"]["activation"]=json!({"node_id":x.node,"owner_id":x.owner,
+            "build_manifest_sha256":manifest,"qualification_aggregate_sha256":aggregate,
+            "approved_by":"ATLAS","decision_ref":"CMT-1AD606B3","approved_at":105});
+        let (evidence,approval)=validate_status_with_activation(&raw(&w),&b,110,111,60).unwrap();
+        assert_eq!(evidence,StatusEvidence{checked_at_ms:110,expires_at_ms:200});
+        let approval=approval.unwrap();
+        assert!(approval.matches_local(&manifest,&aggregate));
+        assert!(!approval.matches_local(&aggregate,&manifest));
+        for (field,value) in [("node_id",json!("nod_0000000000000000")),("owner_id",json!("wrong")),
+            ("build_manifest_sha256",json!("0".repeat(64))),("qualification_aggregate_sha256",json!("bad")),
+            ("approved_by",json!("")),("decision_ref",json!("\n")),("approved_at",json!(112)),("approved_at",json!(99)),
+            ("extra",json!(true))]{
+            let mut bad=w.clone();bad["node"]["activation"][field]=value;
+            assert!(validate_status_with_activation(&raw(&bad),&b,110,111,60).is_err(),"{field}");
+        }
+        let mut other=w.clone();other["node"]["platform"]=json!("macos");b.platform=Platform::Macos;
+        assert!(validate_status_with_activation(&raw(&other),&b,110,111,60).is_err());
     }
     #[test]
     fn status_refuses_changed_revoked_or_incomplete_device(){
