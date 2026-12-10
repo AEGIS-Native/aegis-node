@@ -274,6 +274,62 @@ mod native{
             })?;
         Ok(matched)
     }
+    // Both supervised and event-driven turns share this exact implementation.
+    // The enclosing sealed status callback supplies all authority; no new
+    // status request, alternate worker or exported bearer.
+    fn execute_approved_turn<T,S>(
+        selection:&Selection<'_>,r:&PairingReceipt,status:&node_enrollment::StatusEvidence,
+        activation:Option<&node_enrollment::WindowsActivationEvidence>,bearer:&str,handle:&str,
+        installation:&aegis_node_core::device::windows_runtime::InstallationGuard,
+        issue:&str,claim_key:&str,return_key:&str,
+        limits:aegis_node_core::device::windows_runtime::FixedTurnLimits,
+        evidence:&crate::windows_trial_evidence::TrialEvidence,
+        power_policy:aegis_node_core::windows_power::ContinuousPowerPolicy,
+        power:&mut aegis_node_core::windows_power::PowerRecovery,
+        source:&mut S,clock:T,mut stop_clear:impl FnMut()->bool,before_engine:impl FnOnce()->bool,
+    )->Result<aegis_node_core::device::windows_runtime::FixedTurnResult,EnrollError>
+    where T:Fn()->u64+Copy,S:crate::device_authority::DeviceConsentSource{
+        use aegis_node_core::{Budget,device::{ClaimHold,windows_runtime::{FixedTurnResult,FixedTurnIdentity}}};
+        use crate::device_authority::{check_consent,verified_status_deadline};
+        let Some(activation)=activation.filter(|a|evidence.matches_approval(a))else{return Ok(FixedTurnResult::Disabled);};
+        let now=clock();
+        if !stop_clear()||verified_status_deadline(&r.binding,status,20_000,now).is_none(){return Ok(FixedTurnResult::Disabled);}
+        let raw=crate::windows_https::dispatch_exact_issue(ORIGIN,bearer,issue).map_err(|_|EnrollError::Uncertain)?;
+        let selected=crate::exact_cpu_contract::parse_exact_cpu_data(&raw,issue).map_err(|_|EnrollError::Invalid)?;
+        let now=clock();
+        let deadline=verified_status_deadline(&r.binding,status,20_000,now)
+            .ok_or(EnrollError::Uncertain)?.min(r.agent_expires_at_ms);
+        let identity=&r.binding.identity;
+        if identity.agent.as_deref()!=Some(selection.agent)||identity.owner!=selection.owner{return Err(EnrollError::Invalid);}
+        let required=Budget{compute_units:selected.required_cpu_us,ai_tokens:0};
+        let consent=source.current_cpu_time(selection.agent).ok_or(EnrollError::Invalid)?;
+        let window=check_consent(identity,selection.agent,&consent,now,20_000).ok_or(EnrollError::Invalid)?;
+        if !window.allows(required){return Err(EnrollError::Invalid);}
+        let limits=aegis_node_core::device::windows_runtime::FixedTurnLimits{
+            owner_cpu_us:limits.owner_cpu_us.min(window.limit.compute_units),
+            consent_expires_at_ms:limits.consent_expires_at_ms.min(window.expires_at_ms).min(window.fresh_until_ms),
+            processors:evidence.processors,rate_basis_points:evidence.rate_basis_points,
+            observe_stop_us:evidence.observe_stop_us,burst_accounting_us:evidence.burst_accounting_us,
+            measured_at_ms:evidence.oldest_ms,
+            qualification_expires_at_ms:limits.qualification_expires_at_ms.min(window.expires_at_ms),
+            ..limits};
+        if !before_engine(){return Ok(FixedTurnResult::ReconcileRequired);}
+        let hold=ClaimHold{key:claim_key.to_owned(),mission:issue.to_owned(),agent:selection.agent.to_owned(),
+            policy_revision:selected.policy_revision,required};
+        let mut wire=FixedWire{bearer,handle,selected,lease:None,claim_sent:false,return_sent:false,clock,
+            activation,evidence,identity,deadline};
+        // The owner host owns this latch across successive turns.
+        let result=installation.approved_fixed_turn(FixedTurnIdentity{node:&identity.node,agent:selection.agent,
+            origin:ORIGIN,handle,epoch:identity.key_generation,authority_deadline:deadline},
+            &limits,hold,return_key,&mut wire,clock,||{
+                let at=clock();
+                stop_clear()&&at<deadline&&at<limits.consent_expires_at_ms&&
+                source.current_cpu_time(selection.agent).and_then(|c|
+                    check_consent(identity,selection.agent,&c,at,20_000)).is_some_and(|c|c.allows(required))&&
+                power.check(power_policy,aegis_node_core::windows_power::observe()).is_ok()
+            });
+        Ok(result)
+    }
     pub(crate) fn approved_fixed_turn<T,S>(
         selection:Selection<'_>,receipt_dir:&Path,key_dir:&Path,slot_tag:&[u8;32],
         installation:&aegis_node_core::device::windows_runtime::InstallationGuard,
@@ -285,48 +341,65 @@ mod native{
         source:&mut S,clock:T,mut stop_clear:impl FnMut()->bool,
     )->Result<aegis_node_core::device::windows_runtime::FixedTurnResult,EnrollError>
     where T:Fn()->u64+Copy,S:crate::device_authority::DeviceConsentSource{
-        use aegis_node_core::{Budget,device::{ClaimHold,windows_runtime::{FixedTurnResult,FixedTurnIdentity}}};
-        use crate::device_authority::{check_consent,verified_status_deadline};
         if receipt_dir==key_dir||!crate::exact_cpu_contract::safe_id(issue)||!stop_clear(){return Err(EnrollError::Invalid);}
         let mut crypto=bind_existing(key_dir,slot_tag)?;
         let (_,_,result)=windows_pairing::recover_native_read_with_activation(receipt_dir,ORIGIN,selection.owner,selection.agent,
             &mut crypto,clock,crate::windows_https::dispatch_status,|r,status,activation,bearer,handle|{
-                let Some(activation)=activation.filter(|a|evidence.matches_approval(a))else{return Ok(FixedTurnResult::Disabled);};
+                execute_approved_turn(&selection,r,status,activation,bearer,handle,installation,
+                    issue,claim_key,return_key,limits,evidence,power_policy,power,source,clock,&mut stop_clear,||true)
+            })?;
+        Ok(result)
+    }
+    /// A hint is not permission. Read one addressed event under the same
+    /// verified status/vault callback that will perform the fixed turn.
+    /// The cursor lock survives the entire turn; no duplicate claim on crash.
+    pub(crate) fn approved_event<T,S>(
+        selection:Selection<'_>,receipt_dir:&Path,key_dir:&Path,slot_tag:&[u8;32],
+        installation:&aegis_node_core::device::windows_runtime::InstallationGuard,
+        expected:&crate::device_authority::DeviceIdentity,
+        cursor:&mut aegis_node_core::device::windows_runtime::EventCursor,hint:Option<u64>,
+        limits:aegis_node_core::device::windows_runtime::FixedTurnLimits,
+        evidence:&crate::windows_trial_evidence::TrialEvidence,
+        power_policy:aegis_node_core::windows_power::ContinuousPowerPolicy,
+        power:&mut aegis_node_core::windows_power::PowerRecovery,
+        source:&mut S,clock:T,mut stop_clear:impl FnMut()->bool,
+    )->Result<crate::windows_event_turn::WakeResult,EnrollError>
+    where T:Fn()->u64+Copy,S:crate::device_authority::DeviceConsentSource{
+        use crate::windows_event_turn::{wake_one,EventDisposition,WakeResult};
+        use aegis_node_core::device::windows_runtime::FixedTurnResult;
+        let Some(after)=cursor.confirmed()else{return Ok(WakeResult::ReconcileRequired);};
+        let Some(seq)=hint else{return Ok(WakeResult::Idle);};
+        if seq<=after{return Ok(WakeResult::AlreadyConfirmed);}
+        if !stop_clear()||receipt_dir==key_dir{return Err(EnrollError::Invalid);}
+        let mut crypto=bind_existing(key_dir,slot_tag)?;
+        let (_,_,result)=windows_pairing::recover_native_read_with_activation(
+            receipt_dir,ORIGIN,selection.owner,selection.agent,&mut crypto,clock,
+            crate::windows_https::dispatch_status,|r,status,activation,bearer,handle|{
                 let now=clock();
-                if !stop_clear()||verified_status_deadline(&r.binding,status,20_000,now).is_none(){return Ok(FixedTurnResult::Disabled);}
-                let raw=crate::windows_https::dispatch_exact_issue(ORIGIN,bearer,issue).map_err(|_|EnrollError::Uncertain)?;
-                let selected=crate::exact_cpu_contract::parse_exact_cpu_data(&raw,issue).map_err(|_|EnrollError::Invalid)?;
-                let now=clock();
-                let deadline=verified_status_deadline(&r.binding,status,20_000,now)
-                    .ok_or(EnrollError::Uncertain)?.min(r.agent_expires_at_ms);
-                let identity=&r.binding.identity;
-                if identity.agent.as_deref()!=Some(selection.agent)||identity.owner!=selection.owner{return Err(EnrollError::Invalid);}
-                let required=Budget{compute_units:selected.required_cpu_us,ai_tokens:0};
-                let consent=source.current_cpu_time(selection.agent).ok_or(EnrollError::Invalid)?;
-                let window=check_consent(identity,selection.agent,&consent,now,20_000).ok_or(EnrollError::Invalid)?;
-                if !window.allows(required){return Err(EnrollError::Invalid);}
-                let limits=aegis_node_core::device::windows_runtime::FixedTurnLimits{
-                    owner_cpu_us:limits.owner_cpu_us.min(window.limit.compute_units),
-                    consent_expires_at_ms:limits.consent_expires_at_ms.min(window.expires_at_ms).min(window.fresh_until_ms),
-                    processors:evidence.processors,rate_basis_points:evidence.rate_basis_points,
-                    observe_stop_us:evidence.observe_stop_us,burst_accounting_us:evidence.burst_accounting_us,
-                    measured_at_ms:evidence.oldest_ms,
-                    qualification_expires_at_ms:limits.qualification_expires_at_ms.min(window.expires_at_ms),
-                    ..limits};
-                let hold=ClaimHold{key:claim_key.to_owned(),mission:issue.to_owned(),agent:selection.agent.to_owned(),
-                    policy_revision:selected.policy_revision,required};
-                let mut wire=FixedWire{bearer,handle,selected,lease:None,claim_sent:false,return_sent:false,clock,
-                    activation,evidence,identity,deadline};
-                // The owner host owns this latch across successive turns.
-                let result=installation.approved_fixed_turn(FixedTurnIdentity{node:&identity.node,agent:selection.agent,
-                    origin:ORIGIN,handle,epoch:identity.key_generation,authority_deadline:deadline},
-                    &limits,hold,return_key,&mut wire,clock,||{
-                        let at=clock();
-                        stop_clear()&&at<deadline&&at<limits.consent_expires_at_ms&&
-                        source.current_cpu_time(selection.agent).and_then(|c|
-                            check_consent(identity,selection.agent,&c,at,20_000)).is_some_and(|c|c.allows(required))&&
-                        power.check(power_policy,aegis_node_core::windows_power::observe()).is_ok()
-                    });
+                if &r.binding.identity!=expected||!activation.is_some_and(|a|evidence.matches_approval(a))||
+                    crate::device_authority::verified_status_deadline(&r.binding,status,20_000,now).is_none()||
+                    !stop_clear()||source.current_cpu_time(selection.agent).and_then(|c|
+                        crate::device_authority::check_consent(expected,selection.agent,&c,now,20_000)).is_none(){
+                    return Ok(WakeResult::ReconcileRequired);
+                }
+                let raw=crate::windows_https::dispatch_next_event(ORIGIN,bearer,after).map_err(|_|EnrollError::Uncertain)?;
+                let cursor=std::cell::RefCell::new(cursor);
+                let result=wake_one(after,Some(seq),clock(),|_|Ok(raw),|event,kind,issue|{
+                    // Never pretend a non-CPU event was handled. Preserve the
+                    // cursor for its actual handler/owner reconciliation.
+                    let Some(issue)=issue.filter(|_|kind=="NEW_MISSION_AVAILABLE")else{return EventDisposition::ReconcileRequired;};
+                    let mut bytes=b"aegis.windows.event-turn.v1\0".to_vec();
+                    bytes.extend_from_slice(slot_tag);bytes.extend_from_slice(expected.node.as_bytes());
+                    bytes.extend_from_slice(&event.to_le_bytes());bytes.extend_from_slice(issue.as_bytes());
+                    let key:String=DeviceKeyVault::sha256(&bytes).iter().map(|b|format!("{b:02x}")).collect();
+                    let claim=format!("claim_{key}");let returned=format!("return_{key}");
+                    match execute_approved_turn(&selection,r,status,activation,bearer,handle,installation,
+                        issue,&claim,&returned,limits,evidence,power_policy,power,source,clock,&mut stop_clear,
+                        ||cursor.borrow_mut().begin(event)){
+                        Ok(FixedTurnResult::SubmittedForReview)=>EventDisposition::Confirmed,
+                        _=>EventDisposition::ReconcileRequired,
+                    }
+                },|old,new|if cursor.borrow_mut().confirm(old,new){Ok(())}else{Err(())});
                 Ok(result)
             })?;
         Ok(result)
@@ -386,7 +459,7 @@ mod native{
 
 // Internal trusted host entry points; no public remote or CLI signer API.
 #[cfg(windows)]
-pub(crate) use native::{pair_native,recover_native,recover_selected,recover_claim,recover_return,approved_fixed_turn,inspect_activation};
+pub(crate) use native::{pair_native,recover_native,recover_selected,recover_claim,recover_return,approved_fixed_turn,approved_event,inspect_activation};
 
 #[cfg(test)]
 mod tests{

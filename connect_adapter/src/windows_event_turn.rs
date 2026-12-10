@@ -10,7 +10,7 @@ struct Page{events:Vec<Event>,next_after:u64,head:u64,#[serde(default)]trimmed:O
 #[derive(Deserialize)]
 struct Event{seq:u64,kind:String,issue_id:Option<String>,at:u64}
 #[derive(Debug,PartialEq,Eq)]
-pub(crate) enum WakeResult{
+pub enum WakeResult{
     Idle,AlreadyConfirmed,Confirmed{after:u64,more:bool},ReconcileRequired,
 }
 #[derive(Debug,PartialEq,Eq)]

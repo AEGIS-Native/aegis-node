@@ -12,6 +12,7 @@ pub use crate::windows_cancel::PairCancellation;
 pub use crate::exact_cpu_contract::ExactCpuSelection;
 pub use crate::claim_receipt::ClaimReceipt;
 pub use crate::return_receipt::ReturnState;
+pub use crate::windows_event_turn::WakeResult;
 pub use aegis_node_core::device::windows_runtime::InstallStage;
 
 pub struct WindowsInstallation{
@@ -319,6 +320,37 @@ impl WindowsHost{
         windows_browser::approved_fixed_turn(selection,&i.receipt_dir,&i.key_dir,&i.slot_tag,
             &self._guard,issue,claim_key,return_key,limits,&evidence,power_policy,&mut self.power_recovery,&mut source,clock,stop_clear)
             .map_err(|_|HostError::StatusUnverified)
+    }
+    /// Process one trusted stream hint (or drain its confirmed head).
+    /// No timer, no retry on uncertainty, and no network on a stale hint.
+    /// The protected consent provides the original cursor identity before
+    /// the fresh remote binding is checked inside the single turn callback.
+    pub fn wake_once<T>(&mut self,evidence_dir:&std::path::Path,hint:Option<u64>,
+        limits:aegis_node_core::device::windows_runtime::FixedTurnLimits,
+        power_policy:aegis_node_core::windows_power::ContinuousPowerPolicy,
+        clock:T,mut stop_clear:impl FnMut()->bool)->Result<WakeResult,HostError>
+    where T:Fn()->u64+Copy{
+        use crate::device_authority::DeviceConsentSource;
+        if hint.is_none(){return Ok(WakeResult::Idle);}
+        if !stop_clear(){return Ok(WakeResult::ReconcileRequired);}
+        let i=&self.installation;
+        let mut source=crate::windows_owner_consent::OwnerConsent::open(&i.receipt_dir,&i.slot_tag,&i.owner,&i.agent,clock)
+            .map_err(|_|HostError::Configuration)?;
+        let consent=source.current_cpu_time(&i.agent).ok_or(HostError::Configuration)?;
+        let mut cursor=self._guard.open_event_cursor(event_tag(&i.slot_tag,&consent.identity))
+            .ok_or(HostError::InitialLedgerUnverified)?;
+        let Some(after)=cursor.confirmed()else{return Ok(WakeResult::ReconcileRequired);};
+        if hint.is_some_and(|seq|seq<=after){return Ok(WakeResult::AlreadyConfirmed);}
+        let evidence=crate::windows_trial_evidence::load_running_trial(evidence_dir,clock())
+            .ok_or(HostError::Configuration)?;
+        let worker:String=i.worker_release_sha256.iter().map(|b|format!("{b:02x}")).collect();
+        if evidence.worker_sha256!=worker||self.power_recovery.check(power_policy,aegis_node_core::windows_power::observe()).is_err(){
+            return Ok(WakeResult::ReconcileRequired);
+        }
+        let selection=Selection{owner:&i.owner,agent:&i.agent,label:&i.label};
+        windows_browser::approved_event(selection,&i.receipt_dir,&i.key_dir,&i.slot_tag,&self._guard,
+            &consent.identity,&mut cursor,hint,limits,&evidence,power_policy,&mut self.power_recovery,
+            &mut source,clock,stop_clear).map_err(|_|HostError::StatusUnverified)
     }
     /// Owner-local evidence and fresh authenticated approval diagnostic.
     /// The legacy global gate stays false; this method never activates work.
