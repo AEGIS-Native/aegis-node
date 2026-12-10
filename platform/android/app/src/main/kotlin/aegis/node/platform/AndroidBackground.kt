@@ -256,7 +256,7 @@ internal object AndroidBackground {
     }
 }
 
-internal enum class NativeTurnOutcome { SUBMITTED, IDLE, REFUSED }
+internal enum class NativeTurnOutcome { SUBMITTED, IDLE, WAIT_FOR_SAFETY_CHANGE, REFUSED }
 
 /** Single explicitly started, non-exported foreground service. No auto-restart
  * or background-start exemption. Stop keeps the runner slot until native reap. */
@@ -310,6 +310,7 @@ class NodeForegroundService : Service() {
         var failure: String?=null
         var idleMs=60_000L
         var lastSafety: BackgroundObservation?=null
+        var waitingForSafetyChange=false
         fun active()=!run.get() && AndroidBackground.current(this)==policy
         fun waitWhileActive(ms: Long) {
             val end=SystemClock.elapsedRealtime()+ms
@@ -329,15 +330,23 @@ class NodeForegroundService : Service() {
                     if(lastSafety==BackgroundObservation.SAFE_OBSERVED && active()) {
                         AndroidNativeTurn.reportSafetyLost(this,policy)
                     }
+                    if(lastSafety==BackgroundObservation.SAFE_OBSERVED)waitingForSafetyChange=false
                     lastSafety=safety
                     // Local safety evidence only, no network polling while blocked.
                     waitWhileActive(1000L);continue
                 }
                 lastSafety=safety
+                // Known stopped/unavailable qualification: keep service visible
+                // but do not start a new turn on the idle clock. Only a real
+                // transition out of the safe state and back (or explicit
+                // owner Stop/Start) permits a fresh attempt. Uncertain child
+                // outcomes still stop the runner and require reconciliation.
+                if(waitingForSafetyChange){waitWhileActive(1000L);continue}
                 AndroidBackground.record(this,policy,sample,run)
                 when(AndroidNativeTurn.runNativeTurnOnce(this,policy,sample,now,run)) {
                     NativeTurnOutcome.SUBMITTED -> idleMs=60_000L
                     NativeTurnOutcome.IDLE -> {waitWhileActive(idleMs);idleMs=minOf(idleMs*2,300_000L)}
+                    NativeTurnOutcome.WAIT_FOR_SAFETY_CHANGE -> {waitingForSafetyChange=true;waitWhileActive(1000L)}
                     NativeTurnOutcome.REFUSED -> {failure="Turn refused or uncertain; reconcile before restart";break}
                 }
             }
@@ -504,6 +513,16 @@ internal object AndroidNativeTurn {
                     AndroidBackground.updateTurnState(c,policy,stop,NodeUiState.WAITING,
                         blockedReason=host.eligibilityReasons.takeIf{it.isNotEmpty()}?.joinToString("; "))
                     NativeTurnOutcome.IDLE
+                }
+                -18 -> {
+                    val detail=host.workerDiagnostic
+                    val message=(listOf(detail?.text() ?: TurnDiagnostics.failure(rc,host.callbackFailure))+
+                        host.eligibilityReasons).distinct().joinToString("; ")
+                    if(detail!=null && !detail.uncertain) {
+                        AndroidBackground.updateTurnState(c,policy,stop,NodeUiState.BLOCKED,
+                            "$message; existing data preserved")
+                        NativeTurnOutcome.WAIT_FOR_SAFETY_CHANGE
+                    } else refuse(message)
                 }
                 else -> refuse((listOf(TurnDiagnostics.failure(rc,host.callbackFailure))+host.eligibilityReasons).distinct().joinToString("; "))
             }

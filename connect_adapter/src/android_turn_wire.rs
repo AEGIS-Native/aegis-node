@@ -89,7 +89,7 @@ impl Host {
     }
     /// Closed local reason codes; no remote titles, text, IDs or secrets.
     pub fn report_eligibility(&self,reasons:&[u8]){
-        if !reasons.is_empty()&&reasons.len()<=10&&reasons.iter().all(|&r|(1..=10).contains(&r)){
+        if !reasons.is_empty()&&reasons.len()<=11&&reasons.iter().all(|&r|(1..=11).contains(&r)){
             let _=self.op(21,reasons,0);
         }
     }

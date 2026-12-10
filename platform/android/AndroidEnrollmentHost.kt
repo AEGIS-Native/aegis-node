@@ -116,6 +116,8 @@ internal class AndroidEnrollmentHost(
         private set
     var eligibilityReasons: List<String> = emptyList()
         private set
+    var workerDiagnostic: WorkerQualificationDiagnostic?=null
+        private set
     fun operation(op: Int, data: ByteArray): ByteArray = try {
         operationInner(op,data)
     } catch (e: Exception) {
@@ -194,7 +196,7 @@ internal class AndroidEnrollmentHost(
             byteArrayOf()
         }
         21 -> {
-            check(backgroundActive && data.size in 1..10)
+            check(backgroundActive && data.size in 1..11)
             eligibilityReasons=(eligibilityReasons+data.map { when(it.toInt()) {
                 1 -> "No matching CPU opportunity"
                 2 -> "Discovery page partial"
@@ -207,8 +209,15 @@ internal class AndroidEnrollmentHost(
                 9 -> "CPU availability report: invalid local observation"
                 10 -> eligibilityReasons.firstOrNull{it.startsWith("CPU availability report:")}
                     ?: "CPU availability report: transport or receipt unavailable"
+                11 -> "Worker CPU reservation not qualified"
                 else -> error("Invalid eligibility reason")
             }}).distinct()
+            byteArrayOf()
+        }
+        22 -> {
+            check(backgroundActive && data.size==2)
+            workerDiagnostic=WorkerQualificationDiagnostic.parse(data[0].toInt(),data[1].toInt())
+            check(workerDiagnostic!=null)
             byteArrayOf()
         }
         else -> error("Unsupported native operation")
@@ -238,6 +247,7 @@ internal class AndroidEnrollmentHost(
         completedCpuUs = null
         callbackFailure=null
         eligibilityReasons=emptyList()
+        workerDiagnostic=null
         backgroundActive=true
         try { backgroundTurn(request) } finally { backgroundActive=false }
     }

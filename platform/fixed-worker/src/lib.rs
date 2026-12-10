@@ -233,7 +233,7 @@ fn run_bounded_diagnosed(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
             // Exact child is still unreaped; never signal a recovered bare PID.
             if unsafe{libc::kill(pid,libc::SIGKILL)}!=0{
                 // It may have exited in the interim; only wait for reap.
-                if std::io::Error::last_os_error().raw_os_error()!=Some(libc::ESRCH){return (Uncertain,false);}
+                if std::io::Error::last_os_error().raw_os_error()!=Some(libc::ESRCH){*failure=ProbeFailure::Uncertain;return (Uncertain,false);}
             }else{kill_sent=true;}
             killed=true;stop_by=Some(Instant::now()+Duration::from_secs(2));
             }
@@ -443,6 +443,7 @@ mod tests{
         assert!(matches!(probe_fixed_worker(missing,16*1024*1024,4_000_000,||1,||false),ProbeOutcome::Unavailable));
         assert!(matches!(probe_fixed_worker(missing,16*1024*1024,4_000_000,||1,||true),ProbeOutcome::Unavailable));
     }
+    #[cfg(any(target_os="linux",target_os="android"))]
     #[test]fn diagnosed_missing_worker_is_not_uncertain(){
         let (outcome,reason)=probe_fixed_worker_diagnosed(Path::new("/nonexistent-aegis-test-worker"),16*1024*1024,4_000_000,||1,||true,||100);
         assert!(matches!(outcome,ProbeOutcome::Unavailable));
