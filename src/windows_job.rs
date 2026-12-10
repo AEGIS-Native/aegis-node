@@ -381,15 +381,15 @@ pub(crate) mod native {
         // trusted fixed image. No caller may infer enforced capacity from
         // this monitor. A missed observation or failed stop is uncertain.
         fn run_guarded(self,reserved:u64,wall_ms:u64,digest:[u8;32],
-            safe:impl FnMut()->bool)->CpuWorkerResult{
+            mut safe:impl FnMut()->bool)->CpuWorkerResult{
             let Some(stop)=stop_at_cpu_us(reserved)else{return CpuWorkerResult::Uncertain;};
-            self.run_with_envelope(reserved,stop,wall_ms,digest,None,safe)
+            self.run_with_envelope(reserved,stop,wall_ms,digest,None,|_|safe())
         }
         // The qualified path checks actual elapsed time including accounting
         // read and exact reap. Any exceeded envelope is fenced even when the
         // worker exited. No unconditional overshoot guarantee.
         fn run_with_envelope(self,reserved:u64,stop:u64,wall_ms:u64,digest:[u8;32],
-            qualification:Option<CpuQualification>,mut safe:impl FnMut()->bool)->CpuWorkerResult{
+            qualification:Option<CpuQualification>,mut safe:impl FnMut(bool)->bool)->CpuWorkerResult{
             if stop>=reserved||stop==0{return CpuWorkerResult::Uncertain;}
             let within=|since:std::time::Instant|qualification.map_or(true,|q|
                 since.elapsed().as_micros()<=u128::from(q.observe_stop_us));
@@ -403,7 +403,8 @@ pub(crate) mod native {
             }
             let end=std::time::Instant::now()+std::time::Duration::from_millis(wall_ms);
             if !rate_ok(&self.job){return CpuWorkerResult::Uncertain;}
-            if !safe(){
+            // true is exclusively the pre-resume launch gate.
+            if !safe(true){
                 if self.job.request_stop().is_err()||!matches!(self.wait(2000),Ok(true)){
                     return CpuWorkerResult::Uncertain;
                 }
@@ -418,7 +419,7 @@ pub(crate) mod native {
                 }
                 match self.wait(0){
                     Ok(true)=>{
-                        let accepted=std::time::Instant::now()<end&&safe();
+                        let accepted=std::time::Instant::now()<end&&safe(false);
                         let result=self.finish(accepted.then_some(digest),reserved);
                         return if within(last_observed){result}else{CpuWorkerResult::Uncertain};
                     }
@@ -433,7 +434,7 @@ pub(crate) mod native {
                     let _=self.job.request_stop();return CpuWorkerResult::Uncertain;
                 }
                 last_used=used;
-                if used>=stop||std::time::Instant::now()>=end||!safe(){
+                if used>=stop||std::time::Instant::now()>=end||!safe(false){
                     if self.job.request_stop().is_err()&&!matches!(self.wait(0),Ok(true)){
                         return CpuWorkerResult::Uncertain;
                     }
@@ -474,10 +475,10 @@ pub(crate) mod native {
     // entire invocation. Numeric arguments only; no mission text, shell,
     // inherited handles or environment. Candidate path, NOT hard-cap proof.
     pub(crate) fn run_fixed_candidate(image:crate::device::windows_fixed_image::PinnedFixedImage,
-        reserved:u64,wall_ms:u64,memory:u64,q:CpuQualification,now:u64,mut safe:impl FnMut()->bool)->CpuWorkerResult{
+        reserved:u64,wall_ms:u64,memory:u64,q:CpuQualification,now:u64,mut safe:impl FnMut(bool)->bool)->CpuWorkerResult{
         use std::os::windows::ffi::OsStrExt;
         let Some(stop)=q.stop_at(reserved,now)else{return CpuWorkerResult::ProvenStopped;};
-        if !(1..=60_000).contains(&wall_ms)||!safe(){return CpuWorkerResult::ProvenStopped;}
+        if !(1..=60_000).contains(&wall_ms)||!safe(true){return CpuWorkerResult::ProvenStopped;}
         let path=image.path().as_os_str().encode_wide().collect::<Vec<_>>();
         if path.is_empty()||path.contains(&0)||path.contains(&34){return CpuWorkerResult::ProvenStopped;}
         let mut command=vec![34u16];command.extend(path);

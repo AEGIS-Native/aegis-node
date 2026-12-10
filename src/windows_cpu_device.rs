@@ -158,10 +158,11 @@ impl WindowsCpuDevice{
         }
         let hold=self.window.pending_claim().ok_or(StoreError::RecoveryRequired)?;
         let now=clock();
-        let (offer,grant,deadline)=crate::worker_contract::cpu_held_plan(hold,key,&a,
+        let (offer,grant,execution)=crate::worker_contract::cpu_held_execution_plan(hold,key,&a,
             self.window.node_id(),self.window.expires_at_ms,binding,local,&observed,&enforced,
-            authority_deadline,max_age_ms,now).map_err(|_|StoreError::Device(DeviceDeny::ClaimMismatch))?;
-        let deadline=deadline.min(qualification.expires_at_ms);
+            authority_deadline,qualification.expires_at_ms,max_age_ms,now)
+            .map_err(|_|StoreError::Device(DeviceDeny::ClaimMismatch))?;
+        let deadline=execution.run_before_ms();
         if deadline<=now||qualification.stop_at(a.reservation.compute_units,now).is_none()||!safe(){
             return Err(StoreError::Device(DeviceDeny::ClaimMismatch));
         }
@@ -171,14 +172,17 @@ impl WindowsCpuDevice{
         // Recheck the deadline after persistence, before creating any process.
         let start=clock();
         let mut last=start;
-        let result=if start<now||start>=deadline||!safe(){
+        let result=if !execution.permits_start(start)||!safe(){
             CpuWorkerResult::ProvenStopped
         }else{
             crate::windows_job::native::run_fixed_candidate(image,a.reservation.compute_units,
-                deadline.saturating_sub(start).min(60_000),memory,qualification,start,||{
+                deadline.saturating_sub(start).min(60_000),memory,qualification,start,|starting|{
                     let at=clock();
-                    if at<last||at>=deadline{return false;}
-                    last=at;safe()
+                    if at<last{return false;}
+                    last=at;
+                    let clear=safe();
+                    if starting{clear&&execution.permits_start(at)}
+                    else{execution.permits_running(at,authority_deadline,clear)}
                 })
         };
         let finished=clock();
@@ -456,7 +460,7 @@ mod tests{
             let mut b=crate::hub_binding::HubBinding{issue_id:a.scope.mission.clone(),agent_id:a.scope.agent.clone(),
                 lease_id:a.scope.lease.clone(),policy_revision:1,required:a.reservation,checked_at_ms:at,expires_at_ms:end};
             let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:Resources{compute:Some(Observation{
-                availability:Availability::Available(reserved),observed_at_ms:at,expires_at_ms:end}),ai:None}};
+                availability:Availability::Available(reserved),observed_at_ms:at,expires_at_ms:at.saturating_add(1000).min(end)}),ai:None}};
             let claim_key=format!("trial-claim-{turn}");let return_key=format!("trial-return-{turn}");
             let hold=ClaimHold{key:claim_key.clone(),mission:a.scope.mission.clone(),agent:a.scope.agent.clone(),
                 policy_revision:1,required:a.reservation};

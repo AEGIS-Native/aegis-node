@@ -133,7 +133,8 @@ mod windows{
                 let title=wide("AEGIS Node - renew existing allocation (TEST ONLY)");
                 let text=wide(&format!("Authorize a new local allocation of {} CPU microseconds, expiry {} UTC epoch ms, {} lease slots. Only after the original period and leases end with verified reconciliation. Existing ledger and identity retained. No worker will run.",
                     v.cpu_us,v.expires_at_ms,v.max_leases));
-                unsafe{MessageBoxW(ptr::null_mut(),text.as_ptr(),title.as_ptr(),0x1|0x30|0x100)}==1
+                let confirmed=unsafe{MessageBoxW(ptr::null_mut(),text.as_ptr(),title.as_ptr(),0x1|0x30|0x100)};
+                confirmed==1
             },now);
             return match result{
                 Ok(())=>{println!("allocation_renewed=true original_history_retained=true execution_enabled=false");0},
