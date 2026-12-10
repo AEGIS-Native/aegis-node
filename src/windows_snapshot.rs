@@ -265,8 +265,19 @@ impl SnapshotFiles {
     pub(super) fn has_verified_return(&self,c:&crate::Candidate)->Result<bool>{
         let name=super::return_journal::return_name(c)?;
         let path=self.dir.join(format!("{name}.receipt"));
-        let checked=self.with_return_spool(c,|raw,_intent|->Result<bool>{
+        let checked=self.with_return_spool(c,|raw,intent|->Result<bool>{
             if absent(&path)?{return Ok(false);}
+            // Reuse canonical send encoding. The fixed-worker spool has
+            // no uses field, and the original key is the exact final field
+            // before local_allowed. No loose JSON or arbitrary marker trust.
+            let text=std::str::from_utf8(intent).map_err(|_|StoreError::ReturnDenied)?;
+            let key=text.strip_suffix("\"}\n").and_then(|s|s.rsplit_once("\"retry_key\":\"").map(|(_,k)|k))
+                .ok_or(StoreError::ReturnDenied)?;
+            let marker=super::return_journal::encode_send_intent(raw,key)?;
+            let tail=format!(",\"retry_key\":\"{key}\",\"local_allowed\":true}}}}\n");
+            if marker.as_bytes()!=intent||!raw.ends_with(tail.as_bytes()){
+                return Err(StoreError::ReturnDenied);
+            }
             let expected=super::return_journal::encode_verified_receipt(c,super::ed25519_seed::sha256(raw))?;
             let mut f=pin_read_only_file(&path,self.volume)?;
             let mut bytes=Vec::new();(&mut f).take(4097).read_to_end(&mut bytes)?;

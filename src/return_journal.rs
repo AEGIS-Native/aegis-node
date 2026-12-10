@@ -72,7 +72,7 @@ pub(super) fn encode_return(binding:&HubBinding,origin:&str,handle:&str,retry_ke
 /// retry or reward; the caller must authenticate the original operation.
 #[cfg(windows)]
 fn hex(bytes:&[u8])->String{bytes.iter().map(|b|format!("{b:02x}")).collect()}
-#[cfg(all(windows,test))]
+#[cfg(windows)]
 pub(super) fn encode_send_intent(raw:&[u8],retry_key:&str)->Result<String>{
     if raw.is_empty()||raw.len()>262144||!(8..=80).contains(&retry_key.len())||
         !retry_key.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-')){

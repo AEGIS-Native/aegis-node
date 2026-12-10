@@ -364,6 +364,17 @@ mod tests{
         assert_eq!(d.inspect_existing("node",107),super::super::windows_runtime::WorkerInspection::InspectedDisabled{remaining_cpu_us:93,expires_at_ms:1000});
         let original=std::fs::read(t.0.join("device.state")).unwrap();
         let mut d=d;
+        // A stale observation cannot replenish consumed idle capacity.
+        assert!(d.hold_claim(hold(),budget(20),budget(100),observed(100),observed(100),108).is_err());
+        assert_eq!(d.window.remaining().compute_units,93);
+        let intent_path=t.0.join(format!("{name}.intent"));
+        let original_intent=std::fs::read(&intent_path).unwrap();
+        // Test-only corruption of the synthetic marker; no production repair.
+        std::fs::write(&intent_path,super::super::return_journal::encode_send_intent(&raw,"wrong-return").unwrap()).unwrap();
+        assert!(d.all_terminal(108).is_err());
+        assert!(d.renew_reconciled_allocation("node","agent",1000,2000,100,10,1000).is_err());
+        std::fs::write(&intent_path,&original_intent).unwrap();
+        assert!(d.all_terminal(108).unwrap());
         assert!(d.renew_reconciled_allocation("node","agent",999,2000,100,10,1000).is_err());
         assert!(d.renew_reconciled_allocation("node","wrong",1000,2000,100,10,1000).is_err());
         assert!(d.renew_reconciled_allocation("node","agent",1000,2000,100,0,1000).is_err());
