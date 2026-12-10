@@ -57,7 +57,8 @@ jobs:
         run: |
           set -eu
           TC=$(python3 -c 'import json;print(json.load(open("ci/android_pins.json"))["rust"]["toolchain"])')
-          rustup toolchain install "$TC" --profile minimal -t aarch64-linux-android x86_64-linux-android
+          rustup toolchain install "$TC" --profile minimal
+          rustup target add --toolchain "$TC" aarch64-linux-android x86_64-linux-android
           rustup default "$TC"; rustc -V
           cargo fetch --locked --manifest-path platform/fixed-worker/Cargo.toml
       - name: native arm64 build + Gradle assembleDebug testDebugUnitTest
