@@ -3,7 +3,7 @@
 //! exact original enrollment identity and current immutable local policy.
 use crate::device_authority::{DeviceConsent,DeviceConsentSource,DeviceIdentity};
 use aegis_node_core::{Budget,admission::JSON_SAFE_MAX,
-    device::{windows_owner_consent::{ConsentRoot,ProtectedConsent},windows_key::DeviceKeyVault}};
+    device::{windows_owner_consent::{self,ProtectedConsent},windows_key::DeviceKeyVault}};
 use serde::{Deserialize,Serialize};
 #[derive(Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -31,23 +31,26 @@ impl Policy{
             node:self.node.clone(),key_generation:self.key_generation,public_key_fingerprint:self.fingerprint}
     }
 }
-pub(crate) fn create(root:ConsentRoot,slot:&[u8;32],identity:&DeviceIdentity,agent:&str,
-    cpu_us:u64,expires_at_ms:u64,now:u64)->Result<(),()>{
+pub(crate) fn create(receipt:&std::path::Path,slot:&[u8;32],identity:&DeviceIdentity,agent:&str,
+    cpu_us:u64,expires_at_ms:u64,now:u64,reauthorize:bool)->Result<(),()>{
     if identity.agent.as_deref()!=Some(agent){return Err(());}
     let policy=Policy{version:1,origin:identity.origin.clone(),owner:identity.owner.clone(),agent:agent.into(),
         node:identity.node.clone(),key_generation:identity.key_generation,fingerprint:identity.public_key_fingerprint,
         cpu_us,expires_at_ms};
     if !policy.valid(&identity.owner,agent,now){return Err(());}
     let bytes=serde_json::to_vec(&policy).map_err(|_|())?;
-    root.create(&tag(slot,&identity.owner,agent).ok_or(())?,&bytes).map_err(|_|())
+    windows_owner_consent::create_installation_consent(receipt,&tag(slot,&identity.owner,agent).ok_or(())?,&bytes,reauthorize).map_err(|_|())
+}
+pub(crate) fn stop(receipt:&std::path::Path,slot:&[u8;32],owner:&str,agent:&str)->Result<(),()>{
+    windows_owner_consent::stop_installation_consent(receipt,&tag(slot,owner,agent).ok_or(())?).map_err(|_|())
 }
 pub(crate) struct OwnerConsent<T>{
     guard:ProtectedConsent, policy:Policy,clock:T,last:u64,stopped:bool,
 }
 impl<T:Fn()->u64> OwnerConsent<T>{
-    pub(crate) fn open(root:ConsentRoot,slot:&[u8;32],owner:&str,agent:&str,clock:T)->Result<Self,()>{
+    pub(crate) fn open(receipt:&std::path::Path,slot:&[u8;32],owner:&str,agent:&str,clock:T)->Result<Self,()>{
         let now=clock();
-        let (guard,policy)=root.read(&tag(slot,owner,agent).ok_or(())?,|bytes|{
+        let (guard,policy)=windows_owner_consent::read_installation_consent(receipt,&tag(slot,owner,agent).ok_or(())?,|bytes|{
             let p:Policy=serde_json::from_slice(bytes).ok()?;
             p.valid(owner,agent,now).then_some(p)
         }).map_err(|_|())?;
