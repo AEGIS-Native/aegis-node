@@ -32,6 +32,32 @@ class DevicePairingTest {
     }
 
     @Test
+    fun delayedConsentAndInvalidCallbacksPreserveOnlyCurrentPending() {
+        val pkce = DevicePairing.generatePkceRequest(nowMs = 1_000_000L)
+        var slot: PkcePairingRequest? = pkce
+        fun take(url:String, now:Long=8_200_000L) = DevicePairing.takeReturn(url,{slot},{slot=null;true},now)
+        val good="$origin/device/return?code=abc&state=${pkce.state}"
+        for (bad in listOf(
+            "$origin/device/return?code=abc&state=old",
+            "$good&state=${pkce.state}", "$good&error=access_denied", "$good#fragment",
+            "https://evil.example/device/return?code=abc&state=${pkce.state}")) {
+            try { take(bad);fail("invalid callback accepted") }
+            catch (_:DevicePairingException) { assertEquals(pkce,slot) }
+        }
+        try { take(good,999_999L);fail("clock rollback accepted") }
+        catch (e:DevicePairingException) { assertEquals("DEVICE_CLOCK_SKEW",e.code);assertEquals(pkce,slot) }
+        assertEquals("abc",take(good).second.code)
+        assertEquals(null,slot)
+        try { take(good);fail("duplicate accepted") }
+        catch (e:DevicePairingException) { assertEquals("MISSING_VERIFIER",e.code) }
+        slot=pkce
+        try { DevicePairing.takeReturn(good,{slot},{false},8_200_000L);fail("failed consume accepted") }
+        catch(e:DevicePairingException){assertEquals("PENDING_CONSUME_FAILED",e.code)}
+        try { take("$origin/device/return?error=access_denied&state=${pkce.state}");fail("cancel accepted") }
+        catch(e:DevicePairingException){assertEquals("CONSENT_DENIED",e.code);assertEquals(null,slot)}
+    }
+
+    @Test
     fun stateMismatchFailsClosed() {
         val pkce = DevicePairing.generatePkceRequest(nowMs = 1_000_000L)
         try {

@@ -701,7 +701,7 @@ class TrialActivity : Activity() {
 
         val pendingFile = File(noBackupFilesDir, "aegis-enrollment-v1/pending_pairing.json")
 
-        fun writePending(req: PkcePairingRequest) {
+        fun writePending(req: PkcePairingRequest) = DevicePairing.withPendingSlot {
             pendingFile.parentFile?.let { if (!it.isDirectory) it.mkdirs() }
             pendingFile.writeText(
                 JSONObject()
@@ -715,7 +715,7 @@ class TrialActivity : Activity() {
             )
         }
 
-        fun consumePending(): PkcePairingRequest? {
+        fun readPending(): PkcePairingRequest? {
             if (!pendingFile.isFile) return null
             return try {
                 val obj = JSONObject(pendingFile.readText(Charsets.UTF_8))
@@ -729,8 +729,6 @@ class TrialActivity : Activity() {
                 )
             } catch (_: Exception) {
                 null
-            } finally {
-                pendingFile.delete()
             }
         }
 
@@ -780,14 +778,9 @@ class TrialActivity : Activity() {
             enrollFeedback.text = "Completing pairing with AEGIS Hub..."
             ioExecutor.execute {
                 val outcome = try {
-                    val pending = consumePending()
-                    val ret = DevicePairing.parseReturnLink(
-                        uriString,
-                        ConnectCodeParser.STAGING_ORIGIN,
-                        pending
-                    )
+                    val (pending, ret) = DevicePairing.takeReturn(uriString, ::readPending, { pendingFile.delete() })
                     val code = ret.code ?: throw DevicePairingException("DEVICE_CODE_INVALID")
-                    val verifier = pending?.verifier ?: throw DevicePairingException("MISSING_VERIFIER")
+                    val verifier = pending.verifier
                     if (pending.origin != ConnectCodeParser.STAGING_ORIGIN) {
                         throw DevicePairingException("RETURN_URI_INVALID")
                     }

@@ -50,7 +50,23 @@ internal object DevicePairing {
     const val TOKEN_PATH = "/oauth/token"
     const val RETURN_PATH = "/device/return"
     const val EXCHANGE_DOMAIN = "aegis-node-enroll/v1"
-    const val PENDING_TTL_MS = 10 * 60_000L
+    // Pending browser consent has no local elapsed-time expiry. Hub alone expires its issued one-use code.
+    private val pendingLock = Any()
+    fun <T> withPendingSlot(block: () -> T): T = synchronized(pendingLock, block)
+
+    /** Serialize read, validation and consume across Activity instances. Invalid/stale
+     * callbacks leave the current pending request intact; no token exchange after failed consume. */
+    fun takeReturn(uri: String, read: () -> PkcePairingRequest?, consume: () -> Boolean,
+        nowMs: Long = System.currentTimeMillis()): Pair<PkcePairingRequest, ReturnLinkResult> = withPendingSlot {
+        val pending = read() ?: throw DevicePairingException("MISSING_VERIFIER")
+        val result = try { parseReturnLink(uri, pending = pending, nowMs = nowMs) }
+        catch (e: DevicePairingException) {
+            if (e.code == "CONSENT_DENIED" && !consume()) throw DevicePairingException("PENDING_CONSUME_FAILED")
+            throw e
+        }
+        if (!consume()) throw DevicePairingException("PENDING_CONSUME_FAILED")
+        pending to result
+    }
 
     private val NODE_CRED_REGEX = Regex("^aaw_nod_[0-9a-f]{12}_[0-9a-f]{48}$")
     private val AGENT_CRED_REGEX = Regex("^aaw_[a-z0-9]+_[0-9a-f]{48}$")
@@ -135,19 +151,21 @@ internal object DevicePairing {
         val expected = URI(safeOrigin)
         if (parsed.scheme != "https" ||
             parsed.host != expected.host ||
-            parsed.port != -1 ||
-            parsed.path != RETURN_PATH
+            parsed.port != -1 || parsed.rawUserInfo != null || parsed.rawFragment != null ||
+            parsed.rawPath != RETURN_PATH
         ) {
             throw DevicePairingException("RETURN_URI_INVALID")
         }
         if (pending == null || pending.verifier.isBlank() || pending.state.isBlank()) {
             throw DevicePairingException("MISSING_VERIFIER")
         }
-        if (nowMs - pending.createdAtMs > PENDING_TTL_MS || nowMs < pending.createdAtMs) {
-            throw DevicePairingException("DEVICE_CODE_EXPIRED")
+        if (pending.origin != safeOrigin) throw DevicePairingException("RETURN_URI_INVALID")
+        if (pending.createdAtMs <= 0L || nowMs < pending.createdAtMs) {
+            throw DevicePairingException("DEVICE_CLOCK_SKEW")
         }
 
-        val params = parseQueryParams(parsed.rawQuery)
+        val params = try { parseQueryParams(parsed.rawQuery) }
+        catch (_: IllegalArgumentException) { throw DevicePairingException("RETURN_URI_INVALID") }
         val iss = params["iss"]?.trim()?.takeIf { it.isNotEmpty() }
         if (iss != null && iss != safeOrigin) {
             throw DevicePairingException("RETURN_URI_INVALID")
@@ -163,7 +181,12 @@ internal object DevicePairing {
 
         val error = params["error"]?.trim()?.takeIf { it.isNotEmpty() }
         if (error != null) {
-            val mapped = if (error == "access_denied") "CONSENT_DENIED" else error
+            if (params.containsKey("code")) throw DevicePairingException("RETURN_URI_INVALID")
+            val mapped = when(error) {
+                "access_denied", "CONSENT_DENIED" -> "CONSENT_DENIED"
+                "DEVICE_CODE_EXPIRED", "DEVICE_CODE_EXPIRED_OR_USED" -> error
+                else -> "DEVICE_CODE_INVALID"
+            }
             throw DevicePairingException(mapped)
         }
 
@@ -380,6 +403,7 @@ internal object DevicePairing {
             val idx = part.indexOf('=')
             val k = URLDecoder.decode(if (idx >= 0) part.substring(0, idx) else part, Charsets.UTF_8.name())
             val v = URLDecoder.decode(if (idx >= 0) part.substring(idx + 1) else "", Charsets.UTF_8.name())
+            if (out.containsKey(k)) throw DevicePairingException("RETURN_URI_INVALID")
             out[k] = v
         }
         return out
