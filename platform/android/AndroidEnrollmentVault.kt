@@ -240,9 +240,9 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
         ).second
     }
 
-    fun cpuStoreDir(): File = File(dir, "cpu-device-v1").apply {
-        if (!isDirectory) check(mkdirs())
-    }
+    // Return the original canonical path only. Rust owns creation (0700).
+    // Never mkdirs with the platform umask or alter existing permissions here.
+    fun cpuStoreDir(): File = File(dir, "cpu-device-v1")
 
     /** Seal the independent STANDARD agent credential in noBackupFilesDir via AndroidKeyStore AES-GCM.
      * Never written to logs, SharedPreferences, or backups. */

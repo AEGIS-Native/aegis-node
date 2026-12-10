@@ -7,7 +7,10 @@ internal object TurnDiagnostics {
         -16 to "Original claim / worker recovery", -17 to "Mission discovery",
         -18 to "Worker qualification", -19 to "Claim admission / receipt",
         -20 to "Worker execution / stop proof", -21 to "Measured CPU settlement",
-        -22 to "Submission / receipt")
+        -22 to "Submission / receipt", -23 to "Resource ledger Busy",
+        -24 to "Resource ledger Missing", -25 to "Resource ledger Decode",
+        -26 to "Resource ledger Profile", -27 to "Resource ledger IO",
+        -28 to "Resource ledger Unsafe permissions")
     private val callbacks=setOf("device key","sealed node record","Hub node status transport",
         "agent credential or Connect transport","device clock","local callback")
     fun failure(rc:Int,callback:String?):String {

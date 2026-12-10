@@ -6,6 +6,15 @@ use std::{fs::{self,File,OpenOptions},io::{Read,Write},path::{Path,PathBuf}};
 use std::os::unix::fs::{OpenOptionsExt,PermissionsExt};
 use crate::admission::{CPU_TIME_US_V1,ProfiledBudget,ProfiledResources};
 pub use super::snapshot::StoreError;
+/// Bounded diagnostic: never expose raw paths, file contents or credentials.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum LedgerOpenFailure{Busy,Missing,Decode,Profile,Unsafe,Io,Other}
+impl LedgerOpenFailure{
+    pub fn from_store(e:&StoreError)->Self{match e{
+        StoreError::Locked=>Self::Busy,StoreError::Missing=>Self::Missing,
+        StoreError::Corrupt=>Self::Decode,StoreError::UntrustedDirectory=>Self::Unsafe,
+        StoreError::Io(_)=>Self::Io,_=>Self::Other}}
+}
 use super::snapshot::{Result,corrupt,encode,decode,MAX_BYTES};
 #[cfg(test)]
 use super::snapshot::{MAGIC,HOLD_MAGIC,CPU_MAGIC};
@@ -77,11 +86,14 @@ impl DurableDevice {
         Self::open_inner(dir,false)
     }
     fn open_inner(dir:&Path,expected_cpu:bool)->Result<Self>{
+        Self::open_classified(dir,expected_cpu,&mut LedgerOpenFailure::Other)
+    }
+    fn open_classified(dir:&Path,expected_cpu:bool,detail:&mut LedgerOpenFailure)->Result<Self>{
         let lock=Self::lock(dir,false)?;let path=dir.join("device.state");
         if !private_regular(&path)?{return Err(StoreError::Missing)}
         let mut bytes=Vec::new();File::open(path)?.take((MAX_BYTES+1) as u64).read_to_end(&mut bytes)?;
         let (window,cpu,cpu_usage)=decode(&bytes)?;
-        if cpu!=expected_cpu{return corrupt();}
+        if cpu!=expected_cpu{*detail=LedgerOpenFailure::Profile;return corrupt();}
         // An abandoned next file was never the published snapshot. Never
         // use it as a fallback for missing/corrupt committed state.
         let next=dir.join("device.next");
@@ -383,6 +395,11 @@ impl CpuTimeDevice{
         Ok(Self(DurableDevice::create_inner(dir,w,true)?))
     }
     pub fn open(dir:&Path)->Result<Self>{Ok(Self(DurableDevice::open_inner(dir,true)?))}
+    pub fn open_diagnostic(dir:&Path)->std::result::Result<Self,LedgerOpenFailure>{
+        let mut detail=LedgerOpenFailure::Other;
+        DurableDevice::open_classified(dir,true,&mut detail).map(Self).map_err(|e|
+            if detail==LedgerOpenFailure::Profile{detail}else{LedgerOpenFailure::from_store(&e)})
+    }
     pub fn remaining_cpu_us(&self)->u64{self.0.remaining().compute_units}
     pub fn starts_at_ms(&self)->u64{self.0.window.starts_at_ms}
     /// Check the exact original allocated day against the existing

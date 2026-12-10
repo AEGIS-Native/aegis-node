@@ -13,7 +13,7 @@ use aegis_node_connect_adapter::{
 use aegis_node_core::{
     admission::{AdmissionGrant, ProfiledBudget, CPU_TIME_US_V1},
     cpu_supervisor::CpuProgress,
-    device::store::CpuTimeDevice,
+    device::store::{CpuTimeDevice,LedgerOpenFailure},
     Attempt, Budget, Scope,
 };
 use std::{
@@ -27,7 +27,15 @@ use std::{
 #[derive(Clone,Copy)]
 enum TurnStage { Request=-10, Safety=-11, Binding=-12, Store=-13, ReturnRecovery=-14,
     Allocation=-15, ClaimRecovery=-16, Discovery=-17, WorkerProof=-18, Claim=-19,
-    Execute=-20, Settlement=-21, Submit=-22 }
+    Execute=-20, Settlement=-21, Submit=-22,
+    StoreBusy=-23,StoreMissing=-24,StoreDecode=-25,StoreProfile=-26,StoreIo=-27,StoreUnsafe=-28 }
+impl TurnStage{
+    fn ledger(e:LedgerOpenFailure)->Self{match e{
+        LedgerOpenFailure::Busy=>Self::StoreBusy,LedgerOpenFailure::Missing=>Self::StoreMissing,
+        LedgerOpenFailure::Decode=>Self::StoreDecode,LedgerOpenFailure::Profile=>Self::StoreProfile,
+        LedgerOpenFailure::Io=>Self::StoreIo,LedgerOpenFailure::Unsafe=>Self::StoreUnsafe,
+        LedgerOpenFailure::Other=>Self::Store}}
+}
 const MAX_AGE_MS: u64 = 60_000;
 static PROBE_CACHE: Mutex<Option<FixedWorkerProbe>> = Mutex::new(None);
 
@@ -293,26 +301,33 @@ fn open_existing_or_create_uninitialized(
     per_day_cpu_us: u64,
     day_start_ms: u64,
     day_end_ms: u64,
-) -> Result<CpuTimeDevice, ()> {
-    let has_entries = store_path.exists()
-        && std::fs::read_dir(store_path)
-            .map(|mut d| d.next().is_some())
-            .unwrap_or(true);
-    if has_entries {
-        // Fail closed on any existing/corrupt/busy store: never fall back to create.
-        return CpuTimeDevice::open(store_path).map_err(|_| ());
+) -> Result<CpuTimeDevice, LedgerOpenFailure> {
+    use std::os::unix::fs::PermissionsExt;
+    // Do not follow links or mistake an inaccessible directory for absence.
+    let exists=match std::fs::symlink_metadata(store_path){
+        Ok(m)=>{if !m.is_dir()||m.permissions().mode()&0o077!=0{return Err(LedgerOpenFailure::Unsafe);}true},
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>false,
+        Err(_)=>return Err(LedgerOpenFailure::Io),
+    };
+    if exists{
+        let mut entries=std::fs::read_dir(store_path).map_err(|_|LedgerOpenFailure::Io)?;
+        if let Some(entry)=entries.next(){
+            entry.map_err(|_|LedgerOpenFailure::Io)?;
+            // Never create on an occupied, corrupt, or busy ledger.
+            return CpuTimeDevice::open_diagnostic(store_path);
+        }
     }
-    if !store_path.exists() {
+    if !exists {
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
             std::fs::DirBuilder::new()
                 .mode(0o700)
                 .create(store_path)
-                .map_err(|_| ())?;
+                .map_err(|_| LedgerOpenFailure::Io)?;
         }
         #[cfg(not(unix))]
-        std::fs::create_dir(store_path).map_err(|_| ())?;
+        std::fs::create_dir(store_path).map_err(|_| LedgerOpenFailure::Io)?;
     }
     CpuTimeDevice::create(
         store_path,
@@ -328,7 +343,7 @@ fn open_existing_or_create_uninitialized(
         day_end_ms,
         8,
     )
-    .map_err(|_| ())
+    .map_err(|e|LedgerOpenFailure::from_store(&e))
 }
 
 fn run_turn(host: Host, raw: &[u8], stage: &mut TurnStage) -> Result<i32, ()> {
@@ -351,7 +366,7 @@ fn run_turn(host: Host, raw: &[u8], stage: &mut TurnStage) -> Result<i32, ()> {
         r.per_day_cpu_us,
         r.day_start_ms,
         r.day_end_ms,
-    )?;
+    ).map_err(|e|{*stage=TurnStage::ledger(e);})?;
     let session = ConnectSession::with_transport(host, r.agent_id.clone(), MAX_AGE_MS).map_err(|_| ())?;
 
     // Historical positive receipts are checked before any new claim. Never
@@ -661,6 +676,24 @@ mod tests {
         .is_err());
     }
 
+    #[test]
+    fn ledger_diagnostics_distinguish_missing_busy_decode_and_unsafe(){
+        use std::os::unix::fs::{PermissionsExt,OpenOptionsExt};
+        let t=Temp::new();let path=t.0.join("store");
+        let open=||open_existing_or_create_uninitialized(&path,"nod_1111111111111111",600_000_000,100,86_400_100);
+        let d=open().unwrap();
+        assert!(matches!(open(),Err(LedgerOpenFailure::Busy)));
+        drop(d);
+        assert!(open().is_ok());
+        std::fs::write(path.join("device.state"),b"bad").unwrap();
+        assert!(matches!(open(),Err(LedgerOpenFailure::Decode)));
+        assert_eq!(std::fs::read(path.join("device.state")).unwrap(),b"bad");
+        let other=t.0.join("missing");std::fs::DirBuilder::new().mode(0o700).create(&other).unwrap();
+        std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(other.join("device.lock")).unwrap();
+        assert!(matches!(CpuTimeDevice::open_diagnostic(&other),Err(LedgerOpenFailure::Missing)));
+        std::fs::set_permissions(&path,std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(open(),Err(LedgerOpenFailure::Unsafe)));
+    }
     #[test]
     fn daily_allocation_window_mismatch_fails_closed() {
         let dir = Temp::new();
