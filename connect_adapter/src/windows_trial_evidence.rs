@@ -38,6 +38,7 @@ pub(crate) struct TrialEvidence{
     pub(crate) observe_stop_us:u64,pub(crate) burst_accounting_us:u64,
     pub(crate) oldest_ms:u64,pub(crate) newest_ms:u64,
     pub(crate) minimum_reservation_us:u64,
+    pub(crate) worker_sha256:String,
 }
 impl TrialEvidence{
     pub(crate) fn hashes(&self)->(&str,&str){(&self.manifest_sha256,&self.aggregate_sha256)}
@@ -88,7 +89,68 @@ pub(crate) fn validate_trial_evidence(
     if !hash(&manifest_sha256)||!hash(&aggregate_sha256){return None;}
     Some(TrialEvidence{manifest_sha256,aggregate_sha256,processors:a.processors,
         rate_basis_points:a.rate_basis_points,observe_stop_us:obs,burst_accounting_us:burst,
-        oldest_ms:*times.first()?,newest_ms:*times.last()?,minimum_reservation_us:minimum})
+        oldest_ms:*times.first()?,newest_ms:*times.last()?,minimum_reservation_us:minimum,
+        worker_sha256:m.sha256["aegis-node-cpu-worker.exe"].clone()})
+}
+// Owner-local evidence, never a mission-provided path. Reuse the existing
+// Windows SHA-256 provider and qualifier host-id domain. This is correlation,
+// not attestation against a malicious same-user administrator.
+#[cfg(windows)]
+pub(crate) fn load_running_trial(evidence_dir:&std::path::Path,now:u64)->Option<TrialEvidence>{
+    use std::{fs,io::Read,os::windows::fs::MetadataExt,path::Path};
+    use aegis_node_core::device::windows_key::DeviceKeyVault;
+    fn digest(bytes:&[u8])->String{DeviceKeyVault::sha256(bytes).iter().map(|b|format!("{b:02x}")).collect()}
+    fn regular(path:&Path,max:u64)->Option<Vec<u8>>{
+        let meta=fs::symlink_metadata(path).ok()?;
+        if !meta.is_file()||meta.file_attributes()&0x400!=0||meta.len()==0||meta.len()>max{return None;}
+        let mut bytes=Vec::new();
+        fs::File::open(path).ok()?.take(max+1).read_to_end(&mut bytes).ok()?;
+        (bytes.len() as u64==meta.len()).then_some(bytes)
+    }
+    fn directory(path:&Path)->bool{
+        path.is_absolute()&&fs::symlink_metadata(path).ok().is_some_and(|m|m.is_dir()&&m.file_attributes()&0x400==0)
+    }
+    let exe=std::env::current_exe().ok()?;
+    if exe.file_name()?.to_str()? != "aegis-node-windows-host.exe"{return None;}
+    let root=exe.parent()?;
+    if !directory(root)||!directory(evidence_dir)||evidence_dir.starts_with(root){return None;}
+    let manifest=regular(&root.join("BUILD-MANIFEST.json"),16384)?;
+    let mut files=BTreeMap::new();
+    for name in FILES{
+        files.insert(name.to_owned(),digest(&regular(&root.join(name),64*1024*1024)?));
+    }
+    let aggregate=regular(&evidence_dir.join("qualification-aggregate.json"),65536)?;
+    let mut reports=BTreeSet::new();
+    // The integrated owner workflow creates exactly five independent runs.
+    for i in 1..=5{
+        let raw=regular(&evidence_dir.join(format!("report-{i}.json")),65536)?;
+        if !reports.insert(digest(&raw)){return None;}
+        let log=evidence_dir.join(format!("report-{i}.stderr.log"));
+        let meta=fs::symlink_metadata(log).ok()?;
+        if !meta.is_file()||meta.file_attributes()&0x400!=0||meta.len()>65536{return None;}
+    }
+    validate_trial_evidence(&manifest,&aggregate,&files,&local_host_id()?,&reports,now,digest)
+}
+#[cfg(windows)]
+fn local_host_id()->Option<String>{
+    use std::ffi::c_void;
+    use aegis_node_core::device::windows_key::DeviceKeyVault;
+    #[link(name="advapi32")]
+    extern "system"{fn RegGetValueW(key:*mut c_void,subkey:*const u16,value:*const u16,flags:u32,
+        kind:*mut u32,data:*mut c_void,len:*mut u32)->i32;}
+    let sub:Vec<u16>="SOFTWARE\\Microsoft\\Cryptography".encode_utf16().chain(Some(0)).collect();
+    let name:Vec<u16>="MachineGuid".encode_utf16().chain(Some(0)).collect();
+    let mut buf=[0u16;80];let mut bytes=(buf.len()*2) as u32;let mut kind=0u32;
+    let hklm=0x80000002u32 as i32 as isize as *mut c_void;
+    if unsafe{RegGetValueW(hklm,sub.as_ptr(),name.as_ptr(),0x00010002,&mut kind,buf.as_mut_ptr().cast(),&mut bytes)}!=0||
+        kind!=1||bytes<2||bytes%2!=0||bytes as usize>buf.len()*2{return None;}
+    let n=bytes as usize/2;
+    if buf[n-1]!=0{return None;}
+    let guid=String::from_utf16(&buf[..n-1]).ok()?.to_ascii_lowercase();
+    if guid.len()!=36||!guid.bytes().enumerate().all(|(i,b)|if matches!(i,8|13|18|23){b==b'-'}else{b.is_ascii_hexdigit()})||
+        guid=="00000000-0000-0000-0000-000000000000"{return None;}
+    Some(DeviceKeyVault::sha256(format!("aegis.windows.cpu-qualification.host.v1:{guid}").as_bytes())
+        .iter().map(|b|format!("{b:02x}")).collect())
 }
 #[cfg(test)]
 mod tests{

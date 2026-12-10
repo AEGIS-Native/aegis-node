@@ -286,6 +286,20 @@ impl WindowsHost{
             &self._guard,issue,claim_key,return_key,limits,power_policy,&mut self.power_recovery,&mut source,clock,stop_clear)
             .map_err(|_|HostError::StatusUnverified)
     }
+    /// Owner-local evidence and fresh authenticated approval diagnostic.
+    /// The legacy global gate stays false; this method never activates work.
+    pub fn inspect_activation<T>(&mut self,evidence_dir:&std::path::Path,clock:T)->Result<bool,HostError>
+    where T:Fn()->u64+Copy{
+        let evidence=crate::windows_trial_evidence::load_running_trial(evidence_dir,clock())
+            .ok_or(HostError::Configuration)?;
+        let i=&self.installation;
+        let worker:String=i.worker_release_sha256.iter().map(|b|format!("{b:02x}")).collect();
+        if evidence.worker_sha256!=worker{return Ok(false);}
+        let mut source=crate::windows_owner_consent::OwnerConsent::open(&i.receipt_dir,&i.slot_tag,&i.owner,&i.agent,clock)
+            .map_err(|_|HostError::Configuration)?;
+        windows_browser::inspect_activation(self.selection(),&i.receipt_dir,&i.key_dir,&i.slot_tag,&evidence,&mut source,clock)
+            .map_err(|_|HostError::StatusUnverified)
+    }
     /// One owner-pinned read-only mission selection. No claim or execution.
     pub fn inspect_selected(&mut self,issue:Option<&str>,mut clock:impl FnMut()->u64,
         status_max_age_ms:u64)->Result<HostInspection,HostError>{

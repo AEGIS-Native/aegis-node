@@ -237,6 +237,28 @@ mod native{
             Ok(matches!(crate::return_receipt::parse_fixed_return(&reply,c)?,crate::return_receipt::ReturnState::SubmittedForReview))
         }
     }
+    /// Exact, read-only activation diagnostic on the existing sealed status
+    /// path. No claim or worker launch, even when all evidence matches.
+    pub(crate) fn inspect_activation<T,S>(
+        selection:Selection<'_>,receipt_dir:&Path,key_dir:&Path,slot_tag:&[u8;32],
+        evidence:&crate::windows_trial_evidence::TrialEvidence,source:&mut S,clock:T,
+    )->Result<bool,EnrollError>
+    where T:Fn()->u64+Copy,S:crate::device_authority::DeviceConsentSource{
+        if receipt_dir==key_dir{return Err(EnrollError::Invalid);}
+        let mut crypto=bind_existing(key_dir,slot_tag)?;
+        let (_,_,matched)=windows_pairing::recover_native_read_with_activation(
+            receipt_dir,ORIGIN,selection.owner,selection.agent,&mut crypto,clock,
+            crate::windows_https::dispatch_status,|r,status,activation,_bearer,_handle|{
+                let now=clock();
+                let valid=activation.is_some_and(|a|evidence.matches_approval(a))&&
+                    crate::device_authority::verified_status_deadline(&r.binding,status,20_000,now).is_some()&&
+                    now<r.agent_expires_at_ms&&source.current_cpu_time(selection.agent).and_then(|c|
+                        crate::device_authority::check_consent(&r.binding.identity,selection.agent,&c,now,20_000))
+                        .is_some();
+                Ok(valid)
+            })?;
+        Ok(matched)
+    }
     pub(crate) fn first_fixed_turn<T,S>(
         selection:Selection<'_>,receipt_dir:&Path,key_dir:&Path,slot_tag:&[u8;32],
         installation:&aegis_node_core::device::windows_runtime::InstallationGuard,
@@ -341,7 +363,7 @@ mod native{
 
 // Internal trusted host entry points; no public remote or CLI signer API.
 #[cfg(windows)]
-pub(crate) use native::{pair_native,recover_native,recover_selected,recover_claim,recover_return,first_fixed_turn};
+pub(crate) use native::{pair_native,recover_native,recover_selected,recover_claim,recover_return,first_fixed_turn,inspect_activation};
 
 #[cfg(test)]
 mod tests{
