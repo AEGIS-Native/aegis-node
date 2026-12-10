@@ -243,6 +243,7 @@ mod native{
         issue:&str,claim_key:&str,return_key:&str,
         limits:aegis_node_core::device::windows_runtime::FixedTurnLimits,
         power_policy:aegis_node_core::windows_power::ContinuousPowerPolicy,
+        power:&mut aegis_node_core::windows_power::PowerRecovery,
         source:&mut S,clock:T,mut stop_clear:impl FnMut()->bool,
     )->Result<aegis_node_core::device::windows_runtime::FixedTurnResult,EnrollError>
     where T:Fn()->u64+Copy,S:crate::device_authority::DeviceConsentSource{
@@ -271,7 +272,7 @@ mod native{
                 let hold=ClaimHold{key:claim_key.to_owned(),mission:issue.to_owned(),agent:selection.agent.to_owned(),
                     policy_revision:selected.policy_revision,required};
                 let mut wire=FixedWire{bearer,handle,selected,lease:None,claim_sent:false,return_sent:false,clock};
-                let mut power=aegis_node_core::windows_power::PowerRecovery::default();
+                // The owner host owns this latch across successive turns.
                 let result=installation.first_fixed_turn(FixedTurnIdentity{node:&identity.node,agent:selection.agent,
                     origin:ORIGIN,handle,epoch:identity.key_generation,authority_deadline:deadline},
                     &limits,hold,return_key,&mut wire,clock,||{

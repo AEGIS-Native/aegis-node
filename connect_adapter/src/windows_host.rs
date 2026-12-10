@@ -53,7 +53,9 @@ impl InitialCpuAllocation{
     }
 }
 pub struct WindowsHost{installation:WindowsInstallation,_guard:InstallationGuard,
-    fresh_pairing:Option<EnrollmentBinding>}
+    fresh_pairing:Option<EnrollmentBinding>,
+    // One conservative latch per owner host; never reset between turns.
+    power_recovery:aegis_node_core::windows_power::PowerRecovery}
 impl WindowsHost{
     pub fn open_installation(installation:WindowsInstallation)->Result<Self,HostError>{
         let dirs=[&installation.key_dir,&installation.receipt_dir,&installation.ledger_dir,&installation.worker_dir];
@@ -74,7 +76,8 @@ impl WindowsHost{
         let guard=inspect_installation_roots(&installation.key_dir,&installation.receipt_dir,
             &installation.ledger_dir,&installation.worker_dir,installation.worker_release_sha256)
             .ok_or(HostError::Configuration)?;
-        Ok(Self{installation,_guard:guard,fresh_pairing:None})
+        Ok(Self{installation,_guard:guard,fresh_pairing:None,
+            power_recovery:aegis_node_core::windows_power::PowerRecovery::default()})
     }
     pub fn install_stage(&self)->InstallStage{
         self._guard.install_stage(&self.installation.slot_tag)
@@ -270,11 +273,16 @@ impl WindowsHost{
     where T:Fn()->u64+Copy{
         use aegis_node_core::device::windows_runtime::{FIRST_WINDOWS_MUTATION_ENABLED,FixedTurnResult};
         if !FIRST_WINDOWS_MUTATION_ENABLED{return Ok(FixedTurnResult::Disabled);}
+        // Check current power before any remote read/claim. Retain the
+        // same recovery state through this turn and the next turn.
+        if self.power_recovery.check(power_policy,aegis_node_core::windows_power::observe()).is_err(){
+            return Ok(FixedTurnResult::Interrupted);
+        }
         let i=&self.installation;
         let mut source=crate::windows_owner_consent::OwnerConsent::open(&i.receipt_dir,&i.slot_tag,&i.owner,&i.agent,clock)
             .map_err(|_|HostError::Configuration)?;
         windows_browser::first_fixed_turn(self.selection(),&i.receipt_dir,&i.key_dir,&i.slot_tag,
-            &self._guard,issue,claim_key,return_key,limits,power_policy,&mut source,clock,stop_clear)
+            &self._guard,issue,claim_key,return_key,limits,power_policy,&mut self.power_recovery,&mut source,clock,stop_clear)
             .map_err(|_|HostError::StatusUnverified)
     }
     /// One owner-pinned read-only mission selection. No claim or execution.
