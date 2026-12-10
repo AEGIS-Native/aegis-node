@@ -140,6 +140,9 @@ fn directory_chain_inner(path:&Path,private_root:bool)->Result<(Vec<File>,u32)>{
  // case variations and alternate short names cannot hide overlap).
 pub(super) fn distinct_private_roots(paths:&[&Path])->Result<Vec<Vec<File>>>{
     if paths.len()!=4{return Err(StoreError::UntrustedDirectory);}
+    distinct_private_chains(paths)
+}
+fn distinct_private_chains(paths:&[&Path])->Result<Vec<Vec<File>>>{
     let mut chains=Vec::new();let mut ids=Vec::new();
     for path in paths{
         let (chain,_)=directory_chain(path)?;
@@ -160,6 +163,48 @@ pub(super) fn distinct_private_roots(paths:&[&Path])->Result<Vec<Vec<File>>>{
     Ok(chains)
 }
 
+/// Keep the actual private package/evidence directories and all approved
+/// files pinned for the whole turn. Same NTFS/ACL/reparse/hardlink rules as
+/// the existing worker and ledger; no arbitrary remote file reader.
+pub struct PinnedTrialArtifacts{
+    _directories:Vec<Vec<File>>,_files:Vec<File>,
+    pub manifest:Vec<u8>,pub aggregate:Vec<u8>,
+    pub package_hashes:BTreeMap<String,[u8;32]>,pub reports:Vec<Vec<u8>>,
+}
+pub(super) fn pin_trial_artifacts(package:&Path,evidence:&Path,names:&[&str])->Result<PinnedTrialArtifacts>{
+    if names.len()!=8||names.iter().any(|name|name.is_empty()||name.len()>80||
+        !name.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'-'|b'_'))){
+        return Err(StoreError::UntrustedDirectory);
+    }
+    let chains=distinct_private_chains(&[package,evidence])?;
+    let pv=inspect(chains[0].last().ok_or(StoreError::UntrustedDirectory)?,true,None)?.volume;
+    let ev=inspect(chains[1].last().ok_or(StoreError::UntrustedDirectory)?,true,None)?.volume;
+    let mut pins=Vec::new();
+    let mut read=|path:&Path,volume:u32,max:u64,empty:bool|->Result<Vec<u8>>{
+        let mut f=pin_read_only_file(path,volume)?;
+        let len=f.metadata()?.len();
+        if len>max||(!empty&&len==0){return Err(StoreError::Corrupt);}
+        let mut bytes=Vec::new();
+        (&mut f).take(max+1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64!=len{return Err(StoreError::Corrupt);}
+        pins.push(f);Ok(bytes)
+    };
+    let manifest=read(&package.join("BUILD-MANIFEST.json"),pv,16384,false)?;
+    let mut package_hashes=BTreeMap::new();
+    for name in names{
+        if *name=="."||*name==".."||package_hashes.contains_key(*name){return Err(StoreError::Corrupt);}
+        let bytes=read(&package.join(name),pv,64*1024*1024,false)?;
+        package_hashes.insert((*name).to_owned(),super::ed25519_seed::sha256(&bytes));
+    }
+    let aggregate=read(&evidence.join("qualification-aggregate.json"),ev,65536,false)?;
+    let mut reports=Vec::new();
+    for i in 1..=5{
+        reports.push(read(&evidence.join(format!("report-{i}.json")),ev,65536,false)?);
+        read(&evidence.join(format!("report-{i}.stderr.log")),ev,65536,true)?;
+    }
+    drop(read);
+    Ok(PinnedTrialArtifacts{_directories:chains,_files:pins,manifest,aggregate,package_hashes,reports})
+}
 /// Exclusive lifetime lock via a non-sharing handle to the permanent marker.
 /// No fallback to device.next, no auto-deletion or reset after ambiguity.
 /// Caller must retain this guard until reconciliation is complete.

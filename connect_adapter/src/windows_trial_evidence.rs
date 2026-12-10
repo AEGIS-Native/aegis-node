@@ -39,6 +39,8 @@ pub(crate) struct TrialEvidence{
     pub(crate) oldest_ms:u64,pub(crate) newest_ms:u64,
     pub(crate) minimum_reservation_us:u64,
     pub(crate) worker_sha256:String,
+    #[cfg(windows)]
+    _pins:Option<aegis_node_core::device::windows_runtime::PinnedTrialArtifacts>,
 }
 impl TrialEvidence{
     pub(crate) fn hashes(&self)->(&str,&str){(&self.manifest_sha256,&self.aggregate_sha256)}
@@ -90,46 +92,53 @@ pub(crate) fn validate_trial_evidence(
     Some(TrialEvidence{manifest_sha256,aggregate_sha256,processors:a.processors,
         rate_basis_points:a.rate_basis_points,observe_stop_us:obs,burst_accounting_us:burst,
         oldest_ms:*times.first()?,newest_ms:*times.last()?,minimum_reservation_us:minimum,
-        worker_sha256:m.sha256["aegis-node-cpu-worker.exe"].clone()})
+        worker_sha256:m.sha256["aegis-node-cpu-worker.exe"].clone(),
+        #[cfg(windows)]
+        _pins:None})
+}
+#[derive(Deserialize)]
+struct RawReport{
+    schema:String,tool_source_sha256:String,tool_binary_sha256:String,host_id:String,
+    unnested:bool,processors:u32,rate_bp_set:u32,rate_bp_readback:u32,trials:u32,measured_at_ms:u64,
+    observe_stop_us_max:u64,poll_period_us_max:u64,observe_stop_with_period_us_max:u64,burst_accounting_us_max:u64,
+}
+fn verify_raw_rows(aggregate:&[u8],reports:&[Vec<u8>],digest:impl Fn(&[u8])->String)->Option<()>{
+    let a:Aggregate=serde_json::from_slice(without_bom(aggregate)).ok()?;
+    if reports.len()!=a.measurements.len(){return None;}
+    let mut seen=BTreeSet::new();
+    for raw in reports{
+        let h=digest(raw);
+        if !seen.insert(h.clone()){return None;}
+        let row=a.measurements.iter().find(|r|r.sha256==h)?;
+        let r:RawReport=serde_json::from_slice(without_bom(raw)).ok()?;
+        if r.schema!="aegis.windows.cpu-qualification.report.v2"||!r.unnested||
+            r.tool_source_sha256!=a.tool_source_sha256||r.tool_binary_sha256!=a.tool_binary_sha256||
+            r.host_id!=a.host_id||r.processors!=a.processors||r.rate_bp_set!=a.rate_basis_points||
+            r.rate_bp_readback!=r.rate_bp_set||r.measured_at_ms!=row.measured_at_ms||r.trials!=row.trials||
+            !positive(r.observe_stop_us_max)||!positive(r.poll_period_us_max)||
+            r.observe_stop_us_max.checked_add(r.poll_period_us_max)!=Some(r.observe_stop_with_period_us_max)||
+            r.observe_stop_with_period_us_max!=row.observe_stop_with_period_us_max||
+            r.burst_accounting_us_max!=row.burst_accounting_us_max{return None;}
+    }
+    Some(())
 }
 // Owner-local evidence, never a mission-provided path. Reuse the existing
 // Windows SHA-256 provider and qualifier host-id domain. This is correlation,
 // not attestation against a malicious same-user administrator.
 #[cfg(windows)]
 pub(crate) fn load_running_trial(evidence_dir:&std::path::Path,now:u64)->Option<TrialEvidence>{
-    use std::{fs,io::Read,os::windows::fs::MetadataExt,path::Path};
-    use aegis_node_core::device::windows_key::DeviceKeyVault;
+    use aegis_node_core::device::{windows_key::DeviceKeyVault,windows_runtime::pin_owner_trial_artifacts};
     fn digest(bytes:&[u8])->String{DeviceKeyVault::sha256(bytes).iter().map(|b|format!("{b:02x}")).collect()}
-    fn regular(path:&Path,max:u64)->Option<Vec<u8>>{
-        let meta=fs::symlink_metadata(path).ok()?;
-        if !meta.is_file()||meta.file_attributes()&0x400!=0||meta.len()==0||meta.len()>max{return None;}
-        let mut bytes=Vec::new();
-        fs::File::open(path).ok()?.take(max+1).read_to_end(&mut bytes).ok()?;
-        (bytes.len() as u64==meta.len()).then_some(bytes)
-    }
-    fn directory(path:&Path)->bool{
-        path.is_absolute()&&fs::symlink_metadata(path).ok().is_some_and(|m|m.is_dir()&&m.file_attributes()&0x400==0)
-    }
     let exe=std::env::current_exe().ok()?;
     if exe.file_name()?.to_str()? != "aegis-node-windows-host.exe"{return None;}
-    let root=exe.parent()?;
-    if !directory(root)||!directory(evidence_dir)||evidence_dir.starts_with(root){return None;}
-    let manifest=regular(&root.join("BUILD-MANIFEST.json"),16384)?;
-    let mut files=BTreeMap::new();
-    for name in FILES{
-        files.insert(name.to_owned(),digest(&regular(&root.join(name),64*1024*1024)?));
-    }
-    let aggregate=regular(&evidence_dir.join("qualification-aggregate.json"),65536)?;
-    let mut reports=BTreeSet::new();
-    // The integrated owner workflow creates exactly five independent runs.
-    for i in 1..=5{
-        let raw=regular(&evidence_dir.join(format!("report-{i}.json")),65536)?;
-        if !reports.insert(digest(&raw)){return None;}
-        let log=evidence_dir.join(format!("report-{i}.stderr.log"));
-        let meta=fs::symlink_metadata(log).ok()?;
-        if !meta.is_file()||meta.file_attributes()&0x400!=0||meta.len()>65536{return None;}
-    }
-    validate_trial_evidence(&manifest,&aggregate,&files,&local_host_id()?,&reports,now,digest)
+    let pins=pin_owner_trial_artifacts(exe.parent()?,evidence_dir,&FILES)?;
+    let files=pins.package_hashes.iter().map(|(name,h)|
+        (name.clone(),h.iter().map(|b|format!("{b:02x}")).collect::<String>())).collect::<BTreeMap<_,_>>();
+    let reports=pins.reports.iter().map(|raw|digest(raw)).collect::<BTreeSet<_>>();
+    verify_raw_rows(&pins.aggregate,&pins.reports,digest)?;
+    let mut evidence=validate_trial_evidence(&pins.manifest,&pins.aggregate,&files,&local_host_id()?,&reports,now,digest)?;
+    evidence._pins=Some(pins);
+    Some(evidence)
 }
 #[cfg(windows)]
 fn local_host_id()->Option<String>{

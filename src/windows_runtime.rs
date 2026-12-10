@@ -5,7 +5,12 @@ use super::{windows_cpu_device::WindowsCpuDevice,windows_fixed_image::PinnedFixe
     snapshot::StoreError};
 use crate::admission::JSON_SAFE_MAX;
 use std::{path::{Path,PathBuf},fs::File};
-pub use super::windows_snapshot::EventCursor;
+pub use super::windows_snapshot::{EventCursor,PinnedTrialArtifacts};
+/// Owner-local pinned file evidence. This does not validate hashes against
+/// Hub approval or grant any worker execution.
+pub fn pin_owner_trial_artifacts(package:&Path,evidence:&Path,names:&[&str])->Option<PinnedTrialArtifacts>{
+    super::windows_snapshot::pin_trial_artifacts(package,evidence,names).ok()
+}
 
 /// Explicit first-install roots, under an already verified private NTFS
 /// parent. No existing ACL changes, credentials, network or activation.
