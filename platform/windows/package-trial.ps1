@@ -30,7 +30,14 @@ if (!(Test-Path -LiteralPath $hostExe -PathType Leaf) -or !(Test-Path -LiteralPa
 # Build the original reviewed standalone qualifier from the same exact
 # source; do NOT execute it, aggregate evidence, sign or enable work here.
 $qualifier = Join-Path $out 'qualify_cpu.exe'
-& rustc --edition 2021 -O --target $Target (Join-Path $PSScriptRoot 'qualify_cpu.rs') -o $qualifier
+$qualSource = Join-Path $PSScriptRoot 'qualify_cpu.rs'
+# Even if a checkout filter or core.autocrlf is configured, refuse a
+# source-byte mismatch against the exact reviewed Git blob before building.
+$expectedBlob = (& git -C $root rev-parse "$head`:platform/windows/qualify_cpu.rs").Trim()
+if ($LASTEXITCODE -ne 0) { throw 'Qualifier blob unavailable' }
+$actualBlob = (& git -C $root hash-object --no-filters -- $qualSource).Trim()
+if ($LASTEXITCODE -ne 0 -or $expectedBlob -cne $actualBlob) { throw 'Qualifier source bytes differ from reviewed blob; use LF checkout' }
+& rustc --edition 2021 -O --target $Target $qualSource -o $qualifier
 if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $qualifier -PathType Leaf)) { throw 'Qualification tool build failed' }
 $stage = Join-Path $out 'AEGISNode-Windows-TEST-ONLY'
 New-Item -ItemType Directory -Path $stage | Out-Null

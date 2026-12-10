@@ -2,7 +2,8 @@
 //!
 //! One standalone file: `rustc --edition 2021 -O qualify_cpu.rs`. std only,
 //! kernel32 FFI in the style of src/windows_job.rs, no crates, no network, no
-//! registry/service writes, no files. Prints ONE JSON line on stdout plus one
+//! registry/service writes. Reads only its own executable and MachineGuid.
+//! Prints ONE identity-bound JSON line on stdout plus one
 //! summary line per phase on stderr.
 //!
 //! The Job is configured as the product configures it (FLAGS|JOB_TIME,
@@ -360,6 +361,65 @@ impl Report {
 
 struct Args { rate_bp: u32, trials: usize, limit_us: u64, poll_us: u64, budget_s: u64 }
 
+// Native SHA256, same CNG primitive as the existing image pin. Embedded
+// source bytes are hashed, not a caller-supplied environment variable.
+#[link(name="bcrypt")]
+extern "system" {
+    fn BCryptOpenAlgorithmProvider(out:*mut Handle,id:*const u16,implementation:*const u16,flags:u32)->i32;
+    fn BCryptHash(algorithm:Handle,secret:*const u8,secret_len:u32,input:*const u8,input_len:u32,
+        output:*mut u8,output_len:u32)->i32;
+    fn BCryptCloseAlgorithmProvider(algorithm:Handle,flags:u32)->i32;
+}
+#[link(name="advapi32")]
+extern "system" {
+    fn RegGetValueW(key:Handle,subkey:*const u16,value:*const u16,flags:u32,
+        kind:*mut u32,data:*mut c_void,len:*mut u32)->i32;
+}
+fn sha256(bytes:&[u8])->io::Result<String>{
+    let len=u32::try_from(bytes.len()).map_err(|_|bad("SHA256 input too large"))?;
+    let name:[u16;7]=[83,72,65,50,53,54,0];
+    let mut alg=ptr::null_mut();
+    if unsafe{BCryptOpenAlgorithmProvider(&mut alg,name.as_ptr(),ptr::null(),0)}!=0||alg.is_null(){
+        return Err(bad("SHA256 provider unavailable"));
+    }
+    let mut digest=[0u8;32];
+    let rc=unsafe{BCryptHash(alg,ptr::null(),0,bytes.as_ptr(),len,digest.as_mut_ptr(),32)};
+    let close=unsafe{BCryptCloseAlgorithmProvider(alg,0)};
+    if rc!=0||close!=0{return Err(bad("SHA256 failed"));}
+    Ok(digest.iter().map(|b|format!("{b:02x}")).collect())
+}
+// Pseudonymous local host correlation only, not a credential or hardware
+// attestation. Do not log the raw machine GUID or computer name.
+fn host_id()->io::Result<String>{
+    let sub:Vec<u16>="SOFTWARE\\Microsoft\\Cryptography".encode_utf16().chain(Some(0)).collect();
+    let name:Vec<u16>="MachineGuid".encode_utf16().chain(Some(0)).collect();
+    let mut buf=[0u16;80];
+    let mut bytes=(buf.len()*2) as u32;
+    let mut kind=0u32;
+    let hklm=0x80000002u32 as i32 as isize as Handle;
+    let rc=unsafe{RegGetValueW(hklm,sub.as_ptr(),name.as_ptr(),0x00010002,
+        &mut kind,buf.as_mut_ptr().cast(),&mut bytes)};
+    if rc!=0||kind!=1||bytes<2||bytes%2!=0||bytes as usize>buf.len()*2{
+        return Err(bad("host identity unavailable"));
+    }
+    let n=bytes as usize/2;
+    if buf[n-1]!=0{return Err(bad("invalid host identity"));}
+    let guid=String::from_utf16(&buf[..n-1]).map_err(|_|bad("invalid host identity"))?.to_ascii_lowercase();
+    if guid.len()!=36||!guid.bytes().enumerate().all(|(i,b)|if matches!(i,8|13|18|23){b==b'-'}else{b.is_ascii_hexdigit()})||
+        guid=="00000000-0000-0000-0000-000000000000"{return Err(bad("invalid host identity"));}
+    sha256(format!("aegis.windows.cpu-qualification.host.v1:{guid}").as_bytes())
+}
+fn tool_identity()->io::Result<(String,String,String)>{
+    use std::io::Read;
+    let source=sha256(include_bytes!("qualify_cpu.rs"))?;
+    let exe=std::fs::File::open(std::env::current_exe()?)?;
+    let size=exe.metadata()?.len();
+    const MAX:u64=64*1024*1024;
+    if size==0||size>MAX{return Err(bad("invalid qualifier image length"));}
+    let mut bytes=Vec::new();exe.take(MAX+1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64!=size{return Err(bad("qualifier image changed"));}
+    Ok((source,sha256(&bytes)?,host_id()?))
+}
 fn main() {
     let argv: Vec<String> = std::env::args().collect();
     if argv.iter().skip(1).any(|arg| arg == "--spin") {
@@ -373,8 +433,20 @@ fn main() {
         Ok(args) => args,
         Err(error) => { eprintln!("{error}"); exit(2); }
     };
+    let identity=match tool_identity(){
+        Ok(v)=>v,Err(e)=>{eprintln!("FAIL qualification identity: {e}");exit(2);}
+    };
     match measure(&args) {
-        Ok(Some(report)) => println!("{}", report.json()),
+        Ok(Some(report)) => {
+            // Detect changes over the measurement interval as well.
+            if tool_identity().ok().as_ref()!=Some(&identity){
+                eprintln!("FAIL qualification identity changed");exit(2);
+            }
+            let json=report.json();
+            let (source,binary,host)=identity;
+            println!("{{\"schema\":\"aegis.windows.cpu-qualification.report.v2\",\"tool_source_sha256\":\"{source}\",\"tool_binary_sha256\":\"{binary}\",\"host_id\":\"{host}\",{}",
+                json.strip_prefix('{').expect("report object"));
+        },
         Ok(None) => {
             println!("{{\"unnested\":false}}");
             exit(3);
