@@ -276,10 +276,21 @@ where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64,
 }
 #[cfg(windows)]
 pub(crate) fn recover_native_read_with_activation<C,F,T,R,Q>(dir:&std::path::Path,origin:&str,owner:&str,agent:&str,
-    crypto:&mut C,mut clock:T,dispatch:F,read:Q)
+    crypto:&mut C,clock:T,dispatch:F,read:Q)
     ->Result<(PairingReceipt,node_enrollment::StatusEvidence,R),EnrollError>
 where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64,
     Q:FnOnce(&PairingReceipt,&node_enrollment::StatusEvidence,Option<&node_enrollment::WindowsActivationEvidence>,&str,&str)->Result<R,EnrollError>{
+    recover_native_read_with_node(dir,origin,owner,agent,crypto,clock,dispatch,
+        |r,e,a,_node,bearer,handle|read(r,e,a,bearer,handle))
+}
+/// Trusted internal callback only. The node bearer stays borrowed inside
+/// the original protected vault and may only be used by the pinned route.
+#[cfg(windows)]
+pub(crate) fn recover_native_read_with_node<C,F,T,R,Q>(dir:&std::path::Path,origin:&str,owner:&str,agent:&str,
+    crypto:&mut C,mut clock:T,dispatch:F,read:Q)
+    ->Result<(PairingReceipt,node_enrollment::StatusEvidence,R),EnrollError>
+where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64,
+    Q:FnOnce(&PairingReceipt,&node_enrollment::StatusEvidence,Option<&node_enrollment::WindowsActivationEvidence>,&str,&str,&str)->Result<R,EnrollError>{
     if !node_pop::origin_ok(origin)||!node_enrollment::id(owner,"own_")||
         !node_enrollment::id(agent,"agt_"){return Err(EnrollError::Invalid);}
     let key=crypto.public_key().map_err(|_|EnrollError::Invalid)?;
@@ -292,7 +303,8 @@ where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64,
         let saved:SavedRecord=serde_json::from_slice(record).map_err(|_|EnrollError::Uncertain)?;
         let bearer=saved.oauth.get("agent_credential").and_then(Value::as_str).ok_or(EnrollError::Uncertain)?;
         let handle=saved.oauth.get("agent").and_then(|a|a.get("handle")).and_then(|v|v.as_str()).ok_or(EnrollError::Uncertain)?;
-        let selected=read(&r,&e,activation.as_ref(),bearer,handle)?;
+        let node=saved.oauth.get("node_credential").and_then(Value::as_str).ok_or(EnrollError::Uncertain)?;
+        let selected=read(&r,&e,activation.as_ref(),node,bearer,handle)?;
         let at=clock();
         if at<e.checked_at_ms||at>=e.expires_at_ms||at>=r.agent_expires_at_ms||
             at-e.checked_at_ms>=20_000||crypto.public_key().map_err(|_|EnrollError::Uncertain)?!=key{

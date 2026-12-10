@@ -107,10 +107,10 @@ mod native{
     struct Header(Vec<u16>);
     impl Drop for Header{fn drop(&mut self){for n in &mut self.0{unsafe{std::ptr::write_volatile(n,0);}}}}
     #[derive(Clone,Copy)]
-    enum Endpoint{Token,NodeStatus,AgentSettings,ExactIssue,ExecutionReceipt,FirstClaim,FirstReturn,EventsNext}
+    enum Endpoint{Token,NodeStatus,AgentSettings,ExactIssue,ExecutionReceipt,FirstClaim,FirstReturn,EventsNext,CapacityReport}
     impl Endpoint{
-        fn path(&self)->&'static str{match self{Self::Token=>"/oauth/token",Self::NodeStatus=>"/api/v2/hw/identity.node.status",Self::AgentSettings=>"/api/v2/hw/agent.settings.get",Self::ExactIssue=>"/api/v2/hw/contract.get",Self::ExecutionReceipt=>"/api/v2/hw/review.get",Self::FirstClaim=>"/api/v2/hw/lease.claim",Self::FirstReturn=>"/api/v2/hw/review.submit",Self::EventsNext=>"/api/v2/hw/events.next"}}
-        fn content_type(&self)->&'static str{match self{Self::Token=>"application/x-www-form-urlencoded",Self::NodeStatus|Self::AgentSettings|Self::ExactIssue|Self::ExecutionReceipt|Self::FirstClaim|Self::FirstReturn|Self::EventsNext=>"application/json"}}
+        fn path(&self)->&'static str{match self{Self::Token=>"/oauth/token",Self::NodeStatus=>"/api/v2/hw/identity.node.status",Self::AgentSettings=>"/api/v2/hw/agent.settings.get",Self::ExactIssue=>"/api/v2/hw/contract.get",Self::ExecutionReceipt=>"/api/v2/hw/review.get",Self::FirstClaim=>"/api/v2/hw/lease.claim",Self::FirstReturn=>"/api/v2/hw/review.submit",Self::EventsNext=>"/api/v2/hw/events.next",Self::CapacityReport=>"/api/v2/hw/identity.node.capacity.report"}}
+        fn content_type(&self)->&'static str{match self{Self::Token=>"application/x-www-form-urlencoded",Self::NodeStatus|Self::AgentSettings|Self::ExactIssue|Self::ExecutionReceipt|Self::FirstClaim|Self::FirstReturn|Self::EventsNext|Self::CapacityReport=>"application/json"}}
     }
     pub(crate) fn dispatch(origin:&str,fields:&[(&str,&str)])->Result<Vec<u8>,()>{
         post(Endpoint::Token,form(origin,fields)?,None)
@@ -126,6 +126,28 @@ mod native{
     }
     // Only the existing addressed agent feed, one row per explicit wake.
     // No socket creation, timer, generic route, credentials export or retry.
+    /// One explicit evidence submission. Unknown capacity is reported as
+    /// null: qualification measures safety bounds, not available capacity.
+    pub(crate) fn dispatch_trial_evidence(origin:&str,credential:&str,node:&str,
+        manifest:&str,aggregate:&str,now:u64,expiry:u64)->Result<(),()>{
+        use aegis_node_core::admission::JSON_SAFE_MAX;
+        let hex=|h:&str|h.len()==64&&h.bytes().all(crate::node_enrollment::lower_hex)&&h.bytes().any(|b|b!=b'0');
+        if origin!=ORIGIN||!valid_bearer(credential,"aaw_nod_")||!crate::node_enrollment::id(node,"nod_")||
+            !hex(manifest)||!hex(aggregate)||now==0||expiry<=now||expiry>JSON_SAFE_MAX||
+            expiry-now>60_000{return Err(());}
+        let id=request_id()?;
+        let payload=serde_json::json!({"observed_at_ms":now,"expires_at_ms":expiry,
+            "compute_units":null,"ai_tokens":null,"profile":"cpu_time_us_v1",
+            "windows_trial_evidence":{"build_manifest_sha256":manifest,"qualification_aggregate_sha256":aggregate}});
+        let body=mutation_body(&id,&id,payload)?;
+        let raw=Body(post(Endpoint::CapacityReport,body,Some(credential))?);
+        let data:serde_json::Value=serde_json::from_slice(&status_data(&raw.0)?).map_err(|_|())?;
+        if data["node_id"].as_str()!=Some(node)||data["observed_at_ms"].as_u64()!=Some(now)||
+            data["expires_at_ms"].as_u64().is_none_or(|n|n<=now||n>expiry)||
+            data["recorded"].as_bool().is_none()||data["trial_evidence_recorded"]!=true||
+            data["admission_authority"]!=false||data["capacity_source"]!="NODE_REPORTED"{return Err(());}
+        Ok(())
+    }
     pub(crate) fn dispatch_next_event(origin:&str,credential:&str,after:u64)->Result<Vec<u8>,()>{
         if origin!=ORIGIN||!valid_bearer(credential,"aaw_agt_")||after>aegis_node_core::admission::JSON_SAFE_MAX{return Err(());}
         let body=envelope_body(&request_id()?,serde_json::json!({"after":after,"limit":1}))?;
@@ -257,7 +279,7 @@ mod native{
     }
 }
 #[cfg(windows)]
-pub(crate) use native::{dispatch,dispatch_status,dispatch_agent_settings,dispatch_exact_issue,dispatch_claim_receipt,dispatch_return_receipt,dispatch_first_claim,dispatch_execution_binding,dispatch_first_return,dispatch_next_event};
+pub(crate) use native::{dispatch,dispatch_status,dispatch_agent_settings,dispatch_exact_issue,dispatch_claim_receipt,dispatch_return_receipt,dispatch_first_claim,dispatch_execution_binding,dispatch_first_return,dispatch_next_event,dispatch_trial_evidence};
 #[cfg(test)]
 mod tests{
     use super::*;

@@ -352,6 +352,22 @@ impl WindowsHost{
             &consent.identity,&mut cursor,hint,limits,&evidence,power_policy,&mut self.power_recovery,
             &mut source,clock,stop_clear).map_err(|_|HostError::StatusUnverified)
     }
+    /// Explicit owner action to send only the measured trial hashes through
+    /// the existing capacity report. The raw reports stay private and are
+    /// independently reviewed before the staff approves.
+    pub fn report_trial<T>(&mut self,evidence_dir:&std::path::Path,clock:T)->Result<(String,String),HostError>
+    where T:Fn()->u64+Copy{
+        let evidence=crate::windows_trial_evidence::load_running_trial(evidence_dir,clock())
+            .ok_or(HostError::Configuration)?;
+        let i=&self.installation;
+        let worker:String=i.worker_release_sha256.iter().map(|b|format!("{b:02x}")).collect();
+        if evidence.worker_sha256!=worker{return Err(HostError::Configuration);}
+        let mut source=crate::windows_owner_consent::OwnerConsent::open(&i.receipt_dir,&i.slot_tag,&i.owner,&i.agent,clock)
+            .map_err(|_|HostError::Configuration)?;
+        windows_browser::report_trial(self.selection(),&i.receipt_dir,&i.key_dir,&i.slot_tag,&evidence,&mut source,clock)
+            .map_err(|_|HostError::StatusUnverified)?;
+        let (m,a)=evidence.hashes();Ok((m.to_owned(),a.to_owned()))
+    }
     /// Owner-local evidence and fresh authenticated approval diagnostic.
     /// The legacy global gate stays false; this method never activates work.
     pub fn inspect_activation<T>(&mut self,evidence_dir:&std::path::Path,clock:T)->Result<bool,HostError>

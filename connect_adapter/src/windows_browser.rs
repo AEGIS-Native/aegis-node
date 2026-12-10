@@ -252,6 +252,31 @@ mod native{
             Ok(matches!(crate::return_receipt::parse_fixed_return(&reply,c)?,crate::return_receipt::ReturnState::SubmittedForReview))
         }
     }
+    /// Owner-approved evidence reporting before staff activation. No work
+    /// grant, capacity estimate, or activation mutation.
+    pub(crate) fn report_trial<T,S>(
+        selection:Selection<'_>,receipt_dir:&Path,key_dir:&Path,slot_tag:&[u8;32],
+        evidence:&crate::windows_trial_evidence::TrialEvidence,source:&mut S,clock:T,
+    )->Result<(),EnrollError>
+    where T:Fn()->u64+Copy,S:crate::device_authority::DeviceConsentSource{
+        if receipt_dir==key_dir{return Err(EnrollError::Invalid);}
+        let mut crypto=bind_existing(key_dir,slot_tag)?;
+        windows_pairing::recover_native_read_with_node(receipt_dir,ORIGIN,selection.owner,selection.agent,
+            &mut crypto,clock,crate::windows_https::dispatch_status,|r,status,_approval,node_bearer,_agent,_handle|{
+                let now=clock();
+                let deadline=crate::device_authority::verified_status_deadline(&r.binding,status,20_000,now)
+                    .ok_or(EnrollError::Uncertain)?;
+                let consent=source.current_cpu_time(selection.agent).ok_or(EnrollError::Invalid)?;
+                let window=crate::device_authority::check_consent(&r.binding.identity,selection.agent,&consent,now,20_000)
+                    .ok_or(EnrollError::Invalid)?;
+                let expiry=now.checked_add(60_000).ok_or(EnrollError::Invalid)?
+                    .min(r.binding.expires_at_ms).min(window.expires_at_ms);
+                if now>=deadline||now>=r.agent_expires_at_ms||now<evidence.newest_ms{return Err(EnrollError::Uncertain);}
+                let (manifest,aggregate)=evidence.hashes();
+                crate::windows_https::dispatch_trial_evidence(ORIGIN,node_bearer,&r.binding.identity.node,
+                    manifest,aggregate,now,expiry).map_err(|_|EnrollError::Uncertain)
+            }).map(|_|())
+    }
     /// Exact, read-only activation diagnostic on the existing sealed status
     /// path. No claim or worker launch, even when all evidence matches.
     pub(crate) fn inspect_activation<T,S>(
@@ -459,7 +484,7 @@ mod native{
 
 // Internal trusted host entry points; no public remote or CLI signer API.
 #[cfg(windows)]
-pub(crate) use native::{pair_native,recover_native,recover_selected,recover_claim,recover_return,approved_fixed_turn,approved_event,inspect_activation};
+pub(crate) use native::{pair_native,recover_native,recover_selected,recover_claim,recover_return,approved_fixed_turn,approved_event,report_trial,inspect_activation};
 
 #[cfg(test)]
 mod tests{
