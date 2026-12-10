@@ -197,7 +197,7 @@ mod native{
         if receipt_dir==key_dir{return Err(EnrollError::Invalid);}
         let mut crypto=bind_existing(key_dir,slot_tag)?;
         let (_,_,receipt)=windows_pairing::recover_native_read(receipt_dir,ORIGIN,selection.owner,selection.agent,
-            &mut crypto,clock,crate::windows_https::dispatch_status,|r,bearer,_handle|{
+            &mut crypto,clock,crate::windows_https::dispatch_status,|r,_status,bearer,_handle|{
                 installation.with_original_claim(&r.binding.identity.node,selection.agent,|hold|{
                     let raw=crate::windows_https::dispatch_claim_receipt(ORIGIN,bearer,hold)
                         .map_err(|_|EnrollError::Uncertain)?;
@@ -207,6 +207,84 @@ mod native{
         Ok(receipt)
     }
 
+    // Borrowed sealed credential never leaves the original vault callback.
+    // Each wire object permits one original claim and one original submit.
+    struct FixedWire<'a,T>{
+        bearer:&'a str,handle:&'a str,selected:crate::exact_cpu_contract::ExactCpuSelection,
+        lease:Option<crate::claim_receipt::ClaimedLease>,claim_sent:bool,return_sent:bool,clock:T,
+    }
+    impl<T:Fn()->u64> aegis_node_core::device::windows_runtime::FirstFixedTurnWire for FixedWire<'_,T>{
+        fn claim_once(&mut self,hold:&aegis_node_core::device::ClaimHold)->Result<(),()>{
+            if self.claim_sent||hold.mission!=self.selected.issue_id||
+                hold.policy_revision!=self.selected.policy_revision||
+                hold.required.compute_units!=self.selected.required_cpu_us{return Err(());}
+            self.claim_sent=true;
+            self.lease=Some(crate::windows_https::dispatch_first_claim(ORIGIN,self.bearer,hold)?);
+            Ok(())
+        }
+        fn current_binding(&mut self)->Result<aegis_node_core::hub_binding::HubBinding,()>{
+            let lease=self.lease.as_ref().ok_or(())?;
+            let raw=crate::windows_https::dispatch_execution_binding(ORIGIN,self.bearer,&self.selected.issue_id)?;
+            crate::exact_cpu_contract::parse_windows_execution_binding(&raw,&self.selected,lease,(self.clock)(),20_000)
+        }
+        fn submit_once_and_verify(&mut self,c:&aegis_node_core::Candidate,raw:&[u8],intent:&[u8])->Result<bool,()>{
+            if self.return_sent||self.lease.as_ref().is_none_or(|l|l.lease_id!=c.attempt.scope.lease){return Err(());}
+            let payload=crate::return_receipt::fixed_return_payload(raw,intent,c,ORIGIN,self.handle,DeviceKeyVault::sha256)?;
+            self.return_sent=true;
+            crate::windows_https::dispatch_first_return(ORIGIN,self.bearer,self.handle,c,raw,intent)?;
+            // Require exact historical positive receipt; never retry submit.
+            let reply=crate::windows_https::dispatch_return_receipt(ORIGIN,self.bearer,payload)?;
+            Ok(matches!(crate::return_receipt::parse_fixed_return(&reply,c)?,crate::return_receipt::ReturnState::SubmittedForReview))
+        }
+    }
+    pub(crate) fn first_fixed_turn<T,S>(
+        selection:Selection<'_>,receipt_dir:&Path,key_dir:&Path,slot_tag:&[u8;32],
+        installation:&aegis_node_core::device::windows_runtime::InstallationGuard,
+        issue:&str,claim_key:&str,return_key:&str,
+        limits:aegis_node_core::device::windows_runtime::FixedTurnLimits,
+        power_policy:aegis_node_core::windows_power::ContinuousPowerPolicy,
+        source:&mut S,clock:T,mut stop_clear:impl FnMut()->bool,
+    )->Result<aegis_node_core::device::windows_runtime::FixedTurnResult,EnrollError>
+    where T:Fn()->u64+Copy,S:crate::device_authority::DeviceConsentSource{
+        use aegis_node_core::{Budget,device::{ClaimHold,windows_runtime::{FixedTurnResult,FixedTurnIdentity,FIRST_WINDOWS_MUTATION_ENABLED}}};
+        use crate::device_authority::{check_consent,verified_status_deadline};
+        if !FIRST_WINDOWS_MUTATION_ENABLED{return Ok(FixedTurnResult::Disabled);}
+        if receipt_dir==key_dir||!crate::exact_cpu_contract::safe_id(issue)||!stop_clear(){return Err(EnrollError::Invalid);}
+        let mut crypto=bind_existing(key_dir,slot_tag)?;
+        let (_,_,result)=windows_pairing::recover_native_read(receipt_dir,ORIGIN,selection.owner,selection.agent,
+            &mut crypto,clock,crate::windows_https::dispatch_status,|r,status,bearer,handle|{
+                let raw=crate::windows_https::dispatch_exact_issue(ORIGIN,bearer,issue).map_err(|_|EnrollError::Uncertain)?;
+                let selected=crate::exact_cpu_contract::parse_exact_cpu_data(&raw,issue).map_err(|_|EnrollError::Invalid)?;
+                let now=clock();
+                let deadline=verified_status_deadline(&r.binding,status,20_000,now)
+                    .ok_or(EnrollError::Uncertain)?.min(r.agent_expires_at_ms);
+                let identity=&r.binding.identity;
+                if identity.agent.as_deref()!=Some(selection.agent)||identity.owner!=selection.owner{return Err(EnrollError::Invalid);}
+                let required=Budget{compute_units:selected.required_cpu_us,ai_tokens:0};
+                let consent=source.current_cpu_time(selection.agent).ok_or(EnrollError::Invalid)?;
+                let window=check_consent(identity,selection.agent,&consent,now,20_000).ok_or(EnrollError::Invalid)?;
+                if !window.allows(required){return Err(EnrollError::Invalid);}
+                let limits=aegis_node_core::device::windows_runtime::FixedTurnLimits{
+                    owner_cpu_us:limits.owner_cpu_us.min(window.limit.compute_units),
+                    consent_expires_at_ms:limits.consent_expires_at_ms.min(window.expires_at_ms).min(window.fresh_until_ms),
+                    ..limits};
+                let hold=ClaimHold{key:claim_key.to_owned(),mission:issue.to_owned(),agent:selection.agent.to_owned(),
+                    policy_revision:selected.policy_revision,required};
+                let mut wire=FixedWire{bearer,handle,selected,lease:None,claim_sent:false,return_sent:false,clock};
+                let mut power=aegis_node_core::windows_power::PowerRecovery::default();
+                let result=installation.first_fixed_turn(FixedTurnIdentity{node:&identity.node,agent:selection.agent,
+                    origin:ORIGIN,handle,epoch:identity.key_generation,authority_deadline:deadline},
+                    &limits,hold,return_key,&mut wire,clock,||{
+                        let at=clock();
+                        stop_clear()&&at<deadline&&at<limits.consent_expires_at_ms&&
+                        source.current_cpu_time(selection.agent).and_then(|c|
+                            check_consent(identity,selection.agent,&c,at,20_000)).is_some_and(|c|c.allows(required))&&
+                        power.check(power_policy,aegis_node_core::windows_power::observe()).is_ok()
+                    });
+                Ok(result)
+            })?;
+        Ok(result)
+    }
     pub(crate) fn recover_return<T>(selection:Selection<'_>,receipt_dir:&Path,
         key_dir:&Path,slot_tag:&[u8;32],clock:T,
         installation:&aegis_node_core::device::windows_runtime::InstallationGuard,lease:&str,record:bool)
@@ -215,7 +293,7 @@ mod native{
         if receipt_dir==key_dir||!crate::exact_cpu_contract::safe_id(lease){return Err(EnrollError::Invalid);}
         let mut crypto=bind_existing(key_dir,slot_tag)?;
         let (r,_,(state,proof))=windows_pairing::recover_native_read(receipt_dir,ORIGIN,selection.owner,selection.agent,
-            &mut crypto,clock,crate::windows_https::dispatch_status,|r,bearer,handle|{
+            &mut crypto,clock,crate::windows_https::dispatch_status,|r,_status,bearer,handle|{
                 let found=installation.with_original_return(&r.binding.identity.node,selection.agent,lease,|c,raw,intent|{
                     let payload=crate::return_receipt::fixed_return_payload(raw,intent,c,ORIGIN,handle,
                         DeviceKeyVault::sha256).map_err(|_|EnrollError::Invalid)?;
@@ -262,7 +340,7 @@ mod native{
 
 // Internal trusted host entry points; no public remote or CLI signer API.
 #[cfg(windows)]
-pub(crate) use native::{pair_native,recover_native,recover_selected,recover_claim,recover_return};
+pub(crate) use native::{pair_native,recover_native,recover_selected,recover_claim,recover_return,first_fixed_turn};
 
 #[cfg(test)]
 mod tests{

@@ -215,6 +215,21 @@ impl WindowsHost{
         windows_browser::recover_return(self.selection(),&i.receipt_dir,&i.key_dir,
             &i.slot_tag,clock,&self._guard,lease,true).map_err(|_|HostError::StatusUnverified)
     }
+    /// Source candidate: exact owner-selected fixed workload only.
+    /// Not exposed through CLI. The trusted caller must independently verify
+    /// signed release, real qualification, consent source and the fixed
+    /// workload's mission criteria. Core gate stays disabled until T2/GO.
+    pub fn first_fixed_turn<T,S>(&mut self,issue:&str,claim_key:&str,return_key:&str,
+        limits:aegis_node_core::device::windows_runtime::FixedTurnLimits,
+        power_policy:aegis_node_core::windows_power::ContinuousPowerPolicy,
+        source:&mut S,clock:T,stop_clear:impl FnMut()->bool)
+        ->Result<aegis_node_core::device::windows_runtime::FixedTurnResult,HostError>
+    where T:Fn()->u64+Copy,S:crate::device_authority::DeviceConsentSource{
+        let i=&self.installation;
+        windows_browser::first_fixed_turn(self.selection(),&i.receipt_dir,&i.key_dir,&i.slot_tag,
+            &self._guard,issue,claim_key,return_key,limits,power_policy,source,clock,stop_clear)
+            .map_err(|_|HostError::StatusUnverified)
+    }
     /// One owner-pinned read-only mission selection. No claim or execution.
     pub fn inspect_selected(&mut self,issue:Option<&str>,mut clock:impl FnMut()->u64,
         status_max_age_ms:u64)->Result<HostInspection,HostError>{

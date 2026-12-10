@@ -52,6 +52,7 @@ pub fn inspect_installation_roots(key:&Path,receipt:&Path,ledger:&Path,package:&
 pub const FIRST_WINDOWS_MUTATION_ENABLED:bool=false;
 /// Inputs from the trusted installer and separately measured host
 /// qualification, never from mission text or Hub discovery.
+#[derive(Clone,Copy)]
 pub struct FixedTurnLimits{
     pub owner_cpu_us:u64,pub memory_bytes:u64,pub rate_basis_points:u32,
     pub processors:u32,pub observe_stop_us:u64,pub burst_accounting_us:u64,
