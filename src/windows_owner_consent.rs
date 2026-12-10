@@ -16,6 +16,7 @@ pub struct ProtectedConsent{
     root:ConsentRoot,
     _vault:CredentialVault,
     _sealed:File,
+    _installation_identity:Option<File>,
 }
 // Only the original receipt root selects a policy. No caller-supplied
 // generation path. The append-only generation directory is the selector.
@@ -99,7 +100,11 @@ pub fn create_installation_consent(receipt:&Path,tag:&[u8;32],record:&[u8],
 pub fn read_installation_consent<T>(receipt:&Path,tag:&[u8;32],
     decode:impl FnOnce(&[u8])->Option<T>)->Result<(ProtectedConsent,T)>{
     let root=SelectionRoot::open(receipt,tag,false)?;
-    root.generation(root.latest()?)?.read(tag,decode)
+    let (mut guard,value)=root.generation(root.latest()?)?.read(tag,decode)?;
+    // Retain the immutable identity pin for the running generation; drop
+    // the short selector lock so the independent stop can still enter.
+    guard._installation_identity=Some(root._identity);
+    Ok((guard,value))
 }
 /// Offline stop: only the original private receipt path and matching local
 /// installation tag are required. No image, ledger, bearer or network.
@@ -154,7 +159,7 @@ impl ConsentRoot{
         let value=decode(record.bytes()).ok_or(StoreError::Corrupt)?;
         let sealed=pin_read_only_file(&self.dir.join("enrollment.sealed"),self.volume)?;
         if !self.stop_clear(){return Err(StoreError::RecoveryRequired);}
-        Ok((ProtectedConsent{root:self,_vault:vault,_sealed:sealed},value))
+        Ok((ProtectedConsent{root:self,_vault:vault,_sealed:sealed,_installation_identity:None},value))
     }
 }
 impl ProtectedConsent{
@@ -185,6 +190,22 @@ mod tests{
         assert_eq!(value,b"second");assert!(guard.stop_clear());
         assert!(dir.join(POLICY_DIR).join(format!("{GEN_PREFIX}{:020}",1)).join(STOP).is_file());
         stop_installation_consent(&dir,&tag).unwrap();assert!(!guard.stop_clear());drop(guard);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]fn incomplete_newest_generation_never_falls_back(){
+        let dir=std::env::temp_dir().join(format!("aegis-owner-incomplete-{}",std::process::id()));
+        super::super::windows_acl::create_test_directory(&dir,false);
+        let tag=[45;32];
+        create_installation_consent(&dir,&tag,b"first",false).unwrap();
+        stop_installation_consent(&dir,&tag).unwrap();
+        let root=SelectionRoot::open(&dir,&tag,false).unwrap();
+        super::super::windows_acl::create_private_directory(&root.path(2)).unwrap();
+        drop(root);
+        assert!(read_installation_consent(&dir,&tag,|_|Some(())).is_err());
+        assert!(create_installation_consent(&dir,&tag,b"retry",false).is_err());
+        assert!(create_installation_consent(&dir,&tag,b"repair",true).is_err());
+        stop_installation_consent(&dir,&tag).unwrap();
+        assert!(create_installation_consent(&dir,&tag,b"repair",true).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
     #[test]fn permanent_stop_denies_reopen_without_touching_enrollment(){
