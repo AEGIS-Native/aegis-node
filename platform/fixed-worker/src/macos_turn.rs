@@ -182,15 +182,14 @@ fn route(unresolved:usize,pending:bool,candidates:usize)->TurnRoute{
 /// Never create a ledger, auto-probe, replay an uncertain worker, infer
 /// consent from a receipt, or automatically retry a mutation.
 #[cfg(target_os="macos")]
-pub fn run_one<A,S,P>(
+pub fn run_one<S,P>(
     verified:&aegis_node_connect_adapter::macos_session::VerifiedMacSession,
     device:&mut CpuTimeDevice,pinned_issue:&str,new_key:&str,
-    local:A,consent:S,safety:P,consent_age_ms:u64,status_age_ms:u64,
+    local:aegis_node_connect_adapter::macos_execution_wire::MacPolicy,consent:S,safety:P,consent_age_ms:u64,status_age_ms:u64,
     probe:&mut crate::FixedWorkerProbe,dir:&std::path::Path,memory_bytes:u64,
     daily_cpu_us:u64,mut observe:impl FnMut()->Option<MacObservation>,mut clock:impl FnMut()->u64,
 )->Result<TurnOutcome,aegis_node_connect_adapter::BridgeError>
-where A:aegis_node_connect_adapter::LocalAuthority+Clone,
-    S:aegis_node_connect_adapter::device_authority::DeviceConsentSource+Clone,
+where S:aegis_node_connect_adapter::device_authority::DeviceConsentSource+Clone,
     P:aegis_node_connect_adapter::platform_consent::PlatformSafetySource+Clone{
     use aegis_node_connect_adapter::{BridgeError,CpuTimeClaimReceipt,CpuTimeOpportunity,
         ReturnState,personal_receipt_recovery,device_authority::verified_status_deadline};
@@ -203,6 +202,8 @@ where A:aegis_node_connect_adapter::LocalAuthority+Clone,
         probe.invalidate();return Err(BridgeError::Envelope);
     }
     if !device.unresolved().is_empty(){probe.invalidate();return Ok(TurnOutcome::RecoveryRequired);}
+    let local=local.with_window(device.starts_at_ms(),device.expires_at_ms()).ok_or(BridgeError::Envelope)?;
+    if !local.scope_ready(){probe.invalidate();return Err(BridgeError::Envelope);}
     let candidates=verified.pending_returns(device,return_hash)?;
     let (lease,key,revision,required)=match route(0,device.pending_claim().is_some(),candidates.len()){
         TurnRoute::Blocked=>{probe.invalidate();return Ok(TurnOutcome::RecoveryRequired);},
@@ -259,6 +260,10 @@ where A:aegis_node_connect_adapter::LocalAuthority+Clone,
     let attempt=Attempt{scope:Scope{mission:lease.issue_id().into(),agent:lease.agent_id().into(),
         node:device.node_id().into(),lease:lease.lease_id().into(),epoch:1,expires_at_ms:lease.expires_at_ms()},
         id:1,reservation:Budget{compute_units:required,ai_tokens:0}};
+    // Bind the local owner scope to the exact original hold for this turn.
+    // execute_personal_held still reads and validates the live Hub binding
+    // independently before debit; dispatch performs fresh binding checks.
+    let local=local.bind_turn(&attempt,hold,&key).ok_or(BridgeError::Envelope)?;
     let Some(os)=observe()else{probe.invalidate();return Err(BridgeError::Envelope);};
     let progress=execute_held(verified,device,&key,attempt,local.clone(),consent.clone(),safety.clone(),
         consent_age_ms,status_age_ms,probe,dir,memory_bytes,daily_cpu_us,os)?;

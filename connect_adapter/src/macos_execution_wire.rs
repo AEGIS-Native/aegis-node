@@ -51,10 +51,16 @@ struct ConsentWire{
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct GrantWire{
-    mission:String,agent:String,node:String,lease:String,epoch:u64,lease_expires_at_ms:u64,
-    attempt_id:u64,policy_revision:u64,required_cpu_us:u64,owner_cpu_us:u64,
-    owner_policy_generation:u64,checked_at_ms:u64,expires_at_ms:u64,allowed:bool,profile:String,
+struct OwnerScopeWire{
+    consent:ConsentWire,day_start_ms:u64,day_end_ms:u64,per_turn_cpu_us:u64,
+}
+// Memory-only local scope resolution. Not a Hub lease issuer. The common
+// execution/return engine independently checks the fresh authenticated
+// Hub binding before a debit, worker launch or result mutation.
+fn hold_matches(a:&Attempt,h:&aegis_node_core::device::ClaimHold,key:&str)->bool{
+    h.key==key&&h.mission==a.scope.mission&&h.agent==a.scope.agent&&
+        h.required==a.reservation&&h.policy_revision>0&&h.policy_revision<=JSON_SAFE_MAX&&
+        a.id==1&&a.scope.epoch==1&&a.reservation.ai_tokens==0&&a.reservation.compute_units==2_000_000
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,12 +74,12 @@ struct ObservationWire{idle_cpu_us:u64,free_bytes:u64,observed_at_ms:u64,valid_u
 #[derive(Clone)]
 pub struct MacPolicy{
     host:Host,identity:DeviceIdentity,daily:u64,generation:u64,max_age:u64,min_free:u64,diagnostic_sequence:u64,
-    last_valid:Option<u64>,
+    last_valid:Option<u64>,window:Option<(u64,u64)>,turn:Option<(Attempt,u64)>,
 }
 impl MacPolicy{
     pub fn new(host:Host,identity:DeviceIdentity,r:&InstallRequest)->Self{
         Self{host,identity,daily:r.daily_cpu_us,generation:r.owner_policy_generation,
-            max_age:r.consent_age_ms,min_free:r.min_free_bytes,diagnostic_sequence:r.diagnostic_sequence,last_valid:Some(0)}
+            max_age:r.consent_age_ms,min_free:r.min_free_bytes,diagnostic_sequence:r.diagnostic_sequence,last_valid:Some(0),window:None,turn:None}
     }
     fn call<T:for<'de> Deserialize<'de>>(&self,op:u32,input:Value)->Option<T>{
         let raw=serde_json::to_vec(&input).ok()?;
@@ -88,6 +94,42 @@ impl MacPolicy{
             "owner_policy_generation":self.generation,"profile":"cpu_time_us_v1"})
     }
     pub fn now(&self)->u64{self.host.clock_ms()}
+    pub fn with_window(mut self,start:u64,end:u64)->Option<Self>{
+        if start==0||end<=start||end-start>86_400_000||end>JSON_SAFE_MAX{return None;}
+        self.window=Some((start,end));self.turn=None;Some(self)
+    }
+    fn consent_from(&self,d:ConsentWire,agent:&str,now:u64)->Option<DeviceConsent>{
+        if d.owner_policy_generation!=self.generation||d.profile!="cpu_time_us_v1"||
+            d.daily_cpu_us!=self.daily{return None;}
+        let c=DeviceConsent{identity:DeviceIdentity{origin:d.origin,owner:d.owner_id,
+            agent:Some(d.agent_id.clone()),node:d.node_id,key_generation:d.key_generation,
+            public_key_fingerprint:d.public_key_fingerprint},authorized_agent:d.agent_id,
+            enabled:d.enabled,checked_at_ms:d.checked_at_ms,expires_at_ms:d.expires_at_ms,
+            limit:Budget{compute_units:d.daily_cpu_us,ai_tokens:0}};
+        check_consent(&self.identity,agent,&c,now,self.max_age)?;Some(c)
+    }
+    fn scope(&self,agent:&str)->Option<(DeviceConsent,u64,u64)>{
+        let (start,end)=self.window?;
+        // op33 returns ONLY the independently stored owner scope, not a
+        // lease, attempt, grant or policy revision supplied by the caller.
+        let d:OwnerScopeWire=self.call(33,self.identity_request())?;
+        let now=self.now();
+        if d.day_start_ms!=start||d.day_end_ms!=end||now<start||now>=end||
+            d.per_turn_cpu_us!=2_000_000||d.per_turn_cpu_us>self.daily||
+            d.consent.expires_at_ms>end{return None;}
+        let per_turn=d.per_turn_cpu_us;
+        let c=self.consent_from(d.consent,agent,now)?;
+        Some((c,per_turn,end))
+    }
+    pub fn scope_ready(&self)->bool{
+        self.identity.agent.as_deref().is_some_and(|a|self.scope(a).is_some())
+    }
+    pub fn bind_turn(mut self,a:&Attempt,h:&aegis_node_core::device::ClaimHold,key:&str)->Option<Self>{
+        if !hold_matches(a,h,key)||a.scope.node!=self.identity.node||
+            self.identity.agent.as_deref()!=Some(a.scope.agent.as_str())||
+            a.scope.expires_at_ms<=self.now()||!self.scope_ready(){return None;}
+        self.turn=Some((a.clone(),h.policy_revision));Some(self)
+    }
     pub fn ready(&self)->bool{
         let mut source=self.clone();
         let Some(agent)=self.identity.agent.as_deref()else{return false;};
@@ -118,15 +160,7 @@ impl DeviceConsentSource for MacPolicy{
     fn current(&mut self,_:&str)->Option<DeviceConsent>{None}
     fn current_cpu_time(&mut self,agent:&str)->Option<DeviceConsent>{
         let d:ConsentWire=self.call(30,self.identity_request())?;
-        if d.owner_policy_generation!=self.generation||d.profile!="cpu_time_us_v1"||
-            d.daily_cpu_us!=self.daily{return None;}
-        let c=DeviceConsent{identity:DeviceIdentity{origin:d.origin,owner:d.owner_id,
-            agent:Some(d.agent_id.clone()),node:d.node_id,key_generation:d.key_generation,
-            public_key_fingerprint:d.public_key_fingerprint},authorized_agent:d.agent_id,
-            enabled:d.enabled,checked_at_ms:d.checked_at_ms,expires_at_ms:d.expires_at_ms,
-            limit:Budget{compute_units:d.daily_cpu_us,ai_tokens:0}};
-        check_consent(&self.identity,agent,&c,self.now(),self.max_age)?;
-        Some(c)
+        self.consent_from(d,agent,self.now())
     }
 }
 impl PlatformSafetySource for MacPolicy{
@@ -149,31 +183,34 @@ impl LocalAuthority for MacPolicy{
         self.last_valid=Some(0);
         if a.scope.agent!=self.identity.agent.as_deref()?||a.scope.node!=self.identity.node||
             a.reservation.ai_tokens!=0||a.reservation.compute_units!=2_000_000{return None;}
-        // Independent local grant lookup, not permission inferred from the
-        // remote lease. Provider must reread its protected authorized task.
-        let d:GrantWire=self.call(33,json!({"identity":self.identity_request(),"mission":a.scope.mission,
-            "agent":a.scope.agent,"node":a.scope.node,"lease":a.scope.lease,"epoch":a.scope.epoch,
-            "lease_expires_at_ms":a.scope.expires_at_ms,"attempt_id":a.id,
-            "required_cpu_us":a.reservation.compute_units}))?;
+        let (exact,revision)=self.turn.as_ref()?;
+        if exact!=a{return None;}
+        let revision=*revision;
+        let (c,per_turn,end)=self.scope(&a.scope.agent)?;
         let now=self.now();
-        if d.owner_policy_generation!=self.generation||d.profile!="cpu_time_us_v1"||
-            d.mission!=a.scope.mission||d.agent!=a.scope.agent||d.node!=a.scope.node||
-            d.lease!=a.scope.lease||d.epoch!=a.scope.epoch||d.lease_expires_at_ms!=a.scope.expires_at_ms||
-            d.attempt_id!=a.id||d.required_cpu_us!=a.reservation.compute_units||d.owner_cpu_us!=self.daily||
-            d.policy_revision==0||d.policy_revision>JSON_SAFE_MAX||!d.allowed||
-            d.checked_at_ms==0||d.checked_at_ms>now||d.expires_at_ms<=now||
-            d.expires_at_ms>a.scope.expires_at_ms||d.expires_at_ms>JSON_SAFE_MAX{return None;}
-        let until=d.checked_at_ms.checked_add(self.max_age)?.min(d.expires_at_ms);
+        if a.reservation.compute_units>per_turn{return None;}
+        let until=c.checked_at_ms.checked_add(self.max_age)?.min(c.expires_at_ms)
+            .min(a.scope.expires_at_ms).min(end);
         if now>=until{return None;}
         self.last_valid=Some(until);
-        Some(AdmissionGrant{scope:a.scope.clone(),policy_revision:d.policy_revision,required:a.reservation,
-            owner_limit:Budget{compute_units:self.daily,ai_tokens:0},allowed:true,expires_at_ms:d.expires_at_ms})
+        Some(AdmissionGrant{scope:a.scope.clone(),policy_revision:revision,required:a.reservation,
+            owner_limit:Budget{compute_units:self.daily,ai_tokens:0},allowed:true,expires_at_ms:until})
     }
 }
 
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn mac_scope_resolution_requires_original_hold_and_fixed_cpu_profile(){
+        use aegis_node_core::{Scope,device::ClaimHold};
+        let a=Attempt{scope:Scope{mission:"m".into(),agent:"a".into(),node:"n".into(),lease:"l".into(),
+            epoch:1,expires_at_ms:500},id:1,reservation:Budget{compute_units:2_000_000,ai_tokens:0}};
+        let mut h=ClaimHold{key:"original".into(),mission:"m".into(),agent:"a".into(),policy_revision:1,required:a.reservation};
+        assert!(hold_matches(&a,&h,"original"));
+        assert!(!hold_matches(&a,&h,"other"));
+        h.required.compute_units+=1;assert!(!hold_matches(&a,&h,"original"));
+        h.required=a.reservation;h.policy_revision=0;assert!(!hold_matches(&a,&h,"original"));
+    }
     #[test]fn mac_execution_wire_rejects_unbounded_or_implicit_configuration(){
         let mut r=json!({"store_dir":"/private/store","native_dir":"/private/native",
             "memory_bytes":4096,"daily_cpu_us":10000000,"diagnostic_cpu_us":4000000,"diagnostic_sequence":1,

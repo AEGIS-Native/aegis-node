@@ -45,11 +45,11 @@ impl MacTerminalHost{
     /// Invoke once with a freshly verified session for the same owner/node/
     /// agent/key and current independent installer policy sources. Never
     /// select a replacement mission or claim key on a recovery outcome.
-    pub fn run_once<A,S,P>(&mut self,verified:&VerifiedMacSession,pinned_issue:&str,original_key:&str,
-        local:A,consent:S,safety:P,consent_age_ms:u64,status_age_ms:u64,
+    pub fn run_once<S,P>(&mut self,verified:&VerifiedMacSession,pinned_issue:&str,original_key:&str,
+        local:MacPolicy,consent:S,safety:P,consent_age_ms:u64,status_age_ms:u64,
         observe:impl FnMut()->Option<MacObservation>,clock:impl FnMut()->u64)
         ->Result<TurnOutcome,BridgeError>
-    where A:LocalAuthority+Clone,S:DeviceConsentSource+Clone,P:PlatformSafetySource+Clone{
+    where S:DeviceConsentSource+Clone,P:PlatformSafetySource+Clone{
         if verified.binding().identity!=self.identity||
             protected_directory(&self.store)!=Some(self.store_identity){
             self.probe.invalidate();return Err(BridgeError::Envelope);
@@ -150,6 +150,7 @@ fn qualify(s:&VerifiedMacSession,h:Host,r:InstallRequest)->Option<Execution>{
         !device.unresolved().is_empty()||!s.pending_returns(&device,|b|Sha256::digest(b).into()).ok()?.is_empty()||
         policy.now()<start||policy.now()>=end||device.remaining_cpu_us()<2_000_000||
         device.new_lease_slots(policy.now()).ok()?==0{return None;}
+    if !policy.clone().with_window(start,end)?.scope_ready(){return None;}
     // Explicit separate approval, independently observed OS safety/idle,
     // then durable intent under the original lock. No diagnostic work if
     // an earlier result is uncertain or the reservation already exists.
