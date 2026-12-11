@@ -2,11 +2,12 @@ import Foundation
 import Darwin
 import AEGISNodePlatform
 
-// The executable performs no installation, policy write or automatic retry.
+// Installation is a separate explicit owner-authenticated subcommand.
+ // Run and recover never publish policy, and no command automatically retries.
 // Require one explicit command and a bounded non-secret selection on stdin.
 let args = Array(CommandLine.arguments.dropFirst())
-guard args == ["run"] || args == ["recover"] else {
-    print("Usage: aegis-node-mac-terminal run|recover (non-secret selection JSON on stdin)")
+guard args == ["run"] || args == ["recover"] || args == ["install"] else {
+    print("Usage: aegis-node-mac-terminal install|run|recover (non-secret selection JSON on stdin)")
     exit(2)
 }
 do {
@@ -18,6 +19,7 @@ do {
     }
     guard raw.count <= 4096 else { print("INVALID_SELECTION"); exit(2) }
     if #available(macOS 12.0, *) {
+        if args == ["install"] { exit(MacTerminalCommand.install(raw)) }
         exit(MacTerminalCommand.run(raw, recoveryOnly: args == ["recover"]))
     } else { exit(2) }
 } catch {

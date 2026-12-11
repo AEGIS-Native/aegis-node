@@ -96,6 +96,28 @@ public enum MacTerminalCommand {
         default: return (4,"DENIED_OR_RECOVERY_REQUIRED")
         }
     }
+    public static func install(_ raw: Data) -> Int32 {
+        let fields: Set<String> = ["origin","owner_id","agent_id","node_id","handle",
+            "runtime","script","credential_file","store_dir","node_record_file","policy_file","key_service"]
+        guard (1...4096).contains(raw.count), isatty(STDERR_FILENO) == 1,
+              let object = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any],
+              Set(object.keys) == fields, object.values.allSatisfy({ $0 is String }),
+              let service = object["key_service"] as? String,
+              let origin = object["origin"] as? String,
+              let nodeID = object["node_id"] as? String else {
+            print("INSTALL_SELECTION_DENIED"); return 2
+        }
+        do {
+            let result = try MacTerminalSession.installExisting(raw, keyService: service, origin: origin, nodeID: nodeID)
+            switch result {
+            case 0: print("INSTALL_RECORDS_ADDED"); return 0
+            case 2: print("PARTIAL_PUBLICATION_RECOVERY_REQUIRED"); return 21
+            default: print("INSTALL_DENIED"); return 4
+            }
+        } catch {
+            print("INSTALL_DENIED"); return 4
+        }
+    }
     public static func run(_ raw: Data, recoveryOnly: Bool = false) -> Int32 {
         guard let r = decode(raw) else { print("INVALID_SELECTION"); return 2 }
         do {

@@ -67,6 +67,28 @@ final class MacDeviceCrypto {
         let status = SecItemAdd(item as CFDictionary, nil)
         guard status == errSecSuccess else { throw NodePlatformError.keychain(status) }
     }
+    // Trusted explicit installer only. Production uses the same device-local
+    // Data Protection Keychain as the existing key. Never fall back to a
+    // file keychain, update, or delete an occupied item.
+    func installerSlotsEmpty() -> Bool {
+        for suffix in [".node-record.v1", ".installer-policy.v1"] {
+            var item = query
+            item[kSecAttrService as String] = service + suffix
+            item[kSecMatchLimit as String] = kSecMatchLimitOne
+            item[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
+            guard SecItemCopyMatching(item as CFDictionary, nil) == errSecItemNotFound else { return false }
+        }
+        return true
+    }
+    func addValidatedInstallerPolicy(_ bytes: Data) throws {
+        guard (1...16384).contains(bytes.count) else { throw NodePlatformError.denied }
+        var item = query
+        item[kSecAttrService as String] = service + ".installer-policy.v1"
+        item[kSecValueData as String] = bytes
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let status = SecItemAdd(item as CFDictionary, nil)
+        guard status == errSecSuccess else { throw NodePlatformError.keychain(status) }
+    }
     func loadEnrollmentRecord() throws -> Data {
         var item = query
         item[kSecAttrService as String] = service + ".node-record.v1"

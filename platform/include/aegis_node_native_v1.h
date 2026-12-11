@@ -34,6 +34,10 @@ typedef int32_t (*aegis_node_host_callback_v1)(void *,uint32_t,const uint8_t *,s
  * precede op 6 (add-only record publication, capacity zero). No enrollment
  * or mutation at the Hub; record bytes are private in-process input. */
 int32_t aegis_node_macos_record_import_v1(void *,aegis_node_host_callback_v1,const uint8_t *,size_t,const uint8_t *,size_t);
+/* Explicit owner-run installer: 35 exact policy confirmation, 36 add-only
+ * policy, 37 both slots absent, 38 effective uid LE32. 0 both records
+ * added, 2 partial publication, -1 denial. No fallback or rollback. */
+int32_t aegis_node_macos_install_v1(void *,aegis_node_host_callback_v1,const uint8_t *,size_t);
 void *aegis_node_macos_session_open_v1(void *,aegis_node_host_callback_v1,const uint8_t *,size_t);
 int32_t aegis_node_macos_session_read_v1(void *,const uint8_t *,size_t,uint64_t);
 /* Advisory existing-ledger preflight only. -1 denies; 1 unresolved worker,

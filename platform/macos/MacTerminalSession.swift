@@ -3,6 +3,8 @@
 // or automatic start. Only the owner-selected exact issue may be read here.
 import Foundation
 import AEGISNodeNative
+import LocalAuthentication
+import Darwin
 
 @available(macOS 12.0, *)
 private final class NodeStatusRead: NSObject, URLSessionDataDelegate, @unchecked Sendable {
@@ -85,6 +87,32 @@ private final class MacSessionContext {
     let crypto: MacDeviceCrypto
     let origin: String
     var authority: MacInstallerAuthority?
+    var installerMode = false
+    var installerApproved = false
+    // This is called only after Rust validates the complete nonsecret policy,
+    // both independent identities and the original protected ledger.
+    func confirmInstallerPolicy(_ bytes: Data) -> Bool {
+        guard installerMode, !installerApproved, isatty(STDERR_FILENO) == 1,
+              let summary = String(data: bytes, encoding: .utf8) else { return false }
+        let ui = LAContext()
+        var error: NSError?
+        guard ui.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else { return false }
+        // The validated policy has no bearer, grant payload or unknown fields.
+        FileHandle.standardError.write(Data(("Review exact AEGIS Node owner policy:\n" + summary + "\n").utf8))
+        let semaphore = DispatchSemaphore(value: 0)
+        let lock = NSLock()
+        var approved = false
+        ui.evaluatePolicy(.deviceOwnerAuthentication,
+                          localizedReason: "Approve the AEGIS Node policy displayed in your Terminal") { ok, _ in
+            lock.lock(); approved = ok; lock.unlock()
+            semaphore.signal()
+        }
+        let completed = semaphore.wait(timeout: .now() + 30) == .success
+        ui.invalidate()
+        lock.lock(); defer { lock.unlock() }
+        installerApproved = completed && approved
+        return installerApproved
+    }
     init(crypto: MacDeviceCrypto, origin: String) {
         self.crypto = crypto
         self.origin = origin
@@ -149,7 +177,7 @@ private final class MacSessionContext {
 
 @available(macOS 12.0, *)
 private let macSessionCallback: aegis_node_host_callback_v1 = { context, op, input, count, output, capacity in
-    let inputLimit = op == 2 ? 262144 : (op == 6 ? 16384 : 4096)
+    let inputLimit = op == 2 ? 262144 : ([6,35,36].contains(op) ? 16384 : 4096)
     guard let context, count >= 0, count <= inputLimit,
           capacity >= 0, capacity <= 16384 else { return -1 }
     let host = Unmanaged<MacSessionContext>.fromOpaque(context).takeUnretainedValue()
@@ -159,8 +187,21 @@ private let macSessionCallback: aegis_node_host_callback_v1 = { context, op, inp
     else { return -1 }
     defer { raw.resetBytes(in: 0..<raw.count) }
     do {
+        if op == 35 {
+            guard count > 0, capacity == 0, host.confirmInstallerPolicy(raw) else { return -1 }
+            return 0
+        }
+        if op == 36 {
+            guard host.installerMode, host.installerApproved, count > 0, capacity == 0 else { return -1 }
+            try host.crypto.addValidatedInstallerPolicy(raw)
+            return 0
+        }
+        if op == 37 {
+            guard host.installerMode, count == 0, capacity == 0, host.crypto.installerSlotsEmpty() else { return -1 }
+            return 0
+        }
         if op == 6 {
-            guard count > 0, capacity == 0 else { return -1 }
+            guard count > 0, capacity == 0, !host.installerMode || host.installerApproved else { return -1 }
             try host.crypto.addValidatedEnrollmentRecord(raw)
             return 0
         }
@@ -180,6 +221,9 @@ private let macSessionCallback: aegis_node_host_callback_v1 = { context, op, inp
             result = withUnsafeBytes(of: &now) { Data($0) }
         case 8 where count == 0 && capacity == 16384: result = try host.crypto.loadEnrollmentRecord()
         case 9 where count > 0 && capacity == 16384: result = try host.status(raw)
+        case 38 where host.installerMode && count == 0 && capacity == 4:
+            var uid = UInt32(geteuid()).littleEndian
+            result = withUnsafeBytes(of: &uid) { Data($0) }
         case 30 where count > 0 && capacity == 4096:
             guard let data = host.authority?.readProtectedConsent(raw) else { return -1 }
             result = data
@@ -254,6 +298,21 @@ final class MacTerminalSession {
             }
         }
         guard rc == 0 else { throw NodePlatformError.denied }
+    }
+    // No raw record is accepted from command-line or environment. Rust
+    // reads the pre-existing protected sources and checks both records before
+    // asking this trusted host for explicit owner approval and two adds.
+    static func installExisting(_ request: Data, keyService: String, origin: String, nodeID: String) throws -> Int32 {
+        let crypto = try MacDeviceCrypto(service: keyService, nodeID: nodeID)
+        let context = MacSessionContext(crypto: crypto, origin: origin)
+        context.installerMode = true
+        let opaque = Unmanaged.passUnretained(context).toOpaque()
+        return withExtendedLifetime(context) {
+            request.withUnsafeBytes { input in
+                aegis_node_macos_install_v1(opaque, macSessionCallback,
+                    input.bindMemory(to: UInt8.self).baseAddress, input.count)
+            }
+        }
     }
     deinit {
         if let execution { aegis_node_macos_terminal_close_v1(execution) }
