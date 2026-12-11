@@ -1,4 +1,5 @@
 import unittest
+import os
 import io
 import json
 import contextlib
@@ -46,6 +47,11 @@ class Gates(unittest.TestCase):
         with self.assertRaises(ValueError): b.policy(self.fixture(),dict(r,expires_at_ms=101), "aegis.beta.fixture",100)
 
 class ClosedDiagnostics(unittest.TestCase):
+    def setUp(self):
+        self.sha_patch=patch.dict(os.environ,{"GITHUB_SHA":"12345678"+"9"*32})
+        self.sha_patch.start()
+        self.addCleanup(self.sha_patch.stop)
+
     def test_allowlisted_error_only(self):
         self.assertEqual(b.closed_error({"error":{"code":"ROLE_DENIED","message":"secret"}}),"ENVELOPE_CODE_ROLE_DENIED")
         for value in ("SECRET_VALUE","aaw_cc_private",123,[],None):
@@ -106,12 +112,33 @@ class ClosedDiagnostics(unittest.TestCase):
             self.assertEqual(req.full_url,b.ORIGIN+"/api/v2/hub/build")
             self.assertEqual(req.get_method(),"GET")
             self.assertIsNone(req.data)
-            self.assertFalse(req.header_items())
+            self.assertEqual(dict(req.header_items()),{"User-agent":"aegis-node-mac-beta/12345678"})
         self.assertEqual(out.getvalue().splitlines(),[
             "BETA_HTTP_PREFLIGHT_DISPATCH_ATTEMPT","BETA_HTTP_PREFLIGHT_RESPONSE_403","BETA_HTTP_PREFLIGHT_CONTENT_html"])
     def test_content_type_is_closed(self):
         for value,family in (("application/json; charset=utf-8","json"),("application/problem+json","json"),
                              ("text/html","html"),("text/plain","text"),("PRIVATE","other")):
             self.assertEqual(b.content_family({"Content-Type":value}),family)
+
+    def test_identifies_client_on_all_four_requests(self):
+        cases=[(b.preflight, "/api/v2/hub/build", "GET"),
+               (lambda: b.post("/api/v2/hw/identity.connect_code.issue",{},"fixture"),"/api/v2/hw/identity.connect_code.issue","POST"),
+               (lambda: b.post("/api/v2/hw/identity.node.enroll",{}),"/api/v2/hw/identity.node.enroll","POST"),
+               (lambda: b.post("/api/v2/g2/agents/connect/redeem",{}),"/api/v2/g2/agents/connect/redeem","POST")]
+        for call,path,method in cases:
+            with self.subTest(path=path), patch("urllib.request.build_opener") as factory, contextlib.redirect_stdout(io.StringIO()):
+                factory.return_value.open.side_effect=urllib.error.HTTPError(b.ORIGIN,403,"fixture",{},io.BytesIO(b"{}"))
+                with self.assertRaises(ValueError): call()
+                self.assertEqual(factory.return_value.open.call_count,1)
+                req=factory.return_value.open.call_args.args[0]
+                self.assertEqual(req.full_url,b.ORIGIN+path)
+                self.assertEqual(req.get_method(),method)
+                self.assertEqual(req.get_header("User-agent"),"aegis-node-mac-beta/12345678")
+                if path.endswith("issue"):
+                    self.assertEqual(req.get_header("Authorization"),"Bearer fixture")
+                else:
+                    self.assertIsNone(req.get_header("Authorization"))
+        with patch.dict(os.environ,{"GITHUB_SHA":"invalid"}):
+            with self.assertRaises(ValueError): b.client_user_agent()
 
 if __name__=="__main__": unittest.main()

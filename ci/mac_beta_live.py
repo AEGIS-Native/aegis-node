@@ -121,11 +121,18 @@ def report_error(route,reply):
         result="BODY_UNREADABLE"
     print("BETA_HTTP_"+route+"_"+result,flush=True)
 
+def client_user_agent():
+    # Identify this first-party staging test client truthfully; never imitate
+    # a browser or alter the Hub's authentication or security configuration.
+    sha=os.environ.get("GITHUB_SHA","")
+    require(re.fullmatch(r"[0-9a-f]{40}",sha))
+    return "aegis-node-mac-beta/"+sha[:8]
+
 def preflight():
     # Exactly one credential-free GET on the pinned staging origin.
     # A failed preflight stops before the owner mint or device registration.
     path="/api/v2/hub/build"
-    request=urllib.request.Request(ORIGIN+path,method="GET")
+    request=urllib.request.Request(ORIGIN+path,headers={"User-Agent":client_user_agent()},method="GET")
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
     print("BETA_HTTP_PREFLIGHT_DISPATCH_ATTEMPT",flush=True)
     try:
@@ -146,7 +153,7 @@ def preflight():
 def post(path, body, bearer=None):
     require(path in ROUTES)
     route=ROUTES[path]
-    headers = {"content-type":"application/json"}
+    headers = {"content-type":"application/json","User-Agent":client_user_agent()}
     if bearer:
         require(route=="MINT")
         headers["authorization"] = "Bearer " + bearer
