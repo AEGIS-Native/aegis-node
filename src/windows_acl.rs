@@ -75,6 +75,9 @@ pub(super) fn verify_private_acl(f:&File,root:bool)->Result<()>{
     let status=unsafe{GetSecurityInfo(f.as_raw_handle(),SE_FILE_OBJECT,OWNER_AND_DACL,
         &mut owner,ptr::null_mut(),&mut dacl,ptr::null_mut(),&mut sd)};
     let sd=Local(sd);
+    eprintln!("TRUSTDBG2 root={} status={} sd_null={} owner_null={} dacl_null={} owner_valid={} sid_equal={} acl_valid={} owner_sid={} user_sid={} {}",root,status,sd.0.is_null(),owner.is_null(),dacl.is_null(),
+        if owner.is_null(){-1}else{unsafe{IsValidSid(owner)}}, if owner.is_null(){-1}else{unsafe{EqualSid(owner,user.sid())}}, if dacl.is_null(){-1}else{unsafe{IsValidAcl(dacl)}},
+        dbg_sid_text(owner),dbg_sid_text(user.sid()),dbg_token());
     if status!=0||sd.0.is_null()||owner.is_null()||dacl.is_null()||
         unsafe{IsValidSid(owner)}==0||unsafe{EqualSid(owner,user.sid())}==0||
         unsafe{IsValidAcl(dacl)}==0{return denied();}
@@ -149,4 +152,29 @@ pub(super) fn create_private_directory(path:&std::path::Path)->Result<()>{
 #[cfg(test)]
 pub(super) fn create_test_directory(path:&std::path::Path,broad:bool){
     create_directory_with_acl(path,broad).unwrap();
+}
+
+fn dbg_sid_text(sid:P)->String{
+    #[link(name="advapi32")]
+    extern "system"{fn ConvertSidToStringSidW(sid:P,text:*mut *mut u16)->i32;}
+    if sid.is_null(){return "null".into();}
+    let mut t:*mut u16=ptr::null_mut();
+    if unsafe{ConvertSidToStringSidW(sid,&mut t)}==0||t.is_null(){return "convert-failed".into();}
+    let n=(0..256).find(|n|unsafe{*t.add(*n)}==0).unwrap_or(0);
+    let s=String::from_utf16_lossy(unsafe{std::slice::from_raw_parts(t,n)});
+    unsafe{LocalFree(t.cast());}
+    s
+}
+fn dbg_token()->String{
+    let mut raw=ptr::null_mut();
+    if unsafe{OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&mut raw)}==0{return "token-open-failed".into();}
+    let token=unsafe{OwnedHandle::from_raw_handle(raw)};
+    let mut needed=0u32;
+    let mut elev=0u32;
+    let ok=unsafe{GetTokenInformation(token.as_raw_handle(),20,(&mut elev as *mut u32).cast(),4,&mut needed)};
+    let mut buf=vec![0usize;64];
+    let cap=(buf.len()*size_of::<usize>()) as u32;
+    let ok2=unsafe{GetTokenInformation(token.as_raw_handle(),4,buf.as_mut_ptr().cast(),cap,&mut needed)};
+    let own=if ok2!=0{dbg_sid_text(unsafe{*(buf.as_ptr().cast::<P>())})}else{"owner-query-failed".into()};
+    format!("elevated={} elev_ok={} token_default_owner={}",elev,ok,own)
 }
