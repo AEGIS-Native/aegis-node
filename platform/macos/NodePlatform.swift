@@ -51,6 +51,21 @@ final class MacDeviceCrypto {
     // Same raw public key, SHA256 and Ed25519 signing shapes as DeviceCrypto.
     // Key material stays within this trusted app; no CLI args/files/logs.
     // This is a software Ed25519 key protected by Keychain, not Secure Enclave.
+    // Separate existing committed enrollment record; never use the device
+    // key as a bearer, initialize a missing record, or overwrite it on recovery.
+    // The trusted pairing installer must publish the validated combined record
+    // to this distinct slot before a Terminal session can open.
+    func loadEnrollmentRecord() throws -> Data {
+        var item = query
+        item[kSecAttrService as String] = service + ".node-record.v1"
+        item[kSecReturnData as String] = true
+        item[kSecMatchLimit as String] = kSecMatchLimitOne
+        var value: CFTypeRef?
+        let status = SecItemCopyMatching(item as CFDictionary, &value)
+        guard status == errSecSuccess else { throw NodePlatformError.keychain(status) }
+        guard let bytes = value as? Data, (1...16384).contains(bytes.count) else { throw NodePlatformError.denied }
+        return bytes
+    }
     func publicKey() throws -> Data { try existing().publicKey.rawRepresentation }
     func sha256(_ bytes: Data) -> Data { Data(SHA256.hash(data: bytes)) }
     func signEd25519(_ canonicalBytes: Data) throws -> Data {

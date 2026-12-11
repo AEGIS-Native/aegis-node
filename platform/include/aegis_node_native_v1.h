@@ -22,6 +22,17 @@ int32_t aegis_node_native_device_exchange_proof_v1(uint32_t,void *,aegis_node_cr
  * 4=power/thermal/memory policy, 8=stop clear. Zero denies; nonzero is
  * measured idle CPU microseconds only, not worker proof or permission. */
 uint64_t aegis_node_macos_observation_v1(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint32_t,uint64_t);
+/* Synchronous host callback returns exact written length (negative denies),
+ * unlike the crypto-only callback above. 1/2/3 key, 7 clock LE64,
+ * 8 existing sealed node record, 9 pinned status response. No callback
+ * retained after open. Request contains owner-pinned IDs and private paths,
+ * never bearer bytes. Open returns an owned opaque session, NULL on denial.
+ * Read is an exact CPU opportunity observation, not a claim. Serialize use;
+ * close a live pointer exactly once. */
+typedef int32_t (*aegis_node_host_callback_v1)(void *,uint32_t,const uint8_t *,size_t,uint8_t *,size_t);
+void *aegis_node_macos_session_open_v1(void *,aegis_node_host_callback_v1,const uint8_t *,size_t);
+int32_t aegis_node_macos_session_read_v1(void *,const uint8_t *,size_t,uint64_t);
+void aegis_node_macos_session_close_v1(void *);
 #ifdef __cplusplus
 }
 #endif
