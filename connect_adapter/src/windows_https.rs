@@ -93,6 +93,8 @@ mod native{
         fn WinHttpCloseHandle(h:H)->i32;
         fn WinHttpWebSocketCompleteUpgrade(request:H,context:usize)->H;
         fn WinHttpWebSocketReceive(socket:H,buffer:*mut c_void,length:u32,read:*mut u32,kind:*mut u32)->u32;
+        fn WinHttpWebSocketQueryCloseStatus(socket:H,status:*mut u16,reason:*mut c_void,len:u32,used:*mut u32)->u32;
+        fn WinHttpSetStatusCallback(h:H,callback:Option<unsafe extern "system" fn(H,usize,u32,*mut c_void,u32)>,flags:u32,reserved:usize)->usize;
     }
     struct Handle(H);
     impl Handle{fn new(h:H)->Result<Self,()>{if h.is_null(){Err(())}else{Ok(Self(h))}}}
@@ -213,38 +215,124 @@ mod native{
         let raw=Body(post(Endpoint::FirstReturn,body,Some(credential))?);
         crate::return_receipt::parse_first_fixed_return(&status_data(&raw.0)?,c)
     }
-    // Separate opt-in URL: an older Hub refuses it, rather than replacing
-    // another client at the old endpoint. Existing cap and agent read scope.
-    pub(crate) struct HintStream{socket:Handle,_connection:Handle,_session:Handle}
+    // Separate async session, leaving all existing synchronous HTTP verbs
+    // intact. Cancellation closes only this async handle. The raw Arc held
+    // by WinHTTP survives until its guaranteed final HANDLE_CLOSING callback.
+    use std::{cell::UnsafeCell,sync::{Arc,Mutex}};
+    use crate::windows_stream_signal::{Signals,Event};
+    const CB_CLOSING:u32=0x00000800;
+    const CB_HEADERS:u32=0x00020000;
+    const CB_READ:u32=0x00080000;
+    const CB_ERROR:u32=0x00200000;
+    const CB_SENT:u32=0x00400000;
+    const CB_FLAGS:u32=CB_CLOSING|CB_HEADERS|CB_READ|CB_ERROR|CB_SENT;
+    #[repr(C)]
+    struct AsyncResult{result:usize,error:u32}
+    #[repr(C)]
+    struct SocketStatus{bytes:u32,kind:u32}
+    enum Completion{Sent,Headers,Read(u32,u32),Error(u32)}
+    struct AsyncState{
+        event:Event,completion:Mutex<Option<Completion>>,
+        // No Rust reference to this buffer while a receive is pending.
+        // The callback publishes completion before the owning thread reads.
+        buffer:UnsafeCell<[u8;128]>,
+        // Header memory must also outlive cancellation of the request.
+        headers:Header,
+    }
+    unsafe impl Sync for AsyncState{}
+    impl AsyncState{
+        fn new(headers:Header)->Result<Arc<Self>,()>{
+            Ok(Arc::new(Self{event:Event::new()?,completion:Mutex::new(None),
+                buffer:UnsafeCell::new([0;128]),headers}))
+        }
+        fn wait(&self,signals:&Signals,remaining:u64)->Result<Option<Completion>,()>{
+            if !signals.wait_completion(&self.event,remaining)?{return Ok(None);}
+            self.completion.lock().map_err(|_|())?.take().map(Some).ok_or(())
+        }
+    }
+    unsafe extern "system" fn stream_callback(_h:H,context:usize,status:u32,info:*mut c_void,n:u32){
+        if context==0{return;}
+        let p=context as *const AsyncState;
+        if status==CB_CLOSING{drop(Arc::from_raw(p));return;}
+        let state=&*p;
+        let completed=match status{
+            CB_SENT=>Completion::Sent,CB_HEADERS=>Completion::Headers,
+            CB_READ if !info.is_null()&&n as usize==std::mem::size_of::<SocketStatus>()=>{
+                let s=std::ptr::read_unaligned(info.cast::<SocketStatus>());
+                Completion::Read(s.bytes,s.kind)
+            }
+            CB_ERROR if !info.is_null()&&n as usize>=std::mem::size_of::<AsyncResult>()=>{
+                Completion::Error(std::ptr::read_unaligned(info.cast::<AsyncResult>()).error)
+            }
+            CB_READ|CB_ERROR=>Completion::Error(0),
+            _=>return,
+        };
+        if let Ok(mut slot)=state.completion.lock(){
+            // Exactly one in-flight operation per handle. A second callback
+            // for an unconsumed completion is a protocol failure.
+            *slot=Some(if slot.is_some(){Completion::Error(0)}else{completed});
+            state.event.set();
+        }
+    }
+    fn callback(h:&Handle)->Result<(),()>{
+        if unsafe{WinHttpSetStatusCallback(h.0,Some(stream_callback),CB_FLAGS,0)}==usize::MAX{Err(())}else{Ok(())}
+    }
+    fn request_context(h:&Handle,state:&Arc<AsyncState>)->Result<usize,()>{
+        callback(h)?;
+        let raw=Arc::into_raw(state.clone()) as usize;
+        if unsafe{WinHttpSetOption(h.0,45,(&raw as *const usize).cast(),std::mem::size_of::<usize>() as u32)}==0{
+            // The context was not installed; no callbacks can own this Arc.
+            unsafe{drop(Arc::from_raw(raw as *const AsyncState));}
+            return Err(());
+        }
+        Ok(raw)
+    }
+    fn retryable(error:u32)->bool{matches!(error,12002|12007|12029|12030|12031)}
+    pub(crate) enum StreamRead{Hint(Option<u64>),Retry,End}
+    pub(crate) enum StreamOpen{Ready(HintStream),Retry,End}
+    pub(crate) struct HintStream{socket:Handle,state:Arc<AsyncState>,_connection:Handle,_session:Handle}
     impl HintStream{
-        // One blocking receive bounded by remaining owner/credential authority.
-        // No application ping, sleep loop, polling request or retry.
-        pub(crate) fn receive(&self,remaining_ms:u64)->Result<Option<Option<u64>>,()>{
-            let timeout=u32::try_from(remaining_ms.min(i32::MAX as u64)).map_err(|_|())?;
-            if timeout==0{return Ok(None);}
-            option(&self.socket,6,timeout)?;
+        pub(crate) fn receive(&self,signals:&Signals,remaining_ms:u64)->Result<StreamRead,()>{
             let start=Instant::now();
             let mut data=[0u8;128];let mut used=0usize;
             loop{
-                if start.elapsed().as_millis()>=u128::from(timeout)||used==data.len(){return Err(());}
-                let mut n=0u32;let mut kind=0u32;
-                let rc=unsafe{WinHttpWebSocketReceive(self.socket.0,data[used..].as_mut_ptr().cast(),
-                    (data.len()-used) as u32,&mut n,&mut kind)};
-                if rc!=0{return Err(());}
-                if n as usize>data.len()-used{return Err(());}
-                if kind==4{return Ok(None);} // close frame
-                if !matches!(kind,2|3){return Err(());} // UTF-8 only
-                used+=n as usize;
-                if kind==2{return crate::windows_event_turn::parse_hint(&data[..used]).map(Some);}
-                if n==0{return Err(());}
+                let left=remaining_ms.saturating_sub(start.elapsed().as_millis().min(u64::MAX as u128) as u64);
+                if left==0||!signals.clear(){return Ok(StreamRead::End);}
+                if used==data.len(){return Err(());}
+                let rc=unsafe{WinHttpWebSocketReceive(self.socket.0,self.state.buffer.get().cast(),
+                    (data.len()-used) as u32,ptr::null_mut(),ptr::null_mut())};
+                if rc!=0&&rc!=997{return if retryable(rc){Ok(StreamRead::Retry)}else{Err(())};}
+                let Some(completion)=self.state.wait(signals,left)? else{return Ok(StreamRead::End);};
+                match completion{
+                    Completion::Error(e) if retryable(e)=>return Ok(StreamRead::Retry),
+                    Completion::Read(_,4)=>{
+                        let mut code=0u16;let mut n=0u32;let mut reason=[0u8;123];
+                        if unsafe{WinHttpWebSocketQueryCloseStatus(self.socket.0,&mut code,reason.as_mut_ptr().cast(),123,&mut n)}!=0{
+                            return Err(());
+                        }
+                        // Revoked/expired/normal/policy closes are terminal.
+                        return Ok(if matches!(code,1001|1012|1013){StreamRead::Retry}else{StreamRead::End});
+                    }
+                    Completion::Read(n,kind) if matches!(kind,2|3)&&n as usize<=data.len()-used=>{
+                        let n=n as usize;
+                        // Completion synchronized with WinHTTP's buffer write.
+                        data[used..used+n].copy_from_slice(unsafe{&(&*self.state.buffer.get())[..n]});
+                        used+=n;
+                        if kind==2{return crate::windows_event_turn::parse_hint(&data[..used]).map(StreamRead::Hint);}
+                        if n==0{return Err(());}
+                    }
+                    _=>return Err(()),
+                }
             }
         }
     }
-    pub(crate) fn connect_hint_stream(origin:&str,bearer:&str)->Result<HintStream,()>{
+    pub(crate) fn connect_hint_stream(origin:&str,bearer:&str,signals:&Signals)->Result<StreamOpen,()>{
         if origin!=ORIGIN||!valid_bearer(bearer,"aaw_agt_"){return Err(());}
+        if !signals.clear(){return Ok(StreamOpen::End);}
         let start=Instant::now();
+        let left=||20_000u64.saturating_sub(start.elapsed().as_millis().min(u64::MAX as u128) as u64);
         let agent=wide("AegisNode-Windows/0.1");
-        let session=Handle::new(unsafe{WinHttpOpen(agent.as_ptr(),1,ptr::null(),ptr::null(),0)})?;
+        let session=Handle::new(unsafe{WinHttpOpen(agent.as_ptr(),1,ptr::null(),ptr::null(),0x10000000)})?;
         ok(unsafe{WinHttpSetTimeouts(session.0,4000,4000,4000,4000)})?;
         option(&session,84,0x00000800|0x00002000)?;
         let host=wide(HOST);
@@ -252,26 +340,43 @@ mod native{
         let method=wide("GET");let path=wide("/api/v2/hub/stream/non-displacing");
         let request=Handle::new(unsafe{WinHttpOpenRequest(connection.0,method.as_ptr(),path.as_ptr(),
             ptr::null(),ptr::null(),ptr::null(),0x00800000)})?;
-        // Disable cookies, redirects and automatic authentication. Do not
-        // disable keepalive for the actual protocol upgrade.
         option(&request,63,1|2|4)?;
         ok(unsafe{WinHttpSetOption(request.0,114,ptr::null(),0)})?;
         let mut headers=Header("Authorization: Bearer ".encode_utf16().collect());
         headers.0.extend(bearer.encode_utf16());headers.0.extend("\r\nCache-Control: no-store\r\n".encode_utf16());headers.0.push(0);
-        deadline(start)?;
-        ok(unsafe{WinHttpSendRequest(request.0,headers.0.as_ptr(),(headers.0.len()-1) as u32,
-            ptr::null_mut(),0,0,0)})?;
-        deadline(start)?;
+        let req_state=AsyncState::new(headers)?;
+        let context=request_context(&request,&req_state)?;
+        if !signals.clear(){return Ok(StreamOpen::End);}
+        ok(unsafe{WinHttpSendRequest(request.0,req_state.headers.0.as_ptr(),(req_state.headers.0.len()-1) as u32,
+            ptr::null_mut(),0,0,context)})?;
+        match req_state.wait(signals,left())?{
+            Some(Completion::Sent)=>{},Some(Completion::Error(e)) if retryable(e)=>return Ok(StreamOpen::Retry),
+            None=>return Ok(StreamOpen::End),_=>return Err(())
+        }
+        if !signals.clear(){return Ok(StreamOpen::End);}
         ok(unsafe{WinHttpReceiveResponse(request.0,ptr::null_mut())})?;
-        deadline(start)?;
+        match req_state.wait(signals,left())?{
+            Some(Completion::Headers)=>{},Some(Completion::Error(e)) if retryable(e)=>return Ok(StreamOpen::Retry),
+            None=>return Ok(StreamOpen::End),_=>return Err(())
+        }
         let mut status=0u32;let mut n=4u32;
         ok(unsafe{WinHttpQueryHeaders(request.0,19|0x20000000,ptr::null(),
             (&mut status as *mut u32).cast(),&mut n,ptr::null_mut())})?;
-        if n!=4||status!=101{return Err(());}
-        let socket=Handle::new(unsafe{WinHttpWebSocketCompleteUpgrade(request.0,0)})?;
+        if n!=4{return Err(());}
+        if matches!(status,429|502|503|504){return Ok(StreamOpen::Retry);}
+        if status!=101{return Err(());}
+        if !signals.clear()||left()==0{return Ok(StreamOpen::End);}
+        // A distinct context for the new handle; callback inherited from
+        // request. Reinstall explicitly before the first receive.
+        let state=AsyncState::new(Header(Vec::new()))?;
+        let raw=Arc::into_raw(state.clone()) as usize;
+        let h=unsafe{WinHttpWebSocketCompleteUpgrade(request.0,raw)};
+        if h.is_null(){unsafe{drop(Arc::from_raw(raw as *const AsyncState));}return Err(());}
+        let socket=Handle(h);
+        callback(&socket)?;
         drop(request);
-        deadline(start)?;
-        Ok(HintStream{socket,_connection:connection,_session:session})
+        if !signals.clear(){return Ok(StreamOpen::End);}
+        Ok(StreamOpen::Ready(HintStream{socket,state,_connection:connection,_session:session}))
     }
     fn request_id()->Result<String,()>{
         #[link(name="bcrypt")]
@@ -341,7 +446,7 @@ mod native{
     }
 }
 #[cfg(windows)]
-pub(crate) use native::{dispatch,dispatch_status,dispatch_agent_settings,dispatch_exact_issue,dispatch_claim_receipt,dispatch_return_receipt,dispatch_first_claim,dispatch_execution_binding,dispatch_first_return,dispatch_next_event,dispatch_trial_evidence,connect_hint_stream,HintStream};
+pub(crate) use native::{dispatch,dispatch_status,dispatch_agent_settings,dispatch_exact_issue,dispatch_claim_receipt,dispatch_return_receipt,dispatch_first_claim,dispatch_execution_binding,dispatch_first_return,dispatch_next_event,dispatch_trial_evidence,connect_hint_stream,HintStream,StreamRead,StreamOpen};
 #[cfg(test)]
 mod tests{
     use super::*;
