@@ -344,6 +344,23 @@ mod tests{
             assert_eq!(reads.get(),0);assert_eq!(d.remaining_cpu_us(),100);assert!(d.pending_claim().is_some());
         }
     }
+    #[test]fn expired_original_lease_stays_held_without_read_or_worker(){
+        let t=Temp::new();let(mut d,mut a,b,mut l,c,e)=fixture(&t);
+        // The existing local clock is exactly 110; expiry is exclusive.
+        a.scope.expires_at_ms=110;l.0.scope=a.scope.clone();l.0.expires_at_ms=110;
+        let reads=Cell::new(0);let stop=Cell::new(true);
+        let s=ConnectSession::with_transport(Wire(&reads),"agent".into(),100).unwrap();
+        let mut stage=PersonalExecutionStage::Other;
+        assert!(execute_personal_held_diagnosed(&s,&mut d,"task-1",a,b,status(),l,c,Safety(&stop),
+            100,100,Some(e),&mut stage,|_,_,_,_|panic!("expired lease must not execute")).is_err());
+        assert_eq!(stage,PersonalExecutionStage::Authority);
+        assert_eq!(reads.get(),0);assert_eq!(d.remaining_cpu_us(),100);
+        assert_eq!(d.pending_claim().unwrap().key,"task-1");
+        assert!(d.unresolved().is_empty());
+        drop(d);let d=CpuTimeDevice::open(&t.0).unwrap();
+        assert_eq!(d.pending_claim().unwrap().key,"task-1");
+        assert_eq!(d.remaining_cpu_us(),100);assert!(d.unresolved().is_empty());
+    }
     #[test]fn held_diagnostics_distinguish_authority_evidence_binding_and_uncertain_worker(){
         for case in 0..5{
             let t=Temp::new();let(mut d,a,b,l,c,e)=fixture(&t);
