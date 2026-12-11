@@ -52,7 +52,7 @@ struct ConsentWire{
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OwnerScopeWire{
-    consent:ConsentWire,day_start_ms:u64,day_end_ms:u64,per_turn_cpu_us:u64,
+    consent:ConsentWire,read_at_ms:u64,day_start_ms:u64,day_end_ms:u64,per_turn_cpu_us:u64,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -92,9 +92,9 @@ pub fn validate_install_policy(raw:&[u8],service:&str,binding:&crate::node_enrol
         s.day_start_ms!=start||s.day_end_ms!=end||s.per_turn_cpu_us!=2_000_000||
         c.daily_cpu_us<s.per_turn_cpu_us||c.daily_cpu_us>JSON_SAFE_MAX||
         !device.matches_allocated_day(start,end,c.daily_cpu_us)||
-        c.checked_at_ms<start||c.checked_at_ms>now||c.expires_at_ms<=now||
+        c.checked_at_ms==0||c.checked_at_ms<start||c.checked_at_ms>now||c.expires_at_ms<=now||
         c.expires_at_ms>end||c.expires_at_ms>binding.expires_at_ms||
-        now-c.checked_at_ms>=60_000||r.min_battery_percent>100||
+        r.min_battery_percent>100||
         r.min_free_bytes==0||r.min_free_bytes>JSON_SAFE_MAX||!p.grants.is_empty()||p.diagnostics.len()>16{
         return false;
     }
@@ -102,6 +102,30 @@ pub fn validate_install_policy(raw:&[u8],service:&str,binding:&crate::node_enrol
     p.diagnostics.iter().all(|d|d.day_start_ms==start&&d.day_end_ms==end&&
         d.diagnostic_cpu_us==4_000_000&&(1..=16).contains(&d.diagnostic_sequence)&&
         d.approved&&seen.insert(d.diagnostic_sequence))
+}
+// A protected read is a new observation of the same immutable approval.
+// Never rewrite the stored approval timestamp. The existing DeviceConsent
+// contract uses checked_at_ms as the observation time, so project read_at_ms
+// into that ephemeral type only after validating both timestamps.
+fn observed_consent(d:OwnerScopeWire,expected:&DeviceIdentity,agent:&str,generation:u64,daily:u64,
+    window:Option<(u64,u64)>,before:u64,now:u64,max_age:u64)->Option<(DeviceConsent,u64,u64)>{
+    let c=d.consent;
+    let (start,end)=(d.day_start_ms,d.day_end_ms);
+    if start==0||end<=start||end-start>86_400_000||end>JSON_SAFE_MAX||
+        window.is_some_and(|w|w!=(start,end))||now<start||now>=end||
+        d.per_turn_cpu_us!=2_000_000||d.per_turn_cpu_us>daily||
+        c.owner_policy_generation!=generation||generation==0||generation>JSON_SAFE_MAX||
+        c.profile!="cpu_time_us_v1"||c.daily_cpu_us!=daily||
+        c.checked_at_ms==0||c.checked_at_ms<start||c.checked_at_ms>d.read_at_ms||
+        c.expires_at_ms>end||before==0||d.read_at_ms<before||d.read_at_ms>now||
+        d.read_at_ms>=c.expires_at_ms{return None;}
+    let consent=DeviceConsent{identity:DeviceIdentity{origin:c.origin,owner:c.owner_id,
+        agent:Some(c.agent_id.clone()),node:c.node_id,key_generation:c.key_generation,
+        public_key_fingerprint:c.public_key_fingerprint},authorized_agent:c.agent_id,
+        enabled:c.enabled,checked_at_ms:d.read_at_ms,expires_at_ms:c.expires_at_ms,
+        limit:Budget{compute_units:c.daily_cpu_us,ai_tokens:0}};
+    check_consent(expected,agent,&consent,now,max_age)?;
+    Some((consent,d.per_turn_cpu_us,end))
 }
 // Memory-only local scope resolution. Not a Hub lease issuer. The common
 // execution/return engine independently checks the fresh authenticated
@@ -147,28 +171,17 @@ impl MacPolicy{
         if start==0||end<=start||end-start>86_400_000||end>JSON_SAFE_MAX{return None;}
         self.window=Some((start,end));self.turn=None;Some(self)
     }
-    fn consent_from(&self,d:ConsentWire,agent:&str,now:u64)->Option<DeviceConsent>{
-        if d.owner_policy_generation!=self.generation||d.profile!="cpu_time_us_v1"||
-            d.daily_cpu_us!=self.daily{return None;}
-        let c=DeviceConsent{identity:DeviceIdentity{origin:d.origin,owner:d.owner_id,
-            agent:Some(d.agent_id.clone()),node:d.node_id,key_generation:d.key_generation,
-            public_key_fingerprint:d.public_key_fingerprint},authorized_agent:d.agent_id,
-            enabled:d.enabled,checked_at_ms:d.checked_at_ms,expires_at_ms:d.expires_at_ms,
-            limit:Budget{compute_units:d.daily_cpu_us,ai_tokens:0}};
-        check_consent(&self.identity,agent,&c,now,self.max_age)?;Some(c)
+    fn read_scope(&self,op:u32,agent:&str)->Option<(DeviceConsent,u64,u64)>{
+        // Both operations return the same strict protected read envelope.
+        // Pin read_at_ms to this actual callback, not a cached observation.
+        let before=self.now();
+        let d:OwnerScopeWire=self.call(op,self.identity_request())?;
+        observed_consent(d,&self.identity,agent,self.generation,self.daily,
+            self.window,before,self.now(),self.max_age)
     }
     fn scope(&self,agent:&str)->Option<(DeviceConsent,u64,u64)>{
-        let (start,end)=self.window?;
-        // op33 returns ONLY the independently stored owner scope, not a
-        // lease, attempt, grant or policy revision supplied by the caller.
-        let d:OwnerScopeWire=self.call(33,self.identity_request())?;
-        let now=self.now();
-        if d.day_start_ms!=start||d.day_end_ms!=end||now<start||now>=end||
-            d.per_turn_cpu_us!=2_000_000||d.per_turn_cpu_us>self.daily||
-            d.consent.expires_at_ms>end{return None;}
-        let per_turn=d.per_turn_cpu_us;
-        let c=self.consent_from(d.consent,agent,now)?;
-        Some((c,per_turn,end))
+        self.window?;
+        self.read_scope(33,agent)
     }
     pub fn scope_ready(&self)->bool{
         self.identity.agent.as_deref().is_some_and(|a|self.scope(a).is_some())
@@ -208,8 +221,7 @@ impl MacPolicy{
 impl DeviceConsentSource for MacPolicy{
     fn current(&mut self,_:&str)->Option<DeviceConsent>{None}
     fn current_cpu_time(&mut self,agent:&str)->Option<DeviceConsent>{
-        let d:ConsentWire=self.call(30,self.identity_request())?;
-        self.consent_from(d,agent,self.now())
+        self.read_scope(30,agent).map(|(consent,_,_)|consent)
     }
 }
 impl PlatformSafetySource for MacPolicy{
@@ -287,6 +299,36 @@ mod tests{
         let mut bad=p.clone();bad["diagnostics"]=json!([p["diagnostics"][0].clone(),p["diagnostics"][0].clone()]);
         assert!(!check(&bad));
         assert!(!validate_install_policy(&serde_json::to_vec(&p).unwrap(),"fixture",&binding,&device,500));
+    }
+    #[test]fn mac_protected_read_age_is_distinct_from_immutable_approval(){
+        let identity=DeviceIdentity{origin:"https://hub.example".into(),owner:"owner".into(),
+            agent:Some("agent".into()),node:"node".into(),key_generation:1,public_key_fingerprint:[7;32]};
+        let original=json!({"consent":{"origin":"https://hub.example","owner_id":"owner","agent_id":"agent",
+            "node_id":"node","key_generation":1,"public_key_fingerprint":vec![7u8;32],
+            "owner_policy_generation":3,"profile":"cpu_time_us_v1","enabled":true,
+            "checked_at_ms":100,"expires_at_ms":200_000,"daily_cpu_us":10_000_000},
+            "read_at_ms":100_001,"day_start_ms":100,"day_end_ms":250_000,"per_turn_cpu_us":2_000_000});
+        let check=|v:&Value,before:u64,now:u64|{
+            let d=serde_json::from_value::<OwnerScopeWire>(v.clone()).ok()?;
+            observed_consent(d,&identity,"agent",3,10_000_000,Some((100,250_000)),before,now,60_000)
+        };
+        let (c,_,_)=check(&original,100_000,100_002).unwrap();
+        assert_eq!(c.checked_at_ms,100_001);
+        assert_eq!(original["consent"]["checked_at_ms"],json!(100));
+        assert_eq!(c.expires_at_ms,200_000);
+        assert!(check(&original,100_002,100_003).is_none()); // prior callback
+        assert!(check(&original,100_000,160_001).is_none()); // age bound
+        assert!(check(&original,100_000,100_000).is_none()); // future read
+        assert!(check(&original,100_000,200_000).is_none()); // expired approval
+        for (field,value) in [("checked_at_ms",json!(100_002)),("enabled",json!(false)),
+            ("owner_policy_generation",json!(4)),("agent_id",json!("other")),("expires_at_ms",json!(250_001))]{
+            let mut bad=original.clone();bad["consent"][field]=value;
+            assert!(check(&bad,100_000,100_002).is_none(),"{field}");
+        }
+        let mut bad=original.clone();bad["day_end_ms"]=json!(250_001);
+        assert!(check(&bad,100_000,100_002).is_none());
+        bad=original.clone();bad.as_object_mut().unwrap().remove("read_at_ms");
+        assert!(check(&bad,100_000,100_002).is_none());
     }
     #[test]fn mac_scope_resolution_requires_original_hold_and_fixed_cpu_profile(){
         use aegis_node_core::{Scope,device::ClaimHold};
