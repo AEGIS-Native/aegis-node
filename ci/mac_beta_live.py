@@ -67,13 +67,11 @@ def private_new(path, data):
 # headers, codes, or keys. A dispatch attempt alone does not prove that
 # a request reached Hub; an HTTP response is separate evidence.
 HUB_ERRORS = frozenset({
-    "CAPABILITY_DENIED","ROLE_DENIED","UNAUTHENTICATED","AUTH_REQUIRED",
-    "INVALID_ARGUMENT","INVALID_REQUEST","VALIDATION_FAILED","SCHEMA_INVALID",
-    "CONFLICT","NOT_FOUND","RATE_LIMITED","UNAVAILABLE","INTERNAL",
-    "EXPIRED","FORBIDDEN","UNAUTHORIZED","PRECONDITION_FAILED",
-    "INVALID_CONNECT_CODE","CONNECT_CODE_EXPIRED","CONNECT_CODE_USED",
-    "BAD_REQUEST","INVALID_INPUT","INTERNAL_ERROR","IDEMPOTENCY_CONFLICT",
-    "UNAUTHENTICATED_CLAIM","LEASE_CONFLICT","CROSS_TENANT_WRITE_DENIED",
+    "UNAUTHENTICATED_CLAIM","FORGED_PRINCIPAL","CROSS_TENANT_READ_DENIED",
+    "CROSS_TENANT_WRITE_DENIED","CAPABILITY_DENIED","ROLE_DENIED","CONFLICT_OF_INTEREST",
+    "ISSUE_NOT_FOUND","LEASE_CONFLICT","STALE_HEAD","BLOCKED_BY_DEPENDENCY",
+    "STALE_BASE","POLICY_REVISION_STALE","IDEMPOTENCY_CONFLICT","OWNER_RECONSENT_REQUIRED",
+    "POST_FORMAT_REQUIRED","TEXT_TOO_LONG","RATE_LIMITED","RATE_BUDGET","UNAVAILABLE",
 })
 ROUTES = {
     "/api/v2/hw/identity.connect_code.issue": "MINT",
@@ -81,12 +79,23 @@ ROUTES = {
     "/api/v2/g2/agents/connect/redeem": "AGENT_REDEEM",
 }
 
+def content_family(headers):
+    # Never echo a raw header. Only a closed media family is exposed.
+    value=(headers.get("Content-Type","") if headers else "").split(";",1)[0].strip().lower()
+    if value=="application/json" or value.endswith("+json"):
+        return "json"
+    if value=="text/html":
+        return "html"
+    if value.startswith("text/"):
+        return "text"
+    return "other"
+
 def closed_error(data):
     if type(data) is dict and type(data.get("error")) is dict:
         code=data["error"].get("code")
         if type(code) is str and code in HUB_ERRORS:
-            return code
-    return "OTHER_OR_ABSENT"
+            return "ENVELOPE_CODE_"+code
+    return "ENVELOPE_CODE_UNLISTED"
 
 def read_response(reply):
     raw=reply.read(16385)
@@ -97,6 +106,42 @@ def read_response(reply):
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         raise ValueError("redirect denied")
+
+def report_response(route,reply,status):
+    require(type(status) is int and 100<=status<=599)
+    print("BETA_HTTP_"+route+"_RESPONSE_"+str(status),flush=True)
+    print("BETA_HTTP_"+route+"_CONTENT_"+content_family(reply.headers),flush=True)
+
+def report_error(route,reply):
+    try:
+        result=closed_error(read_response(reply))
+    except (ValueError,UnicodeError):
+        result="NOT_JSON"
+    except (OSError,TimeoutError):
+        result="BODY_UNREADABLE"
+    print("BETA_HTTP_"+route+"_"+result,flush=True)
+
+def preflight():
+    # Exactly one credential-free GET on the pinned staging origin.
+    # A failed preflight stops before the owner mint or device registration.
+    path="/api/v2/hub/build"
+    request=urllib.request.Request(ORIGIN+path,method="GET")
+    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
+    print("BETA_HTTP_PREFLIGHT_DISPATCH_ATTEMPT",flush=True)
+    try:
+        with opener.open(request,timeout=15) as reply:
+            report_response("PREFLIGHT",reply,reply.status)
+            require(reply.status==200 and reply.geturl()==ORIGIN+path)
+            require(content_family(reply.headers)=="json")
+    except urllib.error.HTTPError as exc:
+        try:
+            report_response("PREFLIGHT",exc,exc.code)
+        finally:
+            exc.close()
+        raise ValueError("preflight denied") from None
+    except (urllib.error.URLError,TimeoutError,OSError):
+        print("BETA_HTTP_PREFLIGHT_DELIVERY_UNKNOWN",flush=True)
+        raise ValueError("preflight uncertain") from None
 
 def post(path, body, bearer=None):
     require(path in ROUTES)
@@ -110,25 +155,22 @@ def post(path, body, bearer=None):
     print("BETA_HTTP_"+route+"_DISPATCH_ATTEMPT",flush=True)
     try:
         with opener.open(request, timeout=15) as reply:
-            status=reply.status
-            require(type(status) is int and 100<=status<=599)
-            print("BETA_HTTP_"+route+"_RESPONSE_"+str(status),flush=True)
-            require(status==200 and reply.geturl()==ORIGIN+path)
-            data=read_response(reply)
+            report_response(route,reply,reply.status)
+            require(reply.status==200 and reply.geturl()==ORIGIN+path)
+            try:
+                data=read_response(reply)
+            except (ValueError,UnicodeError):
+                print("BETA_HTTP_"+route+"_NOT_JSON",flush=True)
+                raise
             if type(data) is dict and (data.get("status") not in (None,"OK") or data.get("ok") is False):
-                print("BETA_HTTP_"+route+"_CODE_"+closed_error(data),flush=True)
+                print("BETA_HTTP_"+route+"_"+closed_error(data),flush=True)
             return data
     except urllib.error.HTTPError as exc:
-        status=exc.code
-        if type(status) is int and 100<=status<=599:
-            print("BETA_HTTP_"+route+"_RESPONSE_"+str(status),flush=True)
         try:
-            code=closed_error(read_response(exc))
-        except Exception:
-            code="OTHER_OR_ABSENT"
+            report_response(route,exc,exc.code)
+            report_error(route,exc)
         finally:
             exc.close()
-        print("BETA_HTTP_"+route+"_CODE_"+code,flush=True)
         raise ValueError("HTTP denied") from None
     except (urllib.error.URLError, TimeoutError, OSError):
         print("BETA_HTTP_"+route+"_DELIVERY_UNKNOWN",flush=True)
@@ -236,6 +278,8 @@ def run():
         # this runner even after a refusal or missing response.
         private_new(root/"enrollment.intent",encoded({"node_id":node,"public_key_b64":pub,"agent_id":AGENT}))
         print("BETA_NODE_INTENT "+node,flush=True)
+        stage="HUB_PREFLIGHT"
+        preflight()
         stage="NODE_MINT"
         code=mint(session,True)
         stage="NODE_PROOF"

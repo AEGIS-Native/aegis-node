@@ -47,9 +47,9 @@ class Gates(unittest.TestCase):
 
 class ClosedDiagnostics(unittest.TestCase):
     def test_allowlisted_error_only(self):
-        self.assertEqual(b.closed_error({"error":{"code":"ROLE_DENIED","message":"secret"}}),"ROLE_DENIED")
+        self.assertEqual(b.closed_error({"error":{"code":"ROLE_DENIED","message":"secret"}}),"ENVELOPE_CODE_ROLE_DENIED")
         for value in ("SECRET_VALUE","aaw_cc_private",123,[],None):
-            self.assertEqual(b.closed_error({"error":{"code":value}}),"OTHER_OR_ABSENT")
+            self.assertEqual(b.closed_error({"error":{"code":value}}),"ENVELOPE_CODE_UNLISTED")
     def test_http_error_is_closed_and_never_replayed(self):
         body=json.dumps({"error":{"code":"ROLE_DENIED","message":"PRIVATE_SENTINEL"}}).encode()
         error=urllib.error.HTTPError(b.ORIGIN,403,"PRIVATE_SENTINEL",{},io.BytesIO(body))
@@ -60,9 +60,9 @@ class ClosedDiagnostics(unittest.TestCase):
                 b.post("/api/v2/hw/identity.connect_code.issue",{},"PRIVATE_SENTINEL")
             self.assertEqual(factory.return_value.open.call_count,1)
         self.assertEqual(out.getvalue().splitlines(),[
-            "BETA_HTTP_MINT_DISPATCH_ATTEMPT","BETA_HTTP_MINT_RESPONSE_403","BETA_HTTP_MINT_CODE_ROLE_DENIED"])
+            "BETA_HTTP_MINT_DISPATCH_ATTEMPT","BETA_HTTP_MINT_RESPONSE_403","BETA_HTTP_MINT_CONTENT_other","BETA_HTTP_MINT_ENVELOPE_CODE_ROLE_DENIED"])
     def test_exact_enrollment_denial_codes(self):
-        for code in ("UNAUTHENTICATED_CLAIM","LEASE_CONFLICT","CROSS_TENANT_WRITE_DENIED"):
+        for code in sorted(b.HUB_ERRORS):
             body=json.dumps({"error":{"code":code,"message":"PRIVATE_SENTINEL"}}).encode()
             error=urllib.error.HTTPError(b.ORIGIN,403,"PRIVATE_SENTINEL",{},io.BytesIO(body))
             out=io.StringIO()
@@ -72,7 +72,7 @@ class ClosedDiagnostics(unittest.TestCase):
                     b.post("/api/v2/hw/identity.node.enroll",{})
                 self.assertEqual(factory.return_value.open.call_count,1)
             self.assertEqual(out.getvalue().splitlines(),[
-                "BETA_HTTP_ENROLL_DISPATCH_ATTEMPT","BETA_HTTP_ENROLL_RESPONSE_403","BETA_HTTP_ENROLL_CODE_"+code])
+                "BETA_HTTP_ENROLL_DISPATCH_ATTEMPT","BETA_HTTP_ENROLL_RESPONSE_403","BETA_HTTP_ENROLL_CONTENT_other","BETA_HTTP_ENROLL_ENVELOPE_CODE_"+code])
     def test_uncertain_delivery_and_no_retry(self):
         out=io.StringIO()
         with patch("urllib.request.build_opener") as factory, contextlib.redirect_stdout(out):
@@ -82,5 +82,36 @@ class ClosedDiagnostics(unittest.TestCase):
             self.assertEqual(factory.return_value.open.call_count,1)
         self.assertEqual(out.getvalue().splitlines(),[
             "BETA_HTTP_ENROLL_DISPATCH_ATTEMPT","BETA_HTTP_ENROLL_DELIVERY_UNKNOWN"])
+
+    def test_html_403_is_not_hub_envelope(self):
+        error=urllib.error.HTTPError(b.ORIGIN,403,"PRIVATE",{"Content-Type":"text/html; charset=utf-8"},io.BytesIO(b"<html>PRIVATE</html>"))
+        out=io.StringIO()
+        with patch("urllib.request.build_opener") as factory, contextlib.redirect_stdout(out):
+            factory.return_value.open.side_effect=error
+            with self.assertRaises(ValueError):
+                b.post("/api/v2/hw/identity.connect_code.issue",{},"PRIVATE")
+            self.assertEqual(factory.return_value.open.call_count,1)
+        self.assertEqual(out.getvalue().splitlines(),[
+            "BETA_HTTP_MINT_DISPATCH_ATTEMPT","BETA_HTTP_MINT_RESPONSE_403",
+            "BETA_HTTP_MINT_CONTENT_html","BETA_HTTP_MINT_NOT_JSON"])
+    def test_preflight_has_no_credentials_and_denies_edge_403(self):
+        error=urllib.error.HTTPError(b.ORIGIN,403,"PRIVATE",{"Content-Type":"text/html"},io.BytesIO(b"PRIVATE"))
+        out=io.StringIO()
+        with patch("urllib.request.build_opener") as factory, contextlib.redirect_stdout(out):
+            opener=factory.return_value
+            opener.open.side_effect=error
+            with self.assertRaises(ValueError): b.preflight()
+            self.assertEqual(opener.open.call_count,1)
+            req=opener.open.call_args.args[0]
+            self.assertEqual(req.full_url,b.ORIGIN+"/api/v2/hub/build")
+            self.assertEqual(req.get_method(),"GET")
+            self.assertIsNone(req.data)
+            self.assertFalse(req.header_items())
+        self.assertEqual(out.getvalue().splitlines(),[
+            "BETA_HTTP_PREFLIGHT_DISPATCH_ATTEMPT","BETA_HTTP_PREFLIGHT_RESPONSE_403","BETA_HTTP_PREFLIGHT_CONTENT_html"])
+    def test_content_type_is_closed(self):
+        for value,family in (("application/json; charset=utf-8","json"),("application/problem+json","json"),
+                             ("text/html","html"),("text/plain","text"),("PRIVATE","other")):
+            self.assertEqual(b.content_family({"Content-Type":value}),family)
 
 if __name__=="__main__": unittest.main()
