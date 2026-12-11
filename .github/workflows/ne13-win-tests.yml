@@ -1,0 +1,30 @@
+name: ne13-win-tests
+# REX 12-11 (AKI OPS-007): TESTS ONLY on a GitHub-hosted Windows runner (included minutes): cargo test --locked for the root crate, connect_adapter (the windows host bin) and fixed-worker.
+# No package, no signing, no installation, no qualification run (a hosted runner is nested in a Job, so the CPU qualifier must refuse there), no artifact.
+on:
+  push:
+    branches: ['rex/ci-ne13w-**']
+permissions: { contents: read }
+jobs:
+  win:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: exact head
+        shell: pwsh
+        run: |
+          'HEAD ' + (git rev-parse HEAD); 'PARENT ' + (git log -1 --format=%P)
+          rustc -V; cargo -V
+      - name: cargo test --locked (root, connect_adapter, fixed-worker)
+        shell: pwsh
+        run: |
+          $fail = 0
+          foreach ($d in @('.', 'connect_adapter', 'platform/fixed-worker')) {
+            Write-Host "=== cargo test --locked in $d"
+            Push-Location $d
+            cargo test --locked 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\t.log" | Select-String -Pattern '^test result|^error|FAILED|panicked'
+            if ($LASTEXITCODE -ne 0) { Write-Host "TEST_FAIL $d (exit $LASTEXITCODE)"; $fail = 1 }
+            Pop-Location
+          }
+          if ($fail -ne 0) { exit 1 }
