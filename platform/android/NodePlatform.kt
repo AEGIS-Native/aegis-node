@@ -134,13 +134,23 @@ object AndroidResources {
 // generic Ed25519 support does not guarantee AndroidKeyStore support.
 // No key creation, software export, fallback algorithm or automatic enrollment.
 class AndroidExistingDeviceCrypto(private val alias: String, private val soft: SoftDeviceKey? = null) {
-    private fun entry(): KeyStore.PrivateKeyEntry {
+    private class KeystoreKey(val privateKey: java.security.PrivateKey, val certificate: java.security.cert.Certificate)
+    /** The Keystore key and its certificate, read SEPARATELY (getKey + getCertificate).
+     * KeyStore.getEntry builds a KeyStore.PrivateKeyEntry, and that constructor refuses every Keystore Ed25519 key on Android 13, 14 and 15
+     * ("private key algorithm does not match algorithm of public key in end entity certificate": the key says EdDSA, the certificate 1.3.101.112).
+     * Measured call by call on the API 33/34/35 google_apis images (CLO 2026-12-11, clo/ci-ed25519-probe-20261211): generate, getKey,
+     * getCertificate and sign all work; getEntry throws. It was the first of the two calls behind "-107 SIGNING_KEY" on the hardware path
+     * (the second: the local verify in signEd25519). The software fallback cannot help there: those images have no Ed25519 provider at all. */
+    private fun entry(): KeystoreKey {
         require(alias.isNotBlank() && alias.length <= 128)
         check(Build.VERSION.SDK_INT >= 33)
         val store = KeyStore.getInstance("AndroidKeyStore")
         store.load(null)
-        return store.getEntry(alias, null) as? KeyStore.PrivateKeyEntry
+        val key = store.getKey(alias, null) as? java.security.PrivateKey
             ?: throw IllegalStateException("Existing device key unavailable")
+        val certificate = store.getCertificate(alias)
+            ?: throw IllegalStateException("Existing device key unavailable")
+        return KeystoreKey(key, certificate)
     }
     fun publicKey(): ByteArray {
         if (soft != null) return soft.pub.copyOf()
@@ -151,20 +161,30 @@ class AndroidExistingDeviceCrypto(private val alias: String, private val soft: S
         return encoded.copyOfRange(prefix.size, encoded.size).also { require(it.any { b -> b.toInt() != 0 }) }
     }
     fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
+    private fun signOnce(key: java.security.PrivateKey, canonicalBytes: ByteArray): ByteArray {
+        val signature = Signature.getInstance("Ed25519")
+        signature.initSign(key)
+        signature.update(canonicalBytes)
+        return signature.sign().also { require(it.size == 64 && it.any { b -> b.toInt() != 0 }) }
+    }
     fun signEd25519(canonicalBytes: ByteArray): ByteArray {
         require(canonicalBytes.size in 1..4096)
         if (soft != null) return soft.sign(canonicalBytes)
         val e = entry()
-        val signature = Signature.getInstance("Ed25519")
-        signature.initSign(e.privateKey)
-        signature.update(canonicalBytes)
-        val result = signature.sign()
-        require(result.size == 64 && result.any { it.toInt() != 0 })
-        // Check the resulting signature with the same entry's public key.
-        val verifier = Signature.getInstance("Ed25519")
-        verifier.initVerify(e.certificate.publicKey)
-        verifier.update(canonicalBytes)
-        require(verifier.verify(result))
+        val result = signOnce(e.privateKey, canonicalBytes)
+        // Local self-check, never an authority: the Hub verifies every signature against the registered public key and refuses a wrong one.
+        // 1) Where the platform has an Ed25519 verifier for a certificate public key, it MUST accept the signature.
+        // 2) Android 13-15 have none (measured: InvalidKeyException "No installed provider supports this key", and no Ed25519 in any provider but the
+        //    Keystore signer). Only that exact absence takes the second check: Ed25519 is deterministic, so the same Keystore key must return the
+        //    same 64 bytes for the same message. A verifier that exists and says false is a refusal, never this path.
+        val verified: Boolean? = try {
+            val verifier = Signature.getInstance("Ed25519")
+            verifier.initVerify(e.certificate.publicKey)
+            verifier.update(canonicalBytes)
+            verifier.verify(result)
+        } catch (_: java.security.NoSuchAlgorithmException) { null } catch (_: java.security.InvalidKeyException) { null }
+        if (verified != null) require(verified)
+        else require(MessageDigest.isEqual(result, signOnce(e.privateKey, canonicalBytes)))
         return result
     }
 }
