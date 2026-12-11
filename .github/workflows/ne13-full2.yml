@@ -1,0 +1,25 @@
+name: ne13-full2
+# REX 12-11 (ATLAS MAIL-903BCB8B, T2): FULL connect_adapter and platform/fixed-worker host suites on the exact head, GitHub-hosted ubuntu (included minutes, 0 GCP). No package, no sign, no upload.
+on:
+  push:
+    branches: ['rex/ci-ne13w-full2-**']
+permissions: { contents: read }
+jobs:
+  full:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: exact head
+        run: |
+          echo "HEAD $(git rev-parse HEAD)"; echo "PARENT $(git log -1 --format=%P)"; rustc -V; cargo -V
+      - name: full suites
+        run: |
+          set +e; rc=0
+          for d in connect_adapter platform/fixed-worker; do
+            echo "=== SUITE $d"
+            (cd "$d" && cargo test --locked 2>&1 | tee "$RUNNER_TEMP/t.log" | grep -E "^test result|^error|FAILED|panicked") || true
+            grep -q "FAILED\|^error" "$RUNNER_TEMP/t.log" && rc=1
+            echo "SUITE_TOTAL $d passed=$(grep -h '^test result' $RUNNER_TEMP/t.log | sed 's/.* \([0-9]*\) passed.*/\1/' | paste -sd+ | bc) failed=$(grep -h '^test result' $RUNNER_TEMP/t.log | sed 's/.*; \([0-9]*\) failed.*/\1/' | paste -sd+ | bc)"
+          done
+          echo "FULL_RC=$rc"; exit $rc
