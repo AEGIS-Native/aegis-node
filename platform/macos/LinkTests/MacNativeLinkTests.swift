@@ -3,6 +3,41 @@ import AEGISNodeNative
 @testable import AEGISNodePlatform
 
 final class MacNativeLinkTests: XCTestCase {
+    func testTerminalCommandRejectsImplicitOrExtraAuthorityAndSeparatesRecovery() throws {
+        var selection: [String: Any] = [
+            "keyService":"test.fixture", "origin":"https://hub.example",
+            "ownerID":"own_1111111111111111","agentID":"agt_2222222222222222",
+            "nodeID":"nod_3333333333333333","handle":"fixture",
+            "runtime":"/private/runtime","script":"/private/script",
+            "credentialFile":"/private/agent","storeDir":"/private/store","nativeDir":"/private/native",
+            "memoryBytes":UInt64(4096),"dailyCPUUs":UInt64(10_000_000),
+            "diagnosticCPUUs":UInt64(4_000_000),"diagnosticSequence":UInt64(1),
+            "ownerPolicyGeneration":UInt64(1),"consentAgeMs":UInt64(1000),
+            "statusAgeMs":UInt64(1000),"minFreeBytes":UInt64(4096),
+            "issue":"mission","originalKey":"original-key"
+        ]
+        func decode() throws -> MacTerminalCommand.Request? {
+            MacTerminalCommand.decode(try JSONSerialization.data(withJSONObject: selection))
+        }
+        XCTAssertNotNil(try decode())
+        selection["allowed"] = true
+        XCTAssertNil(try decode())
+        selection.removeValue(forKey: "allowed")
+        selection["diagnosticSequence"] = 17
+        XCTAssertNil(try decode())
+        selection["diagnosticSequence"] = 1
+        selection["origin"] = "https://hub.example/other"
+        XCTAssertNil(try decode())
+        selection["origin"] = "https://hub.example"
+        selection["credentialFile"] = "relative"
+        XCTAssertNil(try decode())
+        XCTAssertNil(MacTerminalCommand.decode(Data(repeating: 65, count: 4097)))
+        XCTAssertEqual(MacTerminalCommand.outcome(.submittedForReview).0, 0)
+        XCTAssertEqual(MacTerminalCommand.outcome(.historicalReturnConfirmed).0, 10)
+        XCTAssertNotEqual(MacTerminalCommand.outcome(.submissionUnknown).0, 0)
+        XCTAssertNotEqual(MacTerminalCommand.outcome(.workerUncertain).0, 0)
+        // Parsing and status mapping only. Never invoke run with fixture authority.
+    }
     func testLinkedTerminalSessionRejectsMalformedOpen() {
         let raw = Data("{}".utf8)
         var calls: Int32 = 0

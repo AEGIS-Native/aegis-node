@@ -37,4 +37,16 @@ Neither missing/uncertain proof nor a legacy intent may be bypassed.
 No proof is serialized for reuse; every approved requalification performs
 the real provider check. Window/generation transition or unresolved
 diagnostic reconciliation remains a separate owner-controlled procedure.
+The explicit Terminal product is aegis-node-mac-terminal. Its sole
+command is run, with a bounded non-secret JSON selection on stdin. It accepts
+exact existing identity, approved configuration, credential file path,
+ledger and Worker paths, diagnostic sequence, selected issue and original
+claim key; it does not accept bearer or policy/grant payloads. SIGINT and
+SIGTERM latch local stop independently of the execution mutex.
+The command executes one turn and reports only a closed status, distinguishing
+a new submitted result (exit 0) from historical recovery (exit 10) or a
+blocked/uncertain result. No implicit retry or autonomous loop.
+Existing policy publication, real signed/entitled Keychain operation,
+live qualification, receipt recovery across processes and complete device
+acceptance remain separate requirements.
 No live mission is authorized by successful compilation or a null-ABI test.
