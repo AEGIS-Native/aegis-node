@@ -1,0 +1,13 @@
+name: mac-live-driver-check
+on:
+  push:
+    branches: ['aki/ops008-mac-beta-20261211']
+    paths: ['ci/mac_beta_live.py','ci/test_mac_beta_live.py']
+permissions: {contents: read}
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s ci -p test_mac_beta_live.py -v

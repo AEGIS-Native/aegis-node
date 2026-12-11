@@ -1,0 +1,251 @@
+"""OPS-008 staging-only CI driver. No fallback, retry, production authority,
+distribution packaging, or credential output. Run only after exact owner fixture
+is approved. The native installer independently verifies device/Agent/status,
+policy, ledger, worker, and each real return; this driver does not replace it."""
+import base64
+import hashlib
+import json
+import os
+import pathlib
+import re
+import secrets
+import stat
+import subprocess
+import sys
+import time
+import urllib.request
+
+ORIGIN = "https://ai-agent-world-staging.tradefabric-ops.workers.dev"
+OWNER = "own_3def5a59b69e6eeb"
+AGENT = "agt_d1e361fe221f614d"
+HANDLE = "beta-mac-1"
+CLI_SHA = "a329682836ffcf03de3935bdeb9c6c0c254d5e30157186e6f33110359560a2a2"
+DAILY, PER_TURN, DIAGNOSTIC = 14_000_000, 2_000_000, 4_000_000
+ISSUE = re.compile(r"i-unit-beta-mac-cpu[1-5]-20261211")
+CODE = re.compile(r"aaw_cc_[0-9a-f]{8}_[0-9a-f]{32}")
+FIELDS = {"issues","approval_ref","owner_policy_generation","memory_bytes","min_free_bytes",
+          "require_ac","min_battery_percent","allow_low_power"}
+
+def require(value):
+    if not value:
+        raise ValueError("closed beta gate denied")
+
+def fixture(x):
+    require(type(x) is dict and set(x) == FIELDS)
+    require(type(x["approval_ref"]) is str and re.fullmatch(r"MAIL-[A-F0-9]{8}", x["approval_ref"]))
+    require(type(x["issues"]) is list and len(x["issues"]) == 5)
+    require(all(type(i) is str and ISSUE.fullmatch(i) for i in x["issues"]))
+    require(len(set(x["issues"])) == 5)
+    for k in ("owner_policy_generation","memory_bytes","min_free_bytes","min_battery_percent"):
+        require(type(x[k]) is int)
+    require(1 <= x["owner_policy_generation"] <= 9_007_199_254_740_991)
+    require(1 <= x["memory_bytes"] <= x["min_free_bytes"] <= 9_007_199_254_740_991)
+    require(0 <= x["min_battery_percent"] <= 100)
+    require(type(x["require_ac"]) is bool and type(x["allow_low_power"]) is bool)
+    return x
+
+def now():
+    return time.time_ns() // 1_000_000
+
+def encoded(x):
+    return json.dumps(x, separators=(",",":"), ensure_ascii=True).encode()
+
+def private_new(path, data):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as out:
+        out.write(data)
+        out.flush()
+        os.fsync(out.fileno())
+    d = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(d)
+    finally:
+        os.close(d)
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        raise ValueError("redirect denied")
+
+def post(path, body, bearer=None):
+    require(path in {"/api/v2/hw/identity.connect_code.issue",
+                     "/api/v2/hw/identity.node.enroll",
+                     "/api/v2/g2/agents/connect/redeem"})
+    headers = {"content-type":"application/json"}
+    if bearer:
+        require(path.endswith("identity.connect_code.issue"))
+        headers["authorization"] = "Bearer " + bearer
+    request = urllib.request.Request(ORIGIN+path, data=encoded(body), headers=headers, method="POST")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    with opener.open(request, timeout=15) as reply:
+        require(reply.status == 200 and reply.geturl() == ORIGIN+path)
+        raw = reply.read(16385)
+    require(1 <= len(raw) <= 16384)
+    return json.loads(raw)
+
+def hw(verb, payload, bearer=None):
+    req = "req_" + secrets.token_hex(16)
+    data = post("/api/v2/hw/"+verb, {
+        "schema_version":"aegis.hearthwork.v0","request_id":req,
+        "idempotency_key":"mac-beta-"+secrets.token_hex(16),"payload":payload
+    }, bearer)
+    require(data["schema_version"]=="aegis.hearthwork.v0" and data["status"]=="OK" and data["error"] is None)
+    require(data["provenance"]["source_of_truth"]=="c05_do" and bool(data["provenance"]["authoritative_ref"]))
+    require(type(data["data"]) is dict)
+    return data["data"]
+
+def mint(session, node_mode):
+    payload={"agent_id":AGENT}
+    if node_mode:
+        payload["credential_mode"]="NODE"
+    code=hw("identity.connect_code.issue",payload,session)["connect_code"]
+    require(type(code) is str and CODE.fullmatch(code))
+    return code
+
+def node_record(data, node, proof, public_key, at):
+    require(set(data)=={"bound_tenant","node","credential","credential_record"})
+    require(data["bound_tenant"]==OWNER)
+    n,r=data["node"],data["credential_record"]
+    fingerprint=hashlib.sha256(base64.b64decode(public_key,validate=True)).hexdigest()
+    require(proof["public_key_fingerprint"]==fingerprint)
+    for item in (n,r):
+        require(item["owner_id"]==OWNER and item["agent_id"]==AGENT and item["node_id"]==node)
+        require(item["key_generation"]==1 and item["public_key_b64"]==public_key)
+        require(item["public_fingerprint"]=="sha256:"+fingerprint and item["revoked_at"] is None)
+    require(n["platform"]=="macos" and n["status"]=="active" and r["status"]=="ACTIVE")
+    require(n["rotated_at"] is None and n["created_at"]==n["updated_at"]==r["issued_at"])
+    require(0 < r["issued_at"] <= at < r["expires_at"] <= 9_007_199_254_740_991)
+    require(n["credential_id"]==r["credential_id"] and re.fullmatch(r"nodcred_[0-9a-f]{16}",r["credential_id"]))
+    require(re.fullmatch(r"aaw_nod_[0-9a-f]{12}",r["key_prefix"]))
+    require(re.fullmatch(re.escape(r["key_prefix"])+r"_[0-9a-f]{48}",data["credential"]))
+    return {"version":1,"origin":ORIGIN,"owner_id":OWNER,"agent_id":AGENT,
+            "node_id":node,"platform":"macos","key_generation":1,
+            "public_key_fingerprint":list(bytes.fromhex(fingerprint)),"public_key_b64":public_key,
+            "credential_id":r["credential_id"],"expires_at_ms":r["expires_at"],"credential":data["credential"]}
+
+def agent_record(data):
+    r=data["credentialRecord"]
+    require(data["ok"] is True and r["credentialMode"]=="STANDARD")
+    require(r["agentId"]==AGENT and r["ownerId"]==OWNER and r["status"]=="ACTIVE")
+    require(type(r["expiresAt"]) is int and r["expiresAt"] > now()+7_200_000)
+    require(type(data["credential"]) is str and re.fullmatch(r"aaw_(?:agt|ag)_[0-9a-f]+_[0-9a-f]+",data["credential"]))
+    return {"origin":ORIGIN,"agent":HANDLE,"credential":data["credential"],"expires_at":r["expiresAt"]}
+
+def policy(cfg, record, service, at):
+    end=at+86_400_000
+    expiry=min(end,record["expires_at_ms"])
+    require(expiry>at+60_000)
+    c={k:record[k] for k in ("origin","owner_id","agent_id","node_id","key_generation","public_key_fingerprint")}
+    c.update(owner_policy_generation=cfg["owner_policy_generation"],profile="cpu_time_us_v1",enabled=True,
+             checked_at_ms=at,expires_at_ms=expiry,daily_cpu_us=DAILY)
+    return {"version":1,"key_service":service,"consent":c,
+            "scope":{"day_start_ms":at,"day_end_ms":end,"per_turn_cpu_us":PER_TURN},
+            "grants":[],"diagnostics":[{"day_start_ms":at,"day_end_ms":end,"diagnostic_cpu_us":DIAGNOSTIC,
+                                       "diagnostic_sequence":1,"approved":True}],
+            "execution_allowed":True,"owner_priority_clear":True,"local_stop_clear":True,
+            "resource_policy":{k:cfg[k] for k in ("require_ac","min_battery_percent","min_free_bytes","allow_low_power")}}
+
+def run():
+    stage="PREFLIGHT"
+    # No owner credential is ever passed to a child. No requests until the
+    # five exact owner-approved selections and all local artifacts are ready.
+    try:
+        require(len(sys.argv)==2)
+        cfg=fixture(json.loads(pathlib.Path(sys.argv[1]).read_bytes()))
+        root=pathlib.Path(os.environ["AEGIS_MAC_BETA_ROOT"]).resolve(strict=True)
+        runner=pathlib.Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+        require(root != runner and root.is_relative_to(runner))
+        for d in (root,root/"cpu-device-v1"):
+            s=d.lstat()
+            require(stat.S_ISDIR(s.st_mode) and s.st_uid==os.geteuid() and not s.st_mode&0o077)
+        require(not list((root/"cpu-device-v1").iterdir()))
+        paths={k:pathlib.Path(os.environ[k]).resolve(strict=True) for k in
+               ("BETA_TERMINAL","BETA_LEDGER","BETA_NODE_RUNTIME","BETA_CONNECT_SCRIPT","BETA_NATIVE_DIR")}
+        require(hashlib.sha256(paths["BETA_CONNECT_SCRIPT"].read_bytes()).hexdigest()==CLI_SHA)
+        worker=paths["BETA_NATIVE_DIR"]/"aegis-node-cpu-worker"
+        for d in (worker,*worker.parents):
+            s=d.lstat()
+            require(s.st_uid==0 and not s.st_mode&0o022 and not stat.S_ISLNK(s.st_mode))
+        require(worker.is_file() and os.access(worker,os.X_OK))
+        session=os.environ.pop("BETA_EMU_SESSION")
+        require(bool(session))
+        env={k:os.environ[k] for k in ("HOME","PATH","RUNNER_TEMP","AEGIS_MAC_BETA_ROOT","AEGIS_MAC_BETA_KEYCHAIN")}
+        def invoke(binary,args,raw,timeout=20):
+            p=subprocess.run([str(binary),*args],input=raw,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                             env=env,timeout=timeout,check=False)
+            require(len(p.stdout)<=16384 and p.returncode==0)
+            return p.stdout
+        node="nod_"+secrets.token_hex(8)
+        service="aegis.beta."+secrets.token_hex(12)
+        selection={"origin":ORIGIN,"key_service":service,"node_id":node}
+        stage="KEY_INIT"
+        pub=invoke(paths["BETA_TERMINAL"],["beta-init-key"],encoded(selection)).decode().strip()
+        require(len(base64.b64decode(pub,validate=True))==32)
+        # Durable intent before remote mutation. No repeated enrollment on
+        # this runner even after a refusal or missing response.
+        private_new(root/"enrollment.intent",encoded({"node_id":node,"public_key_b64":pub,"agent_id":AGENT}))
+        print("BETA_NODE_INTENT "+node,flush=True)
+        stage="NODE_ENROLL"
+        code=mint(session,True)
+        issued=now()
+        proof=json.loads(invoke(paths["BETA_TERMINAL"],["beta-enroll-proof"],
+                                encoded(dict(selection,code=code,issued_at_ms=issued))))
+        require(proof["public_key_b64"]==pub and proof["issued_at_ms"]==issued)
+        start=now()
+        data=hw("identity.node.enroll",{"connect_code":code,"node_id":node,"agent_id":AGENT,
+            "label":HANDLE,"platform":"macos","public_key_b64":pub,"signature_b64":proof["signature_b64"],"issued_at_ms":issued})
+        at=now()
+        require(start<=at<start+20_000)
+        record=node_record(data,node,proof,pub,at)
+        private_new(root/"node-record.json",encoded(record))
+        del code,data
+        print("BETA_NODE_ENROLLED",flush=True)
+        stage="STANDARD_AGENT"
+        code=mint(session,False)
+        del session
+        data=post("/api/v2/g2/agents/connect/redeem",{"connectCode":code,"agentId":AGENT,"requireCredentialMode":"STANDARD"})
+        private_new(root/"agent.json",encoded(agent_record(data)))
+        del code,data
+        identity=invoke(paths["BETA_NODE_RUNTIME"],[str(paths["BETA_CONNECT_SCRIPT"]),"identity-check",
+            "--as",HANDLE,"--credential-file",str(root/"agent.json"),"--expected-agent",AGENT,"--expected-origin",ORIGIN],b"")
+        check=json.loads(identity)
+        require(check["ok"] is True and check["data"]=={"agent_id":AGENT,"handle":HANDLE,"origin":ORIGIN,"credential_authenticated":True})
+        print("BETA_STANDARD_AGENT_VERIFIED",flush=True)
+        stage="INITIAL_LEDGER"
+        p=encoded(policy(cfg,record,service,now()))
+        private_new(root/"policy.json",p)
+        env["AEGIS_MAC_BETA_POLICY_SHA256"]=hashlib.sha256(p).hexdigest()
+        invoke(paths["BETA_LEDGER"],[str(root/"cpu-device-v1")],p)
+        print("BETA_INITIAL_LEDGER_CREATED",flush=True)
+        stage="NATIVE_INSTALL"
+        install={"origin":ORIGIN,"owner_id":OWNER,"agent_id":AGENT,"node_id":node,"handle":HANDLE,
+            "runtime":str(paths["BETA_NODE_RUNTIME"]),"script":str(paths["BETA_CONNECT_SCRIPT"]),
+            "credential_file":str(root/"agent.json"),"store_dir":str(root/"cpu-device-v1"),
+            "node_record_file":str(root/"node-record.json"),"policy_file":str(root/"policy.json"),"key_service":service}
+        out=invoke(paths["BETA_TERMINAL"],["install"],encoded(install))
+        require(b"INSTALL_RECORDS_ADDED" in out.splitlines())
+        print("BETA_NATIVE_INSTALL_PASS",flush=True)
+        stage="FIVE_TURNS"
+        batch={"keyService":service,"origin":ORIGIN,"ownerID":OWNER,"agentID":AGENT,"nodeID":node,
+            "handle":HANDLE,"runtime":install["runtime"],"script":install["script"],"credentialFile":install["credential_file"],
+            "storeDir":install["store_dir"],"nativeDir":str(paths["BETA_NATIVE_DIR"]),
+            "memoryBytes":cfg["memory_bytes"],"minFreeBytes":cfg["min_free_bytes"],
+            "dailyCPUUs":DAILY,"diagnosticCPUUs":DIAGNOSTIC,"diagnosticSequence":1,
+            "ownerPolicyGeneration":cfg["owner_policy_generation"],"consentAgeMs":60_000,"statusAgeMs":60_000,
+            "turns":[{"issue":i,"originalKey":"mac-beta-"+secrets.token_hex(16)} for i in cfg["issues"]]}
+        private_new(root/"batch-selection.json",encoded(batch))
+        # Preserve exact closed status lines even on nonzero result. Never
+        # retry, recover implicitly, reset the ledger or count historical proof.
+        result=subprocess.run([str(paths["BETA_TERMINAL"]),"run-batch"],input=encoded(batch),
+            stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env=env,timeout=600,check=False)
+        statuses=[x for x in result.stdout.decode("ascii",errors="ignore").splitlines()
+                  if re.fullmatch(r"BETA_TURN_[1-5]_EXIT_[0-9]+",x)]
+        for line in statuses: print(line,flush=True)
+        require(result.returncode==0 and statuses==["BETA_TURN_%d_EXIT_0"%i for i in range(1,6)])
+        print("BETA_FIVE_NATIVE_RECEIPTS_PASS; test approval backend, file keychain",flush=True)
+    except Exception:
+        print("BETA_STOP_"+stage,flush=True)
+        return 1
+    return 0
+
+if __name__=="__main__":
+    sys.exit(run())
