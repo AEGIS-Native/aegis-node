@@ -354,6 +354,17 @@ mod tests{
         assert!(d.reserve_fixed_return(&b,&g,origin,handle,key,&raw,107,30).is_err());
         assert!(d.stage_fixed_return(&b,&g,origin,handle,key,107,30).is_err());
         drop(d);
+        // Model a crash after reserving the exact original submission:
+        // pending event stays durable while there is no verified receipt.
+        use super::super::windows_runtime::{EventCursor,verified_event_return};
+        let tag=[5;32];
+        let mut cursor=EventCursor::acquire(&t.0,tag,true).unwrap();
+        assert!(cursor.begin(1));drop(cursor);
+        let cursor=EventCursor::acquire(&t.0,tag,false).unwrap();
+        assert_eq!(cursor.pending(),Some(1));
+        assert!(!verified_event_return(&t.0,"node","agent",1,"mission",key));
+        assert_eq!(cursor.confirmed(),None);
+        drop(cursor);
         let d=WindowsCpuDevice::open(&t.0).unwrap();
         assert_eq!(d.window.remaining().compute_units,93);
         assert_eq!(d.window.compute_sample.remaining,Some(80));
@@ -371,6 +382,19 @@ mod tests{
             assert!(d.files.publish_return_record(&path,b"conflict").is_err());
         }).unwrap().unwrap();
         drop(d);
+        let mut cursor=EventCursor::acquire(&t.0,tag,false).unwrap();
+        assert_eq!(cursor.pending(),Some(1));
+        for (node,agent,epoch,issue,return_key) in [
+            ("wrong","agent",1,"mission",key),("node","wrong",1,"mission",key),
+            ("node","agent",2,"mission",key),("node","agent",1,"other",key),
+            ("node","agent",1,"mission","unrelated-return")]{
+            assert!(!verified_event_return(&t.0,node,agent,epoch,issue,return_key));
+            assert_eq!(cursor.pending(),Some(1));
+        }
+        assert!(verified_event_return(&t.0,"node","agent",1,"mission",key));
+        assert!(cursor.confirm(0,1));drop(cursor);
+        let cursor=EventCursor::acquire(&t.0,tag,false).unwrap();
+        assert_eq!(cursor.confirmed(),Some(1));assert_eq!(cursor.pending(),None);drop(cursor);
         let d=WindowsCpuDevice::open(&t.0).unwrap();
         assert_eq!(d.window.remaining().compute_units,93);
         assert_eq!(d.window.compute_sample.remaining,Some(80));
