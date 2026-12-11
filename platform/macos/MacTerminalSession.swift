@@ -153,10 +153,13 @@ final class MacTerminalSession {
         ])
         guard (1...4096).contains(request.count) else { throw NodePlatformError.denied }
         let opaque = Unmanaged.passUnretained(context).toOpaque()
-        guard let opened = request.withUnsafeBytes({ input in
-            aegis_node_macos_session_open_v1(opaque, macSessionCallback,
-                input.bindMemory(to: UInt8.self).baseAddress, input.count)
-        }) else { throw NodePlatformError.denied }
+        let opened = withExtendedLifetime(context) {
+            request.withUnsafeBytes { input in
+                aegis_node_macos_session_open_v1(opaque, macSessionCallback,
+                    input.bindMemory(to: UInt8.self).baseAddress, input.count)
+            }
+        }
+        guard let opened else { throw NodePlatformError.denied }
         self.pointer = opened
     }
     deinit { aegis_node_macos_session_close_v1(pointer) }

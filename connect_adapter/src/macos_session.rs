@@ -1,7 +1,7 @@
 //! Trusted Mac Terminal session. Node status and STANDARD agent identity
 //! are independent observations. No key export, owner-token fallback,
 //! credential renewal, new enrollment or mission mutation during opening.
-use crate::{BridgeError,ConnectSession,ReturnState,CpuTimeOpportunity,
+use crate::{BridgeError,ConnectSession,CpuTimeOpportunity,
     device_authority::verified_status_deadline,node_enrollment::{EnrollmentBinding,Platform,StatusEvidence},
     native_device_crypto::{NativeDeviceCrypto,NativeKeyOps},personal_recovery,
     session_transport::SessionTransport};
@@ -189,6 +189,65 @@ mod tests{
         assert!(check_identity(reply(a,"other",o,true),a,"test",o).is_err());
         assert!(check_identity(reply(a,"test","https://other.example",true),a,"test",o).is_err());
         assert!(check_identity(reply(a,"test",o,false),a,"test",o).is_err());
+    }
+    #[test]fn mac_session_recovers_node_then_attests_agent_and_fences_replaced_file(){
+        use std::{io::Write,os::unix::fs::{DirBuilderExt,OpenOptionsExt},sync::atomic::{AtomicU64,Ordering}};
+        static NEXT:AtomicU64=AtomicU64::new(0);
+        // Use the same owner-private hierarchy required by the installer,
+        // not the world-writable system temporary directory.
+        let home=std::env::var_os("HOME").map(PathBuf::from).unwrap().canonicalize().unwrap();
+        let dir=home.join(format!(".aegis-mac-session-test-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _cleanup=Cleanup(dir.clone());
+        let write=|p:&Path,b:&[u8]|{
+            fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(p).unwrap().write_all(b).unwrap();
+        };
+        let path=dir.join("agent.json");write(&path,b"fixture only");
+        let script=dir.join("connect.sh");
+        let agent="agt_1111111111111111";let owner="own_2222222222222222";let node="nod_3333333333333333";
+        let origin="https://hub.example";let handle="test";
+        let reply=serde_json::json!({"ok":true,"contract":1,"command":"identity-check","as":handle,
+            "data":{"agent_id":agent,"handle":handle,"origin":origin,"credential_authenticated":true}}).to_string();
+        // Existing ConnectTransport launches only the explicit trusted
+        // command. The fixture CLI has no network or real credentials.
+        write(&script,format!("test \"$1\" = identity-check || exit 2\n test \"$2\" = --expected-agent || exit 2\n test \"$3\" = {agent} || exit 2\n test \"$4\" = --expected-origin || exit 2\n test \"$5\" = {origin} || exit 2\n printf '%s\\n' '{reply}'\n").as_bytes());
+        struct Key;
+        impl NativeKeyOps for Key{
+            fn platform(&self)->Platform{Platform::Macos}
+            fn public_key(&mut self)->Result<Vec<u8>,()>{Ok(vec![1;32])}
+            fn sha256(&mut self,b:&[u8])->Result<Vec<u8>,()>{assert_eq!(b,&[1;32]);Ok(vec![3;32])}
+            fn sign_ed25519(&mut self,_:&[u8])->Result<Vec<u8>,()>{panic!("read-only recovery must not sign")}
+        }
+        let pk=crate::node_pop::base64(&[1;32]);
+        let fp=format!("sha256:{}","03".repeat(32));let cid="nodcred_4444444444444444";
+        let prefix=format!("aaw_nod_{}","5".repeat(12));let bearer=format!("{}_{}",prefix,"6".repeat(48));
+        let record=serde_json::json!({"version":1,"origin":origin,"owner_id":owner,"agent_id":agent,
+            "node_id":node,"platform":"macos","key_generation":1,"public_key_fingerprint":vec![3u8;32],
+            "public_key_b64":pk,"credential_id":cid,"expires_at_ms":500,"credential":bearer});
+        let status=serde_json::json!({"node":{"node_id":node,"owner_id":owner,"agent_id":agent,
+            "label":"Mac","platform":"macos","public_key_b64":pk,"public_fingerprint":fp,
+            "key_generation":1,"status":"active","credential_id":cid,"created_at":100,"updated_at":100,
+            "rotated_at":null,"revoked_at":null},"credential_record":{"credential_id":cid,"node_id":node,
+            "owner_id":owner,"agent_id":agent,"key_prefix":prefix,"public_key_b64":pk,"public_fingerprint":fp,
+            "key_generation":1,"issued_at":100,"expires_at":500,"revoked_at":null,"status":"ACTIVE"}});
+        let selection=personal_recovery::PersonalRecovery{origin,owner_id:owner,agent_id:Some(agent),node_id:node};
+        let reads=std::cell::Cell::new(0);
+        let verified=VerifiedMacSession::open(&serde_json::to_vec(&record).unwrap(),&selection,Key,
+            MacConnectPaths{runtime:PathBuf::from("/bin/sh").canonicalize().unwrap(),script,
+                credential:path.clone(),handle:handle.into()},||110,|o,p|{
+                    reads.set(reads.get()+1);assert_eq!(o,origin);
+                    assert_eq!(serde_json::from_slice::<serde_json::Value>(p).unwrap()["credential"],record["credential"]);
+                    Ok(serde_json::to_vec(&status).unwrap())
+                }).unwrap();
+        assert_eq!(reads.get(),1);assert_eq!(verified.binding().identity.node,node);
+        assert_eq!(verified.binding().identity.agent.as_deref(),Some(agent));
+        assert_eq!(verified.status().checked_at_ms,110);
+        let replacement=dir.join("replacement");write(&replacement,b"changed fixture");
+        fs::rename(&replacement,&path).unwrap();
+        assert!(matches!(verified.read_exact("mission",111),Err(BridgeError::Transport(TransportError::Configuration))));
+        assert!(matches!(verified.read_exact("mission",500),Err(BridgeError::Envelope)));
     }
     #[test]fn mac_session_invalid_request_never_calls_host(){
         unsafe extern "C" fn no_call(_:*mut c_void,_:u32,_:*const u8,_:usize,_:*mut u8,_:usize)->i32{
