@@ -202,26 +202,54 @@ def mint(session, node_mode):
     require(type(code) is str and CODE.fullmatch(code))
     return code
 
+# Report only fixed, source-defined validation labels. Do not disclose a
+# credential, raw receipt, field value, exception, or identity mismatch value.
+def receipt_require(ok, field):
+    if not ok:
+        print("BETA_NODE_RECEIPT_DENIED_"+field,flush=True)
+        raise ValueError("node receipt denied")
+
+def receipt_field(obj, key, label):
+    receipt_require(type(obj) is dict and key in obj,label)
+    return obj[key]
+
 def node_record(data, node, proof, public_key, at):
-    require(set(data)=={"bound_tenant","node","credential","credential_record"})
-    require(data["bound_tenant"]==OWNER)
+    receipt_require(type(data) is dict and set(data)=={"bound_tenant","node","credential","credential_record"},"SHAPE")
+    receipt_require(data["bound_tenant"]==OWNER,"BOUND_TENANT")
     n,r=data["node"],data["credential_record"]
-    fingerprint=hashlib.sha256(base64.b64decode(public_key,validate=True)).hexdigest()
-    require(proof["public_key_fingerprint"]==fingerprint)
-    for item in (n,r):
-        require(item["owner_id"]==OWNER and item["agent_id"]==AGENT and item["node_id"]==node)
-        require(item["key_generation"]==1 and item["public_key_b64"]==public_key)
-        require(item["public_fingerprint"]=="sha256:"+fingerprint and item["revoked_at"] is None)
-    require(n["platform"]=="macos" and n["status"]=="active" and r["status"]=="ACTIVE")
-    require(n["rotated_at"] is None and n["created_at"]==n["updated_at"]==r["issued_at"])
-    require(0 < r["issued_at"] <= at < r["expires_at"] <= 9_007_199_254_740_991)
-    require(n["credential_id"]==r["credential_id"] and re.fullmatch(r"nodcred_[0-9a-f]{16}",r["credential_id"]))
-    require(re.fullmatch(r"aaw_nod_[0-9a-f]{12}",r["key_prefix"]))
-    require(re.fullmatch(re.escape(r["key_prefix"])+r"_[0-9a-f]{48}",data["credential"]))
+    try:
+        fingerprint=hashlib.sha256(base64.b64decode(public_key,validate=True)).hexdigest()
+    except (ValueError,TypeError):
+        receipt_require(False,"LOCAL_PUBLIC_KEY")
+    receipt_require(receipt_field(proof,"public_key_fingerprint","PROOF_FINGERPRINT")==fingerprint,"PROOF_FINGERPRINT")
+    for item,prefix in ((n,"NODE"),(r,"CREDENTIAL_RECORD")):
+        for key,value in (("owner_id",OWNER),("agent_id",AGENT),("node_id",node),
+                          ("key_generation",1),("public_key_b64",public_key),
+                          ("public_fingerprint","sha256:"+fingerprint),("revoked_at",None)):
+            label=prefix+"_"+key.upper()
+            receipt_require(receipt_field(item,key,label)==value,label)
+    for item,key,value,label in ((n,"platform","macos","NODE_PLATFORM"),
+                                 (n,"status","active","NODE_STATUS"),
+                                 (r,"status","ACTIVE","CREDENTIAL_RECORD_STATUS"),
+                                 (n,"rotated_at",None,"NODE_ROTATED_AT")):
+        receipt_require(receipt_field(item,key,label)==value,label)
+    issued=receipt_field(r,"issued_at","CREDENTIAL_RECORD_ISSUED_AT")
+    expiry=receipt_field(r,"expires_at","CREDENTIAL_RECORD_EXPIRES_AT")
+    receipt_require(type(issued) is int and issued>0,"CREDENTIAL_RECORD_ISSUED_AT")
+    receipt_require(receipt_field(n,"created_at","NODE_CREATED_AT")==issued,"NODE_CREATED_AT")
+    receipt_require(receipt_field(n,"updated_at","NODE_UPDATED_AT")==issued,"NODE_UPDATED_AT")
+    receipt_require(issued<=at,"ISSUED_AFTER_LOCAL_CLOCK")
+    receipt_require(type(expiry) is int and at<expiry<=9_007_199_254_740_991,"CREDENTIAL_RECORD_EXPIRES_AT")
+    cid=receipt_field(r,"credential_id","CREDENTIAL_RECORD_ID")
+    receipt_require(type(cid) is str and re.fullmatch(r"nodcred_[0-9a-f]{16}",cid),"CREDENTIAL_RECORD_ID")
+    receipt_require(receipt_field(n,"credential_id","NODE_CREDENTIAL_ID")==cid,"NODE_CREDENTIAL_ID")
+    prefix=receipt_field(r,"key_prefix","CREDENTIAL_RECORD_KEY_PREFIX")
+    receipt_require(type(prefix) is str and re.fullmatch(r"aaw_nod_[0-9a-f]{12}",prefix),"CREDENTIAL_RECORD_KEY_PREFIX")
+    receipt_require(type(data["credential"]) is str and re.fullmatch(re.escape(prefix)+r"_[0-9a-f]{48}",data["credential"]),"CREDENTIAL_SHAPE")
     return {"version":1,"origin":ORIGIN,"owner_id":OWNER,"agent_id":AGENT,
             "node_id":node,"platform":"macos","key_generation":1,
             "public_key_fingerprint":list(bytes.fromhex(fingerprint)),"public_key_b64":public_key,
-            "credential_id":r["credential_id"],"expires_at_ms":r["expires_at"],"credential":data["credential"]}
+            "credential_id":cid,"expires_at_ms":expiry,"credential":data["credential"]}
 
 def agent_record(data):
     r=data["credentialRecord"]
@@ -359,9 +387,12 @@ def run():
             "label":HANDLE,"platform":"macos","public_key_b64":pub,"signature_b64":proof["signature_b64"],"issued_at_ms":issued})
         stage="NODE_RECEIPT"
         at=now()
-        require(start<=at<start+20_000)
+        receipt_require(start<=at<start+20_000,"LOCAL_RESPONSE_WINDOW")
         record=node_record(data,node,proof,pub,at)
-        private_new(root/"node-record.json",encoded(record))
+        try:
+            private_new(root/"node-record.json",encoded(record))
+        except OSError:
+            receipt_require(False,"PRIVATE_RECORD_STORE")
         del code,data
         print("BETA_NODE_ENROLLED",flush=True)
         stage="STANDARD_MINT"

@@ -167,4 +167,45 @@ class NativeBatchDiagnostics(unittest.TestCase):
         self.assertEqual(out.getvalue().splitlines(),[
             "BETA_TURN_1_EXIT_0","BETA_TURN_2_EXIT_11","BETA_NATIVE_BATCH_EXIT_11"])
 
+class ReceiptDiagnostics(unittest.TestCase):
+    def receipt(self):
+        node="nod_"+"1"*16
+        pub=base64.b64encode(b"x"*32).decode()
+        fp=hashlib.sha256(b"x"*32).hexdigest()
+        cid="nodcred_"+"2"*16
+        prefix="aaw_nod_"+"3"*12
+        common={"owner_id":b.OWNER,"agent_id":b.AGENT,"node_id":node,
+                "key_generation":1,"public_key_b64":pub,"public_fingerprint":"sha256:"+fp,
+                "revoked_at":None,"credential_id":cid}
+        d={"bound_tenant":b.OWNER,"node":dict(common,platform="macos",status="active",
+                rotated_at=None,created_at=100,updated_at=100),
+           "credential_record":dict(common,status="ACTIVE",issued_at=100,expires_at=200,key_prefix=prefix),
+           "credential":prefix+"_"+"4"*48}
+        return d,node,{"public_key_fingerprint":fp},pub
+    def test_valid_receipt_and_closed_field_denials(self):
+        d,node,proof,pub=self.receipt()
+        self.assertEqual(b.node_record(d,node,proof,pub,101)["node_id"],node)
+        cases=[("node","owner_id","PRIVATE_SENTINEL","NODE_OWNER_ID"),
+               ("node","created_at",99,"NODE_CREATED_AT"),
+               ("credential_record","expires_at",101,"CREDENTIAL_RECORD_EXPIRES_AT"),
+               ("credential_record","public_fingerprint","PRIVATE_SENTINEL","CREDENTIAL_RECORD_PUBLIC_FINGERPRINT"),
+               ("credential_record","key_prefix","PRIVATE_SENTINEL","CREDENTIAL_RECORD_KEY_PREFIX")]
+        for obj,key,value,label in cases:
+            broken=copy.deepcopy(d)
+            broken[obj][key]=value
+            out=io.StringIO()
+            with contextlib.redirect_stdout(out),self.assertRaises(ValueError):
+                b.node_record(broken,node,proof,pub,101)
+            self.assertEqual(out.getvalue().splitlines(),["BETA_NODE_RECEIPT_DENIED_"+label])
+        for at,label in ((99,"ISSUED_AFTER_LOCAL_CLOCK"),(200,"CREDENTIAL_RECORD_EXPIRES_AT")):
+            out=io.StringIO()
+            with contextlib.redirect_stdout(out),self.assertRaises(ValueError):
+                b.node_record(d,node,proof,pub,at)
+            self.assertEqual(out.getvalue().splitlines(),["BETA_NODE_RECEIPT_DENIED_"+label])
+        broken=copy.deepcopy(d); del broken["node"]["revoked_at"]
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out),self.assertRaises(ValueError):
+            b.node_record(broken,node,proof,pub,101)
+        self.assertEqual(out.getvalue().splitlines(),["BETA_NODE_RECEIPT_DENIED_NODE_REVOKED_AT"])
+
 if __name__=="__main__": unittest.main()
