@@ -17,8 +17,10 @@ macos)
   case "$(uname -m)" in arm64) target=aarch64-apple-darwin;; x86_64) target=x86_64-apple-darwin;; *) exit 2;; esac
   command -v xcrun >/dev/null
   xcrun --sdk macosx --show-sdk-path >/dev/null
-  cargo rustc --offline --locked --manifest-path "$root/connect_adapter/Cargo.toml" --target "$target" --lib --release --crate-type staticlib
-  archive="$CARGO_TARGET_DIR/$target/release/libaegis_node_connect_adapter.a"
+  # Reuse the existing fixed-worker static library, which includes the
+  # Connect adapter and native proof symbols. Never link two copies.
+  cargo rustc --offline --locked --manifest-path "$root/platform/fixed-worker/Cargo.toml" --target "$target" --lib --release --crate-type staticlib
+  archive="$CARGO_TARGET_DIR/$target/release/libaegis_node_fixed_worker.a"
   test -s "$archive"
   # A library-only swift build may not resolve the Rust symbols. Build and
   # execute the linked XCTest on the same actual macOS SDK lane instead.

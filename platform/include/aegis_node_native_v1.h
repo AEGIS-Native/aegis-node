@@ -41,6 +41,17 @@ int32_t aegis_node_macos_session_read_v1(void *,const uint8_t *,size_t,uint64_t)
  * eligible for further live observation. No execution permission. */
 int32_t aegis_node_macos_session_preflight_v1(void *,void *,aegis_node_host_callback_v1,const uint8_t *,size_t);
 void aegis_node_macos_session_close_v1(void *);
+/* Trusted installer execution only. 30 protected consent, 31 live safety,
+ * 32 measured OS observation, 33 independently authorized local grant,
+ * 34 separate diagnostic approval. No callback retained. Qualify reserves
+ * the one-shot diagnostic before worker proof, NULL denies. Run returns
+ * 0 submitted for review, 1 historical receipt, 2..8 recovery/stop/unknown,
+ * -1 denied. All handles exclusive; owner stop must be independently live.
+ * Pause invalidates qualification; close once after active call ends. */
+void *aegis_node_macos_terminal_qualify_v1(void *,void *,aegis_node_host_callback_v1,const uint8_t *,size_t);
+int32_t aegis_node_macos_terminal_run_v1(void *,void *,void *,aegis_node_host_callback_v1,const uint8_t *,size_t);
+void aegis_node_macos_terminal_pause_v1(void *);
+void aegis_node_macos_terminal_close_v1(void *);
 #ifdef __cplusplus
 }
 #endif

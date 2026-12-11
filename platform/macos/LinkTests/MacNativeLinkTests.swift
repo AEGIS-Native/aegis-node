@@ -23,6 +23,25 @@ final class MacNativeLinkTests: XCTestCase {
         }
         aegis_node_macos_session_close_v1(pointer)
     }
+    func testLinkedExecutionRejectsMissingSessionWithoutCallback() {
+        let raw = Data("{}".utf8)
+        var calls: Int32 = 0
+        let callback: aegis_node_host_callback_v1 = { context, _, _, _, _, _ in
+            context?.assumingMemoryBound(to: Int32.self).pointee += 1
+            return -1
+        }
+        withUnsafeMutablePointer(to: &calls) { ctx in
+            raw.withUnsafeBytes { bytes in
+                let input = bytes.bindMemory(to: UInt8.self).baseAddress
+                let opaque = UnsafeMutableRawPointer(ctx)
+                XCTAssertNil(aegis_node_macos_terminal_qualify_v1(nil, opaque, callback, input, bytes.count))
+                XCTAssertEqual(aegis_node_macos_terminal_run_v1(nil, nil, opaque, callback, input, bytes.count), -1)
+            }
+        }
+        XCTAssertEqual(calls, 0)
+        aegis_node_macos_terminal_pause_v1(nil)
+        aegis_node_macos_terminal_close_v1(nil)
+    }
     func testLinkedPreflightRejectsMissingSessionWithoutCallback() {
         let raw = Data("{}".utf8)
         var calls: Int32 = 0
