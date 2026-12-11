@@ -90,7 +90,7 @@ impl MacPolicy{
     pub fn ready(&self)->bool{
         let mut source=self.clone();
         let Some(agent)=self.identity.agent.as_deref()else{return false;};
-        let Some(c)=source.current_cpu_time(agent)else{return false;};
+        let Some(c)=DeviceConsentSource::current_cpu_time(&mut source,agent)else{return false;};
         let Some((s,now))=PlatformSafetySource::current(&mut source)else{return false;};
         check_consent(&self.identity,agent,&c,now,self.max_age).is_some()&&
             [s.execution_allowed,s.owner_priority_clear,s.power_thermal_safe,s.local_stop_clear]
