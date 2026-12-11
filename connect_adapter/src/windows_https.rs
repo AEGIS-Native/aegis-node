@@ -487,6 +487,62 @@ mod native{
         let raw=Body(post(endpoint,read_body(&id,issue)?,Some(credential))?);
         status_data(&raw.0)
     }
+    #[cfg(test)]
+    mod async_read_tests{
+        use super::*;
+        use std::sync::atomic::{AtomicU64,Ordering};
+        static NEXT:AtomicU64=AtomicU64::new(0);
+        struct Temp(std::path::PathBuf);
+        impl Temp{
+            fn new()->Self{
+                let path=std::env::temp_dir().join(format!("aegis-http-fence-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+                std::fs::create_dir(&path).unwrap();Self(path)
+            }
+        }
+        impl Drop for Temp{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        #[test]
+        fn http_read_completion_is_distinct_from_websocket_status(){
+            let dir=Temp::new();let signals=Signals::stop_only(&dir.0).unwrap();
+            let fence=RequestFence::new(&signals,3000).unwrap();
+            let state=AsyncState::with_body(Header(Vec::new()),Some(Body(vec![1,2,3]))).unwrap();
+            let context=Arc::into_raw(state.clone()) as usize;
+            let start=Instant::now();
+            unsafe{
+                (*state.buffer.get())[0]=42;
+                stream_callback(ptr::null_mut(),context,CB_READ,state.buffer.get().cast(),1);
+            }
+            assert!(matches!(fence.wait(&state,start),Ok(Completion::Read(1,0))));
+            assert_eq!(unsafe{(*state.buffer.get())[0]},42);
+            // An unrelated pointer is not a valid HTTP read buffer.
+            let mut other=0u8;
+            unsafe{stream_callback(ptr::null_mut(),context,CB_READ,(&mut other as *mut u8).cast(),1);}
+            assert!(matches!(fence.wait(&state,start),Ok(Completion::Error(0))));
+            unsafe{stream_callback(ptr::null_mut(),context,CB_READ,ptr::null_mut(),0);}
+            assert!(matches!(fence.wait(&state,start),Ok(Completion::Read(0,0))));
+            unsafe{stream_callback(ptr::null_mut(),context,CB_CLOSING,ptr::null_mut(),0);}
+            assert_eq!(Arc::strong_count(&state),1);
+        }
+        #[test]
+        fn pending_http_completion_stops_on_original_directory_change(){
+            let dir=Temp::new();let signals=Signals::stop_only(&dir.0).unwrap();
+            let fence=RequestFence::new(&signals,3000).unwrap();
+            let state=AsyncState::with_body(Header(Vec::new()),Some(Body(vec![]))).unwrap();
+            let path=dir.0.join("owner.stop");
+            let writer=std::thread::spawn(move||std::fs::write(path,b"stop").unwrap());
+            assert!(fence.wait(&state,Instant::now()).is_err());
+            writer.join().unwrap();
+            assert!(!signals.clear());
+        }
+        #[test]
+        fn pending_http_completion_expires_without_retry(){
+            let dir=Temp::new();let signals=Signals::stop_only(&dir.0).unwrap();
+            let fence=RequestFence::new(&signals,30).unwrap();
+            let state=AsyncState::with_body(Header(Vec::new()),Some(Body(vec![]))).unwrap();
+            assert!(fence.wait(&state,Instant::now()).is_err());
+            assert!(signals.clear());
+            assert_eq!(fence.left(Instant::now()),0);
+        }
+    }
     fn post(endpoint:Endpoint,mut body:Body,bearer:Option<&str>)->Result<Vec<u8>,()>{
         if (!matches!(endpoint,Endpoint::Token))!=bearer.is_some(){return Err(());}
         let start=Instant::now();
