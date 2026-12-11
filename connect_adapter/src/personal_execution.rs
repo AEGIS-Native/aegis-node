@@ -69,6 +69,15 @@ where T:SessionTransport,S:DeviceConsentSource,P:PlatformSafetySource{
             }))
 }
 
+/// Closed diagnostics for the existing held execution; no new authority,
+/// persistent state, or retry. LedgerBegin means a store error before the
+/// provider callback; Settlement means a store/runtime error after entry.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum PersonalExecutionStage{
+    Other,HoldMismatch,Authority,Evidence,BindingTransport,BindingReceipt,
+    Admission,LedgerBegin,Settlement,WorkerUncertain
+}
+
 /// No operation until a current exact enrolled device AND typed local
 /// mission authority exist. The provider callback runs after durable debit.
 /// On a wake, first reconcile old unresolved state; no repeat launch.
@@ -80,8 +89,25 @@ pub fn execute_personal_held<T,A,S,P>(
     execute:impl FnOnce(&Attempt,u64,u64,&mut dyn FnMut()->bool)->CpuWorkerResult,
 )->Result<CpuProgress,BridgeError>
 where T:SessionTransport,A:LocalAuthority,S:DeviceConsentSource,P:PlatformSafetySource{
+    let mut stage=PersonalExecutionStage::Other;
+    execute_personal_held_diagnosed(session,device,key,attempt,binding,status,local,consent,safety,
+        consent_age_ms,status_age_ms,worker_evidence,&mut stage,execute)
+}
+
+/// Same path as execute_personal_held, returning only a closed local stage.
+pub fn execute_personal_held_diagnosed<T,A,S,P>(
+    session:&ConnectSession<T>,device:&mut CpuTimeDevice,key:&str,attempt:Attempt,
+    binding:EnrollmentBinding,status:StatusEvidence,local:A,consent:S,safety:P,
+    consent_age_ms:u64,status_age_ms:u64,worker_evidence:Option<CpuWorkerEvidence>,
+    stage:&mut PersonalExecutionStage,
+    execute:impl FnOnce(&Attempt,u64,u64,&mut dyn FnMut()->bool)->CpuWorkerResult,
+)->Result<CpuProgress,BridgeError>
+where T:SessionTransport,A:LocalAuthority,S:DeviceConsentSource,P:PlatformSafetySource{
+    use PersonalExecutionStage::*;
+    use aegis_node_core::supervisor::RunError;
     let deny=||BridgeError::Envelope;
-    if !device.unresolved().is_empty(){return Err(aegis_node_core::supervisor::RunError::RecoveryRequired.into());}
+    *stage=HoldMismatch;
+    if !device.unresolved().is_empty(){return Err(RunError::RecoveryRequired.into());}
     let platform=binding.platform;
     if !matches!(platform,Platform::Android|Platform::Macos)||
         binding.identity.node!=device.node_id()||binding.identity.node!=attempt.scope.node||
@@ -92,6 +118,7 @@ where T:SessionTransport,A:LocalAuthority,S:DeviceConsentSource,P:PlatformSafety
     if h.key!=key||h.mission!=attempt.scope.mission||h.agent!=attempt.scope.agent||
         h.required!=attempt.reservation{return Err(deny());}
     let revision=h.policy_revision;
+    *stage=Authority;
     let source=PlatformConsent::new(platform,consent,safety).ok_or_else(deny)?;
     let mut auth=DeviceAuthority::new_enrolled(local,source,binding.clone(),consent_age_ms,status_age_ms).ok_or_else(deny)?;
     if !auth.update_verified_status(&binding,status){return Err(deny());}
@@ -101,16 +128,29 @@ where T:SessionTransport,A:LocalAuthority,S:DeviceConsentSource,P:PlatformSafety
     if pre.policy_revision!=revision{return Err(deny());}
     let at=auth.now_ms();
     let p=|budget|ProfiledBudget{profile:CPU_TIME_US_V1,budget};
+    *stage=Evidence;
     let e=worker_evidence.ok_or_else(deny)?;
     if !e.supports(attempt.reservation.compute_units)||!e.supply.matches_device(device){return Err(deny());}
     let _=cpu_inputs(platform,p(pre.owner_limit),Some(e),at).ok_or_else(deny)?;
-    let (remote,grant,now)=session.cpu_time_binding(&attempt,revision,&mut auth).ok_or_else(deny)?;
+    let (remote,grant,now)=session.cpu_time_binding_diagnosed(&attempt,revision,&mut auth).map_err(|e|{
+        *stage=match e{
+            crate::CpuBindingFailure::Transport=>BindingTransport,
+            crate::CpuBindingFailure::Receipt=>BindingReceipt,
+            crate::CpuBindingFailure::Authority=>Authority,
+            crate::CpuBindingFailure::Admission=>Admission,
+        };
+        deny()
+    })?;
+    *stage=Evidence;
     let (observed,enforced)=cpu_inputs(platform,p(grant.owner_limit),worker_evidence,now).ok_or_else(deny)?;
+    *stage=Authority;
     let deadline=auth.observation_valid_until_ms().ok_or_else(deny)?;
     let cell=RefCell::new(auth);
+    let mut provider_entered=false;
     let result=cpu_supervisor::execute_held_accounted(device,key,attempt,&remote,&grant,observed,enforced,deadline,
         session.max_age_ms_for_platform(),platform==Platform::Android,||cell.borrow_mut().now_ms(),
         |a,start,end|{
+            provider_entered=true;
             let mut safe=||{
                 let mut auth=cell.borrow_mut();
                 let current=auth.current_cpu_time(a);
@@ -123,7 +163,17 @@ where T:SessionTransport,A:LocalAuthority,S:DeviceConsentSource,P:PlatformSafety
             };
             if !safe(){return CpuWorkerResult::ProvenStopped;}
             execute(a,start,end,&mut safe)
+        }).map_err(|e|{
+            *stage=if provider_entered{Settlement}else{match &e{
+                RunError::Store(_)=>LedgerBegin,
+                RunError::Binding(_)=>Admission,
+                RunError::RecoveryRequired=>HoldMismatch,
+                _=>Other,
+            }};
+            BridgeError::from(e)
         })?;
+    if matches!(&result,CpuProgress::Uncertain){*stage=WorkerUncertain;}
+    else{*stage=Other;}
     // Candidate is local only; submit via existing durable Connect return
     // with separately refreshed authority. Never derive new retry keys here.
     Ok(result)
@@ -292,6 +342,41 @@ mod tests{
             assert!(execute_personal_held(&s,&mut d,"task-1",a,b,st,l,c,Safety(&stop),100,100,
                 if case==0{None}else{Some(e)},|_,_,_,_|panic!("must not execute")).is_err());
             assert_eq!(reads.get(),0);assert_eq!(d.remaining_cpu_us(),100);assert!(d.pending_claim().is_some());
+        }
+    }
+    #[test]fn held_diagnostics_distinguish_authority_evidence_binding_and_uncertain_worker(){
+        for case in 0..5{
+            let t=Temp::new();let(mut d,a,b,l,c,e)=fixture(&t);
+            let reads=Cell::new(0);let stop=Cell::new(case!=0);
+            struct DiagnosticWire<'a>{reads:&'a Cell<u32>,case:u8}
+            impl SessionTransport for DiagnosticWire<'_>{
+                fn binding(&self,issue:&str)->Result<ConnectReply,TransportError>{
+                    self.reads.set(self.reads.get()+1);
+                    match self.case{
+                        2=>Err(TransportError::Unavailable),
+                        3=>Ok(ConnectReply{exit:0,envelope:serde_json::json!({"ok":true,"contract":1,
+                            "command":"execution-binding","as":"agent","data":{"issue_id":issue,
+                            "agent_id":"agent","lease_id":"wrong","policy_revision":1,
+                            "required":{"compute_units":20,"ai_tokens":0,"profile":"cpu_time_us_v1"},
+                            "checked_at":100,"expires_at":500}}).to_string()}),
+                        _=>{self.reads.set(self.reads.get()-1);Wire(self.reads).binding(issue)}
+                    }
+                }
+            }
+            let s=ConnectSession::with_transport(DiagnosticWire{reads:&reads,case},"agent".into(),100).unwrap();
+            let mut stage=PersonalExecutionStage::Other;
+            let r=execute_personal_held_diagnosed(&s,&mut d,"task-1",a,b,status(),l,c,Safety(&stop),100,100,
+                if case==1{None}else{Some(e)},&mut stage,|_,_,_,_|{
+                    assert_eq!(case,4);CpuWorkerResult::Uncertain
+                });
+            assert_eq!(stage,match case{
+                0=>PersonalExecutionStage::Authority,1=>PersonalExecutionStage::Evidence,
+                2=>PersonalExecutionStage::BindingTransport,3=>PersonalExecutionStage::BindingReceipt,
+                _=>PersonalExecutionStage::WorkerUncertain,
+            });
+            assert_eq!(reads.get(),if case<2{0}else{1});
+            if case<4{assert!(r.is_err());assert!(d.pending_claim().is_some());assert_eq!(d.remaining_cpu_us(),100);}
+            else{assert!(matches!(r,Ok(CpuProgress::Uncertain)));assert_eq!(d.remaining_cpu_us(),80);assert!(!d.unresolved().is_empty());}
         }
     }
     #[test]fn one_held_turn_persists_candidate_and_charge(){

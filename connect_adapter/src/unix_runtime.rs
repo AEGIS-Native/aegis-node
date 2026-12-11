@@ -14,6 +14,9 @@ use crate::{LocalAuthority,session_transport::SessionTransport};
 
 #[derive(Debug)]
 pub enum BridgeError{Transport(TransportError),Envelope,Store(StoreError),Runtime(RunError)}
+/// Closed local diagnostic categories; never expose remote response text.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum CpuBindingFailure{Transport,Receipt,Authority,Admission}
 impl From<TransportError> for BridgeError{fn from(e:TransportError)->Self{
     match e{TransportError::InvalidEnvelope=>Self::Envelope,other=>Self::Transport(other)}
 }}
@@ -173,15 +176,22 @@ impl<T:SessionTransport> ConnectSession<T>{
         Some((b,g,now))
     }
     fn refresh_cpu_time<A:LocalAuthority>(&self,a:&Attempt,revision:u64,local:&mut A)->Option<(HubBinding,AdmissionGrant,u64)>{
-        let reply=self.transport.binding(&a.scope.mission).ok()?;
-        let b=binding_for_profile(reply,&self.handle,a,revision,Some(aegis_node_core::admission::CPU_TIME_US_V1)).ok()?;
+        self.cpu_time_binding_diagnosed(a,revision,local).ok()
+    }
+    /// Same single read and checks as refresh_cpu_time, with closed failure
+    /// categories for the local installer. No second read or fallback.
+    pub fn cpu_time_binding_diagnosed<A:LocalAuthority>(&self,a:&Attempt,revision:u64,local:&mut A)
+        ->Result<(HubBinding,AdmissionGrant,u64),CpuBindingFailure>{
+        let reply=self.transport.binding(&a.scope.mission).map_err(|_|CpuBindingFailure::Transport)?;
+        let b=binding_for_profile(reply,&self.handle,a,revision,Some(aegis_node_core::admission::CPU_TIME_US_V1))
+            .map_err(|_|CpuBindingFailure::Receipt)?;
         let sampled=local.now_ms();
-        let g=local.current_cpu_time(a)?;
+        let g=local.current_cpu_time(a).ok_or(CpuBindingFailure::Authority)?;
         let now=local.now_ms();
         if g.required.ai_tokens!=0||g.owner_limit.ai_tokens!=0||
-            !fresh_at(&g,sampled,now,local.observation_valid_until_ms()){return None;}
-        b.admission(&g,now,self.max_age_ms).ok()?;
-        Some((b,g,now))
+            !fresh_at(&g,sampled,now,local.observation_valid_until_ms()){return Err(CpuBindingFailure::Authority);}
+        b.admission(&g,now,self.max_age_ms).map_err(|_|CpuBindingFailure::Admission)?;
+        Ok((b,g,now))
     }
     /// Read only, after authenticated local CPU allocation validation.
     /// No legacy LocalAuthority fallback or work admission here.
