@@ -22,6 +22,8 @@ AGENT = "agt_d1e361fe221f614d"
 HANDLE = "beta-mac-1"
 CLI_SHA = "a329682836ffcf03de3935bdeb9c6c0c254d5e30157186e6f33110359560a2a2"
 DAILY, PER_TURN, DIAGNOSTIC = 14_000_000, 2_000_000, 4_000_000
+# Match native authenticated server timestamp tolerance; never extend expiry.
+MAX_SERVER_CLOCK_SKEW_MS = 5_000
 ISSUE = re.compile(r"i-unit-beta-mac-cpu[1-5]-20261211")
 CODE = re.compile(r"aaw_cc_[0-9a-f]{8}_[0-9a-f]{32}")
 FIELDS = {"issues","approval_ref","owner_policy_generation","memory_bytes","min_free_bytes",
@@ -238,8 +240,8 @@ def node_record(data, node, proof, public_key, at):
     receipt_require(type(issued) is int and issued>0,"CREDENTIAL_RECORD_ISSUED_AT")
     receipt_require(receipt_field(n,"created_at","NODE_CREATED_AT")==issued,"NODE_CREATED_AT")
     receipt_require(receipt_field(n,"updated_at","NODE_UPDATED_AT")==issued,"NODE_UPDATED_AT")
-    receipt_require(issued<=at,"ISSUED_AFTER_LOCAL_CLOCK")
-    receipt_require(type(expiry) is int and at<expiry<=9_007_199_254_740_991,"CREDENTIAL_RECORD_EXPIRES_AT")
+    receipt_require(issued<=min(at+MAX_SERVER_CLOCK_SKEW_MS,9_007_199_254_740_991),"ISSUED_AFTER_LOCAL_CLOCK_SKEW")
+    receipt_require(type(expiry) is int and max(at,issued)<expiry<=9_007_199_254_740_991,"CREDENTIAL_RECORD_EXPIRES_AT")
     cid=receipt_field(r,"credential_id","CREDENTIAL_RECORD_ID")
     receipt_require(type(cid) is str and re.fullmatch(r"nodcred_[0-9a-f]{16}",cid),"CREDENTIAL_RECORD_ID")
     receipt_require(receipt_field(n,"credential_id","NODE_CREDENTIAL_ID")==cid,"NODE_CREDENTIAL_ID")

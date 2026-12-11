@@ -7,6 +7,16 @@ use super::device_authority::DeviceIdentity;
 use aegis_node_core::admission::JSON_SAFE_MAX;
 use serde::Deserialize;
 
+// Authenticated server record timestamps may lead the device UTC clock by
+// at most five seconds. Bound the skew so arbitrarily future-dated records
+// cannot masquerade as current. Never extend proof age, credential expiry,
+// status round-trip freshness, local consent or authorization windows.
+const MAX_SERVER_CLOCK_SKEW_MS:u64=5_000;
+fn server_timestamp_current(timestamp:u64,local_now:u64)->bool{
+    timestamp>0&&timestamp<=JSON_SAFE_MAX&&
+        timestamp<=local_now.saturating_add(MAX_SERVER_CLOCK_SKEW_MS)
+}
+
 #[derive(Clone,Copy,PartialEq,Eq,Debug)]
 pub enum Platform { Linux, Macos, Android }
 impl Platform {
@@ -81,10 +91,10 @@ pub fn validate_status(raw_data:&[u8],binding:&EnrollmentBinding,request_started
         n.credential_id!=binding.credential_id||r.credential_id!=binding.credential_id||
         !id(&r.credential_id,"nodcred_")||n.status!="active"||r.status!="ACTIVE"||
         n.revoked_at.is_some()||r.revoked_at.is_some()||n.created_at==0||
-        n.created_at>n.updated_at||n.updated_at>received_ms||
-        r.issued_at<n.created_at||r.issued_at>received_ms||
+        n.created_at>n.updated_at||!server_timestamp_current(n.updated_at,received_ms)||
+        r.issued_at<n.created_at||!server_timestamp_current(r.issued_at,received_ms)||
         n.updated_at<r.issued_at||n.rotated_at.is_some_and(|t|t<n.created_at||t>n.updated_at)||
-        r.expires_at<=received_ms||r.expires_at>binding.expires_at_ms{return Err(deny);}
+        r.expires_at<=received_ms||r.expires_at<=r.issued_at||r.expires_at>binding.expires_at_ms{return Err(deny);}
     let tail=r.key_prefix.strip_prefix("aaw_nod_").ok_or(EnrollmentError::Invalid)?;
     if tail.len()!=12||!tail.bytes().all(lower_hex){return Err(deny);}
     // Age starts at request initiation, not at completion. A slow response
@@ -128,8 +138,8 @@ pub fn accept_fresh_enrollment<S:EnrollmentStore>(
         !id(&n.credential_id,"nodcred_")||r.credential_id!=n.credential_id||
         n.label.trim().is_empty()||n.label.encode_utf16().count()>80||
         n.label.chars().any(|c|c.is_control()||c=='<'||c=='>')||
-        r.issued_at==0||r.issued_at>now_ms||n.created_at!=r.issued_at||n.updated_at!=r.issued_at||
-        r.expires_at<=now_ms||r.expires_at>JSON_SAFE_MAX{return Err(deny);}
+        !server_timestamp_current(r.issued_at,now_ms)||n.created_at!=r.issued_at||n.updated_at!=r.issued_at||
+        r.expires_at<=now_ms||r.expires_at<=r.issued_at||r.expires_at>JSON_SAFE_MAX{return Err(deny);}
     // Wire shape from Hub: prefix + 12 lowercase hex + '_' + 48 lowercase hex.
     // Shape and exact prefix check only; this is not cryptographic validation.
     let tail=r.key_prefix.strip_prefix("aaw_nod_").ok_or(EnrollmentError::Invalid)?;
@@ -171,6 +181,36 @@ mod tests{
         let proof=super::super::node_pop::Proof{public_key_b64:"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=".into(),
             signature_b64:String::new(),issued_at_ms:99,public_key_fingerprint:x.public_key_fingerprint};
         accept_fresh_enrollment(v.to_string().as_bytes(),x,&proof,Platform::Macos,101,s)
+    }
+    #[test]
+    fn authenticated_server_clock_skew_is_bounded_for_enroll_and_status(){
+        let local=100_000u64;
+        for (delta,allowed) in [(-1000i64,true),(200,true),(4900,true),(5000,true),(5100,false)]{
+            let (x,mut v)=fixture();
+            let issued=(local as i64+delta) as u64;
+            v["node"]["created_at"]=json!(issued);
+            v["node"]["updated_at"]=json!(issued);
+            v["credential_record"]["issued_at"]=json!(issued);
+            v["credential_record"]["expires_at"]=json!(local+60_000);
+            let proof=super::super::node_pop::Proof{public_key_b64:v["node"]["public_key_b64"].as_str().unwrap().into(),
+                signature_b64:String::new(),issued_at_ms:local-100,public_key_fingerprint:x.public_key_fingerprint};
+            let mut s=Store::default();
+            let result=accept_fresh_enrollment(v.to_string().as_bytes(),&x,&proof,Platform::Macos,local,&mut s);
+            assert_eq!(result.is_ok(),allowed,"enrollment delta {delta}");
+            assert_eq!(s.writes,usize::from(allowed));
+            // Independent previously enrolled binding: test status even when
+            // enrollment would deny the same server timestamp.
+            let binding=EnrollmentBinding{identity:x.clone(),platform:Platform::Macos,
+                credential_id:v["node"]["credential_id"].as_str().unwrap().into(),
+                public_key_b64:proof.public_key_b64.clone(),expires_at_ms:local+60_000};
+            let status=json!({"node":v["node"],"credential_record":v["credential_record"]});
+            assert_eq!(validate_status(status.to_string().as_bytes(),&binding,local-1,local,60).is_ok(),allowed,"status delta {delta}");
+            if allowed {
+                v["credential_record"]["expires_at"]=json!(issued);
+                assert!(accept_fresh_enrollment(v.to_string().as_bytes(),&x,&proof,Platform::Macos,local,&mut s).is_err());
+                assert_eq!(s.writes,1);
+            }
+        }
     }
     #[test]
     fn exact_owner_and_agent_bound_enrollment(){

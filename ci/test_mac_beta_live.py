@@ -182,6 +182,23 @@ class ReceiptDiagnostics(unittest.TestCase):
            "credential_record":dict(common,status="ACTIVE",issued_at=100,expires_at=200,key_prefix=prefix),
            "credential":prefix+"_"+"4"*48}
         return d,node,{"public_key_fingerprint":fp},pub
+    def test_bounded_server_clock_skew(self):
+        local=100_000
+        for delta,allowed in ((-1000,True),(200,True),(4900,True),(5000,True),(5100,False)):
+            d,node,proof,pub=self.receipt()
+            issued=local+delta
+            d["node"].update(created_at=issued,updated_at=issued)
+            d["credential_record"].update(issued_at=issued,expires_at=local+60_000)
+            if allowed:
+                self.assertEqual(b.node_record(d,node,proof,pub,local)["node_id"],node)
+                d["credential_record"]["expires_at"]=issued
+                with contextlib.redirect_stdout(io.StringIO()),self.assertRaises(ValueError):
+                    b.node_record(d,node,proof,pub,local)
+            else:
+                out=io.StringIO()
+                with contextlib.redirect_stdout(out),self.assertRaises(ValueError):
+                    b.node_record(d,node,proof,pub,local)
+                self.assertEqual(out.getvalue().splitlines(),["BETA_NODE_RECEIPT_DENIED_ISSUED_AFTER_LOCAL_CLOCK_SKEW"])
     def test_valid_receipt_and_closed_field_denials(self):
         d,node,proof,pub=self.receipt()
         self.assertEqual(b.node_record(d,node,proof,pub,101)["node_id"],node)
@@ -197,7 +214,7 @@ class ReceiptDiagnostics(unittest.TestCase):
             with contextlib.redirect_stdout(out),self.assertRaises(ValueError):
                 b.node_record(broken,node,proof,pub,101)
             self.assertEqual(out.getvalue().splitlines(),["BETA_NODE_RECEIPT_DENIED_"+label])
-        for at,label in ((99,"ISSUED_AFTER_LOCAL_CLOCK"),(200,"CREDENTIAL_RECORD_EXPIRES_AT")):
+        for at,label in ((200,"CREDENTIAL_RECORD_EXPIRES_AT"),):
             out=io.StringIO()
             with contextlib.redirect_stdout(out),self.assertRaises(ValueError):
                 b.node_record(d,node,proof,pub,at)
