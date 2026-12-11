@@ -240,6 +240,12 @@ mod native{
         headers:Header,body:Option<Body>,
     }
     unsafe impl Sync for AsyncState{}
+    impl Drop for AsyncState{
+        fn drop(&mut self){
+            // Final Arc only: WinHTTP no longer owns the response buffer.
+            for b in self.buffer.get_mut(){unsafe{std::ptr::write_volatile(b,0);}}
+        }
+    }
     impl AsyncState{
         fn new(headers:Header)->Result<Arc<Self>,()>{
             Self::with_body(headers,None)
@@ -443,9 +449,9 @@ mod native{
         let request=Handle::new(unsafe{WinHttpOpenRequest(connection.0,method.as_ptr(),path.as_ptr(),
             ptr::null(),ptr::null(),ptr::null(),0x00800000)})?;
         option(&request,63,1|2|4|8)?;
-        let mut headers=Header(format!("Content-Type: {}\\r\\nAccept: application/json\\r\\nCache-Control: no-store\\r\\nAuthorization: Bearer ",
+        let mut headers=Header(format!("Content-Type: {}\r\nAccept: application/json\r\nCache-Control: no-store\r\nAuthorization: Bearer ",
             endpoint.content_type()).encode_utf16().collect());
-        headers.0.extend(bearer.encode_utf16());headers.0.extend("\\r\\n".encode_utf16());headers.0.push(0);
+        headers.0.extend(bearer.encode_utf16());headers.0.extend("\r\n".encode_utf16());headers.0.push(0);
         let state=AsyncState::with_body(headers,Some(body))?;
         let context=request_context(&request,&state)?;
         if fence.left(start)==0{return Err(());}

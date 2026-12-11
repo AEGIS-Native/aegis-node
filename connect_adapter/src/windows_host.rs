@@ -330,12 +330,13 @@ impl WindowsHost{
         power_policy:aegis_node_core::windows_power::ContinuousPowerPolicy,
         clock:T,stop_clear:impl FnMut()->bool)->Result<WakeResult,HostError>
     where T:Fn()->u64+Copy{
-        self.wake_once_in_generation(evidence_dir,hint,limits,power_policy,clock,None,stop_clear)
+        self.wake_once_in_generation(evidence_dir,hint,limits,power_policy,clock,None,None,stop_clear)
     }
     fn wake_once_in_generation<T>(&mut self,evidence_dir:&std::path::Path,hint:Option<u64>,
         limits:aegis_node_core::device::windows_runtime::FixedTurnLimits,
         power_policy:aegis_node_core::windows_power::ContinuousPowerPolicy,
-        clock:T,generation:Option<&std::path::Path>,mut stop_clear:impl FnMut()->bool)->Result<WakeResult,HostError>
+        clock:T,generation:Option<&std::path::Path>,session_signals:Option<&crate::windows_stream_signal::Signals>,
+        mut stop_clear:impl FnMut()->bool)->Result<WakeResult,HostError>
     where T:Fn()->u64+Copy{
         use crate::device_authority::DeviceConsentSource;
         if hint.is_none(){return Ok(WakeResult::Idle);}
@@ -355,10 +356,16 @@ impl WindowsHost{
         if evidence.worker_sha256!=worker||self.power_recovery.check(power_policy,aegis_node_core::windows_power::observe()).is_err(){
             return Ok(WakeResult::ReconcileRequired);
         }
+        let local_signals=if session_signals.is_none(){Some(crate::windows_stream_signal::Signals::stop_only(source.stop_directory())
+            .map_err(|_|HostError::Configuration)?)}else{None};
+        let signals=session_signals.or(local_signals.as_ref()).ok_or(HostError::Configuration)?;
+        let deadline=consent.expires_at_ms.min(limits.consent_expires_at_ms).min(limits.qualification_expires_at_ms);
+        let fence=crate::windows_https::RequestFence::new(signals,deadline.saturating_sub(clock()))
+            .map_err(|_|HostError::Configuration)?;
         let selection=Selection{owner:&i.owner,agent:&i.agent,label:&i.label};
         windows_browser::approved_event(selection,&i.receipt_dir,&i.key_dir,&i.slot_tag,&self._guard,
             &consent.identity,&mut cursor,hint,limits,&evidence,power_policy,&mut self.power_recovery,
-            &mut source,clock,stop_clear).map_err(|_|HostError::StatusUnverified)
+            &mut source,clock,&fence,||signals.clear()&&stop_clear()).map_err(|_|HostError::StatusUnverified)
     }
     /// Existing event receiver drives this continuation, not an idle timer.
     /// Each turn rechecks protected consent, power, activation, cursor and
@@ -413,8 +420,10 @@ impl WindowsHost{
                 if consent.identity!=identity||source.stop_directory()!=generation.as_path()||!signals.clear(){return Ok(WakeResult::Idle);}
                 let mut cursor=self._guard.open_event_cursor(event_tag(&i.slot_tag,&identity))
                     .ok_or(HostError::InitialLedgerUnverified)?;
+                let fence=crate::windows_https::RequestFence::new(&signals,remaining(clock(),expiry))
+                    .map_err(|_|HostError::StatusUnverified)?;
                 if cursor.pending().is_some()&&!windows_browser::recover_pending_event(self.selection(),&i.receipt_dir,&i.key_dir,&i.slot_tag,
-                    &self._guard,&identity,&mut cursor,&mut source,clock,||remaining(clock(),expiry)>0&&signals.clear()&&stop_clear())
+                    &self._guard,&identity,&mut cursor,&mut source,clock,&fence,||remaining(clock(),expiry)>0&&signals.clear()&&stop_clear())
                     .map_err(|_|HostError::StatusUnverified)?{
                     return Ok(WakeResult::ReconcileRequired);
                 }
@@ -445,7 +454,7 @@ impl WindowsHost{
                         session_limits.consent_expires_at_ms=session_limits.consent_expires_at_ms.min(deadline);
                         match crate::windows_event_turn::drain_hint(Some(seq),8,|head|
                             self.wake_once_in_generation(evidence_dir,Some(head),session_limits,power_policy,clock,
-                                Some(&generation),||remaining(clock(),expiry)>0&&signals.clear()&&stop_clear()))?{
+                                Some(&generation),Some(&signals),||remaining(clock(),expiry)>0&&signals.clear()&&stop_clear()))?{
                             WakeResult::AlreadyConfirmed=>{},
                             WakeResult::Confirmed{after,..} if after==seq=>{},
                             WakeResult::Confirmed{after,more:true} if after<seq=>{hint=Some(seq);continue;},

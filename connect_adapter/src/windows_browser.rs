@@ -311,7 +311,8 @@ mod native{
         evidence:&crate::windows_trial_evidence::TrialEvidence,
         power_policy:aegis_node_core::windows_power::ContinuousPowerPolicy,
         power:&mut aegis_node_core::windows_power::PowerRecovery,
-        source:&mut S,clock:T,mut stop_clear:impl FnMut()->bool,before_engine:impl FnOnce()->bool,
+        source:&mut S,clock:T,fence:Option<&crate::windows_https::RequestFence<'_>>,
+        mut stop_clear:impl FnMut()->bool,before_engine:impl FnOnce()->bool,
     )->Result<aegis_node_core::device::windows_runtime::FixedTurnResult,EnrollError>
     where T:Fn()->u64+Copy,S:crate::device_authority::DeviceConsentSource{
         use aegis_node_core::{Budget,device::{ClaimHold,windows_runtime::{FixedTurnResult,FixedTurnIdentity}}};
@@ -319,7 +320,11 @@ mod native{
         let Some(activation)=activation.filter(|a|evidence.matches_approval(a))else{return Ok(FixedTurnResult::Disabled);};
         let now=clock();
         if !stop_clear()||verified_status_deadline(&r.binding,status,20_000,now).is_none(){return Ok(FixedTurnResult::Disabled);}
-        let raw=crate::windows_https::dispatch_exact_issue(ORIGIN,bearer,issue).map_err(|_|EnrollError::Uncertain)?;
+        let raw=match fence{
+            Some(f)=>crate::windows_https::dispatch_exact_issue_fenced(ORIGIN,bearer,issue,f),
+            None=>crate::windows_https::dispatch_exact_issue(ORIGIN,bearer,issue),
+        }.map_err(|_|EnrollError::Uncertain)?;
+        if !stop_clear(){return Ok(FixedTurnResult::Disabled);}
         let selected=crate::exact_cpu_contract::parse_exact_cpu_data(&raw,issue).map_err(|_|EnrollError::Invalid)?;
         let now=clock();
         let deadline=verified_status_deadline(&r.binding,status,20_000,now)
@@ -338,7 +343,7 @@ mod native{
             measured_at_ms:evidence.oldest_ms,
             qualification_expires_at_ms:limits.qualification_expires_at_ms.min(window.expires_at_ms),
             ..limits};
-        if !before_engine(){return Ok(FixedTurnResult::ReconcileRequired);}
+        if !stop_clear()||!before_engine(){return Ok(FixedTurnResult::ReconcileRequired);}
         let hold=ClaimHold{key:claim_key.to_owned(),mission:issue.to_owned(),agent:selection.agent.to_owned(),
             policy_revision:selected.policy_revision,required};
         let mut wire=FixedWire{bearer,handle,selected,lease:None,claim_sent:false,return_sent:false,clock,
@@ -371,7 +376,7 @@ mod native{
         let (_,_,result)=windows_pairing::recover_native_read_with_activation(receipt_dir,ORIGIN,selection.owner,selection.agent,
             &mut crypto,clock,crate::windows_https::dispatch_status,|r,status,activation,bearer,handle|{
                 execute_approved_turn(&selection,r,status,activation,bearer,handle,installation,
-                    issue,claim_key,return_key,limits,evidence,power_policy,power,source,clock,&mut stop_clear,||true)
+                    issue,claim_key,return_key,limits,evidence,power_policy,power,source,clock,None,&mut stop_clear,||true)
             })?;
         Ok(result)
     }
@@ -385,10 +390,12 @@ mod native{
         mut stop_clear:impl FnMut()->bool)->Result<Option<(crate::windows_https::HintStream,u64,u64)>,EnrollError>
     where T:Fn()->u64+Copy,S:crate::device_authority::DeviceConsentSource{
         if receipt_dir==key_dir||!stop_clear(){return Err(EnrollError::Invalid);}
+        let fence=crate::windows_https::RequestFence::new(signals,session_deadline.saturating_sub(clock()))
+            .map_err(|_|EnrollError::Invalid)?;
         let mut crypto=bind_existing(key_dir,slot_tag)?;
         let (_,_,result)=windows_pairing::recover_native_read_with_activation(
             receipt_dir,ORIGIN,selection.owner,selection.agent,&mut crypto,clock,
-            crate::windows_https::dispatch_status,|r,status,activation,bearer,_|{
+            |origin,payload|crate::windows_https::dispatch_status_fenced(origin,payload,&fence),|r,status,activation,bearer,_|{
                 let now=clock();
                 let consent=source.current_cpu_time(selection.agent).ok_or(EnrollError::Invalid)?;
                 let window=crate::device_authority::check_consent(expected,selection.agent,&consent,now,20_000)
@@ -404,7 +411,9 @@ mod native{
                     crate::windows_https::StreamOpen::End=>return Err(EnrollError::Invalid),
                 };
                 if !stop_clear()||clock()>=expiry{return Err(EnrollError::Invalid);}
-                let raw=crate::windows_https::dispatch_next_event(ORIGIN,bearer,after).map_err(|_|EnrollError::Uncertain)?;
+                let catchup=crate::windows_https::RequestFence::new(signals,expiry.saturating_sub(clock()))
+                    .map_err(|_|EnrollError::Invalid)?;
+                let raw=crate::windows_https::dispatch_next_event_fenced(ORIGIN,bearer,after,&catchup).map_err(|_|EnrollError::Uncertain)?;
                 if !stop_clear()||clock()>=expiry{return Err(EnrollError::Invalid);}
                 let head=crate::windows_event_turn::catchup_head(&raw,after).map_err(|_|EnrollError::Uncertain)?;
                 Ok(Some((stream,head,expiry)))
@@ -425,7 +434,8 @@ mod native{
         installation:&aegis_node_core::device::windows_runtime::InstallationGuard,
         expected:&crate::device_authority::DeviceIdentity,
         cursor:&mut aegis_node_core::device::windows_runtime::EventCursor,
-        source:&mut S,clock:T,mut stop_clear:impl FnMut()->bool)->Result<bool,EnrollError>
+        source:&mut S,clock:T,fence:&crate::windows_https::RequestFence<'_>,
+        mut stop_clear:impl FnMut()->bool)->Result<bool,EnrollError>
     where T:Fn()->u64+Copy,S:crate::device_authority::DeviceConsentSource{
         use crate::windows_event_turn::{wake_one,EventDisposition,WakeResult};
         let Some(seq)=cursor.pending()else{return Ok(cursor.confirmed().is_some());};
@@ -434,7 +444,7 @@ mod native{
         let mut crypto=bind_existing(key_dir,slot_tag)?;
         let (_,_,result)=windows_pairing::recover_native_read_with_activation(
             receipt_dir,ORIGIN,selection.owner,selection.agent,&mut crypto,clock,
-            crate::windows_https::dispatch_status,|r,status,_activation,bearer,_|{
+            |origin,payload|crate::windows_https::dispatch_status_fenced(origin,payload,fence),|r,status,_activation,bearer,_|{
                 let now=clock();
                 if &r.binding.identity!=expected||
                     crate::device_authority::verified_status_deadline(&r.binding,status,20_000,now).is_none()||
@@ -442,7 +452,7 @@ mod native{
                         crate::device_authority::check_consent(expected,selection.agent,&c,now,20_000)).is_none(){
                     return Ok(false);
                 }
-                let raw=crate::windows_https::dispatch_next_event(ORIGIN,bearer,after).map_err(|_|EnrollError::Uncertain)?;
+                let raw=crate::windows_https::dispatch_next_event_fenced(ORIGIN,bearer,after,fence).map_err(|_|EnrollError::Uncertain)?;
                 let result=wake_one(after,Some(seq),clock(),|_|Ok(raw),|event,kind,issue|{
                     let Some(issue)=issue.filter(|_|kind=="NEW_MISSION_AVAILABLE"&&event==seq)else{return EventDisposition::ReconcileRequired;};
                     let (_,key)=event_keys(slot_tag,&expected.node,event,issue);
@@ -473,7 +483,8 @@ mod native{
         evidence:&crate::windows_trial_evidence::TrialEvidence,
         power_policy:aegis_node_core::windows_power::ContinuousPowerPolicy,
         power:&mut aegis_node_core::windows_power::PowerRecovery,
-        source:&mut S,clock:T,mut stop_clear:impl FnMut()->bool,
+        source:&mut S,clock:T,fence:&crate::windows_https::RequestFence<'_>,
+        mut stop_clear:impl FnMut()->bool,
     )->Result<crate::windows_event_turn::WakeResult,EnrollError>
     where T:Fn()->u64+Copy,S:crate::device_authority::DeviceConsentSource{
         use crate::windows_event_turn::{wake_one,EventDisposition,WakeResult};
@@ -485,7 +496,7 @@ mod native{
         let mut crypto=bind_existing(key_dir,slot_tag)?;
         let (_,_,result)=windows_pairing::recover_native_read_with_activation(
             receipt_dir,ORIGIN,selection.owner,selection.agent,&mut crypto,clock,
-            crate::windows_https::dispatch_status,|r,status,activation,bearer,handle|{
+            |origin,payload|crate::windows_https::dispatch_status_fenced(origin,payload,fence),|r,status,activation,bearer,handle|{
                 let now=clock();
                 if &r.binding.identity!=expected||!activation.is_some_and(|a|evidence.matches_approval(a))||
                     crate::device_authority::verified_status_deadline(&r.binding,status,20_000,now).is_none()||
@@ -493,7 +504,8 @@ mod native{
                         crate::device_authority::check_consent(expected,selection.agent,&c,now,20_000)).is_none(){
                     return Ok(WakeResult::ReconcileRequired);
                 }
-                let raw=crate::windows_https::dispatch_next_event(ORIGIN,bearer,after).map_err(|_|EnrollError::Uncertain)?;
+                let raw=crate::windows_https::dispatch_next_event_fenced(ORIGIN,bearer,after,fence).map_err(|_|EnrollError::Uncertain)?;
+                if !stop_clear(){return Ok(WakeResult::ReconcileRequired);}
                 let cursor=std::cell::RefCell::new(cursor);
                 let confirmation=std::cell::Cell::new(None);
                 let result=wake_one(after,Some(seq),clock(),|_|Ok(raw),|event,kind,issue|{
@@ -502,7 +514,7 @@ mod native{
                     let Some(issue)=issue.filter(|_|kind=="NEW_MISSION_AVAILABLE")else{return EventDisposition::ReconcileRequired;};
                     let (claim,returned)=event_keys(slot_tag,&expected.node,event,issue);
                     match execute_approved_turn(&selection,r,status,activation,bearer,handle,installation,
-                        issue,&claim,&returned,limits,evidence,power_policy,power,source,clock,&mut stop_clear,
+                        issue,&claim,&returned,limits,evidence,power_policy,power,source,clock,Some(fence),&mut stop_clear,
                         ||cursor.borrow_mut().begin(event)){
                         Ok(FixedTurnResult::SubmittedForReview)=>EventDisposition::Confirmed,
                         _=>EventDisposition::ReconcileRequired,

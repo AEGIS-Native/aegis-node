@@ -72,10 +72,14 @@ impl Drop for NetworkWatch{
         }
     }
 }
-pub(crate) struct Signals{stop:StopWatch,network:NetworkWatch}
+pub(crate) struct Signals{stop:StopWatch,network:Option<NetworkWatch>}
 impl Signals{
     pub(crate) fn new(dir:&Path)->Result<Self,()>{
-        Ok(Self{stop:StopWatch::new(dir)?,network:NetworkWatch::new()?})
+        Ok(Self{stop:StopWatch::new(dir)?,network:Some(NetworkWatch::new()?)})
+    }
+    // Explicit one-turn event command needs no network registration.
+    pub(crate) fn stop_only(dir:&Path)->Result<Self,()>{
+        Ok(Self{stop:StopWatch::new(dir)?,network:None})
     }
     pub(crate) fn clear(&self)->bool{
         (unsafe{WaitForSingleObject(self.stop.0,0)})==WAIT_TIMEOUT
@@ -91,7 +95,7 @@ impl Signals{
     /// No attempt if stopped or authority expires before the delay.
     pub(crate) fn reconnect(&self,remaining:u64,not_before:Instant)->Result<bool,()>{
         let start=Instant::now();
-        let handles=[self.stop.0,self.network.handle()];
+        let handles=[self.stop.0,self.network.as_ref().ok_or(())?.handle()];
         match unsafe{WaitForMultipleObjects(2,handles.as_ptr(),0,timeout(remaining))}{
             0|WAIT_TIMEOUT=>return Ok(false),1=>{},_=>return Err(())
         }
