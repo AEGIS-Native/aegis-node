@@ -1,0 +1,40 @@
+name: mac-full
+# REX 12-11 (AKI OPS-008 MAIL-887336EB): ONE integrated full declared regression on the exact head, GitHub-hosted macOS (included minutes, no GCP, no package/sign/upload/LAND, no Keychain write).
+on:
+  push:
+    branches: ['aki/ops008-mac-beta-20261211']
+    paths: ['src/**', 'connect_adapter/**', 'platform/**', 'Cargo.toml', 'Cargo.lock']
+permissions: { contents: read }
+concurrency:
+  group: aki-ops008-mac-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: exact head
+        run: |
+          echo "HEAD $(git rev-parse HEAD)"; echo "PARENT $(git log -1 --format=%P)"; sw_vers | head -2; rustc -V; cargo -V; swift --version 2>&1 | head -1
+      - name: root crate full tests
+        run: cargo test --locked
+      - name: connect_adapter full tests
+        working-directory: connect_adapter
+        run: cargo test --locked
+      - name: fixed-worker full tests (macOS) + compile
+        working-directory: platform/fixed-worker
+        run: |
+          cargo check --locked
+          cargo test --locked
+      - name: fixed-worker static archive (one archive for the Swift link)
+        working-directory: platform/fixed-worker
+        run: cargo rustc --locked --lib --crate-type staticlib
+          test -s target/debug/libaegis_node_fixed_worker.a
+      - name: swift build (all targets)
+        run: swift build --package-path platform/macos -Xlinker -L"$PWD/platform/fixed-worker/target/debug"
+      - name: swift test (all link tests)
+        run: swift test --package-path platform/macos -Xlinker -L"$PWD/platform/fixed-worker/target/debug"
