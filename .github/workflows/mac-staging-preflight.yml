@@ -1,0 +1,53 @@
+name: mac-staging-connect-preflight
+on:
+  push:
+    branches: ['aki/ops008-mac-beta-20261211']
+    paths: ['.github/workflows/mac-staging-preflight.yml']
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: macos-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify existing published Connect against Native Hub source pin (no credentials or mutation)
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          # Native Hub 405e1158c9fa4b78704cff49859fbf4a647e6cc6, shared/hub-cli-sha.mjs
+          pin=a329682836ffcf03de3935bdeb9c6c0c254d5e30157186e6f33110359560a2a2
+          origin=https://ai-agent-world-staging.tradefabric-ops.workers.dev
+          dir="$(mktemp -d "$HOME/aegis-connect-preflight.XXXXXX")"
+          trap 'rm -rf "$dir"' EXIT
+          curl --fail --silent --show-error --proto '=https' --max-time 20 --max-filesize 4194304 --output "$dir/hub-cli.mjs" "$origin/app/onboarding/hub-cli.$pin.mjs"
+          actual="$(shasum -a 256 "$dir/hub-cli.mjs" | cut -d' ' -f1)"
+          test "$actual" = "$pin"
+          echo "CONNECT_SOURCE_SHA256_VERIFIED=$actual"
+          python3 - "$dir" <<'PY'
+          import json, os, pathlib, shutil, stat, subprocess, sys
+          root=pathlib.Path(sys.argv[1]).resolve()
+          runtime=pathlib.Path(shutil.which("node")).resolve(strict=True)
+          script=root/"hub-cli.mjs"
+          for p in (runtime,script):
+              s=p.lstat()
+              assert stat.S_ISREG(s.st_mode) and s.st_nlink==1 and not s.st_mode&0o022
+          p=subprocess.run([str(runtime),str(script),"contract"],env={"HOME":str(root),"PATH":"/usr/bin:/bin"},stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=15,check=True)
+          assert 0<len(p.stdout)<=262144
+          x=json.loads(p.stdout)
+          assert x["ok"] is True and x["command"]=="contract"
+          commands=x["data"]["commands"]
+          checks={
+            "identity-check":["--expected-agent","--expected-origin","--credential-file"],
+            "resources":["--limit","--credential-file"],
+            "issue":["--brief","--expected-agent","--expected-origin"],
+            "join":["--key","--expected-agent","--expected-origin","--resource-profile"],
+            "claim-receipt":["--key","--expected-agent","--expected-origin","--resource-profile"],
+            "execution-binding":["--credential-file"],
+            "execution-return":["--candidate-file","--recover","--credential-file"],
+          }
+          for name,flags in checks.items():
+              assert set(flags)<=set(commands[name]["flags"]),name
+          print("CONNECT_CONTRACT_COMMANDS_VERIFIED="+str(len(checks)))
+          print("CONNECT_READ_ONLY_PREFLIGHT_PASS")
+          PY
