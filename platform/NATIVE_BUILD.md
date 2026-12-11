@@ -37,8 +37,21 @@ Neither missing/uncertain proof nor a legacy intent may be bypassed.
 No proof is serialized for reuse; every approved requalification performs
 the real provider check. Window/generation transition or unresolved
 diagnostic reconciliation remains a separate owner-controlled procedure.
-The explicit Terminal product is aegis-node-mac-terminal. Its sole
-command is run, with a bounded non-secret JSON selection on stdin. It accepts
+The explicit Terminal product is aegis-node-mac-terminal. It supports
+install, run, and recover, with a bounded non-secret JSON selection on stdin.
+Install accepts only paths to existing private owner-supplied records and
+identity/configuration selection. Both records, independent Agent identity,
+existing device key, live node status and exact locked ledger are verified
+before showing the policy and requesting explicit device-owner authentication.
+Both slots must be absent; two add-only Data Protection Keychain writes,
+no rollback, and a distinct partial-publication outcome. No new credential,
+lease or policy is generated. The stored scope has version 1, exact key_service,
+scope.day_start_ms/day_end_ms/per_turn_cpu_us, existing consent/resource/diagnostic
+fields and empty grants. Runtime resolves an ephemeral local authority against
+the durable original hold, and the existing common engine independently
+checks the authenticated live Hub binding before any worker or result mutation.
+Production never falls back to a file keychain. Synthetic backend tests do
+not prove physical Keychain operation. Run accepts
 exact existing identity, approved configuration, credential file path,
 ledger and Worker paths, diagnostic sequence, selected issue and original
 claim key; it does not accept bearer or policy/grant payloads. SIGINT and

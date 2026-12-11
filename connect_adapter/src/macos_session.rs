@@ -321,6 +321,16 @@ fn read_private_input(path:&Path,uid:u32)->Option<Vec<u8>>{
 }
 struct PrivateInput(Vec<u8>);
 impl Drop for PrivateInput{fn drop(&mut self){self.0.fill(0);}}
+// Shared sequencing for synthetic tests and the real Keychain callbacks.
+// A failed second add is distinguishable; no deletion/rollback callback.
+fn publish_two(mut slots_empty:impl FnMut()->bool,confirm:impl FnOnce()->bool,
+    mut valid:impl FnMut()->bool,add_node:impl FnOnce()->bool,add_policy:impl FnOnce()->bool)
+    ->Result<i32,BridgeError>{
+    if !slots_empty()||!confirm()||!valid()||!slots_empty(){return Err(BridgeError::Envelope);}
+    if !add_node(){return Err(BridgeError::Envelope);}
+    if !valid()||!add_policy(){return Ok(2);}
+    Ok(0)
+}
 fn install_existing(host:Host,raw:&[u8])->Result<i32,BridgeError>{
     use crate::macos_execution_wire::validate_install_policy;
     let deny=||BridgeError::Envelope;
@@ -359,13 +369,10 @@ fn install_existing(host:Host,raw:&[u8])->Result<i32,BridgeError>{
     // Both slots must be absent. Trusted UI confirms the exact validated
     // nonsecret policy; device owner authentication is mandatory. Recheck
     // freshness and the original directory/credential after that prompt.
-    if host.op(37,&[],0).is_err()||host.op(35,&policy.0,0).is_err()||!valid()||
-        host.op(37,&[],0).is_err(){return Err(deny());}
     // The original ledger remains locked. SecItemAdd handles collisions.
     // Never delete either item if the second write fails.
-    host.op(6,&node.0,0).map_err(|_|deny())?;
-    if !valid()||host.op(36,&policy.0,0).is_err(){return Ok(2);}
-    Ok(0)
+    publish_two(||host.op(37,&[],0).is_ok(),||host.op(35,&policy.0,0).is_ok(),valid,
+        ||host.op(6,&node.0,0).is_ok(),||host.op(36,&policy.0,0).is_ok())
 }
 /// Explicit installer only. No grants, enrollment, worker, credential
 /// renewal or rollback. 0 both added, 2 partial publication, -1 denied.
@@ -551,6 +558,23 @@ pub unsafe extern "C" fn aegis_node_macos_session_close_v1(session:*mut c_void){
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn mac_installer_publication_orders_approval_and_preserves_partial_result(){
+        use std::cell::Cell;
+        let writes=Cell::new(0);
+        let add=||{writes.set(writes.get()+1);true};
+        assert!(publish_two(||false,||panic!("occupied"),||true,add,add).is_err());
+        assert!(publish_two(||true,||false,||true,add,add).is_err());
+        assert!(publish_two(||true,||true,||false,add,add).is_err());
+        assert_eq!(writes.get(),0);
+        assert_eq!(publish_two(||true,||true,||true,add,||false).unwrap(),2);
+        assert_eq!(writes.get(),1);
+        let checks=Cell::new(0);
+        assert_eq!(publish_two(||true,||true,||{checks.set(checks.get()+1);checks.get()==1},
+            add,||panic!("expired after first add")).unwrap(),2);
+        assert_eq!(writes.get(),2);
+        assert_eq!(publish_two(||true,||true,||true,add,add).unwrap(),0);
+        assert_eq!(writes.get(),4);
+    }
     #[test]fn mac_installer_null_and_invalid_selection_never_publish(){
         unsafe{
             assert_eq!(aegis_node_macos_install_v1(std::ptr::null_mut(),None,std::ptr::null(),0),-1);

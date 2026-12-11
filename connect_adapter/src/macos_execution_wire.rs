@@ -250,6 +250,44 @@ impl LocalAuthority for MacPolicy{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn mac_install_policy_binds_existing_window_identity_and_no_stored_grant(){
+        use aegis_node_core::{device::store::CpuTimeDevice,admission::{ProfiledBudget,CPU_TIME_US_V1}};
+        use std::{fs,os::unix::fs::DirBuilderExt};
+        let dir=std::env::temp_dir().join(format!("aegis-mac-install-policy-{}",std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _cleanup=Cleanup(dir.clone());
+        let device=CpuTimeDevice::create(&dir,"nod_3333333333333333".into(),
+            ProfiledBudget{profile:CPU_TIME_US_V1,budget:Budget{compute_units:10_000_000,ai_tokens:0}},100,500,10).unwrap();
+        let binding=crate::node_enrollment::EnrollmentBinding{identity:DeviceIdentity{
+            origin:"https://hub.example".into(),owner:"own_1111111111111111".into(),
+            agent:Some("agt_2222222222222222".into()),node:"nod_3333333333333333".into(),
+            key_generation:1,public_key_fingerprint:[3;32]},platform:Platform::Macos,
+            credential_id:"fixture".into(),public_key_b64:"fixture".into(),expires_at_ms:600};
+        let p=json!({"version":1,"key_service":"fixture","consent":{
+            "origin":"https://hub.example","owner_id":"own_1111111111111111","agent_id":"agt_2222222222222222",
+            "node_id":"nod_3333333333333333","key_generation":1,"public_key_fingerprint":vec![3u8;32],
+            "owner_policy_generation":1,"profile":"cpu_time_us_v1","enabled":true,"checked_at_ms":100,
+            "expires_at_ms":500,"daily_cpu_us":10_000_000},
+            "scope":{"day_start_ms":100,"day_end_ms":500,"per_turn_cpu_us":2_000_000},
+            "execution_allowed":true,"owner_priority_clear":true,"local_stop_clear":true,
+            "resource_policy":{"require_ac":true,"min_battery_percent":50,"min_free_bytes":4096,"allow_low_power":false},
+            "diagnostics":[{"day_start_ms":100,"day_end_ms":500,"diagnostic_cpu_us":4_000_000,
+                "diagnostic_sequence":1,"approved":true}],"grants":[]});
+        let check=|x:&Value|validate_install_policy(&serde_json::to_vec(x).unwrap(),"fixture",&binding,&device,110);
+        assert!(check(&p));
+        for (key,value) in [("version",json!(2)),("key_service",json!("other")),("grants",json!([{}])),
+            ("local_stop_clear",json!(false)),("extra",json!(true))]{
+            let mut bad=p.clone();bad[key]=value;assert!(!check(&bad));
+        }
+        let mut bad=p.clone();bad["scope"]["day_end_ms"]=json!(501);assert!(!check(&bad));
+        let mut bad=p.clone();bad["consent"]["daily_cpu_us"]=json!(10_000_001);assert!(!check(&bad));
+        let mut bad=p.clone();bad["consent"]["agent_id"]=json!("other");assert!(!check(&bad));
+        let mut bad=p.clone();bad["diagnostics"]=json!([p["diagnostics"][0].clone(),p["diagnostics"][0].clone()]);
+        assert!(!check(&bad));
+        assert!(!validate_install_policy(&serde_json::to_vec(&p).unwrap(),"fixture",&binding,&device,500));
+    }
     #[test]fn mac_scope_resolution_requires_original_hold_and_fixed_cpu_profile(){
         use aegis_node_core::{Scope,device::ClaimHold};
         let a=Attempt{scope:Scope{mission:"m".into(),agent:"a".into(),node:"n".into(),lease:"l".into(),
