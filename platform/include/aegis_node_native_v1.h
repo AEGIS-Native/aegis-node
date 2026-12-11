@@ -40,6 +40,11 @@ int32_t aegis_node_macos_session_read_v1(void *,const uint8_t *,size_t,uint64_t)
  * 2 held claim, 3 return recovery, 4 capacity unavailable, 5 allocation
  * eligible for further live observation. No execution permission. */
 int32_t aegis_node_macos_session_preflight_v1(void *,void *,aegis_node_host_callback_v1,const uint8_t *,size_t);
+/* Explicit historical receipt recovery, no Worker or diagnostic. 1 positive
+ * return, 2 recovery blocked, 3 claim unknown, 4 original lease expired,
+ * 5 return unknown, 9 original claim still held, 10 nothing pending,
+ * -1 denied. None authorize execution. */
+int32_t aegis_node_macos_session_recover_v1(void *,void *,aegis_node_host_callback_v1,const uint8_t *,size_t);
 void aegis_node_macos_session_close_v1(void *);
 /* Trusted installer execution only. 30 protected consent, 31 live safety,
  * 32 measured OS observation, 33 independently authorized local grant,

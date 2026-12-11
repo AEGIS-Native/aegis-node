@@ -367,6 +367,97 @@ pub unsafe extern "C" fn aegis_node_macos_session_preflight_v1(session:*mut c_vo
         Ok(Ok(v))=>v,_=>-1
     }
 }
+// Explicit cross-process recovery needs no diagnostic reservation or
+// worker proof. It can only read the original claim/return receipt; the
+// existing Connect recovery path may persist an exact positive receipt.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecoverySelection{store_dir:PathBuf,issue:String,key:String}
+fn recovery_selection(raw:&[u8])->Option<RecoverySelection>{
+    let r:RecoverySelection=serde_json::from_slice(raw).ok()?;
+    if !r.store_dir.is_absolute()||r.issue.is_empty()||r.issue.len()>256||
+        r.issue.chars().any(char::is_control)||!(8..=80).contains(&r.key.len())||
+        !r.key.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-'){return None;}
+    Some(r)
+}
+#[derive(Debug,PartialEq,Eq)]
+enum RecoveryRoute{Blocked,Claim,Return,Nothing}
+fn receipt_route(unresolved:usize,held:bool,pending:usize)->RecoveryRoute{
+    if unresolved!=0||pending>1||(held&&pending!=0){RecoveryRoute::Blocked}
+    else if held{RecoveryRoute::Claim}
+    else if pending==1{RecoveryRoute::Return}
+    else{RecoveryRoute::Nothing}
+}
+fn recover_original(s:&VerifiedMacSession,host:Host,raw:&[u8])->Result<i32,BridgeError>{
+    use crate::{CpuTimeClaimReceipt,CpuTimeOpportunity,ReturnState,personal_receipt_recovery};
+    use aegis_node_core::admission::CPU_TIME_US_V1;
+    let r=recovery_selection(raw).ok_or(BridgeError::Envelope)?;
+    let fresh=||verified_status_deadline(&s.binding,&s.status,60_000,host.clock_ms()).is_some();
+    if !fresh(){return Err(BridgeError::Envelope);}
+    s.session.transport.check()?;
+    let (device,identity)=open_protected_ledger(&r.store_dir,&s.binding.identity.node,s.session.transport.file.uid)?;
+    if !device.unresolved().is_empty(){return Ok(2);}
+    let failed=std::cell::Cell::new(false);
+    let hash=|b:&[u8]|match host.op(2,b,32).ok().and_then(|v|v.try_into().ok()){
+        Some(d)=>d,None=>{failed.set(true);[0;32]}
+    };
+    let pending=s.pending_returns(&device,&hash)?;
+    let still_exact=||fresh()&&protected_directory(&r.store_dir,s.session.transport.file.uid)==Some(identity);
+    if failed.get()||!still_exact(){return Err(BridgeError::Envelope);}
+    match receipt_route(0,device.pending_claim().is_some(),pending.len()){
+        RecoveryRoute::Blocked=>Ok(2),
+        RecoveryRoute::Nothing=>Ok(10), // no pending recovery, NOT a new success
+        RecoveryRoute::Claim=>{
+            let h=device.pending_claim().ok_or(BridgeError::Envelope)?;
+            if h.mission!=r.issue||h.key!=r.key||h.required.ai_tokens!=0||
+                s.binding.identity.agent.as_deref()!=Some(h.agent.as_str()){
+                return Err(BridgeError::Envelope);
+            }
+            let original=CpuTimeOpportunity::restore_cpu_time_intent(h.mission.clone(),"reconcile".into(),
+                h.policy_revision,h.required.compute_units,CPU_TIME_US_V1)?;
+            match personal_receipt_recovery::recover_personal_claim(&s.session,&device,&original,&s.binding)?{
+                CpuTimeClaimReceipt::Unknown=>Ok(3),
+                CpuTimeClaimReceipt::Claimed(l)=>{
+                    let now=host.clock_ms();
+                    if now==0{return Err(BridgeError::Envelope);}
+                    if now>=l.expires_at_ms(){Ok(4)}else{Ok(9)} // held; NOT authority to run
+                }
+            }
+        }
+        RecoveryRoute::Return=>{
+            let c=&pending[0];
+            if c.attempt.scope.mission!=r.issue{return Err(BridgeError::Envelope);}
+            let Some(path)=device.recovery_path(c)?else{return Ok(5);};
+            let uid=s.session.transport.file.uid;
+            let raw=read_return_file(&path,uid,false,262144)?.ok_or(BridgeError::Envelope)?;
+            let value:serde_json::Value=serde_json::from_slice(&raw).map_err(|_|BridgeError::Envelope)?;
+            if value.get("candidate").and_then(|v|v.get("retry_key")).and_then(|v|v.as_str())!=Some(r.key.as_str())||
+                !still_exact(){return Err(BridgeError::Envelope);}
+            match personal_receipt_recovery::recover_personal_return(&s.session,&device,c,&s.binding)?{
+                ReturnState::Unknown=>Ok(5),
+                ReturnState::SubmittedForReview=>{
+                    if !s.pending_returns(&device,&hash)?.is_empty()||failed.get()||!still_exact(){
+                        return Err(BridgeError::Envelope);
+                    }
+                    Ok(1)
+                }
+            }
+        }
+    }
+}
+/// No new claim, execution, diagnostic, grant or deletion. Safety: live
+/// exclusive verified session and synchronous trusted host callbacks.
+#[no_mangle]
+pub unsafe extern "C" fn aegis_node_macos_session_recover_v1(session:*mut c_void,context:*mut c_void,
+    call:Option<Call>,request:*const u8,n:usize)->i32{
+    if session.is_null()||context.is_null()||request.is_null()||!(1..=4096).contains(&n){return -1;}
+    let Some(call)=call else{return -1;};
+    let s=unsafe{&*session.cast::<VerifiedMacSession>()};
+    let raw=unsafe{std::slice::from_raw_parts(request,n)};
+    match catch_unwind(AssertUnwindSafe(||recover_original(s,Host{context,call},raw))){
+        Ok(Ok(v))=>v,_=>-1
+    }
+}
 /// Safety: exclusively owned pointer returned by open, called exactly once.
 #[no_mangle]
 pub unsafe extern "C" fn aegis_node_macos_session_close_v1(session:*mut c_void){
@@ -376,6 +467,18 @@ pub unsafe extern "C" fn aegis_node_macos_session_close_v1(session:*mut c_void){
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn mac_recovery_entry_never_chooses_new_claim_or_worker(){
+        assert_eq!(receipt_route(1,false,0),RecoveryRoute::Blocked);
+        assert_eq!(receipt_route(0,true,1),RecoveryRoute::Blocked);
+        assert_eq!(receipt_route(0,false,2),RecoveryRoute::Blocked);
+        assert_eq!(receipt_route(0,true,0),RecoveryRoute::Claim);
+        assert_eq!(receipt_route(0,false,1),RecoveryRoute::Return);
+        assert_eq!(receipt_route(0,false,0),RecoveryRoute::Nothing);
+        assert!(recovery_selection(br#"{"store_dir":"/private/store","issue":"m","key":"original-key"}"#).is_some());
+        assert!(recovery_selection(br#"{"store_dir":"/private/store","issue":"m","key":"original-key","retry":true}"#).is_none());
+        assert_eq!(unsafe{aegis_node_macos_session_recover_v1(std::ptr::null_mut(),std::ptr::null_mut(),
+            None,std::ptr::null(),0)},-1);
+    }
     #[test]fn mac_return_receipt_matches_exact_original_spool_and_never_accepts_unknown(){
         use aegis_node_core::{Attempt,Scope,Budget,Candidate};
         use serde_json::json;
