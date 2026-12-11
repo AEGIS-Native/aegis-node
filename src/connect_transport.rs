@@ -56,6 +56,15 @@ impl ConnectTransport{
         }
         self.expected_origin=Some(origin);Ok(self)
     }
+    /// Existing Connect read-only identity-check, pinned to the installer
+    /// origin and exact independent agent. No credential rotation.
+    pub fn identity_check(&self,agent:&str)->Result<ConnectReply,TransportError>{
+        let origin=self.expected_origin.as_deref().ok_or(TransportError::Configuration)?;
+        if !agent.strip_prefix("agt_").is_some_and(|s|s.len()==16&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))){
+            return Err(TransportError::Configuration);
+        }
+        self.run_words(&["identity-check","--expected-agent",agent,"--expected-origin",origin],None)
+    }
     /// Bounded public resource declarations only. No execution permission.
     pub fn resources(&self,limit:u8,cursor:Option<&str>)->Result<ConnectReply,TransportError>{
         if !(1..=20).contains(&limit)||cursor.is_some_and(|s|!identifier(s)||s.len()<3||s.len()>64){return Err(TransportError::Configuration)}

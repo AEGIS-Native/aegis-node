@@ -63,18 +63,17 @@ pub fn inspect(device:&CpuTimeDevice,binding:&EnrollmentBinding,
 // independently authenticated STANDARD session, owner consent, live OS
 // safety and an actual completed diagnostic proof. No auto-probe or reset.
 #[cfg(target_os="macos")]
-pub fn claim_selected<T,S,P>(
-    session:&aegis_node_connect_adapter::ConnectSession<T>,device:&mut CpuTimeDevice,
+pub fn claim_selected<S,P>(
+    verified:&aegis_node_connect_adapter::macos_session::VerifiedMacSession,device:&mut CpuTimeDevice,
     selected:&aegis_node_connect_adapter::CpuTimeOpportunity,pinned_issue:&str,key:&str,
-    binding:&EnrollmentBinding,status:&aegis_node_connect_adapter::node_enrollment::StatusEvidence,
     consent:S,safety:P,consent_age_ms:u64,status_age_ms:u64,
     probe:&mut crate::FixedWorkerProbe,dir:&std::path::Path,memory_bytes:u64,
     mut observe:impl FnMut()->Option<MacObservation>,clock:impl FnMut()->u64,
 )->Result<aegis_node_connect_adapter::CpuTimeClaimedLease,aegis_node_connect_adapter::BridgeError>
-where T:aegis_node_connect_adapter::session_transport::SessionTransport,
-    S:aegis_node_connect_adapter::device_authority::DeviceConsentSource,
+where S:aegis_node_connect_adapter::device_authority::DeviceConsentSource,
     P:aegis_node_connect_adapter::platform_consent::PlatformSafetySource{
     use aegis_node_connect_adapter::{BridgeError,personal_execution};
+    let (session,binding,status)=(verified.session(),verified.binding(),verified.status());
     // Preserve the Mac inspection recovery-first boundary. A prior candidate
     // is not proof of submission, and cannot be silently dropped.
     if binding.platform!=Platform::Macos||device.pending_claim().is_some()||
@@ -97,19 +96,18 @@ where T:aegis_node_connect_adapter::session_transport::SessionTransport,
 /// Execute the original held attempt only via the common durable CPU
 /// supervisor, with fresh measured idle and the exact qualified worker.
 #[cfg(target_os="macos")]
-pub fn execute_held<T,A,S,P>(
-    session:&aegis_node_connect_adapter::ConnectSession<T>,device:&mut CpuTimeDevice,key:&str,
-    attempt:aegis_node_core::Attempt,binding:EnrollmentBinding,
-    status:aegis_node_connect_adapter::node_enrollment::StatusEvidence,
+pub fn execute_held<A,S,P>(
+    verified:&aegis_node_connect_adapter::macos_session::VerifiedMacSession,device:&mut CpuTimeDevice,key:&str,
+    attempt:aegis_node_core::Attempt,
     mut local:A,consent:S,safety:P,consent_age_ms:u64,status_age_ms:u64,
     probe:&mut crate::FixedWorkerProbe,dir:&std::path::Path,memory_bytes:u64,os:MacObservation,
 )->Result<aegis_node_core::cpu_supervisor::CpuProgress,aegis_node_connect_adapter::BridgeError>
-where T:aegis_node_connect_adapter::session_transport::SessionTransport,
-    A:aegis_node_connect_adapter::LocalAuthority,
+where A:aegis_node_connect_adapter::LocalAuthority,
     S:aegis_node_connect_adapter::device_authority::DeviceConsentSource,
     P:aegis_node_connect_adapter::platform_consent::PlatformSafetySource{
     use aegis_node_connect_adapter::{BridgeError,personal_execution};
     use aegis_node_core::cpu_supervisor::{CpuProgress,CpuWorkerResult};
+    let (session,binding,status)=(verified.session(),verified.binding().clone(),verified.status().clone());
     if binding.platform!=Platform::Macos||attempt.reservation.ai_tokens!=0{
         probe.invalidate();return Err(BridgeError::Envelope);
     }
@@ -130,16 +128,15 @@ where T:aegis_node_connect_adapter::session_transport::SessionTransport,
 /// Return only the exact durable fixed-workload candidate using the
 /// original key and separately refreshed authority. No receipt replay.
 #[cfg(target_os="macos")]
-pub fn dispatch_candidate<T,A,S,P>(
-    session:&aegis_node_connect_adapter::ConnectSession<T>,device:&CpuTimeDevice,
-    candidate:&aegis_node_core::Candidate,key:&str,binding:EnrollmentBinding,
-    status:aegis_node_connect_adapter::node_enrollment::StatusEvidence,
+pub fn dispatch_candidate<A,S,P>(
+    verified:&aegis_node_connect_adapter::macos_session::VerifiedMacSession,device:&CpuTimeDevice,
+    candidate:&aegis_node_core::Candidate,key:&str,
     local:A,consent:S,safety:P,consent_age_ms:u64,status_age_ms:u64,
 )->Result<aegis_node_connect_adapter::ReturnState,aegis_node_connect_adapter::BridgeError>
-where T:aegis_node_connect_adapter::session_transport::SessionTransport,
-    A:aegis_node_connect_adapter::LocalAuthority,
+where A:aegis_node_connect_adapter::LocalAuthority,
     S:aegis_node_connect_adapter::device_authority::DeviceConsentSource,
     P:aegis_node_connect_adapter::platform_consent::PlatformSafetySource{
+    let (session,binding,status)=(verified.session(),verified.binding().clone(),verified.status().clone());
     if binding.platform!=Platform::Macos{return Err(aegis_node_connect_adapter::BridgeError::Envelope);}
     aegis_node_connect_adapter::personal_execution::dispatch_personal_candidate(session,device,candidate,key,
         &crate::artifact(),&[],binding,status,local,consent,safety,consent_age_ms,status_age_ms)
