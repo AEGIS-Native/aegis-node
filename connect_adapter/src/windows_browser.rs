@@ -381,7 +381,8 @@ mod native{
     pub(crate) fn open_hint_stream<T,S>(selection:Selection<'_>,receipt_dir:&Path,key_dir:&Path,slot_tag:&[u8;32],
         expected:&crate::device_authority::DeviceIdentity,after:u64,
         evidence:&crate::windows_trial_evidence::TrialEvidence,source:&mut S,clock:T,
-        mut stop_clear:impl FnMut()->bool)->Result<(crate::windows_https::HintStream,u64,u64),EnrollError>
+        signals:&crate::windows_stream_signal::Signals,
+        mut stop_clear:impl FnMut()->bool)->Result<Option<(crate::windows_https::HintStream,u64,u64)>,EnrollError>
     where T:Fn()->u64+Copy,S:crate::device_authority::DeviceConsentSource{
         if receipt_dir==key_dir||!stop_clear(){return Err(EnrollError::Invalid);}
         let mut crypto=bind_existing(key_dir,slot_tag)?;
@@ -397,11 +398,15 @@ mod native{
                     !stop_clear(){return Err(EnrollError::Invalid);}
                 let expiry=window.expires_at_ms.min(r.agent_expires_at_ms).min(r.binding.expires_at_ms);
                 if expiry<=now{return Err(EnrollError::Invalid);}
-                let stream=crate::windows_https::connect_hint_stream(ORIGIN,bearer).map_err(|_|EnrollError::Uncertain)?;
+                let stream=match crate::windows_https::connect_hint_stream(ORIGIN,bearer,signals).map_err(|_|EnrollError::Uncertain)?{
+                    crate::windows_https::StreamOpen::Ready(stream)=>stream,
+                    crate::windows_https::StreamOpen::Retry=>return Ok(None),
+                    crate::windows_https::StreamOpen::End=>return Err(EnrollError::Invalid),
+                };
                 if !stop_clear(){return Err(EnrollError::Invalid);}
                 let raw=crate::windows_https::dispatch_next_event(ORIGIN,bearer,after).map_err(|_|EnrollError::Uncertain)?;
                 let head=crate::windows_event_turn::catchup_head(&raw,after).map_err(|_|EnrollError::Uncertain)?;
-                Ok((stream,head,expiry))
+                Ok(Some((stream,head,expiry)))
             })?;
         Ok(result)
     }

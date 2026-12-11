@@ -171,7 +171,7 @@ mod windows{
             let Some(expiry)=args[12].to_str().and_then(|s|s.parse::<u64>().ok())else{return usage();};
             if memory==0||expiry<=now()||expiry>aegis_node_core::admission::JSON_SAFE_MAX{return usage();}
             let title=wide("AEGIS Node - approved event stream");
-            let text=wide("Start one event-driven session? Only addressed eligible work, matching staff approval, protected local consent and existing resource allocation may run. Use consent-stop to stop; a disconnected session requires an explicit Start.");
+            let text=wide("Start one event-driven session? Only addressed eligible work, matching staff approval, protected local consent and existing resource allocation may run. Use consent-stop to stop; reconnect occurs only after a real network change.");
             if unsafe{MessageBoxW(ptr::null_mut(),text.as_ptr(),title.as_ptr(),0x1|0x30|0x100)}!=1{return 2;}
             let Ok(mut host)=WindowsHost::open_installation(i)else{return 1;};
             let limits=aegis_node_core::device::windows_runtime::FixedTurnLimits{
@@ -180,7 +180,7 @@ mod windows{
                 qualification_expires_at_ms:expiry,consent_expires_at_ms:expiry};
             return match host.run_event_stream(&evidence,limits,Default::default(),now,||true){
                 Ok(v)=>{println!("event_stream_ended={v:?}");if v==aegis_node_connect_adapter::windows_host::WakeResult::ReconcileRequired{3}else{0}},
-                Err(_)=>{eprintln!("event_stream_unavailable; preserve cursor; no automatic reconnect");1}
+                Err(_)=>{eprintln!("event_stream_unverified; preserve cursor; no retry of uncertain work");1}
             };
         }
         if matches!(command,"event-wake"|"event-drain"){

@@ -78,7 +78,7 @@ impl Signals{
         Ok(Self{stop:StopWatch::new(dir)?,network:NetworkWatch::new()?})
     }
     pub(crate) fn clear(&self)->bool{
-        unsafe{WaitForSingleObject(self.stop.0,0)}==WAIT_TIMEOUT
+        (unsafe{WaitForSingleObject(self.stop.0,0)})==WAIT_TIMEOUT
     }
     pub(crate) fn wait_completion(&self,event:&Event,remaining:u64)->Result<bool,()>{
         let handles=[self.stop.0,event.0];

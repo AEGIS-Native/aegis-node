@@ -363,59 +363,84 @@ impl WindowsHost{
         crate::windows_event_turn::drain_hint(hint,max_turns,|seq|
             self.wake_once(evidence_dir,Some(seq),limits,power_policy,clock,&mut stop_clear))
     }
-    /// One explicit stream session, no automatic reconnect. An ended socket
-    /// leaves the durable cursor intact; the next authorized Start catches up.
-    /// Stop/expiry fences every turn even while the transport is blocked.
+    /// One owner-authorized event session with real network notifications.
+    /// Every reconnect reopens the original sealed identity and durable
+    /// cursor. Unknown mutation/receipt outcomes never enter reconnect.
     pub fn run_event_stream<T>(&mut self,evidence_dir:&std::path::Path,
         limits:aegis_node_core::device::windows_runtime::FixedTurnLimits,
         power_policy:aegis_node_core::windows_power::ContinuousPowerPolicy,
         clock:T,mut stop_clear:impl FnMut()->bool)->Result<WakeResult,HostError>
     where T:Fn()->u64+Copy{
         use crate::device_authority::DeviceConsentSource;
+        use crate::windows_https::StreamRead;
+        use std::time::{Instant,Duration};
         if !stop_clear(){return Ok(WakeResult::Idle);}
-        let (stream,head,expiry)={
+        let (signals,identity,mut expiry)={
             let i=&self.installation;
             let mut source=crate::windows_owner_consent::OwnerConsent::open(&i.receipt_dir,&i.slot_tag,&i.owner,&i.agent,clock)
                 .map_err(|_|HostError::Configuration)?;
-            let consent=source.current_cpu_time(&i.agent).ok_or(HostError::Configuration)?;
-            let cursor=self._guard.open_event_cursor(event_tag(&i.slot_tag,&consent.identity))
-                .ok_or(HostError::InitialLedgerUnverified)?;
-            let Some(after)=cursor.confirmed()else{return Ok(WakeResult::ReconcileRequired);};
-            let evidence=crate::windows_trial_evidence::load_running_trial(evidence_dir,clock()).ok_or(HostError::Configuration)?;
-            let worker:String=i.worker_release_sha256.iter().map(|b|format!("{b:02x}")).collect();
-            if evidence.worker_sha256!=worker||self.power_recovery.check(power_policy,aegis_node_core::windows_power::observe()).is_err(){
-                return Ok(WakeResult::ReconcileRequired);
-            }
-            windows_browser::open_hint_stream(self.selection(),&i.receipt_dir,&i.key_dir,&i.slot_tag,
-                &consent.identity,after,&evidence,&mut source,clock,&mut stop_clear)
-                .map_err(|_|HostError::StatusUnverified)?
+            let signals=crate::windows_stream_signal::Signals::new(source.stop_directory())
+                .map_err(|_|HostError::Configuration)?;
+            let consent=source.current_cpu_time(&i.agent).filter(|_|signals.clear())
+                .ok_or(HostError::Configuration)?;
+            (signals,consent.identity,consent.expires_at_ms.min(limits.consent_expires_at_ms).min(limits.qualification_expires_at_ms))
         };
-        let expiry=expiry.min(limits.consent_expires_at_ms).min(limits.qualification_expires_at_ms);
-        let mut hint=Some(head).filter(|s|*s>0);
         let mut last_clock=clock();
-        loop{
-            let at=clock();
-            if at<last_clock||at>=expiry||!stop_clear(){return Ok(WakeResult::Idle);}
+        let started=Instant::now();
+        let original_duration=Duration::from_millis(expiry.saturating_sub(last_clock));
+        let mut remaining=|at:u64,expiry:u64|->u64{
+            if at<last_clock{return 0;}
             last_clock=at;
-            // Independently read the original local consent (and stop marker)
-            // on actual transport events or turn continuations only.
-            {
+            let monotonic=original_duration.saturating_sub(started.elapsed()).as_millis().min(u64::MAX as u128) as u64;
+            expiry.saturating_sub(at).min(monotonic)
+        };
+        loop{
+            if remaining(clock(),expiry)==0||!signals.clear()||!stop_clear(){return Ok(WakeResult::Idle);}
+            let opened={
                 let i=&self.installation;
                 let mut source=crate::windows_owner_consent::OwnerConsent::open(&i.receipt_dir,&i.slot_tag,&i.owner,&i.agent,clock)
                     .map_err(|_|HostError::Configuration)?;
-                if source.current_cpu_time(&i.agent).is_none(){return Ok(WakeResult::Idle);}
-            }
-            if let Some(seq)=hint.take(){
-                match self.wake_batch(evidence_dir,Some(seq),8,limits,power_policy,clock,&mut stop_clear)?{
-                    WakeResult::AlreadyConfirmed=>{},
-                    WakeResult::Confirmed{after,..} if after==seq=>{},
-                    WakeResult::Confirmed{after,more:true} if after<seq=>{hint=Some(seq);continue;},
-                    _=>return Ok(WakeResult::ReconcileRequired)
+                let consent=source.current_cpu_time(&i.agent).ok_or(HostError::Configuration)?;
+                if consent.identity!=identity||!signals.clear(){return Ok(WakeResult::Idle);}
+                let cursor=self._guard.open_event_cursor(event_tag(&i.slot_tag,&identity))
+                    .ok_or(HostError::InitialLedgerUnverified)?;
+                let Some(after)=cursor.confirmed()else{return Ok(WakeResult::ReconcileRequired);};
+                let evidence=crate::windows_trial_evidence::load_running_trial(evidence_dir,clock()).ok_or(HostError::Configuration)?;
+                let worker:String=i.worker_release_sha256.iter().map(|b|format!("{b:02x}")).collect();
+                if evidence.worker_sha256!=worker||self.power_recovery.check(power_policy,aegis_node_core::windows_power::observe()).is_err(){
+                    return Ok(WakeResult::ReconcileRequired);
                 }
+                windows_browser::open_hint_stream(self.selection(),&i.receipt_dir,&i.key_dir,&i.slot_tag,
+                    &identity,after,&evidence,&mut source,clock,&signals,||signals.clear()&&stop_clear())
+                    .map_err(|_|HostError::StatusUnverified)?
+            };
+            if let Some((stream,head,remote_expiry))=opened{
+                expiry=expiry.min(remote_expiry);
+                let mut hint=Some(head).filter(|s|*s>0);
+                loop{
+                    if remaining(clock(),expiry)==0||!signals.clear()||!stop_clear(){return Ok(WakeResult::Idle);}
+                    if let Some(seq)=hint.take(){
+                        match self.wake_batch(evidence_dir,Some(seq),8,limits,power_policy,clock,||signals.clear()&&stop_clear())?{
+                            WakeResult::AlreadyConfirmed=>{},
+                            WakeResult::Confirmed{after,..} if after==seq=>{},
+                            WakeResult::Confirmed{after,more:true} if after<seq=>{hint=Some(seq);continue;},
+                            _=>return Ok(WakeResult::ReconcileRequired)
+                        }
+                    }
+                    match stream.receive(&signals,remaining(clock(),expiry)).map_err(|_|HostError::StatusUnverified)?{
+                        StreamRead::End=>return Ok(WakeResult::Idle),
+                        StreamRead::Retry=>break,
+                        StreamRead::Hint(next)=>hint=next,
+                    }
+                }
+                // Async handle is cancelled/dropped before waiting for another
+                // real interface event. No open socket or secret in the wait.
+                drop(stream);
             }
-            match stream.receive(expiry.saturating_sub(clock())).map_err(|_|HostError::StatusUnverified)?{
-                None=>return Ok(WakeResult::Idle),
-                Some(next)=>hint=next,
+            if !signals.clear()||!stop_clear(){return Ok(WakeResult::Idle);}
+            let left=remaining(clock(),expiry);
+            if left==0||!signals.reconnect(left,Instant::now()+Duration::from_secs(30)).map_err(|_|HostError::StatusUnverified)?{
+                return Ok(WakeResult::Idle);
             }
         }
     }
