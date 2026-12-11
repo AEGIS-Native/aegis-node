@@ -99,6 +99,66 @@ fn respond(s:&mut TcpStream,accepted:bool){
     let _=s.set_write_timeout(Some(Duration::from_millis(200)));
     let _=write!(s,"HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len());
 }
+// Winsock readiness plus the original owner cancellation gate. No idle
+// sleep loop, helper thread, timer wake or network request on Windows.
+#[cfg(windows)]
+mod accept_event{
+    use super::*;
+    use std::{ffi::c_void,os::windows::io::AsRawSocket};
+    type H=*mut c_void;
+    #[repr(C)]
+    struct NetworkEvents{events:i32,errors:[i32;10]}
+    #[link(name="ws2_32")]
+    extern "system"{
+        fn WSACreateEvent()->H;
+        fn WSACloseEvent(event:H)->i32;
+        fn WSAEventSelect(socket:usize,event:H,events:i32)->i32;
+        fn WSAEnumNetworkEvents(socket:usize,event:H,out:*mut NetworkEvents)->i32;
+        fn WSAGetLastError()->i32;
+    }
+    #[link(name="kernel32")]
+    extern "system"{
+        fn WaitForMultipleObjects(count:u32,handles:*const H,all:i32,ms:u32)->u32;
+    }
+    fn socket_error()->io::Error{io::Error::from_raw_os_error(unsafe{WSAGetLastError()})}
+    pub(super) struct AcceptEvent<'a>{socket:&'a TcpListener,event:H}
+    impl<'a> AcceptEvent<'a>{
+        pub(super) fn new(socket:&'a TcpListener)->io::Result<Self>{
+            let event=unsafe{WSACreateEvent()};
+            if event.is_null(){return Err(socket_error());}
+            let watch=Self{socket,event};
+            // FD_ACCEPT | FD_CLOSE. WSAEventSelect makes socket nonblocking.
+            if unsafe{WSAEventSelect(socket.as_raw_socket() as usize,event,8|32)}!=0{return Err(socket_error());}
+            Ok(watch)
+        }
+        pub(super) fn wait(&self,cancel:&crate::windows_cancel::PairCancellation,end:Instant)->io::Result<()>{
+            let stop=cancel.wait_handle().ok_or_else(invalid)?;
+            let remaining=end.saturating_duration_since(Instant::now());
+            if remaining.is_zero(){return Err(timeout());}
+            let handles=[stop,self.event];
+            let ms=remaining.as_millis().saturating_add(1).min(0xffff_fffe) as u32;
+            match unsafe{WaitForMultipleObjects(2,handles.as_ptr(),0,ms)}{
+                0=>Err(io::Error::new(io::ErrorKind::Interrupted,"cancelled")),
+                1=>{
+                    let mut events=NetworkEvents{events:0,errors:[0;10]};
+                    if unsafe{WSAEnumNetworkEvents(self.socket.as_raw_socket() as usize,self.event,&mut events)}!=0{return Err(socket_error());}
+                    if events.events&32!=0{return Err(invalid());}
+                    if events.events&8==0{return Err(invalid());}
+                    if events.errors[3]!=0{return Err(io::Error::from_raw_os_error(events.errors[3]));}
+                    Ok(())
+                }
+                258=>Err(timeout()),
+                _=>Err(io::Error::last_os_error()),
+            }
+        }
+    }
+    impl Drop for AcceptEvent<'_>{
+        fn drop(&mut self){unsafe{
+            WSAEventSelect(self.socket.as_raw_socket() as usize,std::ptr::null_mut(),0);
+            WSACloseEvent(self.event);
+        }}
+    }
+}
 pub(crate) struct Listener{socket:TcpListener,port:u16}
 impl Listener{
     pub(crate) fn bind()->io::Result<Self>{
@@ -110,14 +170,16 @@ impl Listener{
     // Consumes listener. Invalid callbacks do not end pairing. All socket
     // reads are bounded by both a per-connection and overall deadline.
     pub(crate) fn wait(self,p:&Pending<'_>,ttl:Duration)->io::Result<Return>{
-        self.wait_cancel(p,ttl,||false)
+        self.wait_cancel(p,ttl,&crate::windows_cancel::PairCancellation::new())
     }
-    pub(crate) fn wait_cancel(self,p:&Pending<'_>,ttl:Duration,mut cancelled:impl FnMut()->bool)->io::Result<Return>{
+    pub(crate) fn wait_cancel(self,p:&Pending<'_>,ttl:Duration,cancel:&crate::windows_cancel::PairCancellation)->io::Result<Return>{
         if self.port!=p.port||!node_pop::origin_ok(p.origin)||!unreserved(p.state,24,128)||
             ttl.is_zero()||ttl>Duration::from_secs(600){return Err(invalid());}
         let end=Instant::now()+ttl;
+        #[cfg(windows)]
+        let accept_event=accept_event::AcceptEvent::new(&self.socket)?;
         loop{
-            if cancelled(){return Err(io::Error::new(io::ErrorKind::Interrupted,"cancelled"));}
+            if cancel.cancelled(){return Err(io::Error::new(io::ErrorKind::Interrupted,"cancelled"));}
             if Instant::now()>=end{return Err(timeout());}
             match self.socket.accept(){
                 Ok((mut s,peer))=>{
@@ -125,7 +187,7 @@ impl Listener{
                     s.set_nonblocking(false)?;
                     let limit=end.min(Instant::now()+Duration::from_millis(750));
                     let result=read_head(&mut s,limit).ok().and_then(|h|parse(&h,self.port,p.state,p.origin));
-                    if cancelled(){respond(&mut s,false);return Err(io::Error::new(io::ErrorKind::Interrupted,"cancelled"));}
+                    if cancel.cancelled(){respond(&mut s,false);return Err(io::Error::new(io::ErrorKind::Interrupted,"cancelled"));}
                     if Instant::now()>=end{return Err(timeout());}
                     respond(&mut s,result.is_some());
                     match result{
@@ -134,7 +196,13 @@ impl Listener{
                         None=>{}
                     }
                 }
-                Err(e) if e.kind()==io::ErrorKind::WouldBlock=>std::thread::sleep(Duration::from_millis(10)),
+                Err(e) if e.kind()==io::ErrorKind::WouldBlock=>{
+                    #[cfg(windows)]
+                    accept_event.wait(cancel,end)?;
+                    // Portable unit-test harness only; Windows never polls.
+                    #[cfg(not(windows))]
+                    std::thread::sleep(Duration::from_millis(10));
+                }
                 Err(e)=>return Err(e),
             }
         }
@@ -178,8 +246,19 @@ mod tests{
     }
     #[test]fn cancelled_listener_returns_without_accepting(){
         let l=Listener::bind().unwrap();let p=pending(l.port());
-        assert!(matches!(l.wait_cancel(&p,Duration::from_secs(3),||true),Err(e)
+        let cancel=crate::windows_cancel::PairCancellation::new();assert!(cancel.cancel());
+        assert!(matches!(l.wait_cancel(&p,Duration::from_secs(3),&cancel),Err(e)
             if e.kind()==io::ErrorKind::Interrupted));
+    }
+    #[test]fn waiting_loopback_wakes_on_owner_cancel(){
+        let l=Listener::bind().unwrap();let p=pending(l.port());
+        let cancel=crate::windows_cancel::PairCancellation::new();let ui=cancel.clone();
+        let worker=std::thread::spawn(move||{
+            std::thread::sleep(Duration::from_millis(30));assert!(ui.cancel());
+        });
+        assert!(matches!(l.wait_cancel(&p,Duration::from_secs(3),&cancel),Err(e)
+            if e.kind()==io::ErrorKind::Interrupted));
+        worker.join().unwrap();
     }
     #[test]fn actual_loopback_expires_without_callback(){
         let l=Listener::bind().unwrap();let p=pending(l.port());

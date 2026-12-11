@@ -50,7 +50,7 @@ where V:PersonalEnrollmentVault,C:DeviceCrypto,R:FnMut(&mut [u8])->Result<(),()>
     let end=Instant::now()+Duration::from_secs(600);
     if cancel.cancelled(){return Err(EnrollError::Invalid);}
     open_browser(&url.0).map_err(|_|EnrollError::Invalid)?;
-    let returned=listener.wait_cancel(&p,end.saturating_duration_since(Instant::now()),||cancel.cancelled());
+    let returned=listener.wait_cancel(&p,end.saturating_duration_since(Instant::now()),cancel);
     // Valid consent return (including explicit denial) only. No focus
     // change on invalid, unsolicited or expired callbacks.
     if returned.is_ok()||returned.as_ref().err().is_some_and(|e|e.kind()==std::io::ErrorKind::PermissionDenied){
