@@ -215,9 +215,9 @@ mod native{
         let raw=Body(post(Endpoint::FirstReturn,body,Some(credential))?);
         crate::return_receipt::parse_first_fixed_return(&status_data(&raw.0)?,c)
     }
-    // Separate async session, leaving all existing synchronous HTTP verbs
-    // intact. Cancellation closes only this async handle. The raw Arc held
-    // by WinHTTP survives until its guaranteed final HANDLE_CLOSING callback.
+    // Shared async request/socket state. Cancellation closes only the child
+    // handle. The raw Arc held by WinHTTP survives through HANDLE_CLOSING,
+    // including optional POST data, headers and the in-flight read buffer.
     use std::{cell::UnsafeCell,sync::{Arc,Mutex}};
     use crate::windows_stream_signal::{Signals,Event};
     const CB_CLOSING:u32=0x00000800;
@@ -235,15 +235,18 @@ mod native{
         event:Event,completion:Mutex<Option<Completion>>,
         // No Rust reference to this buffer while a receive is pending.
         // The callback publishes completion before the owning thread reads.
-        buffer:UnsafeCell<[u8;128]>,
-        // Header memory must also outlive cancellation of the request.
-        headers:Header,
+        buffer:UnsafeCell<[u8;2048]>,
+        // Header and optional POST memory outlive request cancellation.
+        headers:Header,body:Option<Body>,
     }
     unsafe impl Sync for AsyncState{}
     impl AsyncState{
         fn new(headers:Header)->Result<Arc<Self>,()>{
+            Self::with_body(headers,None)
+        }
+        fn with_body(headers:Header,body:Option<Body>)->Result<Arc<Self>,()>{
             Ok(Arc::new(Self{event:Event::new()?,completion:Mutex::new(None),
-                buffer:UnsafeCell::new([0;128]),headers}))
+                buffer:UnsafeCell::new([0;2048]),headers,body}))
         }
         fn wait(&self,signals:&Signals,remaining:u64)->Result<Option<Completion>,()>{
             if !signals.wait_completion(&self.event,remaining)?{return Ok(None);}
@@ -257,7 +260,9 @@ mod native{
         let state=&*p;
         let completed=match status{
             CB_SENT=>Completion::Sent,CB_HEADERS=>Completion::Headers,
-            CB_READ if !info.is_null()&&n as usize==std::mem::size_of::<SocketStatus>()=>{
+            CB_READ if state.body.is_some()&&n<=2048&&
+                (n==0||info==state.buffer.get().cast())=>Completion::Read(n,0),
+            CB_READ if state.body.is_none()&&!info.is_null()&&n as usize==std::mem::size_of::<SocketStatus>()=>{
                 let s=std::ptr::read_unaligned(info.cast::<SocketStatus>());
                 Completion::Read(s.bytes,s.kind)
             }
@@ -385,6 +390,91 @@ mod native{
         if unsafe{BCryptGenRandom(ptr::null_mut(),nonce.as_mut_ptr(),32,2)}!=0||nonce==[0;32]{return Err(());}
         Ok(format!("req_{}",nonce.iter().map(|b|format!("{b:02x}")).collect::<String>()))
     }
+    /// A single monotonic scope for the original owner session, further
+    /// bounded per request. No polling, retry, background task or new route.
+    pub(crate) struct RequestFence<'a>{signals:&'a Signals,end:Instant}
+    impl<'a> RequestFence<'a>{
+        pub(crate) fn new(signals:&'a Signals,remaining_ms:u64)->Result<Self,()>{
+            if remaining_ms==0||!signals.clear(){return Err(());}
+            Ok(Self{signals,end:Instant::now().checked_add(Duration::from_millis(remaining_ms)).ok_or(())?})
+        }
+        fn left(&self,start:Instant)->u64{
+            if !self.signals.clear(){return 0;}
+            self.end.saturating_duration_since(Instant::now()).as_millis().min(
+                Duration::from_secs(20).saturating_sub(start.elapsed()).as_millis()) as u64
+        }
+        fn wait(&self,state:&AsyncState,start:Instant)->Result<Completion,()>{
+            let left=self.left(start);
+            if left==0{return Err(());}
+            let result=state.wait(self.signals,left)?.ok_or(())?;
+            if self.left(start)==0{return Err(());}
+            Ok(result)
+        }
+    }
+    pub(crate) fn dispatch_status_fenced(origin:&str,payload:&[u8],fence:&RequestFence<'_>)->Result<Vec<u8>,()>{
+        let bearer=status_input(origin,payload)?;
+        let raw=Body(post_read_fenced(Endpoint::NodeStatus,status_body(&request_id()?)?,bearer,fence)?);
+        status_data(&raw.0)
+    }
+    pub(crate) fn dispatch_next_event_fenced(origin:&str,credential:&str,after:u64,fence:&RequestFence<'_>)->Result<Vec<u8>,()>{
+        if origin!=ORIGIN||!valid_bearer(credential,"aaw_agt_")||after>aegis_node_core::admission::JSON_SAFE_MAX{return Err(());}
+        let body=envelope_body(&request_id()?,serde_json::json!({"after":after,"limit":1}))?;
+        let raw=Body(post_read_fenced(Endpoint::EventsNext,body,credential,fence)?);
+        status_data(&raw.0)
+    }
+    pub(crate) fn dispatch_exact_issue_fenced(origin:&str,credential:&str,issue:&str,fence:&RequestFence<'_>)->Result<Vec<u8>,()>{
+        if origin!=ORIGIN||!valid_bearer(credential,"aaw_agt_")||!crate::exact_cpu_contract::safe_id(issue){return Err(());}
+        let raw=Body(post_read_fenced(Endpoint::ExactIssue,read_body(&request_id()?,Some(issue))?,credential,fence)?);
+        status_data(&raw.0)
+    }
+    // Read-only lane: one request, existing exact endpoint and envelope.
+    // Mutations retain the original uncertainty handling; no automatic retry.
+    fn post_read_fenced(endpoint:Endpoint,body:Body,bearer:&str,fence:&RequestFence<'_>)->Result<Vec<u8>,()>{
+        if !matches!(endpoint,Endpoint::NodeStatus|Endpoint::EventsNext|Endpoint::ExactIssue){return Err(());}
+        let start=Instant::now();
+        if fence.left(start)==0{return Err(());}
+        let agent=wide("AegisNode-Windows/0.1");
+        let session=Handle::new(unsafe{WinHttpOpen(agent.as_ptr(),1,ptr::null(),ptr::null(),0x10000000)})?;
+        ok(unsafe{WinHttpSetTimeouts(session.0,4000,4000,4000,4000)})?;
+        option(&session,84,0x00000800|0x00002000)?;
+        let host=wide(HOST);
+        let connection=Handle::new(unsafe{WinHttpConnect(session.0,host.as_ptr(),443,0)})?;
+        let method=wide("POST");let path=wide(endpoint.path());
+        let request=Handle::new(unsafe{WinHttpOpenRequest(connection.0,method.as_ptr(),path.as_ptr(),
+            ptr::null(),ptr::null(),ptr::null(),0x00800000)})?;
+        option(&request,63,1|2|4|8)?;
+        let mut headers=Header(format!("Content-Type: {}\\r\\nAccept: application/json\\r\\nCache-Control: no-store\\r\\nAuthorization: Bearer ",
+            endpoint.content_type()).encode_utf16().collect());
+        headers.0.extend(bearer.encode_utf16());headers.0.extend("\\r\\n".encode_utf16());headers.0.push(0);
+        let state=AsyncState::with_body(headers,Some(body))?;
+        let context=request_context(&request,&state)?;
+        if fence.left(start)==0{return Err(());}
+        let body=state.body.as_ref().ok_or(())?;
+        let len=u32::try_from(body.0.len()).map_err(|_|())?;
+        ok(unsafe{WinHttpSendRequest(request.0,state.headers.0.as_ptr(),(state.headers.0.len()-1) as u32,
+            body.0.as_ptr() as *mut c_void,len,len,context)})?;
+        if !matches!(fence.wait(&state,start)?,Completion::Sent){return Err(());}
+        if fence.left(start)==0{return Err(());}
+        ok(unsafe{WinHttpReceiveResponse(request.0,ptr::null_mut())})?;
+        if !matches!(fence.wait(&state,start)?,Completion::Headers){return Err(());}
+        let mut status=0u32;let mut n=4u32;
+        ok(unsafe{WinHttpQueryHeaders(request.0,19|0x20000000,ptr::null(),
+            (&mut status as *mut u32).cast(),&mut n,ptr::null_mut())})?;
+        if n!=4||status!=200{return Err(());}
+        let mut response=Body(Vec::new());
+        loop{
+            if fence.left(start)==0{return Err(());}
+            // Async WinHTTP requires NULL byte-count output. READ_COMPLETE
+            // supplies the byte count; the callback never starts another read.
+            ok(unsafe{WinHttpReadData(request.0,state.buffer.get().cast(),2048,ptr::null_mut())})?;
+            let Completion::Read(n,0)=fence.wait(&state,start)? else{return Err(());};
+            if n>2048||response.0.len()+n as usize>12_000{return Err(());}
+            if n==0{break;}
+            response.0.extend_from_slice(unsafe{&(&*state.buffer.get())[..n as usize]});
+        }
+        if fence.left(start)==0||response.0.is_empty(){return Err(());}
+        Ok(std::mem::take(&mut response.0))
+    }
     fn read_contract(endpoint:Endpoint,credential:&str,issue:Option<&str>)->Result<Vec<u8>,()>{
         if matches!(endpoint,Endpoint::ExactIssue)!=issue.is_some(){return Err(());}
         let id=request_id()?;
@@ -446,7 +536,7 @@ mod native{
     }
 }
 #[cfg(windows)]
-pub(crate) use native::{dispatch,dispatch_status,dispatch_agent_settings,dispatch_exact_issue,dispatch_claim_receipt,dispatch_return_receipt,dispatch_first_claim,dispatch_execution_binding,dispatch_first_return,dispatch_next_event,dispatch_trial_evidence,connect_hint_stream,HintStream,StreamRead,StreamOpen};
+pub(crate) use native::{dispatch,dispatch_status,dispatch_agent_settings,dispatch_exact_issue,dispatch_claim_receipt,dispatch_return_receipt,dispatch_first_claim,dispatch_execution_binding,dispatch_first_return,dispatch_next_event,dispatch_trial_evidence,connect_hint_stream,HintStream,StreamRead,StreamOpen,RequestFence,dispatch_status_fenced,dispatch_next_event_fenced,dispatch_exact_issue_fenced};
 #[cfg(test)]
 mod tests{
     use super::*;
