@@ -256,12 +256,38 @@ NATIVE_LABELS = frozenset({
 })
 NATIVE_TURN_CODES = frozenset({0,2,3,4,10,11,12,13,14,15,16,17,18,19})
 
+NATIVE_DIAG_LABELS = frozenset({
+    "SESSION_OPEN_BEGIN","SESSION_OPEN_OK","QUALIFY_BEGIN","QUALIFY_OK","QUALIFY_NATIVE_DENIED",
+    "REFRESH_BEGIN","REFRESH_OK","DIAGNOSTIC_APPROVAL_DENIED","CONSENT_DENIED",
+    "SAFETY_CALLBACK_DENIED","OBSERVATION_CALLBACK_DENIED","SCOPE_DENIED",
+    "OBSERVATION_PROJECT_BEGIN","OBSERVATION_PROJECT_DENIED",
+    "SAFETY_POLICY_INVALID","SAFETY_SAMPLE_STALE","SAFETY_THERMAL","SAFETY_LOW_POWER",
+    "SAFETY_FREE_MEMORY","SAFETY_AC_REQUIRED","SAFETY_BATTERY","SAFETY_POWER_UNKNOWN",
+    "SAFETY_POWER_SAMPLE_UNAVAILABLE","SAFETY_MEMORY_SAMPLE_UNAVAILABLE","SAFETY_THERMAL_SAMPLE_UNAVAILABLE",
+})
+
+def closed_native_diag(line):
+    prefix="BETA_DIAG_"
+    if not line.startswith(prefix):
+        return False
+    token=line[len(prefix):]
+    if token in NATIVE_DIAG_LABELS:
+        return True
+    m=re.fullmatch(r"NODE_STATUS_HTTP_([1-5][0-9]{2})",token)
+    if m:
+        return True
+    m=re.fullmatch(r"TURN_[1-5]_(.+)",token)
+    return bool(m and (m[1]=="BEGIN" or m[1] in NATIVE_LABELS))
+
 def report_batch(result):
     # Preserve the existing native sequence's closed receipts and exit code.
     # An exception before the first report may be qualification OR a turn
     # that failed before producing a result; report uncertainty, not a guess.
     statuses=[]
     for line in result.stdout.decode("ascii",errors="replace").splitlines():
+        if closed_native_diag(line):
+            print(line,flush=True)
+            continue
         if line in NATIVE_LABELS:
             print("BETA_NATIVE_"+line,flush=True)
             continue

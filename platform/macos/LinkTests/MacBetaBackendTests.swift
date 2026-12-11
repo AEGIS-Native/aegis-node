@@ -5,6 +5,23 @@ import Security
 @testable import AEGISNodePlatform
 
 final class MacBetaBackendTests: XCTestCase {
+    func testClosedSafetyClassificationMatchesExistingGate() {
+        let p = MacResourceSafety.Policy(requireAC: true, minBatteryPercent: 50, minFreeBytes: 512, allowLowPower: false)
+        func check(_ power: MacResourceSafety.Power, _ battery: UInt64?, _ free: UInt64,
+                   _ thermal: Bool, _ low: Bool, _ at: UInt64, _ expected: String?) {
+            let s = MacResourceSafety.Sample(power: power, batteryPercent: battery, freeBytes: free,
+                thermalSafe: thermal, lowPower: low, observedAtMs: at)
+            XCTAssertEqual(MacResourceSafety.betaDenial(s, p, nowMs: 2000), expected)
+            XCTAssertEqual(MacResourceSafety.permits(s, p, nowMs: 2000), expected == nil)
+        }
+        check(.ac, nil, 512, true, false, 1900, nil)
+        check(.battery, 90, 512, true, false, 1900, "AC_REQUIRED")
+        check(.ac, 49, 512, true, false, 1900, "BATTERY")
+        check(.ac, nil, 511, true, false, 1900, "FREE_MEMORY")
+        check(.ac, nil, 512, false, false, 1900, "THERMAL")
+        check(.ac, nil, 512, true, true, 1900, "LOW_POWER")
+        check(.ac, nil, 512, true, false, 1000, "SAMPLE_STALE")
+    }
     func testExactStagingAndPolicyDigest() {
         let p = Data("exact policy fixture".utf8)
         let digest = SHA256.hash(data: p).map { String(format: "%02x", $0) }.joined()

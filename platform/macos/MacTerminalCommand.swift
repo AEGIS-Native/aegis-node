@@ -186,9 +186,15 @@ public enum MacTerminalCommand {
             guard authority.executionAllowed() == true else {
                 print("OWNER_POLICY_DENIED"); return 3
             }
+#if AEGIS_MAC_BETA_TEST
+            print("BETA_DIAG_SESSION_OPEN_BEGIN")
+#endif
             let session = try MacTerminalSession(keyService: r.keyService, origin: r.origin,
                 ownerID: r.ownerID, agentID: r.agentID, nodeID: r.nodeID, handle: r.handle,
                 runtime: r.runtime, script: r.script, credentialFile: r.credentialFile)
+#if AEGIS_MAC_BETA_TEST
+            print("BETA_DIAG_SESSION_OPEN_OK")
+#endif
             defer {
                 authority.requestStop()
                 session.closeExecutionAfterStop()
@@ -204,16 +210,41 @@ public enum MacTerminalCommand {
             }
             // Never qualify a new worker automatically following a recovery
             // result. All historical evidence remains in the original ledger.
+#if AEGIS_MAC_BETA_TEST
+            print("BETA_DIAG_QUALIFY_BEGIN")
+#endif
             try session.qualifyExecution(storeDir: r.storeDir, nativeDir: r.nativeDir,
                 memoryBytes: r.memoryBytes, dailyCPUUs: r.dailyCPUUs, diagnosticCPUUs: r.diagnosticCPUUs,
                 diagnosticSequence: r.diagnosticSequence, ownerPolicyGeneration: r.ownerPolicyGeneration,
                 consentAgeMs: r.consentAgeMs, statusAgeMs: r.statusAgeMs, minFreeBytes: r.minFreeBytes,
                 authority: authority)
+#if AEGIS_MAC_BETA_TEST
+            print("BETA_DIAG_QUALIFY_OK")
+#endif
             if let batch {
+#if AEGIS_MAC_BETA_TEST
+                var betaTurn = 0
+#endif
                 return try MacBetaSequence.execute(batch,
-                    refresh: { try session.refreshVerifiedSession() },
+                    refresh: {
+#if AEGIS_MAC_BETA_TEST
+                        print("BETA_DIAG_REFRESH_BEGIN")
+#endif
+                        try session.refreshVerifiedSession()
+#if AEGIS_MAC_BETA_TEST
+                        print("BETA_DIAG_REFRESH_OK")
+#endif
+                    },
                     run: { turn in
-                        outcome(try session.runOnce(issue: turn.issue, originalKey: turn.key)).0
+#if AEGIS_MAC_BETA_TEST
+                        betaTurn += 1
+                        print("BETA_DIAG_TURN_\(betaTurn)_BEGIN")
+#endif
+                        let (code, label) = outcome(try session.runOnce(issue: turn.issue, originalKey: turn.key))
+#if AEGIS_MAC_BETA_TEST
+                        print("BETA_DIAG_TURN_\(betaTurn)_\(label)")
+#endif
+                        return code
                     }, report: { index, code in
                         // No raw receipts or identifiers in logs. A zero is
                         // returned only after native exact receipt readback.

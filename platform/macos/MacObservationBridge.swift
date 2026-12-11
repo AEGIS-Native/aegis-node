@@ -34,9 +34,17 @@ struct MacObservationBridge {
               MacResourceSafety.permits(s, policy, nowMs: now),
               s.observedAtMs < MacIdleCPU.jsonMax - 1000 else { return nil }
         let until = s.observedAtMs + 1000
+#if AEGIS_MAC_BETA_TEST
+        print("BETA_DIAG_OBSERVATION_PROJECT_BEGIN")
+#endif
         let idle = aegis_node_macos_observation_v1(cpu.idleCPUUs, cpu.observedAtMs, cpu.validUntilMs,
             s.freeBytes, policy.minFreeBytes, s.observedAtMs, until, 15, now)
-        guard idle != 0 else { return nil }
+        guard idle != 0 else {
+#if AEGIS_MAC_BETA_TEST
+            print("BETA_DIAG_OBSERVATION_PROJECT_DENIED")
+#endif
+            return nil
+        }
         return Observation(idleCPUUs: idle, freeBytes: s.freeBytes,
             observedAtMs: min(cpu.observedAtMs, s.observedAtMs),
             validUntilMs: min(cpu.validUntilMs, until))

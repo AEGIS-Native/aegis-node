@@ -27,7 +27,26 @@ struct MacResourceSafety {
         let (bytes, overflow) = (free - speculative).multipliedReportingOverflow(by: pageSize)
         return !overflow && bytes <= physicalBytes ? bytes : nil
     }
+#if AEGIS_MAC_BETA_TEST
+    // Closed classification of the SAME observed sample and approved policy.
+    // Never supplies or substitutes a safety observation.
+    static func betaDenial(_ s: Sample, _ p: Policy, nowMs: UInt64) -> String? {
+        if p.minBatteryPercent > 100 || p.minFreeBytes == 0 { return "POLICY_INVALID" }
+        if s.observedAtMs == 0 || nowMs < s.observedAtMs || nowMs - s.observedAtMs >= 1000 { return "SAMPLE_STALE" }
+        if !s.thermalSafe { return "THERMAL" }
+        if !p.allowLowPower && s.lowPower { return "LOW_POWER" }
+        if s.freeBytes < p.minFreeBytes { return "FREE_MEMORY" }
+        if p.requireAC && s.power != .ac { return "AC_REQUIRED" }
+        if let battery = s.batteryPercent {
+            return battery > 100 || battery < p.minBatteryPercent ? "BATTERY" : nil
+        }
+        return s.power == .ac ? nil : "POWER_UNKNOWN"
+    }
+#endif
     static func permits(_ s: Sample, _ p: Policy, nowMs: UInt64) -> Bool {
+#if AEGIS_MAC_BETA_TEST
+        if let denial = betaDenial(s, p, nowMs: nowMs) { print("BETA_DIAG_SAFETY_" + denial) }
+#endif
         guard p.minBatteryPercent <= 100, p.minFreeBytes > 0,
               s.observedAtMs > 0, nowMs >= s.observedAtMs,
               nowMs - s.observedAtMs < 1000, s.thermalSafe,
@@ -86,8 +105,24 @@ struct MacResourceSafety {
     @available(macOS 12.0, *)
     static func observe() -> Sample? {
         let started = DispatchTime.now().uptimeNanoseconds
-        guard let (source, battery) = power(), let free = freeBytes(),
-              let safety = MacPowerSample.read() else { return nil }
+        guard let (source, battery) = power() else {
+#if AEGIS_MAC_BETA_TEST
+            print("BETA_DIAG_SAFETY_POWER_SAMPLE_UNAVAILABLE")
+#endif
+            return nil
+        }
+        guard let free = freeBytes() else {
+#if AEGIS_MAC_BETA_TEST
+            print("BETA_DIAG_SAFETY_MEMORY_SAMPLE_UNAVAILABLE")
+#endif
+            return nil
+        }
+        guard let safety = MacPowerSample.read() else {
+#if AEGIS_MAC_BETA_TEST
+            print("BETA_DIAG_SAFETY_THERMAL_SAMPLE_UNAVAILABLE")
+#endif
+            return nil
+        }
         let end = DispatchTime.now().uptimeNanoseconds
         guard end >= started, end - started < 500_000_000 else { return nil }
         return Sample(power: source, batteryPercent: battery, freeBytes: free,

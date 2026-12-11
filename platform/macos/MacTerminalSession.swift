@@ -28,6 +28,11 @@ private final class NodeStatusRead: NSObject, URLSessionDataDelegate, @unchecked
             (200...299).contains($0.statusCode)
         } == true && response.expectedContentLength <= 16384
         let allow = accepted
+#if AEGIS_MAC_BETA_TEST
+        if let http = response as? HTTPURLResponse, (100...599).contains(http.statusCode) {
+            print("BETA_DIAG_NODE_STATUS_HTTP_\(http.statusCode)")
+        }
+#endif
         lock.unlock()
         completionHandler(allow ? .allow : .cancel)
     }
@@ -216,7 +221,12 @@ private let macSessionCallback: aegis_node_host_callback_v1 = { context, op, inp
         }
         if op == 34 {
             guard count > 0, capacity == 0,
-                  host.authority?.separatelyApprovedDiagnostic(raw) == true else { return -1 }
+                  host.authority?.separatelyApprovedDiagnostic(raw) == true else {
+#if AEGIS_MAC_BETA_TEST
+                print("BETA_DIAG_DIAGNOSTIC_APPROVAL_DENIED")
+#endif
+                return -1
+            }
             return 0
         }
         guard let output else { return -1 }
@@ -234,16 +244,36 @@ private let macSessionCallback: aegis_node_host_callback_v1 = { context, op, inp
             var uid = UInt32(geteuid()).littleEndian
             result = withUnsafeBytes(of: &uid) { Data($0) }
         case 30 where count > 0 && capacity == 4096:
-            guard let data = host.authority?.readProtectedConsent(raw) else { return -1 }
+            guard let data = host.authority?.readProtectedConsent(raw) else {
+#if AEGIS_MAC_BETA_TEST
+                print("BETA_DIAG_CONSENT_DENIED")
+#endif
+                return -1
+            }
             result = data
         case 31 where capacity == 4096:
-            guard let data = host.liveSafety() else { return -1 }
+            guard let data = host.liveSafety() else {
+#if AEGIS_MAC_BETA_TEST
+                print("BETA_DIAG_SAFETY_CALLBACK_DENIED")
+#endif
+                return -1
+            }
             result = data
         case 32 where capacity == 4096:
-            guard let data = host.liveObservation() else { return -1 }
+            guard let data = host.liveObservation() else {
+#if AEGIS_MAC_BETA_TEST
+                print("BETA_DIAG_OBSERVATION_CALLBACK_DENIED")
+#endif
+                return -1
+            }
             result = data
         case 33 where count > 0 && capacity == 4096:
-            guard let data = host.authority?.readProtectedGrant(raw) else { return -1 }
+            guard let data = host.authority?.readProtectedGrant(raw) else {
+#if AEGIS_MAC_BETA_TEST
+                print("BETA_DIAG_SCOPE_DENIED")
+#endif
+                return -1
+            }
             result = data
         default: return -1
         }
@@ -365,7 +395,12 @@ final class MacTerminalSession {
                     input.bindMemory(to: UInt8.self).baseAddress, input.count)
             }
         }
-        guard let opened else { context.authority = nil; throw NodePlatformError.denied }
+        guard let opened else {
+#if AEGIS_MAC_BETA_TEST
+            print("BETA_DIAG_QUALIFY_NATIVE_DENIED")
+#endif
+            context.authority = nil; throw NodePlatformError.denied
+        }
         execution = opened
     }
 

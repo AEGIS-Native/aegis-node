@@ -151,6 +151,14 @@ class NativeBatchDiagnostics(unittest.TestCase):
         self.assertEqual(out.getvalue().splitlines(),[
             "BETA_NATIVE_DENIED_OR_RECOVERY_REQUIRED","BETA_NATIVE_BATCH_EXIT_4",
             "BETA_NATIVE_NO_TURN_RESULT"])
+    def test_native_diagnostics_are_closed(self):
+        result=SimpleNamespace(returncode=4,stdout=b"BETA_DIAG_QUALIFY_BEGIN\nBETA_DIAG_SAFETY_AC_REQUIRED\nBETA_DIAG_NODE_STATUS_HTTP_200\nBETA_DIAG_TURN_1_BEGIN\nBETA_DIAG_PRIVATE_SENTINEL\n")
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(b.report_batch(result),[])
+        self.assertEqual(out.getvalue().splitlines(),[
+            "BETA_DIAG_QUALIFY_BEGIN","BETA_DIAG_SAFETY_AC_REQUIRED","BETA_DIAG_NODE_STATUS_HTTP_200",
+            "BETA_DIAG_TURN_1_BEGIN","BETA_NATIVE_BATCH_EXIT_4","BETA_NATIVE_NO_TURN_RESULT"])
     def test_preserves_exact_turn_receipts(self):
         result=SimpleNamespace(returncode=11,stdout=b"BETA_TURN_1_EXIT_0\nBETA_TURN_2_EXIT_11\n")
         out=io.StringIO()
