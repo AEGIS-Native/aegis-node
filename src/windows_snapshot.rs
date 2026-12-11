@@ -42,17 +42,17 @@ fn inspect(f:&File,dir:bool,volume:Option<u32>)->Result<FileInfo>{
     let mut info=FileInfo::default();
     if unsafe{GetFileType(f.as_raw_handle())}!=1 ||
         unsafe{GetFileInformationByHandle(f.as_raw_handle(),&mut info)}==0 {
-        return Err(StoreError::UntrustedDirectory);
+        return {eprintln!("TRUSTDBG {}:{}",file!(),line!());Err(StoreError::UntrustedDirectory)};
     }
     if info.attributes&REPARSE!=0 || (info.attributes&DIRECTORY!=0)!=dir ||
         (!dir&&info.links!=1) || volume.is_some_and(|v|v!=info.volume) {
-        return Err(StoreError::UntrustedDirectory);
+        return {eprintln!("TRUSTDBG {}:{}",file!(),line!());Err(StoreError::UntrustedDirectory)};
     }
     Ok(info)
 }
 fn wide(p:&Path)->Result<Vec<u16>>{
     let mut w=p.as_os_str().encode_wide().collect::<Vec<_>>();
-    if w.contains(&0){return Err(StoreError::UntrustedDirectory);}
+    if w.contains(&0){return {eprintln!("TRUSTDBG {}:{}",file!(),line!());Err(StoreError::UntrustedDirectory)};}
     w.push(0);Ok(w)
 }
 pub(super) fn absent(p:&Path)->Result<bool>{
@@ -79,7 +79,7 @@ pub(super) fn pin_read_only_file(p:&Path,volume:u32)->Result<File>{
 // Same-directory no-replace publication for a fresh private record.
 // Not evidence of power-loss namespace durability.
 pub(super) fn publish_new(from:&Path,to:&Path)->Result<()>{
-    if from.parent()!=to.parent()||from==to{return Err(StoreError::UntrustedDirectory);}
+    if from.parent()!=to.parent()||from==to{return {eprintln!("TRUSTDBG {}:{}",file!(),line!());Err(StoreError::UntrustedDirectory)};}
     let from=wide(from)?;let to=wide(to)?;
     if unsafe{MoveFileExW(from.as_ptr(),to.as_ptr(),MOVE_WRITE_THROUGH)}==0{
         return Err(std::io::Error::last_os_error().into());
@@ -105,18 +105,19 @@ pub(super) fn provisioning_parent(path:&Path)->Result<(Vec<File>,u32)>{
     directory_chain_inner(path,false)
 }
 fn directory_chain_inner(path:&Path,private_root:bool)->Result<(Vec<File>,u32)>{
-    if !path.is_absolute(){return Err(StoreError::UntrustedDirectory);}
+    eprintln!("TRUSTDBG chain path={:?} private_root={}",path,private_root);
+    if !path.is_absolute(){return {eprintln!("TRUSTDBG {}:{}",file!(),line!());Err(StoreError::UntrustedDirectory)};}
     let mut components=path.components();
     if !matches!(components.next(),Some(Component::Prefix(p))
         if matches!(p.kind(),Prefix::Disk(_)|Prefix::VerbatimDisk(_))) ||
         !matches!(components.next(),Some(Component::RootDir)) ||
         !components.all(|c|matches!(c,Component::Normal(_))) {
-        return Err(StoreError::UntrustedDirectory);
+        return {eprintln!("TRUSTDBG {}:{}",file!(),line!());Err(StoreError::UntrustedDirectory)};
     }
     let mut ancestors=path.ancestors().filter(|p|p.has_root()).collect::<Vec<_>>();
     ancestors.reverse();
     let root=ancestors.first().ok_or(StoreError::UntrustedDirectory)?;
-    if ancestors.len()<2||unsafe{GetDriveTypeW(wide(root)?.as_ptr())}!=3{return Err(StoreError::UntrustedDirectory);}
+    if ancestors.len()<2||unsafe{GetDriveTypeW(wide(root)?.as_ptr())}!=3{return {eprintln!("TRUSTDBG {}:{}",file!(),line!());Err(StoreError::UntrustedDirectory)};}
     let mut handles=Vec::new();
     let mut volume=None;
     for p in ancestors{
@@ -130,7 +131,7 @@ fn directory_chain_inner(path:&Path,private_root:bool)->Result<(Vec<File>,u32)>{
     let mut fs_name=[0u16;32];let mut flags=0;
     if unsafe{GetVolumeInformationByHandleW(dir.as_raw_handle(),std::ptr::null_mut(),0,
         std::ptr::null_mut(),std::ptr::null_mut(),&mut flags,fs_name.as_mut_ptr(),fs_name.len() as u32)}==0||
-        flags&8==0||fs_name[..5]!=[78,84,70,83,0]{return Err(StoreError::UntrustedDirectory);}
+        flags&8==0||fs_name[..5]!=[78,84,70,83,0]{return {eprintln!("TRUSTDBG {}:{}",file!(),line!());Err(StoreError::UntrustedDirectory)};}
     Ok((handles,volume.ok_or(StoreError::UntrustedDirectory)?))
 }
 
@@ -139,7 +140,7 @@ fn directory_chain_inner(path:&Path,private_root:bool)->Result<(Vec<File>,u32)>{
  // each root must not occur in another root's ancestor chain (aliases,
  // case variations and alternate short names cannot hide overlap).
 pub(super) fn distinct_private_roots(paths:&[&Path])->Result<Vec<Vec<File>>>{
-    if paths.len()!=4{return Err(StoreError::UntrustedDirectory);}
+    if paths.len()!=4{return {eprintln!("TRUSTDBG {}:{}",file!(),line!());Err(StoreError::UntrustedDirectory)};}
     distinct_private_chains(paths)
 }
 fn distinct_private_chains(paths:&[&Path])->Result<Vec<Vec<File>>>{
@@ -149,7 +150,7 @@ fn distinct_private_chains(paths:&[&Path])->Result<Vec<Vec<File>>>{
         let mut current=Vec::new();
         for f in &chain{
             let i=inspect(f,true,None)?;
-            if i.index_high==0&&i.index_low==0{return Err(StoreError::UntrustedDirectory);}
+            if i.index_high==0&&i.index_low==0{return {eprintln!("TRUSTDBG {}:{}",file!(),line!());Err(StoreError::UntrustedDirectory)};}
             current.push((i.volume,i.index_high,i.index_low));
         }
         ids.push(current);chains.push(chain);
@@ -157,7 +158,7 @@ fn distinct_private_chains(paths:&[&Path])->Result<Vec<Vec<File>>>{
     for (n,id) in ids.iter().enumerate(){
         let final_id=id.last().ok_or(StoreError::UntrustedDirectory)?;
         if ids.iter().enumerate().any(|(other,chain)|other!=n&&chain.contains(final_id)){
-            return Err(StoreError::UntrustedDirectory);
+            return {eprintln!("TRUSTDBG {}:{}",file!(),line!());Err(StoreError::UntrustedDirectory)};
         }
     }
     Ok(chains)
@@ -174,7 +175,7 @@ pub struct PinnedTrialArtifacts{
 pub(super) fn pin_trial_artifacts(package:&Path,evidence:&Path,names:&[&str])->Result<PinnedTrialArtifacts>{
     if names.len()!=8||names.iter().any(|name|name.is_empty()||name.len()>80||
         !name.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'-'|b'_'))){
-        return Err(StoreError::UntrustedDirectory);
+        return {eprintln!("TRUSTDBG {}:{}",file!(),line!());Err(StoreError::UntrustedDirectory)};
     }
     let chains=distinct_private_chains(&[package,evidence])?;
     let pv=inspect(chains[0].last().ok_or(StoreError::UntrustedDirectory)?,true,None)?.volume;

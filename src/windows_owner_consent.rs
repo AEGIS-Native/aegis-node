@@ -35,14 +35,14 @@ impl SelectionRoot{
             // No retries, no repair of a partly created policy root.
             super::windows_acl::create_private_directory(&dir)?;
             let (_chain,actual)=directory_chain(&dir)?;
-            if actual!=volume{return Err(StoreError::UntrustedDirectory);}
+            if actual!=volume{return {eprintln!("TRUSTDBG {}:{}",file!(),line!());Err(StoreError::UntrustedDirectory)};}
             let mut f=file(&dir.join(IDENTITY),true,true,volume)?;
             f.write_all(tag)?;f.sync_all()?;drop(f);
             let f=file(&dir.join(CONTROL),true,true,volume)?;
             f.sync_all()?;drop(f);
         }
         let (chain,actual)=directory_chain(&dir)?;
-        if actual!=volume{return Err(StoreError::UntrustedDirectory);}
+        if actual!=volume{return {eprintln!("TRUSTDBG {}:{}",file!(),line!());Err(StoreError::UntrustedDirectory)};}
         let mut identity=pin_read_only_file(&dir.join(IDENTITY),volume)?;
         let mut bytes=Vec::new();(&mut identity).take(33).read_to_end(&mut bytes)?;
         if bytes.as_slice()!=tag{return Err(StoreError::Corrupt);}
@@ -68,7 +68,7 @@ impl SelectionRoot{
     fn generation(&self,n:u64)->Result<ConsentRoot>{
         if n==0{return Err(StoreError::RecoveryRequired);}
         let path=self.path(n);let (chain,volume)=directory_chain(&path)?;
-        if volume!=self.volume{return Err(StoreError::UntrustedDirectory);}
+        if volume!=self.volume{return {eprintln!("TRUSTDBG {}:{}",file!(),line!());Err(StoreError::UntrustedDirectory)};}
         ConsentRoot::open(&path,vec![chain])
     }
 }

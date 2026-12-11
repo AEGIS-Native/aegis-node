@@ -42,7 +42,7 @@ extern "system"{
 }
 struct Local(P);
 impl Drop for Local{fn drop(&mut self){if !self.0.is_null(){unsafe{LocalFree(self.0);}}}}
-fn denied<T>()->Result<T>{Err(StoreError::UntrustedDirectory)}
+#[track_caller] fn denied<T>()->Result<T>{eprintln!("TRUSTDBG acl {}",std::panic::Location::caller());Err(StoreError::UntrustedDirectory)}
 
 struct UserSid{buffer:Vec<usize>}
 impl UserSid{
