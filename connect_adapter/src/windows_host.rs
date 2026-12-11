@@ -343,7 +343,7 @@ impl WindowsHost{
     fn wake_once_in_generation<T>(&mut self,evidence_dir:&std::path::Path,hint:Option<u64>,
         limits:aegis_node_core::device::windows_runtime::FixedTurnLimits,
         power_policy:aegis_node_core::windows_power::ContinuousPowerPolicy,
-        clock:T,generation:Option<&std::path::Path>,session_signals:Option<&crate::windows_stream_signal::Signals>,
+        clock:T,generation:Option<&std::path::Path>,session_fence:Option<&crate::windows_https::RequestFence<'_>>,
         mut stop_clear:impl FnMut()->bool)->Result<WakeResult,HostError>
     where T:Fn()->u64+Copy{
         use crate::device_authority::DeviceConsentSource;
@@ -364,12 +364,14 @@ impl WindowsHost{
         if evidence.worker_sha256!=worker||self.power_recovery.check(power_policy,aegis_node_core::windows_power::observe()).is_err(){
             return Ok(WakeResult::ReconcileRequired);
         }
-        let local_signals=if session_signals.is_none(){Some(crate::windows_stream_signal::Signals::stop_only(source.stop_directory())
+        let local_signals=if session_fence.is_none(){Some(crate::windows_stream_signal::Signals::stop_only(source.stop_directory())
             .map_err(|_|HostError::Configuration)?)}else{None};
-        let signals=session_signals.or(local_signals.as_ref()).ok_or(HostError::Configuration)?;
         let deadline=consent.expires_at_ms.min(limits.consent_expires_at_ms).min(limits.qualification_expires_at_ms);
-        let fence=crate::windows_https::RequestFence::new(signals,deadline.saturating_sub(clock()))
-            .map_err(|_|HostError::Configuration)?;
+        let duration=deadline.saturating_sub(clock());
+        let fence=match session_fence{
+            Some(parent)=>parent.bounded(duration),
+            None=>crate::windows_https::RequestFence::new(local_signals.as_ref().ok_or(HostError::Configuration)?,duration),
+        }.map_err(|_|HostError::Configuration)?;
         let selection=Selection{owner:&i.owner,agent:&i.agent,label:&i.label};
         windows_browser::approved_event(selection,&i.receipt_dir,&i.key_dir,&i.slot_tag,&self._guard,
             &consent.identity,&mut cursor,hint,limits,&evidence,power_policy,&mut self.power_recovery,
@@ -383,8 +385,30 @@ impl WindowsHost{
         power_policy:aegis_node_core::windows_power::ContinuousPowerPolicy,
         clock:T,mut stop_clear:impl FnMut()->bool)->Result<WakeResult,HostError>
     where T:Fn()->u64+Copy{
-        crate::windows_event_turn::drain_hint(hint,max_turns,|seq|
-            self.wake_once(evidence_dir,Some(seq),limits,power_policy,clock,&mut stop_clear))
+        use crate::device_authority::DeviceConsentSource;
+        use aegis_node_core::admission::JSON_SAFE_MAX;
+        let Some(head)=hint else{return Ok(WakeResult::Idle);};
+        if head==0||head>JSON_SAFE_MAX||!(1..=16).contains(&max_turns)||!stop_clear(){
+            return Ok(WakeResult::ReconcileRequired);
+        }
+        // One explicit batch is one owner-consent generation. Reauthorization
+        // cannot revive a stopped batch; each child inherits its deadline.
+        let (generation,signals,deadline)={
+            let i=&self.installation;
+            let mut source=crate::windows_owner_consent::OwnerConsent::open(&i.receipt_dir,&i.slot_tag,&i.owner,&i.agent,clock)
+                .map_err(|_|HostError::Configuration)?;
+            let signals=crate::windows_stream_signal::Signals::stop_only(source.stop_directory())
+                .map_err(|_|HostError::Configuration)?;
+            let consent=source.current_cpu_time(&i.agent).filter(|_|signals.clear()).ok_or(HostError::Configuration)?;
+            (source.stop_directory().to_owned(),signals,consent.expires_at_ms.min(limits.consent_expires_at_ms).min(limits.qualification_expires_at_ms))
+        };
+        let fence=crate::windows_https::RequestFence::new(&signals,deadline.saturating_sub(clock()))
+            .map_err(|_|HostError::Configuration)?;
+        let mut session_limits=limits;
+        session_limits.consent_expires_at_ms=session_limits.consent_expires_at_ms.min(deadline);
+        crate::windows_event_turn::drain_hint(Some(head),max_turns,|seq|
+            self.wake_once_in_generation(evidence_dir,Some(seq),session_limits,power_policy,clock,
+                Some(&generation),Some(&fence),||fence.clear()&&stop_clear()))
     }
     /// One owner-authorized event session with real network notifications.
     /// Every reconnect reopens the original sealed identity and durable
@@ -456,13 +480,16 @@ impl WindowsHost{
                     if remaining(clock(),expiry)==0||!signals.clear()||!stop_clear(){return Ok(WakeResult::Idle);}
                     if let Some(seq)=hint.take(){
                         let at=clock();
-                        let deadline=at.saturating_add(remaining(at,expiry));
+                        let duration=remaining(at,expiry);
+                        let deadline=at.saturating_add(duration);
                         if deadline<=at{return Ok(WakeResult::Idle);}
+                        let fence=crate::windows_https::RequestFence::new(&signals,duration)
+                            .map_err(|_|HostError::StatusUnverified)?;
                         let mut session_limits=limits;
                         session_limits.consent_expires_at_ms=session_limits.consent_expires_at_ms.min(deadline);
                         match crate::windows_event_turn::drain_hint(Some(seq),8,|head|
                             self.wake_once_in_generation(evidence_dir,Some(head),session_limits,power_policy,clock,
-                                Some(&generation),Some(&signals),||remaining(clock(),expiry)>0&&signals.clear()&&stop_clear()))?{
+                                Some(&generation),Some(&fence),||remaining(clock(),expiry)>0&&fence.clear()&&stop_clear()))?{
                             WakeResult::AlreadyConfirmed=>{},
                             WakeResult::Confirmed{after,..} if after==seq=>{},
                             WakeResult::Confirmed{after,more:true} if after<seq=>{hint=Some(seq);continue;},
