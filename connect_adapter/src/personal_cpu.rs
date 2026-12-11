@@ -13,29 +13,37 @@ use crate::node_enrollment::Platform;
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum CpuSupply{
     MeasuredIdle{idle_cpu_us:u64},
+    // Physical observation gates each turn; the immutable existing owner
+    // allocation is a separate cumulative accounting input, not idle.
+    MeasuredAllocated{idle_cpu_us:u64,per_day_cpu_us:u64,day_start_ms:u64,day_end_ms:u64},
     OwnerAllocated{per_wake_cpu_us:u64,per_day_cpu_us:u64,day_start_ms:u64,day_end_ms:u64},
 }
 impl CpuSupply{
     pub fn label(self)->&'static str{match self{
-        Self::MeasuredIdle{..}=>"measured_idle",
+        Self::MeasuredIdle{..}|Self::MeasuredAllocated{..}=>"measured_idle",
         Self::OwnerAllocated{..}=>"allocated",
     }}
     pub fn matches_window(self,start:u64,end:u64)->bool{
         match self{
             Self::MeasuredIdle{..}=>true,
-            Self::OwnerAllocated{day_start_ms,day_end_ms,..}=>start==day_start_ms&&end==day_end_ms,
+            Self::OwnerAllocated{day_start_ms,day_end_ms,..}|Self::MeasuredAllocated{day_start_ms,day_end_ms,..}=>start==day_start_ms&&end==day_end_ms,
         }
     }
     pub fn matches_device(self,device:&aegis_node_core::device::store::CpuTimeDevice)->bool{
         match self{
             Self::MeasuredIdle{..}=>true,
-            Self::OwnerAllocated{per_day_cpu_us,day_start_ms,day_end_ms,..}=>
+            Self::OwnerAllocated{per_day_cpu_us,day_start_ms,day_end_ms,..}|
+            Self::MeasuredAllocated{per_day_cpu_us,day_start_ms,day_end_ms,..}=>
                 device.matches_allocated_day(day_start_ms,day_end_ms,per_day_cpu_us),
         }
     }
     fn ceiling(self,platform:Platform,now:u64)->Option<u64>{
         match (platform,self){
             (Platform::Macos,Self::MeasuredIdle{idle_cpu_us}) if idle_cpu_us<=JSON_SAFE_MAX=>Some(idle_cpu_us),
+            (Platform::Macos,Self::MeasuredAllocated{idle_cpu_us,per_day_cpu_us,day_start_ms,day_end_ms})
+                if (1..=JSON_SAFE_MAX).contains(&idle_cpu_us)&&(1..=JSON_SAFE_MAX).contains(&per_day_cpu_us)&&
+                    day_start_ms>0&&day_start_ms<=now&&now<day_end_ms&&day_end_ms<=JSON_SAFE_MAX&&
+                    day_end_ms-day_start_ms<=86_400_000=>Some(per_day_cpu_us),
             (Platform::Android,Self::OwnerAllocated{per_wake_cpu_us,per_day_cpu_us,day_start_ms,day_end_ms})
                 if (1..=JSON_SAFE_MAX).contains(&per_day_cpu_us)&&per_wake_cpu_us>0&&per_wake_cpu_us<=per_day_cpu_us&&
                     day_start_ms>0&&day_start_ms<=now&&now<day_end_ms&&day_end_ms<=JSON_SAFE_MAX&&
@@ -59,11 +67,23 @@ pub struct CpuWorkerEvidence{
     pub exact_stop_reap_supported:bool,
 }
 impl CpuWorkerEvidence{
+    /// Bind genuine measured evidence to the independently configured
+    /// immutable owner window. Never synthesize a physical idle sample
+    /// from the owner's cap or treat the cap as a new allocation.
+    pub fn with_mac_allocation(mut self,daily:u64,start:u64,end:u64)->Option<Self>{
+        let CpuSupply::MeasuredIdle{idle_cpu_us}=self.supply else{return None;};
+        if self.platform!=Platform::Macos||daily==0||daily>JSON_SAFE_MAX||
+            daily<self.enforced_cpu_us||start==0||end<=start||end-start>86_400_000||
+            self.observed_at_ms<start||self.valid_until_ms>end{return None;}
+        self.supply=CpuSupply::MeasuredAllocated{idle_cpu_us,per_day_cpu_us:daily,day_start_ms:start,day_end_ms:end};
+        Some(self)
+    }
     /// The actual worker ceiling and per-wake policy are checked separately
     /// from the cumulative ledger ceiling, including on every claim/execute.
     pub fn supports(&self,required:u64)->bool{
         required>0&&required<=self.enforced_cpu_us&&match self.supply{
             CpuSupply::MeasuredIdle{idle_cpu_us}=>required<=idle_cpu_us,
+            CpuSupply::MeasuredAllocated{idle_cpu_us,per_day_cpu_us,..}=>required<=idle_cpu_us&&required<=per_day_cpu_us,
             CpuSupply::OwnerAllocated{per_wake_cpu_us,per_day_cpu_us,..}=>required<=per_wake_cpu_us&&required<=per_day_cpu_us,
         }
     }
@@ -93,7 +113,7 @@ pub fn cpu_inputs(platform:Platform,owner:ProfiledBudget<'_>,e:Option<CpuWorkerE
     let ceiling=e.supply.ceiling(platform,now)?;
     match e.supply{
         CpuSupply::MeasuredIdle{..}=>Some((sample(ceiling),sample(e.enforced_cpu_us.min(owner.budget.compute_units)))),
-        CpuSupply::OwnerAllocated{day_end_ms,..}=>{
+        CpuSupply::OwnerAllocated{day_end_ms,..}|CpuSupply::MeasuredAllocated{day_end_ms,..}=>{
             // Never reinterpret a smaller current grant as a new day
             // allowance. Stop instead of shrinking/refilling the day sample.
             if e.valid_until_ms>day_end_ms||owner.budget.compute_units<ceiling{return None;}
@@ -137,6 +157,24 @@ mod tests{
         assert!(cpu_inputs(Platform::Android,cap(),Some(CpuWorkerEvidence{platform:Platform::Android,..e()}),1000).is_none());
         assert!(cpu_inputs(Platform::Macos,cap(),Some(CpuWorkerEvidence{platform:Platform::Macos,..a}),1000).is_none());
         assert!(cpu_inputs(Platform::Android,cap(),Some(a),1200).is_none());
+    }
+    #[test]fn mac_measured_idle_and_cumulative_owner_window_remain_independent(){
+        let daily=10_000_000;
+        let owner=ProfiledBudget{profile:CPU_TIME_US_V1,budget:Budget{compute_units:daily,ai_tokens:0}};
+        let ev=CpuWorkerEvidence{enforced_cpu_us:2_000_000,..e()}.with_mac_allocation(daily,1,1200).unwrap();
+        assert!(ev.supports(2_000_000));assert!(!ev.supports(2_000_001));
+        assert!(ev.supply.matches_window(1,1200));assert!(!ev.supply.matches_window(1,1201));
+        let (obs,enforced)=cpu_inputs(Platform::Macos,owner,Some(ev),1000).unwrap();
+        assert_eq!(obs.resources.compute.unwrap().availability,Availability::Available(daily));
+        assert_eq!(enforced.resources.compute.unwrap().availability,Availability::Available(daily));
+        assert!(cpu_inputs(Platform::Macos,cap(),Some(ev),1000).is_none());
+        assert!(cpu_inputs(Platform::Macos,owner,Some(ev),1100).is_none());
+        assert!(cpu_inputs(Platform::Android,owner,Some(CpuWorkerEvidence{platform:Platform::Android,..ev}),1000).is_none());
+        let scarce=CpuWorkerEvidence{supply:CpuSupply::MeasuredIdle{idle_cpu_us:1_999_999},..e()}
+            .with_mac_allocation(daily,1,1200).unwrap();
+        assert!(!scarce.supports(2_000_000));
+        assert!(e().with_mac_allocation(2_000_000,1,1200).is_none());
+        assert!(e().with_mac_allocation(daily,1,1099).is_none());
     }
     #[test]fn unsafe_unknown_stale_and_wrong_platform_deny(){
         for bad in [CpuWorkerEvidence{single_process_contained:false,..e()},

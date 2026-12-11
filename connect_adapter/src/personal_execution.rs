@@ -39,8 +39,10 @@ where T:SessionTransport,S:DeviceConsentSource,P:PlatformSafetySource{
     let required=ProfiledBudget{profile:CPU_TIME_US_V1,budget:Budget{compute_units:selected.required_cpu_us(),ai_tokens:0}};
     let window_start=device.starts_at_ms();let window_end=device.expires_at_ms();
     let mut gate=||{
-        let c=source.current_cpu_time(agent)?;
+        // Physical observation may itself take time (Mac idle sampling).
+        // Sample first, then read current consent and live platform safety.
         let sample=evidence()?;
+        let c=source.current_cpu_time(agent)?;
         let now=clock();
         if !sample.supports(required.budget.compute_units)||!sample.supply.matches_window(window_start,window_end){return None;}
         let w=check_consent(&binding.identity,agent,&c,now,consent_age_ms)?;
@@ -64,6 +66,8 @@ where T:SessionTransport,S:DeviceConsentSource,P:PlatformSafetySource{
             match (supply,current_supply){
                 (crate::personal_cpu::CpuSupply::OwnerAllocated{..},_)=>supply==current_supply,
                 (crate::personal_cpu::CpuSupply::MeasuredIdle{..},crate::personal_cpu::CpuSupply::MeasuredIdle{..})=>true,
+                (crate::personal_cpu::CpuSupply::MeasuredAllocated{per_day_cpu_us:a,day_start_ms:b,day_end_ms:c,..},
+                 crate::personal_cpu::CpuSupply::MeasuredAllocated{per_day_cpu_us:x,day_start_ms:y,day_end_ms:z,..})=>(a,b,c)==(x,y,z),
                 _=>false,
             }))
 }
