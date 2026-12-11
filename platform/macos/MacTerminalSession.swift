@@ -109,7 +109,8 @@ private final class MacSessionContext {
 
 @available(macOS 12.0, *)
 private let macSessionCallback: aegis_node_host_callback_v1 = { context, op, input, count, output, capacity in
-    guard let context, let output, count >= 0, count <= 4096, capacity >= 0, capacity <= 16384 else { return -1 }
+    guard let context, count >= 0, count <= (op == 6 ? 16384 : 4096),
+          capacity >= 0, capacity <= 16384 else { return -1 }
     let host = Unmanaged<MacSessionContext>.fromOpaque(context).takeUnretainedValue()
     var raw: Data
     if count == 0 { raw = Data() }
@@ -117,6 +118,12 @@ private let macSessionCallback: aegis_node_host_callback_v1 = { context, op, inp
     else { return -1 }
     defer { raw.resetBytes(in: 0..<raw.count) }
     do {
+        if op == 6 {
+            guard count > 0, capacity == 0 else { return -1 }
+            try host.crypto.addValidatedEnrollmentRecord(raw)
+            return 0
+        }
+        guard let output else { return -1 }
         var result: Data
         switch op {
         case 1 where count == 0 && capacity == 32: result = try host.crypto.publicKey()
@@ -161,6 +168,31 @@ final class MacTerminalSession {
         }
         guard let opened else { throw NodePlatformError.denied }
         self.pointer = opened
+    }
+    // Explicit installer operation; caller supplies an already issued
+    // combined record in memory, never a command-line argument or log.
+    // The common Rust verifier checks key/owner/agent/node and fresh Hub
+    // status before invoking the atomic add-only Keychain callback.
+    static func importExistingRecord(_ record: Data, keyService: String, origin: String,
+                                     ownerID: String, agentID: String, nodeID: String) throws {
+        guard (1...16384).contains(record.count) else { throw NodePlatformError.denied }
+        let crypto = try MacDeviceCrypto(service: keyService, nodeID: nodeID)
+        let context = MacSessionContext(crypto: crypto, origin: origin)
+        let request = try JSONSerialization.data(withJSONObject: [
+            "origin": origin, "owner_id": ownerID, "agent_id": agentID, "node_id": nodeID
+        ])
+        guard (1...4096).contains(request.count) else { throw NodePlatformError.denied }
+        let opaque = Unmanaged.passUnretained(context).toOpaque()
+        let rc = withExtendedLifetime(context) {
+            request.withUnsafeBytes { input in
+                record.withUnsafeBytes { bytes in
+                    aegis_node_macos_record_import_v1(opaque, macSessionCallback,
+                        input.bindMemory(to: UInt8.self).baseAddress, input.count,
+                        bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
+                }
+            }
+        }
+        guard rc == 0 else { throw NodePlatformError.denied }
     }
     deinit { aegis_node_macos_session_close_v1(pointer) }
     // No raw mission, bearer, receipt or grant returned through this bridge.

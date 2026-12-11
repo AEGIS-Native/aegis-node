@@ -55,6 +55,18 @@ final class MacDeviceCrypto {
     // key as a bearer, initialize a missing record, or overwrite it on recovery.
     // The trusted pairing installer must publish the validated combined record
     // to this distinct slot before a Terminal session can open.
+    // Only invoked by the validated import callback in MacTerminalSession.
+    // SecItemAdd is atomic and refuses an occupied slot. No SecItemUpdate
+    // or delete fallback, and no auto-import during session recovery.
+    func addValidatedEnrollmentRecord(_ bytes: Data) throws {
+        guard (1...16384).contains(bytes.count) else { throw NodePlatformError.denied }
+        var item = query
+        item[kSecAttrService as String] = service + ".node-record.v1"
+        item[kSecValueData as String] = bytes
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let status = SecItemAdd(item as CFDictionary, nil)
+        guard status == errSecSuccess else { throw NodePlatformError.keychain(status) }
+    }
     func loadEnrollmentRecord() throws -> Data {
         var item = query
         item[kSecAttrService as String] = service + ".node-record.v1"

@@ -143,7 +143,54 @@ fn open_host(host:Host,raw:&[u8])->Result<VerifiedMacSession,BridgeError>{
         });
     record.fill(0);result
 }
+// Explicit installer import only. Verify the existing record and live node
+// status with the same pinned device key before the single add-only publish.
+// No key generation, pairing redemption, replacement or execution.
+fn publish_existing<N:NativeKeyOps>(
+    record:&[u8],selection:&personal_recovery::PersonalRecovery<'_>,native:N,
+    clock:impl FnMut()->u64,status_read:impl FnOnce(&str,&[u8])->Result<Vec<u8>,()>,
+    publish:impl FnOnce(&[u8])->Result<(),()>,
+)->Result<(),BridgeError>{
+    if selection.agent_id.is_none(){return Err(BridgeError::Envelope);}
+    let mut crypto=NativeDeviceCrypto::bind(native,Platform::Macos).map_err(|_|BridgeError::Envelope)?;
+    personal_recovery::recover_personal(record,Platform::Macos,selection,&mut crypto,clock,status_read)
+        .map_err(|_|BridgeError::Envelope)?;
+    publish(record).map_err(|_|BridgeError::Envelope)
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportSelection{origin:String,owner_id:String,agent_id:String,node_id:String}
+fn import_host(host:Host,raw:&[u8],record:&[u8])->Result<(),BridgeError>{
+    let r:ImportSelection=serde_json::from_slice(raw).map_err(|_|BridgeError::Envelope)?;
+    let selection=personal_recovery::PersonalRecovery{origin:&r.origin,owner_id:&r.owner_id,
+        agent_id:Some(&r.agent_id),node_id:&r.node_id};
+    publish_existing(record,&selection,MacKey(host),||host.clock_ms(),|origin,payload|{
+        let mut body=serde_json::to_vec(&serde_json::json!({"origin":origin,
+            "payload":serde_json::from_slice::<serde_json::Value>(payload).map_err(|_|())?})).map_err(|_|())?;
+        let raw=host.op(9,&body,16384);body.fill(0);
+        let mut raw=raw?;let result=crate::android_enrollment_ffi::checked_data(&raw);raw.fill(0);result
+    },|validated|{
+        // op 6 is add-only publication on the trusted Mac host. No existing
+        // slot can be overwritten; failure is not permission to re-enroll.
+        if host.op(6,validated,0)?.is_empty(){Ok(())}else{Err(())}
+    })
+}
 use std::{ffi::c_void,panic::{catch_unwind,AssertUnwindSafe}};
+/// Explicit import of an already issued record from the trusted installer.
+/// Safety: live synchronous callbacks and valid exclusive input buffers.
+/// Never pass a bearer in arguments, environment, or diagnostic output.
+#[no_mangle]
+pub unsafe extern "C" fn aegis_node_macos_record_import_v1(context:*mut c_void,call:Option<Call>,
+    request:*const u8,n:usize,record:*const u8,m:usize)->i32{
+    if !cfg!(any(target_os="macos",test))||context.is_null()||request.is_null()||record.is_null()
+        ||!(1..=4096).contains(&n)||!(1..=16384).contains(&m){return -1;}
+    let Some(call)=call else{return -1;};
+    let raw=unsafe{std::slice::from_raw_parts(request,n)};
+    let record=unsafe{std::slice::from_raw_parts(record,m)};
+    match catch_unwind(AssertUnwindSafe(||import_host(Host{context,call},raw,record))){
+        Ok(Ok(()))=>0,_=>-1
+    }
+}
 /// Opaque owned session. Null on any denial. No credentials returned.
 /// Safety: synchronous valid callbacks, serialized owner key/credential
 /// lifecycle, trusted installer request, no concurrent use or double close.
@@ -233,6 +280,21 @@ mod tests{
             "owner_id":owner,"agent_id":agent,"key_prefix":prefix,"public_key_b64":pk,"public_fingerprint":fp,
             "key_generation":1,"issued_at":100,"expires_at":500,"revoked_at":null,"status":"ACTIVE"}});
         let selection=personal_recovery::PersonalRecovery{origin,owner_id:owner,agent_id:Some(agent),node_id:node};
+        // Exercise the explicit import gate using the same exact recovery
+        // fixture; success publishes the original bytes once, mismatch never.
+        let record_bytes=serde_json::to_vec(&record).unwrap();
+        let published=std::cell::Cell::new(0);
+        assert!(publish_existing(&record_bytes,&selection,Key,||110,|_,_|{
+            Ok(serde_json::to_vec(&status).unwrap())
+        },|bytes|{
+            assert_eq!(bytes,record_bytes.as_slice());published.set(published.get()+1);Ok(())
+        }).is_ok());
+        let wrong=personal_recovery::PersonalRecovery{origin,owner_id:"own_9999999999999999",agent_id:Some(agent),node_id:node};
+        assert!(publish_existing(&record_bytes,&wrong,Key,||110,|_,_|panic!("wrong owner must not read status"),
+            |_|panic!("wrong owner must not publish")).is_err());
+        assert!(publish_existing(&record_bytes,&selection,Key,||110,|_,_|Err(()),
+            |_|panic!("failed status must not publish")).is_err());
+        assert_eq!(published.get(),1);
         let reads=std::cell::Cell::new(0);
         let verified=VerifiedMacSession::open(&serde_json::to_vec(&record).unwrap(),&selection,Key,
             MacConnectPaths{runtime:PathBuf::from("/bin/sh").canonicalize().unwrap(),script,

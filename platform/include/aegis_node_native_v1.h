@@ -30,6 +30,10 @@ uint64_t aegis_node_macos_observation_v1(uint64_t,uint64_t,uint64_t,uint64_t,uin
  * Read is an exact CPU opportunity observation, not a claim. Serialize use;
  * close a live pointer exactly once. */
 typedef int32_t (*aegis_node_host_callback_v1)(void *,uint32_t,const uint8_t *,size_t,uint8_t *,size_t);
+/* Explicit existing-record import: native key and live status validation
+ * precede op 6 (add-only record publication, capacity zero). No enrollment
+ * or mutation at the Hub; record bytes are private in-process input. */
+int32_t aegis_node_macos_record_import_v1(void *,aegis_node_host_callback_v1,const uint8_t *,size_t,const uint8_t *,size_t);
 void *aegis_node_macos_session_open_v1(void *,aegis_node_host_callback_v1,const uint8_t *,size_t);
 int32_t aegis_node_macos_session_read_v1(void *,const uint8_t *,size_t,uint64_t);
 void aegis_node_macos_session_close_v1(void *);
