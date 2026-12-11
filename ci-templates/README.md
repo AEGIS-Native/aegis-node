@@ -6,7 +6,7 @@ Copy a file to .github/workflows/ on YOUR aki/<name> branch and change the '\''o
 |---|---|---|
 | mac-full.yml | macos-latest | ONE full declared regression: root + connect_adapter + fixed-worker cargo test, fixed-worker static archive, swift build, swift test (all link tests) |
 | mac-focus4.yml | macos-latest | focused: replace the __ROOT__/__ADAPTER__/__FW__/__SWIFT__ placeholders (test-name filters; "-" skips Swift) |
-| ne13-focus2.yml | ubuntu-24.04 | focused Rust tests (filters) |
+| node-candidate.yml | ubuntu-24.04 + macos-latest | push on aki/**: Rust (root + connect_adapter) and Swift (fixed-worker archive, swift build, all link tests) in one file |\n| ne13-focus2.yml | ubuntu-24.04 | focused Rust tests (filters) |
 | ne13-win-tests.yml | windows-latest | Windows lane (CPU-authority / worker tests) |
 
 Not shared (stay with REX): the Android emulator job (needs the staging test-owner session as a masked secret).

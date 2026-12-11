@@ -1,0 +1,44 @@
+name: "Hosted candidate (node, Rust and Swift)"
+# REX 12-11 (ATLAS MAIL-2D2150ED): copy to .github/workflows/ on your aki/ branch. Hosted runners only (included minutes), no secrets.
+on:
+  push:
+    branches:
+      - 'aki/**'
+permissions:
+  contents: read
+concurrency:
+  group: node-candidate-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  rust:
+    if: github.event.deleted == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: exact head
+        run: echo "HEAD $(git rev-parse HEAD)"
+      - name: root crate tests
+        run: set -o pipefail; cargo test --locked 2>&1 | grep -E "^test result|^error|FAILED|panicked|failed"
+      - name: connect_adapter tests
+        working-directory: connect_adapter
+        run: set -o pipefail; cargo test --locked 2>&1 | grep -E "^test result|^error|FAILED|panicked|failed"
+  macos:
+    if: github.event.deleted == false
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: fixed-worker tests + static archive
+        working-directory: platform/fixed-worker
+        run: |
+          set -o pipefail
+          cargo test --locked 2>&1 | grep -E "^test result|^error|FAILED|panicked|failed"
+          cargo rustc --locked --lib --crate-type staticlib
+      - name: swift build + all link tests
+        run: |
+          set -o pipefail
+          swift build --package-path platform/macos -Xlinker -L"$PWD/platform/fixed-worker/target/debug"
+          swift test --package-path platform/macos -Xlinker -L"$PWD/platform/fixed-worker/target/debug" 2>&1 | grep -E "Executed|error:|failed|Test Suite 'All"
