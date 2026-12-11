@@ -13,7 +13,7 @@ let package = Package(
         .systemLibrary(name: "AEGISNodeNative", path: "CBridge"),
         .target(name: "AEGISNodePlatform", dependencies: ["AEGISNodeNative"],
                 path: ".", exclude: ["CBridge", "tests", "LinkTests", "TerminalCLI"],
-                sources: ["NodePlatform.swift", "NodeProofBridge.swift", "MacIdleCPU.swift", "MacResourceSafety.swift", "MacObservationBridge.swift", "MacTerminalSession.swift", "MacKeychainAuthority.swift", "MacTerminalCommand.swift"],
+                sources: ["NodePlatform.swift", "NodeProofBridge.swift", "MacIdleCPU.swift", "MacResourceSafety.swift", "MacObservationBridge.swift", "MacTerminalSession.swift", "MacKeychainAuthority.swift", "MacTerminalCommand.swift", "MacBetaSequence.swift"],
                 linkerSettings: [.linkedLibrary("aegis_node_fixed_worker")]),
         .executableTarget(name: "MacTerminalCLI", dependencies: ["AEGISNodePlatform"], path: "TerminalCLI"),
         .testTarget(name: "MacNativeLinkTests", dependencies: ["AEGISNodePlatform", "AEGISNodeNative"],

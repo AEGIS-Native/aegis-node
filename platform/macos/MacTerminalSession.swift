@@ -250,7 +250,8 @@ private let macSessionCallback: aegis_node_host_callback_v1 = { context, op, inp
 /// Keep use serialized; no native host callback is retained by the session.
 @available(macOS 12.0, *)
 final class MacTerminalSession {
-    private let pointer: UnsafeMutableRawPointer
+    private var pointer: UnsafeMutableRawPointer
+    private let openRequest: Data
     private let context: MacSessionContext
     private let lock = NSLock()
     private var execution: UnsafeMutableRawPointer?
@@ -272,6 +273,7 @@ final class MacTerminalSession {
         }
         guard let opened else { throw NodePlatformError.denied }
         self.pointer = opened
+        self.openRequest = request
         self.context = context
     }
     // Explicit installer operation; caller supplies an already issued
@@ -354,6 +356,25 @@ final class MacTerminalSession {
         case recoveryRequired = 2, originalClaimUnknown = 3, originalLeaseExpired = 4
         case historicalReturnUnknown = 5, interrupted = 6, workerUncertain = 7
         case submissionUnknown = 8
+    }
+    // Only between explicitly selected, successfully submitted beta turns.
+    // Reopen the same verified session via its original pinned input and live
+    // protected record. Retain the native Worker proof and original ledger.
+    // A failed reopen is terminal for this sequence; no mutation is retried.
+    func refreshVerifiedSession() throws {
+        lock.lock(); defer { lock.unlock() }
+        guard execution != nil, context.authority?.executionAllowed() == true,
+              context.authority?.localStopClear() == true else { throw NodePlatformError.denied }
+        let opaque = Unmanaged.passUnretained(context).toOpaque()
+        let opened = withExtendedLifetime(context) {
+            openRequest.withUnsafeBytes { input in
+                aegis_node_macos_session_open_v1(opaque, macSessionCallback,
+                    input.bindMemory(to: UInt8.self).baseAddress, input.count)
+            }
+        }
+        guard let opened else { throw NodePlatformError.denied }
+        aegis_node_macos_session_close_v1(pointer)
+        pointer = opened
     }
     // Actual native run, exactly one owner-pinned mission/claim identity.
     // This method does not mint a local grant, auto-probe, refresh an expired

@@ -120,6 +120,16 @@ public enum MacTerminalCommand {
     }
     public static func run(_ raw: Data, recoveryOnly: Bool = false) -> Int32 {
         guard let r = decode(raw) else { print("INVALID_SELECTION"); return 2 }
+        return runSelected(r, recoveryOnly: recoveryOnly, batch: nil)
+    }
+    public static func runBatch(_ raw: Data) -> Int32 {
+        guard let selection = MacBetaSequence.decode(raw), let r = decode(selection.base) else {
+            print("INVALID_SELECTION"); return 2
+        }
+        return runSelected(r, recoveryOnly: false, batch: selection.turns)
+    }
+    private static func runSelected(_ r: Request, recoveryOnly: Bool,
+                                    batch: [MacBetaSequence.Turn]?) -> Int32 {
         do {
             let authority = try MacKeychainAuthority(keyService: r.keyService, nodeID: r.nodeID,
                 ownerPolicyGeneration: r.ownerPolicyGeneration)
@@ -163,6 +173,17 @@ public enum MacTerminalCommand {
                 diagnosticSequence: r.diagnosticSequence, ownerPolicyGeneration: r.ownerPolicyGeneration,
                 consentAgeMs: r.consentAgeMs, statusAgeMs: r.statusAgeMs, minFreeBytes: r.minFreeBytes,
                 authority: authority)
+            if let batch {
+                return try MacBetaSequence.execute(batch,
+                    refresh: { try session.refreshVerifiedSession() },
+                    run: { turn in
+                        outcome(try session.runOnce(issue: turn.issue, originalKey: turn.key)).0
+                    }, report: { index, code in
+                        // No raw receipts or identifiers in logs. A zero is
+                        // returned only after native exact receipt readback.
+                        print("BETA_TURN_\(index)_EXIT_\(code)")
+                    })
+            }
             let (code,label) = outcome(try session.runOnce(issue: r.issue, originalKey: r.originalKey))
             print(label)
             return code
