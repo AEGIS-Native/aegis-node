@@ -1,0 +1,62 @@
+name: clo-ed25519-probe
+# CLO 2026-12-11 (ATLAS hand-off, Android -107 SIGNING_KEY). Diagnostic only: which exact call of the device-key creation throws on the emulator image.
+# No product build, no APK, no secret, no deploy. GitHub-hosted minutes only. The SDK parts are the sha256-pinned ones of ci/android_pins.json.
+on:
+  push:
+    branches: ['clo/ci-ed25519-probe-**']
+permissions: { contents: read }
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [33, 34, 35]
+    steps:
+      - uses: actions/checkout@v4
+      - name: pinned platform + build-tools (sha256-verified)
+        run: |
+          set -eu
+          SDK=$HOME/probe-sdk; mkdir -p "$SDK" "$HOME/dl"
+          python3 - <<'PY' > "$HOME/pins.tsv"
+          import json
+          for s in json.load(open("ci/android_pins.json"))["sdk"]:
+              if s["dest"].startswith(("platforms/", "build-tools/")):
+                  print("\t".join([s["url"], s["sha256"], s["top"] or "-", s["dest"]]))
+          PY
+          while IFS=$'\t' read -r url sha top dest; do
+            f=$HOME/dl/$(basename "$url")
+            curl -fsSL --proto '=https' --retry 3 --max-time 900 -o "$f" "$url"
+            got=$(sha256sum "$f" | cut -d' ' -f1)
+            [ "$got" = "$sha" ] || { echo "PIN_SHA_MISMATCH $(basename "$url")"; exit 1; }
+            tmp=$(mktemp -d); unzip -q "$f" -d "$tmp"; mkdir -p "$SDK/$(dirname "$dest")"
+            if [ "$top" = - ]; then mv "$tmp" "$SDK/$dest"; else mv "$tmp/$top" "$SDK/$dest"; fi
+            rm -f "$f"; echo "PIN_OK $(basename "$url")"
+          done < "$HOME/pins.tsv"
+          echo "SDK=$SDK" >> "$GITHUB_ENV"
+      - name: compile the probe to a dex
+        run: |
+          set -eu
+          J="$JAVA_HOME_17_X64/bin"; JAR=$(ls "$SDK"/platforms/*/android.jar | head -1); BT=$(ls -d "$SDK"/build-tools/* | head -1)
+          mkdir -p "$RUNNER_TEMP/cls" "$RUNNER_TEMP/dex"
+          "$J/javac" -source 8 -target 8 -Xlint:-options -cp "$JAR" -d "$RUNNER_TEMP/cls" ci/probe/Ed25519Probe.java
+          "$J/java" -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 --lib "$JAR" --min-api 29 --output "$RUNNER_TEMP/dex" $(find "$RUNNER_TEMP/cls" -name '*.class')
+          ls -l "$RUNNER_TEMP/dex"
+      - name: enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+      - name: run the probe on the emulator
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          force-avd-creation: true
+          script: |
+            adb push "$RUNNER_TEMP/dex/classes.dex" /data/local/tmp/probe.dex
+            adb shell "CLASSPATH=/data/local/tmp/probe.dex app_process /system/bin Ed25519Probe" 2>&1 | tee "$RUNNER_TEMP/probe-${{ matrix.api }}.txt" | cut -c1-600
+            adb shell "dumpsys package com.android.conscrypt 2>/dev/null | grep -m2 -E 'versionName|versionCode'; pm list packages --apex-only --show-versioncode 2>/dev/null | grep -i conscrypt" || true
+            grep -q "PROBE DONE" "$RUNNER_TEMP/probe-${{ matrix.api }}.txt"
