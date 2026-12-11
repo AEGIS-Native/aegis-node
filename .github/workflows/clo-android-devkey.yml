@@ -1,0 +1,86 @@
+name: clo-android-devkey
+# CLO 2026-12-11 (ATLAS hand-off, Android -107 SIGNING_KEY). Runs the REAL AndroidExistingDeviceCrypto on the emulator through app_process:
+# the code of this branch must PASS, the code before the fix (b6ceb53d) must FAIL. No APK, no Hub, no secret, no deploy. GitHub-hosted minutes only.
+on:
+  push:
+    branches: ['clo/ci-android-devkey-**']
+permissions: { contents: read }
+jobs:
+  devkey:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [33, 34, 35]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+      - name: exact heads
+        run: |
+          echo "CI_HEAD $(git rev-parse HEAD)"; echo "FIX $(git rev-parse HEAD^)"; echo "BEFORE $(git rev-parse HEAD^^)"
+      - name: pinned platform + build-tools (sha256-verified)
+        run: |
+          set -eu
+          SDK=$HOME/probe-sdk; mkdir -p "$SDK" "$HOME/dl"
+          python3 - <<'PY' > "$HOME/pins.tsv"
+          import json
+          for s in json.load(open("ci/android_pins.json"))["sdk"]:
+              if s["dest"].startswith(("platforms/", "build-tools/")):
+                  print("\t".join([s["url"], s["sha256"], s["top"] or "-", s["dest"]]))
+          PY
+          while IFS=$'\t' read -r url sha top dest; do
+            f=$HOME/dl/$(basename "$url")
+            curl -fsSL --proto '=https' --retry 3 --max-time 900 -o "$f" "$url"
+            got=$(sha256sum "$f" | cut -d' ' -f1)
+            [ "$got" = "$sha" ] || { echo "PIN_SHA_MISMATCH $(basename "$url")"; exit 1; }
+            tmp=$(mktemp -d); unzip -q "$f" -d "$tmp"; mkdir -p "$SDK/$(dirname "$dest")"
+            if [ "$top" = - ]; then mv "$tmp" "$SDK/$dest"; else mv "$tmp/$top" "$SDK/$dest"; fi
+            rm -f "$f"; echo "PIN_OK $(basename "$url")"
+          done < "$HOME/pins.tsv"
+          echo "SDK=$SDK" >> "$GITHUB_ENV"
+      - name: compile the real class with the check, fixed and before, to two dex files
+        shell: bash
+        run: |
+          set -euo pipefail
+          J="$JAVA_HOME_17_X64/bin"; JAR=$(ls "$SDK"/platforms/*/android.jar | head -1); BT=$(ls -d "$SDK"/build-tools/* | head -1)
+          kotlinc -version
+          STDLIB="$(dirname "$(readlink -f "$(command -v kotlinc)")")/../lib/kotlin-stdlib.jar"; ls -l "$STDLIB"
+          mkdir -p "$RUNNER_TEMP/before-src" "$RUNNER_TEMP/out"
+          git show HEAD^^:platform/android/NodePlatform.kt > "$RUNNER_TEMP/before-src/NodePlatform.kt"
+          build() { # name, NodePlatform.kt
+            mkdir -p "$RUNNER_TEMP/$1-cls" "$RUNNER_TEMP/$1-dex"
+            kotlinc -jvm-target 1.8 -cp "$JAR" "$2" platform/android/diagnostics/DeviceKeyOnDeviceCheck.kt -d "$RUNNER_TEMP/$1-cls" 2>&1 | grep -v "^warning:" || true
+            "$J/java" -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 --lib "$JAR" --min-api 29 --output "$RUNNER_TEMP/$1-dex" $(find "$RUNNER_TEMP/$1-cls" -name '*.class') "$STDLIB"
+            cp "$RUNNER_TEMP/$1-dex/classes.dex" "$RUNNER_TEMP/out/$1.dex"; ls -l "$RUNNER_TEMP/out/$1.dex"
+          }
+          build fixed platform/android/NodePlatform.kt
+          build before "$RUNNER_TEMP/before-src/NodePlatform.kt"
+      - name: free disk for the emulator userdata, as REX ne13-emu2 does
+        run: |
+          rm -rf "$HOME/probe-sdk" "$HOME/dl" || true
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift || true
+          df -h / | tail -1
+      - name: enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+      - name: run both on the emulator
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          force-avd-creation: true
+          disk-size: 4096M
+          emulator-boot-timeout: 480
+          script: |
+            adb push "$RUNNER_TEMP/out/fixed.dex" /data/local/tmp/fixed.dex
+            adb push "$RUNNER_TEMP/out/before.dex" /data/local/tmp/before.dex
+            adb shell "CLASSPATH=/data/local/tmp/fixed.dex app_process /system/bin aegis.node.platform.DeviceKeyOnDeviceCheckKt" 2>&1 | cut -c1-400 | tee "$RUNNER_TEMP/fixed.txt"
+            adb shell "CLASSPATH=/data/local/tmp/before.dex app_process /system/bin aegis.node.platform.DeviceKeyOnDeviceCheckKt" 2>&1 | cut -c1-400 | tee "$RUNNER_TEMP/before.txt" || true
+            grep -q "DEVICE_KEY_CHECK PASS" "$RUNNER_TEMP/fixed.txt"
+            grep -q "DEVICE_KEY_CHECK FAIL stage=SIGN" "$RUNNER_TEMP/before.txt"
+            echo "CAN_FAIL_PROVEN fixed=PASS before=FAIL api=${{ matrix.api }}"
