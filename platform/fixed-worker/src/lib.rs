@@ -235,6 +235,42 @@ impl FixedWorkerProbe{
             single_process_contained:true,memory_limit_enforced:true,exact_stop_reap_supported:true})
     }
 }
+// Mac projects actual idle measurements only after successful packaged worker
+// qualification. This is not an Android owner-allocation or a new grant.
+#[cfg(any(target_os="macos",test))]
+fn macos_projection(os:aegis_node_connect_adapter::macos_observation::MacObservation,
+    verified_at:u64,memory_bytes:u64,required:u64,now:u64,day_end:u64)
+    ->Option<aegis_node_connect_adapter::personal_cpu::CpuWorkerEvidence>{
+    use aegis_node_connect_adapter::{node_enrollment::Platform,personal_cpu::{CpuSupply,CpuWorkerEvidence}};
+    let end=os.valid_until_ms().min(day_end);
+    if verified_at==0||now==0||now>JSON_SAFE_MAX||verified_at>os.observed_at_ms()||
+        !os.is_current(now)||end<=now||end>JSON_SAFE_MAX||
+        required!=2_000_000||os.idle_cpu_us()<required||memory_bytes==0||os.free_bytes()<memory_bytes{return None;}
+    Some(CpuWorkerEvidence{platform:Platform::Macos,observed_at_ms:os.observed_at_ms(),
+        valid_until_ms:end,supply:CpuSupply::MeasuredIdle{idle_cpu_us:os.idle_cpu_us()},
+        enforced_cpu_us:required,single_process_contained:true,memory_limit_enforced:true,
+        exact_stop_reap_supported:true})
+}
+#[cfg(target_os="macos")]
+impl FixedWorkerProbe{
+    /// Process-local proof: same trusted image, same memory limit and
+    /// current ledger window. Fresh OS observation must follow qualification.
+    pub fn macos_evidence(&mut self,dir:&Path,memory_bytes:u64,required:u64,
+        os:aegis_node_connect_adapter::macos_observation::MacObservation,
+        now:u64,day_start:u64,day_end:u64)
+        ->Option<aegis_node_connect_adapter::personal_cpu::CpuWorkerEvidence>{
+        if memory_bytes!=self.memory_bytes||self.allocation.is_some()||
+            !self.reusable(now,day_start,day_end){self.invalidate();return None;}
+        let Some(worker)=trusted_worker(dir)else{self.invalidate();return None;};
+        let Ok(m)=std::fs::metadata(&worker)else{self.invalidate();return None;};
+        if worker!=self.worker_path||m.dev()!=self.worker_dev||m.ino()!=self.worker_ino||
+            m.len()!=self.worker_len||(m.mtime(),m.mtime_nsec())!=self.worker_mtime||
+            (m.ctime(),m.ctime_nsec())!=self.worker_ctime{self.invalidate();return None;}
+        let e=macos_projection(os,self.verified_at_ms,memory_bytes,required,now,day_end)?;
+        self.last_projection_ms=now;
+        Some(e)
+    }
+}
 pub fn probe_fixed_worker(dir:&Path,memory_bytes:u64,diagnostic_budget_cpu_us:u64,
     mut clock:impl FnMut()->u64,mut safe:impl FnMut()->bool)->ProbeOutcome{
     use ProbeOutcome::*;
@@ -318,6 +354,24 @@ where T:aegis_node_connect_adapter::session_transport::SessionTransport,
 mod tests{
     use super::*;
     #[test]fn same_fixed_digest_as_linux(){assert!(compute(Instant::now()+Duration::from_secs(10)));}
+    #[test]fn macos_projection_never_substitutes_budget_for_idle_or_extends_freshness(){
+        use aegis_node_connect_adapter::{macos_observation::MacObservation,node_enrollment::Platform,
+            platform_consent::PlatformSafety,personal_cpu::CpuSupply};
+        let safety=PlatformSafety{platform:Platform::Macos,observed_at_ms:1000,valid_until_ms:2000,
+            execution_allowed:Some(true),owner_priority_clear:Some(true),power_thermal_safe:Some(true),
+            local_stop_clear:Some(true)};
+        let sample=|idle|MacObservation::checked(idle,1000,2000,8192,4096,safety,1100).unwrap();
+        let os=sample(2_500_000);
+        let e=macos_projection(os,999,4096,2_000_000,1100,1500).unwrap();
+        assert_eq!(e.supply,CpuSupply::MeasuredIdle{idle_cpu_us:2_500_000});
+        assert_eq!(e.valid_until_ms,1500);assert_eq!(e.enforced_cpu_us,2_000_000);
+        assert!(macos_projection(os,1001,4096,2_000_000,1100,1500).is_none());
+        assert!(macos_projection(os,999,8193,2_000_000,1100,1500).is_none());
+        assert!(macos_projection(os,999,4096,1_000_000,1100,1500).is_none());
+        assert!(macos_projection(sample(1_999_999),999,4096,2_000_000,1100,1500).is_none());
+        assert!(macos_projection(os,999,4096,2_000_000,1500,1500).is_none());
+        assert!(macos_projection(os,999,4096,2_000_000,2000,3000).is_none());
+    }
     #[test]fn diagnostic_cannot_start_without_explicit_budget_or_consent(){
         let missing=Path::new("/nonexistent-aegis-test-worker");
         assert!(matches!(probe_fixed_worker(missing,16*1024*1024,3_999_999,

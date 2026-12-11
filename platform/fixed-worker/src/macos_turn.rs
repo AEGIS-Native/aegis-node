@@ -1,6 +1,6 @@
-//! Mac terminal host composition, inspection only until device acceptance.
-//! Reuse existing store, platform safety, typed worker evidence and Connect
-//! receipt recovery. No new authority, credentials, claim, submit or timer.
+//! Mac terminal host composition. Inspection and trusted typed execution
+//! adapters only; no public executable entry or new authority, credentials,
+//! transport, scheduler or retry. Device acceptance remains mandatory.
 use aegis_node_connect_adapter::{node_enrollment::{EnrollmentBinding,Platform},
     personal_cpu::{cpu_inputs,CpuWorkerEvidence,CpuSupply},
     platform_consent::PlatformSafety,macos_observation::MacObservation};
@@ -57,6 +57,92 @@ pub fn inspect(device:&CpuTimeDevice,binding:&EnrollmentBinding,
         Ok(_)=>NoCapacity,
         Err(_)=>Unavailable,
     }
+}
+
+// The trusted installer must supply the recovered enrolled binding and
+// independently authenticated STANDARD session, owner consent, live OS
+// safety and an actual completed diagnostic proof. No auto-probe or reset.
+#[cfg(target_os="macos")]
+pub fn claim_selected<T,S,P>(
+    session:&aegis_node_connect_adapter::ConnectSession<T>,device:&mut CpuTimeDevice,
+    selected:&aegis_node_connect_adapter::CpuTimeOpportunity,pinned_issue:&str,key:&str,
+    binding:&EnrollmentBinding,status:&aegis_node_connect_adapter::node_enrollment::StatusEvidence,
+    consent:S,safety:P,consent_age_ms:u64,status_age_ms:u64,
+    probe:&mut crate::FixedWorkerProbe,dir:&std::path::Path,memory_bytes:u64,
+    mut observe:impl FnMut()->Option<MacObservation>,clock:impl FnMut()->u64,
+)->Result<aegis_node_connect_adapter::CpuTimeClaimedLease,aegis_node_connect_adapter::BridgeError>
+where T:aegis_node_connect_adapter::session_transport::SessionTransport,
+    S:aegis_node_connect_adapter::device_authority::DeviceConsentSource,
+    P:aegis_node_connect_adapter::platform_consent::PlatformSafetySource{
+    use aegis_node_connect_adapter::{BridgeError,personal_execution};
+    // Preserve the Mac inspection recovery-first boundary. A prior candidate
+    // is not proof of submission, and cannot be silently dropped.
+    if binding.platform!=Platform::Macos||device.pending_claim().is_some()||
+        !device.unresolved().is_empty()||!device.recovery_candidates()?.is_empty(){
+        return Err(BridgeError::Envelope);
+    }
+    let (start,end)=(device.starts_at_ms(),device.expires_at_ms());
+    let clock=std::cell::RefCell::new(clock);
+    let result=personal_execution::claim_personal_selected(session,device,selected,pinned_issue,key,binding,status,
+        consent,safety,consent_age_ms,status_age_ms,
+        ||{
+            let os=observe()?;
+            let now=clock.borrow_mut()();
+            probe.macos_evidence(dir,memory_bytes,selected.required_cpu_us(),os,now,start,end)
+        },||clock.borrow_mut()());
+    if result.is_err(){probe.invalidate();}
+    result
+}
+
+/// Execute the original held attempt only via the common durable CPU
+/// supervisor, with fresh measured idle and the exact qualified worker.
+#[cfg(target_os="macos")]
+pub fn execute_held<T,A,S,P>(
+    session:&aegis_node_connect_adapter::ConnectSession<T>,device:&mut CpuTimeDevice,key:&str,
+    attempt:aegis_node_core::Attempt,binding:EnrollmentBinding,
+    status:aegis_node_connect_adapter::node_enrollment::StatusEvidence,
+    mut local:A,consent:S,safety:P,consent_age_ms:u64,status_age_ms:u64,
+    probe:&mut crate::FixedWorkerProbe,dir:&std::path::Path,memory_bytes:u64,os:MacObservation,
+)->Result<aegis_node_core::cpu_supervisor::CpuProgress,aegis_node_connect_adapter::BridgeError>
+where T:aegis_node_connect_adapter::session_transport::SessionTransport,
+    A:aegis_node_connect_adapter::LocalAuthority,
+    S:aegis_node_connect_adapter::device_authority::DeviceConsentSource,
+    P:aegis_node_connect_adapter::platform_consent::PlatformSafetySource{
+    use aegis_node_connect_adapter::{BridgeError,personal_execution};
+    use aegis_node_core::cpu_supervisor::{CpuProgress,CpuWorkerResult};
+    if binding.platform!=Platform::Macos||attempt.reservation.ai_tokens!=0{
+        probe.invalidate();return Err(BridgeError::Envelope);
+    }
+    let now=local.now_ms();
+    let evidence=probe.macos_evidence(dir,memory_bytes,attempt.reservation.compute_units,os,
+        now,device.starts_at_ms(),device.expires_at_ms());
+    if evidence.is_none(){probe.invalidate();return Err(BridgeError::Envelope);}
+    let result=personal_execution::execute_personal_held(session,device,key,attempt,binding,status,
+        local,consent,safety,consent_age_ms,status_age_ms,evidence,
+        |a,now,deadline,safe|{
+            if a.reservation.ai_tokens!=0{return CpuWorkerResult::ProvenStopped;}
+            crate::run_bounded(dir,a.reservation.compute_units,now,deadline,memory_bytes,safe).0
+        });
+    if !matches!(&result,Ok(CpuProgress::Candidate(_))){probe.invalidate();}
+    result
+}
+
+/// Return only the exact durable fixed-workload candidate using the
+/// original key and separately refreshed authority. No receipt replay.
+#[cfg(target_os="macos")]
+pub fn dispatch_candidate<T,A,S,P>(
+    session:&aegis_node_connect_adapter::ConnectSession<T>,device:&CpuTimeDevice,
+    candidate:&aegis_node_core::Candidate,key:&str,binding:EnrollmentBinding,
+    status:aegis_node_connect_adapter::node_enrollment::StatusEvidence,
+    local:A,consent:S,safety:P,consent_age_ms:u64,status_age_ms:u64,
+)->Result<aegis_node_connect_adapter::ReturnState,aegis_node_connect_adapter::BridgeError>
+where T:aegis_node_connect_adapter::session_transport::SessionTransport,
+    A:aegis_node_connect_adapter::LocalAuthority,
+    S:aegis_node_connect_adapter::device_authority::DeviceConsentSource,
+    P:aegis_node_connect_adapter::platform_consent::PlatformSafetySource{
+    if binding.platform!=Platform::Macos{return Err(aegis_node_connect_adapter::BridgeError::Envelope);}
+    aegis_node_connect_adapter::personal_execution::dispatch_personal_candidate(session,device,candidate,key,
+        &crate::artifact(),&[],binding,status,local,consent,safety,consent_age_ms,status_age_ms)
 }
 
 #[cfg(test)]
