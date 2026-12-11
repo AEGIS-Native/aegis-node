@@ -4,30 +4,18 @@
 //! retry; Swift/installer must supply existing live authority sources.
 use aegis_node_connect_adapter::{BridgeError,LocalAuthority,device_authority::{DeviceIdentity,DeviceConsentSource},
     platform_consent::PlatformSafetySource,macos_observation::MacObservation,
-    macos_session::VerifiedMacSession};
+    macos_session::{VerifiedMacSession,ProtectedDirectoryIdentity,open_protected_ledger}};
 use aegis_node_core::device::store::CpuTimeDevice;
-use std::{path::{Path,PathBuf},fs,os::unix::fs::MetadataExt};
+use std::path::{Path,PathBuf};
+#[cfg(test)]
+use std::fs;
 use crate::{FixedWorkerProbe,macos_turn::{self,TurnOutcome}};
 
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
-struct DirectoryIdentity{dev:u64,ino:u64,uid:u32}
-fn protected_directory(path:&Path)->Option<DirectoryIdentity>{
-    if !path.is_absolute()||path.canonicalize().ok()?.as_path()!=path{return None;}
-    let m=fs::symlink_metadata(path).ok()?;
-    if !m.is_dir()||m.uid()!=unsafe{libc::geteuid()}||m.mode()&0o077!=0{return None;}
-    for p in path.ancestors(){
-        let d=fs::symlink_metadata(p).ok()?;
-        if !d.is_dir()||d.mode()&0o022!=0||(d.uid()!=0&&d.uid()!=m.uid()){return None;}
-    }
-    Some(DirectoryIdentity{dev:m.dev(),ino:m.ino(),uid:m.uid()})
+fn protected_directory(path:&Path)->Option<ProtectedDirectoryIdentity>{
+    aegis_node_connect_adapter::macos_session::protected_directory(path,unsafe{libc::geteuid()})
 }
-
-fn open_existing(path:&Path,node:&str)->Result<(CpuTimeDevice,DirectoryIdentity),BridgeError>{
-    let identity=protected_directory(path).ok_or(BridgeError::Envelope)?;
-    // Never call create or repair, even if an existing snapshot is absent.
-    let device=CpuTimeDevice::open(path)?;
-    if protected_directory(path)!=Some(identity)||device.node_id()!=node{return Err(BridgeError::Envelope);}
-    Ok((device,identity))
+fn open_existing(path:&Path,node:&str)->Result<(CpuTimeDevice,ProtectedDirectoryIdentity),BridgeError>{
+    open_protected_ledger(path,node,unsafe{libc::geteuid()})
 }
 
 /// Trusted installer entry, not a command line grant issuer. The probe can
@@ -35,7 +23,7 @@ fn open_existing(path:&Path,node:&str)->Result<(CpuTimeDevice,DirectoryIdentity)
 /// evidence struct can be substituted. The original device lock is retained
 /// until this host is dropped, including while submitting an exact result.
 pub struct MacTerminalHost{
-    store:PathBuf,store_identity:DirectoryIdentity,identity:DeviceIdentity,
+    store:PathBuf,store_identity:ProtectedDirectoryIdentity,identity:DeviceIdentity,
     device:CpuTimeDevice,probe:FixedWorkerProbe,
     native_dir:PathBuf,memory_bytes:u64,daily_cpu_us:u64,
 }

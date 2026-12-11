@@ -36,6 +36,10 @@ typedef int32_t (*aegis_node_host_callback_v1)(void *,uint32_t,const uint8_t *,s
 int32_t aegis_node_macos_record_import_v1(void *,aegis_node_host_callback_v1,const uint8_t *,size_t,const uint8_t *,size_t);
 void *aegis_node_macos_session_open_v1(void *,aegis_node_host_callback_v1,const uint8_t *,size_t);
 int32_t aegis_node_macos_session_read_v1(void *,const uint8_t *,size_t,uint64_t);
+/* Advisory existing-ledger preflight only. -1 denies; 1 unresolved worker,
+ * 2 held claim, 3 return recovery, 4 capacity unavailable, 5 allocation
+ * eligible for further live observation. No execution permission. */
+int32_t aegis_node_macos_session_preflight_v1(void *,void *,aegis_node_host_callback_v1,const uint8_t *,size_t);
 void aegis_node_macos_session_close_v1(void *);
 #ifdef __cplusplus
 }

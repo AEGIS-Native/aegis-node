@@ -41,6 +41,28 @@ fn private_file(path:&Path)->Option<FileIdentity>{
         mtime:(m.mtime(),m.mtime_nsec()),ctime:(m.ctime(),m.ctime_nsec())})
 }
 
+// Shared by the Swift preflight and the actual fixed-worker Terminal
+// host. Same owner/canonical directory boundary; no initialization.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct ProtectedDirectoryIdentity{dev:u64,ino:u64,uid:u32}
+pub fn protected_directory(path:&Path,uid:u32)->Option<ProtectedDirectoryIdentity>{
+    if !path.is_absolute()||path.canonicalize().ok()?.as_path()!=path{return None;}
+    let m=fs::symlink_metadata(path).ok()?;
+    if !m.is_dir()||m.uid()!=uid||m.mode()&0o077!=0{return None;}
+    for p in path.ancestors(){
+        let d=fs::symlink_metadata(p).ok()?;
+        if !d.is_dir()||d.mode()&0o022!=0||(d.uid()!=0&&d.uid()!=uid){return None;}
+    }
+    Some(ProtectedDirectoryIdentity{dev:m.dev(),ino:m.ino(),uid})
+}
+pub fn open_protected_ledger(path:&Path,node:&str,uid:u32)
+    ->Result<(aegis_node_core::device::store::CpuTimeDevice,ProtectedDirectoryIdentity),BridgeError>{
+    let identity=protected_directory(path,uid).ok_or(BridgeError::Envelope)?;
+    let device=aegis_node_core::device::store::CpuTimeDevice::open(path)?;
+    if protected_directory(path,uid)!=Some(identity)||device.node_id()!=node{return Err(BridgeError::Envelope);}
+    Ok((device,identity))
+}
+
 pub struct MacTransport{inner:ConnectTransport,path:PathBuf,file:FileIdentity,agent:String,origin:String}
 impl MacTransport{
     fn check(&self)->Result<(),TransportError>{
@@ -300,6 +322,51 @@ pub unsafe extern "C" fn aegis_node_macos_session_read_v1(session:*mut c_void,is
         Ok(Some(_))=>0,_=>-1
     }
 }
+// Advisory only: reuse the existing locked store, exact allocated window
+// and receipt verifier. Never creates a ledger, qualifies a Worker, claims
+// or grants execution. The actual host independently rechecks all gates.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Preflight{store_dir:PathBuf,daily_cpu_us:u64}
+fn preflight(s:&VerifiedMacSession,host:Host,raw:&[u8])->Result<i32,BridgeError>{
+    let r:Preflight=serde_json::from_slice(raw).map_err(|_|BridgeError::Envelope)?;
+    let now=host.clock_ms();
+    if verified_status_deadline(&s.binding,&s.status,60_000,now).is_none(){return Err(BridgeError::Envelope);}
+    s.session.transport.check()?;
+    let (device,_)=open_protected_ledger(&r.store_dir,&s.binding.identity.node,s.session.transport.file.uid)?;
+    if !device.unresolved().is_empty(){return Ok(1);}
+    if device.pending_claim().is_some(){return Ok(2);}
+    let failed=std::cell::Cell::new(false);
+    let pending=s.pending_returns(&device,|b|{
+        // Existing trusted CryptoKit SHA256 callback. A missing or oversized
+        // response must never turn an invalid receipt into completion.
+        match host.op(2,b,32).ok().and_then(|v|v.try_into().ok()){
+            Some(d)=>d,None=>{failed.set(true);[0;32]}
+        }
+    })?;
+    if failed.get(){return Err(BridgeError::Envelope);}
+    if !pending.is_empty(){return Ok(3);}
+    if !device.matches_allocated_day(device.starts_at_ms(),device.expires_at_ms(),r.daily_cpu_us){
+        return Err(BridgeError::Envelope);
+    }
+    let now=host.clock_ms();
+    if verified_status_deadline(&s.binding,&s.status,60_000,now).is_none(){return Err(BridgeError::Envelope);}
+    if device.remaining_cpu_us()<2_000_000||device.new_lease_slots(now)?==0{return Ok(4);}
+    Ok(5) // Existing allocation eligible for further physical observation.
+}
+/// Safety: valid exclusive session pointer and synchronous host callbacks;
+/// no callback is retained, and no mutation is initiated at the Hub.
+#[no_mangle]
+pub unsafe extern "C" fn aegis_node_macos_session_preflight_v1(session:*mut c_void,context:*mut c_void,
+    call:Option<Call>,request:*const u8,n:usize)->i32{
+    if session.is_null()||context.is_null()||request.is_null()||!(1..=4096).contains(&n){return -1;}
+    let Some(call)=call else{return -1;};
+    let s=unsafe{&*session.cast::<VerifiedMacSession>()};
+    let raw=unsafe{std::slice::from_raw_parts(request,n)};
+    match catch_unwind(AssertUnwindSafe(||preflight(s,Host{context,call},raw))){
+        Ok(Ok(v))=>v,_=>-1
+    }
+}
 /// Safety: exclusively owned pointer returned by open, called exactly once.
 #[no_mangle]
 pub unsafe extern "C" fn aegis_node_macos_session_close_v1(session:*mut c_void){
@@ -428,6 +495,8 @@ mod tests{
         let p=unsafe{aegis_node_macos_session_open_v1((&mut ctx as *mut u8).cast(),Some(no_call),raw.as_ptr(),raw.len())};
         assert!(p.is_null());
         assert_eq!(unsafe{aegis_node_macos_session_read_v1(p,raw.as_ptr(),raw.len(),100)},-1);
+        assert_eq!(unsafe{aegis_node_macos_session_preflight_v1(p,(&mut ctx as *mut u8).cast(),
+            Some(no_call),raw.as_ptr(),raw.len())},-1);
         unsafe{aegis_node_macos_session_close_v1(p);}
     }
 }

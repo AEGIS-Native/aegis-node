@@ -149,6 +149,7 @@ private let macSessionCallback: aegis_node_host_callback_v1 = { context, op, inp
 @available(macOS 12.0, *)
 final class MacTerminalSession {
     private let pointer: UnsafeMutableRawPointer
+    private let context: MacSessionContext
     private let lock = NSLock()
     init(keyService: String, origin: String, ownerID: String, agentID: String, nodeID: String,
          handle: String, runtime: String, script: String, credentialFile: String) throws {
@@ -168,6 +169,7 @@ final class MacTerminalSession {
         }
         guard let opened else { throw NodePlatformError.denied }
         self.pointer = opened
+        self.context = context
     }
     // Explicit installer operation; caller supplies an already issued
     // combined record in memory, never a command-line argument or log.
@@ -195,6 +197,42 @@ final class MacTerminalSession {
         guard rc == 0 else { throw NodePlatformError.denied }
     }
     deinit { aegis_node_macos_session_close_v1(pointer) }
+    enum Preparation {
+        case recoverWorker, recoverClaim, recoverReturn, noCapacity
+        case observed(MacObservationBridge.Observation)
+    }
+    // Connect the real Terminal's verified session to the original native
+    // ledger and existing OS observation bridge. This is advisory only:
+    // an eligible allocation and physical idle do not qualify a Worker.
+    func prepareTurn(storeDir: String, dailyCPUUs: UInt64, policy: MacResourceSafety.Policy,
+                     executionAllowed: () -> Bool?, ownerPriorityClear: () -> Bool?,
+                     localStopClear: () -> Bool?) throws -> Preparation {
+        let request = try JSONSerialization.data(withJSONObject: [
+            "store_dir": storeDir, "daily_cpu_us": dailyCPUUs
+        ])
+        guard (1...4096).contains(request.count) else { throw NodePlatformError.denied }
+        lock.lock(); defer { lock.unlock() }
+        let opaque = Unmanaged.passUnretained(context).toOpaque()
+        let result = withExtendedLifetime(context) {
+            request.withUnsafeBytes { input in
+                aegis_node_macos_session_preflight_v1(pointer, opaque, macSessionCallback,
+                    input.bindMemory(to: UInt8.self).baseAddress, input.count)
+            }
+        }
+        switch result {
+        case 1: return .recoverWorker
+        case 2: return .recoverClaim
+        case 3: return .recoverReturn
+        case 4: return .noCapacity
+        case 5:
+            guard let os = MacObservationBridge.observe(policy: policy,
+                executionAllowed: executionAllowed, ownerPriorityClear: ownerPriorityClear,
+                localStopClear: localStopClear), os.idleCPUUs >= 2_000_000
+            else { return .noCapacity }
+            return .observed(os)
+        default: throw NodePlatformError.denied
+        }
+    }
     // No raw mission, bearer, receipt or grant returned through this bridge.
     // Actual claim/execute/dispatch use VerifiedMacSession in the Rust host.
     func readExact(issue: String) throws {
