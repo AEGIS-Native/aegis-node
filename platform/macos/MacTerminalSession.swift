@@ -64,10 +64,27 @@ private final class NodeStatusRead: NSObject, URLSessionDataDelegate, @unchecked
     }
 }
 
+// Only the trusted installer may supply these methods. Implementations
+// must reread protected owner policy, not echo requested identity/lease or
+// use an ordinary UI flag. No default implementation grants permission.
+// Stop is independent of the session mutex and must be visible while a
+// synchronous turn is active.
+@available(macOS 12.0, *)
+protocol MacInstallerAuthority: AnyObject {
+    func readProtectedConsent(_ lookup: Data) -> Data?
+    func readProtectedGrant(_ lookup: Data) -> Data?
+    func separatelyApprovedDiagnostic(_ lookup: Data) -> Bool
+    func currentResourcePolicy() -> MacResourceSafety.Policy?
+    func executionAllowed() -> Bool?
+    func ownerPriorityClear() -> Bool?
+    func localStopClear() -> Bool?
+}
+
 @available(macOS 12.0, *)
 private final class MacSessionContext {
     let crypto: MacDeviceCrypto
     let origin: String
+    var authority: MacInstallerAuthority?
     init(crypto: MacDeviceCrypto, origin: String) {
         self.crypto = crypto
         self.origin = origin
@@ -76,6 +93,29 @@ private final class MacSessionContext {
         let t = Date().timeIntervalSince1970 * 1000
         guard t.isFinite, t >= 1, t < Double(MacIdleCPU.jsonMax) else { return nil }
         return UInt64(t)
+    }
+    func liveSafety() -> Data? {
+        guard let a = authority, let policy = a.currentResourcePolicy(),
+              a.executionAllowed() == true, a.ownerPriorityClear() == true,
+              a.localStopClear() == true, let s = MacResourceSafety.observe(),
+              let now = Self.clock(), MacResourceSafety.permits(s, policy, nowMs: now),
+              s.observedAtMs < MacIdleCPU.jsonMax - 1000 else { return nil }
+        return try? JSONSerialization.data(withJSONObject: [
+            "observed_at_ms": s.observedAtMs, "valid_until_ms": s.observedAtMs + 1000,
+            "execution_allowed": true, "owner_priority_clear": true,
+            "power_thermal_safe": true, "local_stop_clear": true
+        ])
+    }
+    func liveObservation() -> Data? {
+        guard let a = authority, let policy = a.currentResourcePolicy(),
+              let sample = MacObservationBridge.observe(policy: policy,
+                executionAllowed: { a.executionAllowed() },
+                ownerPriorityClear: { a.ownerPriorityClear() },
+                localStopClear: { a.localStopClear() }) else { return nil }
+        return try? JSONSerialization.data(withJSONObject: [
+            "idle_cpu_us": sample.idleCPUUs, "free_bytes": sample.freeBytes,
+            "observed_at_ms": sample.observedAtMs, "valid_until_ms": sample.validUntilMs
+        ])
     }
     func status(_ raw: Data) throws -> Data {
         // Same read-only identity.node.status wire as Android/Connect.
@@ -109,7 +149,8 @@ private final class MacSessionContext {
 
 @available(macOS 12.0, *)
 private let macSessionCallback: aegis_node_host_callback_v1 = { context, op, input, count, output, capacity in
-    guard let context, count >= 0, count <= (op == 6 ? 16384 : 4096),
+    let inputLimit = op == 2 ? 262144 : (op == 6 ? 16384 : 4096)
+    guard let context, count >= 0, count <= inputLimit,
           capacity >= 0, capacity <= 16384 else { return -1 }
     let host = Unmanaged<MacSessionContext>.fromOpaque(context).takeUnretainedValue()
     var raw: Data
@@ -123,6 +164,11 @@ private let macSessionCallback: aegis_node_host_callback_v1 = { context, op, inp
             try host.crypto.addValidatedEnrollmentRecord(raw)
             return 0
         }
+        if op == 34 {
+            guard count > 0, capacity == 0,
+                  host.authority?.separatelyApprovedDiagnostic(raw) == true else { return -1 }
+            return 0
+        }
         guard let output else { return -1 }
         var result: Data
         switch op {
@@ -134,6 +180,18 @@ private let macSessionCallback: aegis_node_host_callback_v1 = { context, op, inp
             result = withUnsafeBytes(of: &now) { Data($0) }
         case 8 where count == 0 && capacity == 16384: result = try host.crypto.loadEnrollmentRecord()
         case 9 where count > 0 && capacity == 16384: result = try host.status(raw)
+        case 30 where count > 0 && capacity == 4096:
+            guard let data = host.authority?.readProtectedConsent(raw) else { return -1 }
+            result = data
+        case 31 where capacity == 4096:
+            guard let data = host.liveSafety() else { return -1 }
+            result = data
+        case 32 where capacity == 4096:
+            guard let data = host.liveObservation() else { return -1 }
+            result = data
+        case 33 where count > 0 && capacity == 4096:
+            guard let data = host.authority?.readProtectedGrant(raw) else { return -1 }
+            result = data
         default: return -1
         }
         defer { result.resetBytes(in: 0..<result.count) }
@@ -151,6 +209,7 @@ final class MacTerminalSession {
     private let pointer: UnsafeMutableRawPointer
     private let context: MacSessionContext
     private let lock = NSLock()
+    private var execution: UnsafeMutableRawPointer?
     init(keyService: String, origin: String, ownerID: String, agentID: String, nodeID: String,
          handle: String, runtime: String, script: String, credentialFile: String) throws {
         let crypto = try MacDeviceCrypto(service: keyService, nodeID: nodeID)
@@ -196,7 +255,78 @@ final class MacTerminalSession {
         }
         guard rc == 0 else { throw NodePlatformError.denied }
     }
-    deinit { aegis_node_macos_session_close_v1(pointer) }
+    deinit {
+        if let execution { aegis_node_macos_terminal_close_v1(execution) }
+        aegis_node_macos_session_close_v1(pointer)
+    }
+
+    // Explicit separate diagnostic qualification, never implicit on Start,
+    // status or retry. The native host preserves the reservation and owns
+    // the real worker proof + original locked ledger.
+    func qualifyExecution(storeDir: String, nativeDir: String, memoryBytes: UInt64,
+                          dailyCPUUs: UInt64, diagnosticCPUUs: UInt64,
+                          ownerPolicyGeneration: UInt64, consentAgeMs: UInt64,
+                          statusAgeMs: UInt64, minFreeBytes: UInt64,
+                          authority: MacInstallerAuthority) throws {
+        let request = try JSONSerialization.data(withJSONObject: [
+            "store_dir": storeDir, "native_dir": nativeDir, "memory_bytes": memoryBytes,
+            "daily_cpu_us": dailyCPUUs, "diagnostic_cpu_us": diagnosticCPUUs,
+            "owner_policy_generation": ownerPolicyGeneration, "consent_age_ms": consentAgeMs,
+            "status_age_ms": statusAgeMs, "min_free_bytes": minFreeBytes
+        ])
+        guard (1...4096).contains(request.count) else { throw NodePlatformError.denied }
+        lock.lock(); defer { lock.unlock() }
+        guard execution == nil else { throw NodePlatformError.denied }
+        context.authority = authority
+        let opaque = Unmanaged.passUnretained(context).toOpaque()
+        let opened = withExtendedLifetime(context) {
+            request.withUnsafeBytes { input in
+                aegis_node_macos_terminal_qualify_v1(pointer, opaque, macSessionCallback,
+                    input.bindMemory(to: UInt8.self).baseAddress, input.count)
+            }
+        }
+        guard let opened else { context.authority = nil; throw NodePlatformError.denied }
+        execution = opened
+    }
+
+    enum TurnResult: Int32 {
+        case submittedForReview = 0, historicalReturnConfirmed = 1
+        case recoveryRequired = 2, originalClaimUnknown = 3, originalLeaseExpired = 4
+        case historicalReturnUnknown = 5, interrupted = 6, workerUncertain = 7
+        case submissionUnknown = 8
+    }
+    // Actual native run, exactly one owner-pinned mission/claim identity.
+    // This method does not mint a local grant, auto-probe, refresh an expired
+    // session, loop, or retry an uncertain return.
+    func runOnce(issue: String, originalKey: String) throws -> TurnResult {
+        let request = try JSONSerialization.data(withJSONObject: [
+            "issue": issue, "key": originalKey
+        ])
+        guard (1...4096).contains(request.count) else { throw NodePlatformError.denied }
+        lock.lock(); defer { lock.unlock() }
+        guard let execution, context.authority != nil else { throw NodePlatformError.denied }
+        let opaque = Unmanaged.passUnretained(context).toOpaque()
+        let rc = withExtendedLifetime(context) {
+            request.withUnsafeBytes { input in
+                aegis_node_macos_terminal_run_v1(execution, pointer, opaque, macSessionCallback,
+                    input.bindMemory(to: UInt8.self).baseAddress, input.count)
+            }
+        }
+        guard let result = TurnResult(rawValue: rc) else { throw NodePlatformError.denied }
+        return result
+    }
+    // Installer's localStopClear must already be false independently of this
+    // lock for an active turn. This invalidates proof and releases the held
+    // ledger only after the synchronized call has returned.
+    func closeExecutionAfterStop() {
+        lock.lock(); defer { lock.unlock() }
+        if let execution {
+            aegis_node_macos_terminal_pause_v1(execution)
+            aegis_node_macos_terminal_close_v1(execution)
+        }
+        execution = nil
+        context.authority = nil
+    }
     enum Preparation {
         case recoverWorker, recoverClaim, recoverReturn, noCapacity
         case observed(MacObservationBridge.Observation)
@@ -212,6 +342,7 @@ final class MacTerminalSession {
         ])
         guard (1...4096).contains(request.count) else { throw NodePlatformError.denied }
         lock.lock(); defer { lock.unlock() }
+        guard execution == nil else { throw NodePlatformError.denied }
         let opaque = Unmanaged.passUnretained(context).toOpaque()
         let result = withExtendedLifetime(context) {
             request.withUnsafeBytes { input in
