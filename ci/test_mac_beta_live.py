@@ -1,4 +1,5 @@
 import unittest
+from types import SimpleNamespace
 import os
 import io
 import json
@@ -140,5 +141,22 @@ class ClosedDiagnostics(unittest.TestCase):
                     self.assertIsNone(req.get_header("Authorization"))
         with patch.dict(os.environ,{"GITHUB_SHA":"invalid"}):
             with self.assertRaises(ValueError): b.client_user_agent()
+
+class NativeBatchDiagnostics(unittest.TestCase):
+    def test_reports_closed_native_denial_not_secret(self):
+        result=SimpleNamespace(returncode=4,stdout=b"PRIVATE_SENTINEL\nDENIED_OR_RECOVERY_REQUIRED\nBETA_TURN_1_EXIT_999\n")
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(b.report_batch(result),[])
+        self.assertEqual(out.getvalue().splitlines(),[
+            "BETA_NATIVE_DENIED_OR_RECOVERY_REQUIRED","BETA_NATIVE_BATCH_EXIT_4",
+            "BETA_NATIVE_NO_TURN_RESULT"])
+    def test_preserves_exact_turn_receipts(self):
+        result=SimpleNamespace(returncode=11,stdout=b"BETA_TURN_1_EXIT_0\nBETA_TURN_2_EXIT_11\n")
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(b.report_batch(result),["BETA_TURN_1_EXIT_0","BETA_TURN_2_EXIT_11"])
+        self.assertEqual(out.getvalue().splitlines(),[
+            "BETA_TURN_1_EXIT_0","BETA_TURN_2_EXIT_11","BETA_NATIVE_BATCH_EXIT_11"])
 
 if __name__=="__main__": unittest.main()

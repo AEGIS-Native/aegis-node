@@ -245,6 +245,39 @@ def policy(cfg, record, service, at):
             "execution_allowed":True,"owner_priority_clear":True,"local_stop_clear":True,
             "resource_policy":{k:cfg[k] for k in ("require_ac","min_battery_percent","min_free_bytes","allow_low_power")}}
 
+# Exact closed labels already emitted by the native Terminal; never relay
+# arbitrary stdout/stderr. No claim is inferred from missing turn markers.
+NATIVE_LABELS = frozenset({
+    "INVALID_SELECTION", "OWNER_POLICY_DENIED", "DENIED_OR_RECOVERY_REQUIRED",
+    "SUBMITTED_FOR_REVIEW", "HISTORICAL_RETURN_CONFIRMED", "RECOVERY_REQUIRED",
+    "ORIGINAL_CLAIM_UNKNOWN", "ORIGINAL_LEASE_EXPIRED", "HISTORICAL_RETURN_UNKNOWN",
+    "INTERRUPTED", "WORKER_UNCERTAIN", "SUBMISSION_UNKNOWN",
+    "ORIGINAL_CLAIM_HELD", "NOTHING_PENDING",
+})
+NATIVE_TURN_CODES = frozenset({0,2,3,4,10,11,12,13,14,15,16,17,18,19})
+
+def report_batch(result):
+    # Preserve the existing native sequence's closed receipts and exit code.
+    # An exception before the first report may be qualification OR a turn
+    # that failed before producing a result; report uncertainty, not a guess.
+    statuses=[]
+    for line in result.stdout.decode("ascii",errors="replace").splitlines():
+        if line in NATIVE_LABELS:
+            print("BETA_NATIVE_"+line,flush=True)
+            continue
+        match=re.fullmatch(r"BETA_TURN_([1-5])_EXIT_([0-9]{1,2})",line)
+        if match and int(match[2]) in NATIVE_TURN_CODES:
+            statuses.append(line)
+            print(line,flush=True)
+    rc=result.returncode
+    if type(rc) is int and -255<=rc<=255:
+        print("BETA_NATIVE_BATCH_EXIT_"+str(rc),flush=True)
+    else:
+        print("BETA_NATIVE_BATCH_EXIT_UNKNOWN",flush=True)
+    if not statuses:
+        print("BETA_NATIVE_NO_TURN_RESULT",flush=True)
+    return statuses
+
 def run():
     stage="PREFLIGHT"
     # No owner credential is ever passed to a child. No requests until the
@@ -345,9 +378,7 @@ def run():
         # retry, recover implicitly, reset the ledger or count historical proof.
         result=subprocess.run([str(paths["BETA_TERMINAL"]),"run-batch"],input=encoded(batch),
             stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env=env,timeout=600,check=False)
-        statuses=[x for x in result.stdout.decode("ascii",errors="ignore").splitlines()
-                  if re.fullmatch(r"BETA_TURN_[1-5]_EXIT_[0-9]+",x)]
-        for line in statuses: print(line,flush=True)
+        statuses=report_batch(result)
         require(result.returncode==0 and statuses==["BETA_TURN_%d_EXIT_0"%i for i in range(1,6)])
         print("BETA_FIVE_NATIVE_RECEIPTS_PASS; test approval backend, file keychain",flush=True)
     except Exception:
