@@ -1,0 +1,23 @@
+name: mac-focus
+# REX 12-11 (AKI OPS-007 MAIL-D1E721A8, ATLAS MAIL-E395E36F): ONLY the macos_* tests of platform/fixed-worker incl. the new regression, on the existing GitHub-hosted macOS lane (included minutes, no GCP, no package/sign/upload).
+on:
+  push:
+    branches: ['rex/ci-macf-**']
+permissions: { contents: read }
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: exact head
+        run: |
+          echo "HEAD $(git rev-parse HEAD)"; echo "PARENT $(git log -1 --format=%P)"; sw_vers | head -2; rustc -V; cargo -V
+      - name: fixed-worker macos_ tests (new regression first)
+        working-directory: platform/fixed-worker
+        run: |
+          set +e; rc=0
+          cargo test --locked macos_projection_never_substitutes_budget_for_idle_or_extends_freshness -- --nocapture 2>&1 | grep -E "^test |test result|^error|panicked|warning: unused" ; [ ${PIPESTATUS[0]} -eq 0 ] || rc=1
+          echo "NEW_REGRESSION_RC=$rc"
+          cargo test --locked macos_ 2>&1 | grep -E "^test |test result|^error|panicked"; [ ${PIPESTATUS[0]} -eq 0 ] || rc=1
+          echo "MACOS_MODULES_RC=$rc"; exit $rc
