@@ -112,6 +112,8 @@ internal class AndroidEnrollmentHost(
         private set
     // Called synchronously by JNI. Return lengths are checked by C/Rust.
     private var backgroundActive=false
+    private var enrollmentActive=false
+    private var enrollmentFailure: EnrollmentStage?=null
     var callbackFailure: String?=null
         private set
     var eligibilityReasons: List<String> = emptyList()
@@ -121,6 +123,13 @@ internal class AndroidEnrollmentHost(
     fun operation(op: Int, data: ByteArray): ByteArray = try {
         operationInner(op,data)
     } catch (e: Exception) {
+        if(enrollmentActive && enrollmentFailure==null) enrollmentFailure=when(op) {
+            1,2,3 -> EnrollmentStage.NATIVE_PROOF
+            4 -> EnrollmentStage.INTENT_PUBLISH
+            5 -> EnrollmentStage.NODE_TRANSPORT
+            6 -> EnrollmentStage.NODE_SEAL
+            else -> EnrollmentStage.NATIVE_ENROLL
+        }
         if(backgroundActive) callbackFailure=when(op) {
             1,2,3 -> "device key"
             8 -> "sealed node record"
@@ -237,8 +246,11 @@ internal class AndroidEnrollmentHost(
     fun enrollOnce(request: ByteArray) = synchronized(lock) {
         require(request.size in 1..4096)
         check(AndroidProofBridge.libraryLoaded())
-        try { check(enroll(request) == 0) { "Enrollment unverified; reconcile before any retry" } }
-        finally { request.fill(0) }
+        enrollmentFailure=null
+        enrollmentActive=true
+        try {
+            if (enroll(request) != 0) throw EnrollmentFailure(enrollmentFailure ?: EnrollmentStage.NATIVE_ENROLL)
+        } finally { enrollmentActive=false; enrollmentFailure=null; request.fill(0) }
     }
     /** Execute at most one bounded claim/execute/return turn per wake via native personal_execution. */
     fun runBackgroundTurn(request: ByteArray): Int = synchronized(lock) {

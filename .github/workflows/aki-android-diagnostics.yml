@@ -1,0 +1,20 @@
+name: aki-android-enrollment-diagnostics
+on:
+  push:
+    branches: ['aki/ops008-android-enrollment-diagnostics-20261211']
+    paths: ['platform/android/**']
+permissions: { contents: read }
+jobs:
+  diagnostics:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: compile and run closed diagnostics (no APK, no keys)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          kotlinc -version
+          kotlinc platform/android/app/src/main/kotlin/aegis/node/platform/EnrollmentDiagnostics.kt platform/android/diagnostics/EnrollmentDiagnosticsCheck.kt -d "$RUNNER_TEMP/diagnostics"
+          kotlin -classpath "$RUNNER_TEMP/diagnostics" aegis.node.platform.EnrollmentDiagnosticsCheckKt

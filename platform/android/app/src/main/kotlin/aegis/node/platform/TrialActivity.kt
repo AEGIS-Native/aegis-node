@@ -649,19 +649,19 @@ class TrialActivity : Activity() {
             enrollFeedback.text = "Enrolling against staging..."
             ioExecutor.execute {
                 val outcome = try {
-                    val nodeId = AndroidEnrollmentVault.loadOrCreateNodeId(this@TrialActivity)
-                    val vault = AndroidEnrollmentVault(this@TrialActivity, nodeId)
+                    val nodeId = enrollmentStage(EnrollmentStage.NODE_ID) { AndroidEnrollmentVault.loadOrCreateNodeId(this@TrialActivity) }
+                    val vault = enrollmentStage(EnrollmentStage.SLOT_ACCESS) { AndroidEnrollmentVault(this@TrialActivity, nodeId) }
                     // DEEP audit: the manual fallback must never overwrite meta.json (the wake gate's owner and agent ids) of a phone that is already paired
-                    if (vault.hasExistingNode() && vault.hasAgentCredential()) {
+                    if (enrollmentStage(EnrollmentStage.SLOT_ACCESS) { vault.hasExistingNode() && vault.hasAgentCredential() }) {
                         runOnUiThread { showResult(enrollFeedback, "This phone is already paired. Revoke its keys in Agents and keys before pairing again."); refresh() }
                         return@execute
                     }
-                    if (!vault.hasExistingNode()) {
+                    if (!enrollmentStage(EnrollmentStage.SLOT_ACCESS) { vault.hasExistingNode() }) {
                         vault.initializeNew()
                     }
                     val transport = AndroidConnectEnrollment(ConnectCodeParser.STAGING_ORIGIN)
-                    val host = AndroidEnrollmentHost(vault, transport)
-                    if (!vault.hasExistingNode()) {
+                    val host = enrollmentStage(EnrollmentStage.EXISTING_KEY) { AndroidEnrollmentHost(vault, transport) }
+                    if (!enrollmentStage(EnrollmentStage.SLOT_ACCESS) { vault.hasExistingNode() }) {
                         val req = JSONObject()
                             .put("origin", ConnectCodeParser.STAGING_ORIGIN)
                             .put("owner_id", ownerId)
@@ -671,24 +671,26 @@ class TrialActivity : Activity() {
                             .put("connect_code", pair.nodeConnectCode)
                             .toString()
                             .toByteArray(Charsets.UTF_8)
-                        host.enrollOnce(req)
+                        enrollmentStage(EnrollmentStage.NATIVE_ENROLL) { host.enrollOnce(req) }
                     }
-                    if (!vault.hasAgentCredential()) {
-                        val agentBytes = transport.redeemAgentConnectCode(pair.agentConnectCode, agentId)
+                    if (!enrollmentStage(EnrollmentStage.SLOT_ACCESS) { vault.hasAgentCredential() }) {
+                        val agentBytes = enrollmentStage(EnrollmentStage.AGENT_REDEEM) { transport.redeemAgentConnectCode(pair.agentConnectCode, agentId) }
                         try {
-                            vault.storeAgentCredential(agentBytes)
+                            enrollmentStage(EnrollmentStage.AGENT_SEAL) { vault.storeAgentCredential(agentBytes) }
                         } finally {
                             agentBytes.fill(0)
                         }
                     }
                     val metaFile = File(noBackupFilesDir, "aegis-enrollment-v1/meta.json")
-                    metaFile.writeText(
+                    enrollmentStage(EnrollmentStage.METADATA) { metaFile.writeText(
                         JSONObject().put("owner_id", ownerId).put("agent_id", agentId).toString(),
                         Charsets.UTF_8
-                    )
+                    ) }
                     "Enrolled node + sealed STANDARD agent key"
+                } catch (e: EnrollmentFailure) {
+                    enrollmentFailureMessage(e.stage)
                 } catch (_: Exception) {
-                    "Enrollment refused or failed (reconcile before retry)"
+                    enrollmentFailureMessage(EnrollmentStage.NATIVE_ENROLL)
                 }
                 runOnUiThread {
                     nodeCodeInput.text.clear()

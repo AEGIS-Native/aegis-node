@@ -65,14 +65,19 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
     /** Explicit fresh initialization, never a restart/retry fallback.
      * Android 13+ device/provider support must be tested on device.
      * Do not delete a partially created key or silently rotate it. */
-    fun initializeNew(): ByteArray = locked {
-        val ks = store()
-        check(!marker.exists() && !intent.exists() && !state.exists() && !next.exists())
-        check(!ks.containsAlias(keyAlias) && !ks.containsAlias(sealAlias))
-        check(marker.createNewFile())
-        FileOutputStream(marker).use { it.fd.sync() }
-        syncDir()
+    fun initializeNew(): ByteArray = enrollmentStage(EnrollmentStage.SLOT_ACCESS) { locked {
+        val ks = enrollmentStage(EnrollmentStage.KEYSTORE_OPEN) { store() }
+        enrollmentStage(EnrollmentStage.SLOT_PRECONDITION) {
+            check(!marker.exists() && !intent.exists() && !state.exists() && !next.exists())
+            check(!ks.containsAlias(keyAlias) && !ks.containsAlias(sealAlias))
+        }
+        enrollmentStage(EnrollmentStage.MARKER_PUBLISH) {
+            check(marker.createNewFile())
+            FileOutputStream(marker).use { it.fd.sync() }
+            syncDir()
+        }
         // The seal key first: it works on every supported Android and also seals the software fallback key.
+        enrollmentStage(EnrollmentStage.SEAL_KEY) {
         val seal = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         seal.init(KeyGenParameterSpec.Builder(sealAlias,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -81,6 +86,7 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setRandomizedEncryptionRequired(true).build())
         seal.generateKey()
+        }
         // 1) the hardware Keystore Ed25519 key (Android 13+ AND a KeyMint that supports it); 2) else the software key sealed by the Keystore AES key (Founder 2799).
         // The Hub sees the same Ed25519 public key either way. A failed Keystore attempt leaves no alias behind.
         try {
@@ -96,9 +102,9 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
             key.signEd25519(challenge)
             return@locked key.publicKey()
         } catch (_: Exception) {
-            if (ks.containsAlias(keyAlias)) ks.deleteEntry(keyAlias)
+            enrollmentStage(EnrollmentStage.KEY_CLEANUP) { if (ks.containsAlias(keyAlias)) ks.deleteEntry(keyAlias) }
         }
-        if (Build.VERSION.SDK_INT < 33) throw DevicePairingException("SDK_TOO_OLD")
+        if (Build.VERSION.SDK_INT < 33) throw EnrollmentFailure(EnrollmentStage.SDK_UNSUPPORTED)
         try {
             val pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
             val spki = pair.public.encoded
@@ -113,8 +119,8 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
             val key = deviceCrypto()
             key.signEd25519(ByteArray(32).also { SecureRandom().nextBytes(it) }) // prove the opened key signs before it is used
             key.publicKey()
-        } catch (e: DevicePairingException) { throw e } catch (_: Exception) { throw DevicePairingException("ED25519_UNAVAILABLE") }
-    }
+        } catch (e: EnrollmentFailure) { throw e } catch (_: Exception) { throw EnrollmentFailure(EnrollmentStage.SIGNING_KEY) }
+    } }
 
     /** The device signer for this slot: the sealed software key when that file exists, else the Keystore key. */
     private fun deviceCrypto(): AndroidExistingDeviceCrypto =
