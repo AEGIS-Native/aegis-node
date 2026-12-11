@@ -5,7 +5,7 @@ import java.security.spec.*;
 import java.util.*;
 
 public final class Ed25519Probe {
-    static void line(String s) { System.out.println("PROBE " + s); }
+    static void line(String s) { System.out.println("PROBE " + s); System.out.flush(); }
     static String why(Throwable t) {
         StringBuilder b = new StringBuilder();
         for (int i = 0; t != null && i < 5; t = t.getCause(), i++) b.append(i == 0 ? "" : " <- ").append(t.getClass().getName()).append(": ").append(String.valueOf(t.getMessage()).replace('\n', ' '));
@@ -13,6 +13,7 @@ public final class Ed25519Probe {
     }
     interface Step { Object run() throws Throwable; }
     static Object step(String name, Step s) {
+        line("TRY  " + name);
         try { Object r = s.run(); line("OK   " + name + (r == null ? "" : " = " + r)); return r; }
         catch (Throwable t) { line("FAIL " + name + " :: " + why(t)); return null; }
     }
@@ -20,15 +21,6 @@ public final class Ed25519Probe {
 
     public static void main(String[] args) throws Exception {
         line("SDK_INT " + android.os.Build.VERSION.SDK_INT + " release " + android.os.Build.VERSION.RELEASE + " fingerprint " + android.os.Build.FINGERPRINT);
-        for (Provider p : Security.getProviders()) {
-            List<String> hits = new ArrayList<>();
-            for (Provider.Service sv : p.getServices()) {
-                String a = sv.getAlgorithm().toUpperCase(Locale.ROOT);
-                if (a.contains("25519") || a.contains("EDDSA") || a.equals("XDH")) hits.add(sv.getType() + "." + sv.getAlgorithm());
-            }
-            Collections.sort(hits);
-            line("PROVIDER " + p.getName() + " " + p.getVersionStr() + " 25519-services=" + hits);
-        }
         // A. the software path of AndroidEnrollmentVault.initializeNew, call by call
         final KeyPair[] soft = new KeyPair[1];
         step("A1 KeyPairGenerator.getInstance(Ed25519)", () -> KeyPairGenerator.getInstance("Ed25519").getProvider().getName());
@@ -72,6 +64,17 @@ public final class Ed25519Probe {
             javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding"); c.init(javax.crypto.Cipher.ENCRYPT_MODE, kg.generateKey());
             int n = c.doFinal(msg).length; ks[0].deleteEntry(sealAlias); return "ciphertext " + n;
         });
+        for (final Provider p : Security.getProviders()) {
+            step("P provider " + p.getName() + " " + p.getVersionStr(), () -> {
+                List<String> hits = new ArrayList<>();
+                for (Provider.Service sv : p.getServices()) {
+                    String a = sv.getAlgorithm().toUpperCase(Locale.ROOT);
+                    if (a.contains("25519") || a.contains("EDDSA") || a.equals("XDH")) hits.add(sv.getType() + "." + sv.getAlgorithm());
+                }
+                Collections.sort(hits);
+                return hits;
+            });
+        }
         line("DONE");
     }
 }

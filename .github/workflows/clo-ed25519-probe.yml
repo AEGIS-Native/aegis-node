@@ -58,5 +58,6 @@ jobs:
           script: |
             adb push "$RUNNER_TEMP/dex/classes.dex" /data/local/tmp/probe.dex
             adb shell "CLASSPATH=/data/local/tmp/probe.dex app_process /system/bin Ed25519Probe" 2>&1 | tee "$RUNNER_TEMP/probe-${{ matrix.api }}.txt" | cut -c1-600
+            adb logcat -d -t 400 | grep -iE "Ed25519Probe|app_process|lowmemorykiller|Killing|Fatal signal|DEBUG   |libc    :|keystore2|AndroidRuntime" | tail -60 | cut -c1-300 || true
             adb shell "dumpsys package com.android.conscrypt 2>/dev/null | grep -m2 -E 'versionName|versionCode'; pm list packages --apex-only --show-versioncode 2>/dev/null | grep -i conscrypt" || true
             grep -q "PROBE DONE" "$RUNNER_TEMP/probe-${{ matrix.api }}.txt"
