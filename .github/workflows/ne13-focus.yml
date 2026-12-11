@@ -1,0 +1,20 @@
+name: ne13-focus
+# REX 12-11 (AKI OPS-007 MAIL-F2914672): ONE focused test on a GitHub-hosted runner (included minutes, no GCP, no package/sign/upload, no device).
+# connect_adapter module android_turn_wire is platform-independent (pub mod in lib.rs), so ubuntu (1x minutes) is enough.
+on:
+  push:
+    branches: ['rex/ci-ne13w-**']
+permissions: { contents: read }
+jobs:
+  focus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: exact head
+        run: |
+          echo "HEAD $(git rev-parse HEAD)"; echo "PARENT $(git log -1 --format=%P)"
+          rustc -V; cargo -V
+      - name: focused test
+        working-directory: connect_adapter
+        run: cargo test --locked android_host_cpu_binding_uses_existing_read_only_callback -- --nocapture
