@@ -77,7 +77,7 @@ where S:aegis_node_connect_adapter::device_authority::DeviceConsentSource,
     // Preserve the Mac inspection recovery-first boundary. A prior candidate
     // is not proof of submission, and cannot be silently dropped.
     if binding.platform!=Platform::Macos||device.pending_claim().is_some()||
-        !device.unresolved().is_empty()||!device.recovery_candidates()?.is_empty(){
+        !device.unresolved().is_empty()||!verified.pending_returns(device,return_hash)?.is_empty(){
         return Err(BridgeError::Envelope);
     }
     let (start,end)=(device.starts_at_ms(),device.expires_at_ms());
@@ -142,6 +142,12 @@ where A:aegis_node_connect_adapter::LocalAuthority,
         &crate::artifact(),&[],binding,status,local,consent,safety,consent_age_ms,status_age_ms)
 }
 
+#[cfg(target_os="macos")]
+fn return_hash(bytes:&[u8])->[u8;32]{
+    use sha2::{Digest,Sha256};
+    Sha256::digest(bytes).into()
+}
+
 /// The trusted Terminal host gets a single closed result, not a raw bearer
 /// or new permission. Historical success is distinct from a new submission.
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
@@ -190,15 +196,21 @@ where A:aegis_node_connect_adapter::LocalAuthority+Clone,
         probe.invalidate();return Err(BridgeError::Envelope);
     }
     if !device.unresolved().is_empty(){probe.invalidate();return Ok(TurnOutcome::RecoveryRequired);}
-    let candidates=device.recovery_candidates()?;
+    let candidates=verified.pending_returns(device,return_hash)?;
     let (lease,key,revision,required)=match route(0,device.pending_claim().is_some(),candidates.len()){
         TurnRoute::Blocked=>{probe.invalidate();return Ok(TurnOutcome::RecoveryRequired);},
         TurnRoute::RecoverReturn=>{
-            // Positive historical receipt is observable, never an implicit
-            // release or a fresh grant. Keep the original candidate intact.
+            // Positive historical recovery writes the existing Connect
+            // receipt. Only a matching durable record may clear this
+            // recovery gate on a later explicitly requested turn.
             let outcome=personal_receipt_recovery::recover_personal_return(verified.session(),device,&candidates[0],binding)?;
             return Ok(match outcome{
-                ReturnState::SubmittedForReview=>TurnOutcome::HistoricalReturnConfirmed,
+                ReturnState::SubmittedForReview=>{
+                    if !verified.pending_returns(device,return_hash)?.is_empty(){
+                        return Err(BridgeError::Envelope);
+                    }
+                    TurnOutcome::HistoricalReturnConfirmed
+                },
                 ReturnState::Unknown=>TurnOutcome::HistoricalReturnUnknown,
             });
         }
@@ -252,7 +264,12 @@ where A:aegis_node_connect_adapter::LocalAuthority+Clone,
     // exact reaped candidate. First dispatch uses original claim key only.
     let result=dispatch_candidate(verified,device,&candidate,&key,local,consent,safety,consent_age_ms,status_age_ms);
     match result{
-        Ok(ReturnState::SubmittedForReview)=>Ok(TurnOutcome::SubmittedForReview),
+        Ok(ReturnState::SubmittedForReview)=>{
+            if !verified.pending_returns(device,return_hash)?.is_empty(){
+                probe.invalidate();return Err(BridgeError::Envelope);
+            }
+            Ok(TurnOutcome::SubmittedForReview)
+        },
         Ok(ReturnState::Unknown)=>{probe.invalidate();Ok(TurnOutcome::SubmissionUnknown)},
         Err(e)=>{probe.invalidate();Err(e)},
     }

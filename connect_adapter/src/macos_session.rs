@@ -112,6 +112,89 @@ impl VerifiedMacSession{
     }
 }
 
+// The already verified Connect CLI owns its original intent and positive
+// receipt. A local journal is completion evidence within the trusted owner
+// boundary, never a new grant or an independent attestation of acceptance.
+fn check_return_records(raw:&[u8],intent:&[u8],receipt:&[u8],
+    c:&aegis_node_core::Candidate,origin:&str,handle:&str,hash:impl Fn(&[u8])->[u8;32])->bool{
+    let checked=(||{
+        use serde_json::{Value,json};
+        let envelope:Value=serde_json::from_slice(raw).ok()?;
+        let candidate=envelope.get("candidate")?;
+        let key=candidate.get("retry_key")?.as_str()?;
+        let content=candidate.get("content")?.as_str()?;
+        let revision=c.policy_revision?;
+        let hex=|b:[u8;32]|b.iter().map(|v|format!("{v:02x}")).collect::<String>();
+        let digest=hex(c.artifact_sha256);
+        let a=&c.attempt;
+        if !(8..=80).contains(&key.len())||!key.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-')||
+            a.reservation.ai_tokens!=0||hash(content.as_bytes())!=c.artifact_sha256{return None;}
+        // Mac fixed-workload results have no artifact-use declarations.
+        // Exact profile/identity/revision/bytes are checked, not the presence
+        // of a receipt filename or a terminal-looking ledger.
+        if envelope!=json!({"version":1,"hub_origin":origin,"agent_handle":handle,"candidate":{
+            "issue_id":a.scope.mission,"agent_id":a.scope.agent,"lease_id":a.scope.lease,
+            "policy_revision":revision,"required":{"compute_units":a.reservation.compute_units,
+                "ai_tokens":0,"profile":"cpu_time_us_v1"},"content":content,"artifact_sha256":digest,
+                "retry_key":key,"local_allowed":true}}){return None;}
+        let sha=hex(hash(raw));
+        let i:Value=serde_json::from_slice(intent).ok()?;
+        let r:Value=serde_json::from_slice(receipt).ok()?;
+        Some(i==json!({"version":1,"candidate_sha256":sha,"retry_key":key})&&
+            r==json!({"version":1,"candidate_sha256":sha,"receipt":{
+                "status":"SUBMITTED_FOR_REVIEW","issue_id":a.scope.mission,"agent_id":a.scope.agent,
+                "lease_id":a.scope.lease,"artifact_sha256":digest,"criteria_revision":revision}}))
+    })();
+    checked==Some(true)
+}
+fn read_return_file(path:&Path,uid:u32,linked:bool,cap:usize)->Result<Option<Vec<u8>>,BridgeError>{
+    use std::io::Read;
+    let m=match fs::symlink_metadata(path){
+        Ok(m)=>m,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+        Err(e)=>return Err(aegis_node_core::device::store::StoreError::Io(e).into()),
+    };
+    if !m.is_file()||m.uid()!=uid||m.mode()&0o077!=0||(!linked&&m.nlink()!=1)||m.len()>cap as u64{
+        return Err(BridgeError::Envelope);
+    }
+    let f=fs::File::open(path).map_err(aegis_node_core::device::store::StoreError::Io)?;
+    let after=f.metadata().map_err(aegis_node_core::device::store::StoreError::Io)?;
+    if (m.dev(),m.ino(),m.len())!=(after.dev(),after.ino(),after.len())||
+        after.uid()!=uid||after.mode()&0o077!=0{return Err(BridgeError::Envelope);}
+    let mut raw=Vec::new();
+    f.take(cap as u64+1).read_to_end(&mut raw).map_err(aegis_node_core::device::store::StoreError::Io)?;
+    if raw.len()>cap||raw.len()!=m.len() as usize{return Err(BridgeError::Envelope);}
+    Ok(Some(raw))
+}
+impl VerifiedMacSession{
+    /// Filter verified original receipts without deleting candidates, changing
+    /// accounting or issuing network requests. Missing/invalid evidence is
+    /// never silently counted as a completion.
+    pub fn pending_returns(&self,device:&aegis_node_core::device::store::CpuTimeDevice,
+        hash:impl Fn(&[u8])->[u8;32])->Result<Vec<aegis_node_core::Candidate>,BridgeError>{
+        if device.node_id()!=self.binding.identity.node||!device.unresolved().is_empty(){return Err(BridgeError::Envelope);}
+        let agent=self.binding.identity.agent.as_deref().ok_or(BridgeError::Envelope)?;
+        let mut pending=Vec::new();
+        for c in device.recovery_candidates()?{
+            if c.attempt.scope.agent!=agent||c.attempt.scope.node!=device.node_id(){return Err(BridgeError::Envelope);}
+            let Some(path)=device.recovery_path(&c)? else{pending.push(c);continue;};
+            let uid=fs::symlink_metadata(path.parent().ok_or(BridgeError::Envelope)?)
+                .map_err(aegis_node_core::device::store::StoreError::Io)?.uid();
+            let suffix=|s:&str|{let mut p=path.as_os_str().to_os_string();p.push(s);PathBuf::from(p)};
+            let raw=read_return_file(&path,uid,false,262144)?.ok_or(BridgeError::Envelope)?;
+            let intent=read_return_file(&suffix(".intent"),uid,true,16384)?.ok_or(BridgeError::Envelope)?;
+            match read_return_file(&suffix(".receipt"),uid,true,16384)?{
+                None=>pending.push(c),
+                Some(receipt)=>{
+                    if !check_return_records(&raw,&intent,&receipt,&c,&self.binding.identity.origin,&self.session.handle,&hash){
+                        return Err(BridgeError::Envelope);
+                    }
+                }
+            }
+        }
+        Ok(pending)
+    }
+}
+
 // Existing synchronous callback wire: 1/2/3 key operations, 7 clock,
 // 8 protected node record, 9 pinned authenticated node-status envelope.
 // No callback or pointer is retained by the verified session.
@@ -226,6 +309,32 @@ pub unsafe extern "C" fn aegis_node_macos_session_close_v1(session:*mut c_void){
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn mac_return_receipt_matches_exact_original_spool_and_never_accepts_unknown(){
+        use aegis_node_core::{Attempt,Scope,Budget,Candidate};
+        use serde_json::json;
+        let c=Candidate{attempt:Attempt{scope:Scope{mission:"m".into(),agent:"a".into(),node:"n".into(),
+            lease:"l".into(),epoch:1,expires_at_ms:500},id:1,reservation:Budget{compute_units:20,ai_tokens:0}},
+            artifact_sha256:[1;32],policy_revision:Some(1)};
+        // Inject deterministic fixture hash only. Real Mac calls use SHA256
+        // from the existing fixed-worker provider.
+        let h=|b:&[u8]|if b==b"fixture"{[1;32]}else{[2;32]};
+        let digest="01".repeat(32);let sha="02".repeat(32);let origin="https://hub.example";
+        let raw=serde_json::to_vec(&json!({"version":1,"hub_origin":origin,"agent_handle":"test","candidate":{
+            "issue_id":"m","agent_id":"a","lease_id":"l","policy_revision":1,"required":{"compute_units":20,
+                "ai_tokens":0,"profile":"cpu_time_us_v1"},"content":"fixture","artifact_sha256":digest,
+            "retry_key":"original-key","local_allowed":true}})).unwrap();
+        let intent=serde_json::to_vec(&json!({"version":1,"candidate_sha256":sha,"retry_key":"original-key"})).unwrap();
+        let mut receipt=json!({"version":1,"candidate_sha256":sha,"receipt":{"status":"SUBMITTED_FOR_REVIEW",
+            "issue_id":"m","agent_id":"a","lease_id":"l","artifact_sha256":digest,"criteria_revision":1}});
+        let check=|r:&serde_json::Value|check_return_records(&raw,&intent,&serde_json::to_vec(r).unwrap(),&c,origin,"test",h);
+        assert!(check(&receipt));
+        receipt["receipt"]["lease_id"]=json!("other");assert!(!check(&receipt));
+        receipt["receipt"]["lease_id"]=json!("l");receipt["candidate_sha256"]=json!("00".repeat(32));assert!(!check(&receipt));
+        receipt["candidate_sha256"]=json!(sha);receipt["receipt"]["status"]=json!("UNKNOWN");assert!(!check(&receipt));
+        receipt["receipt"]["status"]=json!("SUBMITTED_FOR_REVIEW");
+        assert!(!check_return_records(&raw,b"{}", &serde_json::to_vec(&receipt).unwrap(),&c,origin,"test",h));
+        assert!(!check_return_records(&raw,&intent,&serde_json::to_vec(&receipt).unwrap(),&c,"https://wrong.example","test",h));
+    }
     #[test]fn mac_session_identity_requires_exact_independent_agent_and_origin(){
         let reply=|agent:&str,handle:&str,origin:&str,authenticated:bool|ConnectReply{exit:0,
             envelope:serde_json::json!({"ok":true,"contract":1,"command":"identity-check","as":"test",
