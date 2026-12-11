@@ -1,4 +1,9 @@
 import unittest
+import io
+import json
+import contextlib
+from unittest.mock import patch
+import urllib.error
 import copy
 import hashlib
 import base64
@@ -39,5 +44,31 @@ class Gates(unittest.TestCase):
         self.assertEqual(p["diagnostics"][0]["diagnostic_cpu_us"],4000000)
         self.assertEqual(p["grants"],[])
         with self.assertRaises(ValueError): b.policy(self.fixture(),dict(r,expires_at_ms=101), "aegis.beta.fixture",100)
+
+class ClosedDiagnostics(unittest.TestCase):
+    def test_allowlisted_error_only(self):
+        self.assertEqual(b.closed_error({"error":{"code":"ROLE_DENIED","message":"secret"}}),"ROLE_DENIED")
+        for value in ("SECRET_VALUE","aaw_cc_private",123,[],None):
+            self.assertEqual(b.closed_error({"error":{"code":value}}),"OTHER_OR_ABSENT")
+    def test_http_error_is_closed_and_never_replayed(self):
+        body=json.dumps({"error":{"code":"ROLE_DENIED","message":"PRIVATE_SENTINEL"}}).encode()
+        error=urllib.error.HTTPError(b.ORIGIN,403,"PRIVATE_SENTINEL",{},io.BytesIO(body))
+        out=io.StringIO()
+        with patch("urllib.request.build_opener") as factory, contextlib.redirect_stdout(out):
+            factory.return_value.open.side_effect=error
+            with self.assertRaises(ValueError):
+                b.post("/api/v2/hw/identity.connect_code.issue",{},"PRIVATE_SENTINEL")
+            self.assertEqual(factory.return_value.open.call_count,1)
+        self.assertEqual(out.getvalue().splitlines(),[
+            "BETA_HTTP_MINT_DISPATCH_ATTEMPT","BETA_HTTP_MINT_RESPONSE_403","BETA_HTTP_MINT_CODE_ROLE_DENIED"])
+    def test_uncertain_delivery_and_no_retry(self):
+        out=io.StringIO()
+        with patch("urllib.request.build_opener") as factory, contextlib.redirect_stdout(out):
+            factory.return_value.open.side_effect=urllib.error.URLError("PRIVATE_SENTINEL")
+            with self.assertRaises(ValueError):
+                b.post("/api/v2/hw/identity.node.enroll",{})
+            self.assertEqual(factory.return_value.open.call_count,1)
+        self.assertEqual(out.getvalue().splitlines(),[
+            "BETA_HTTP_ENROLL_DISPATCH_ATTEMPT","BETA_HTTP_ENROLL_DELIVERY_UNKNOWN"])
 
 if __name__=="__main__": unittest.main()

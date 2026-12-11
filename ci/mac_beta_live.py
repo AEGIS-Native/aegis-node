@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+import urllib.error
 
 ORIGIN = "https://ai-agent-world-staging.tradefabric-ops.workers.dev"
 OWNER = "own_3def5a59b69e6eeb"
@@ -62,25 +63,75 @@ def private_new(path, data):
     finally:
         os.close(d)
 
+# Closed diagnostics only. Never print response bodies, exception strings,
+# headers, codes, or keys. A dispatch attempt alone does not prove that
+# a request reached Hub; an HTTP response is separate evidence.
+HUB_ERRORS = frozenset({
+    "CAPABILITY_DENIED","ROLE_DENIED","UNAUTHENTICATED","AUTH_REQUIRED",
+    "INVALID_ARGUMENT","INVALID_REQUEST","VALIDATION_FAILED","SCHEMA_INVALID",
+    "CONFLICT","NOT_FOUND","RATE_LIMITED","UNAVAILABLE","INTERNAL",
+    "EXPIRED","FORBIDDEN","UNAUTHORIZED","PRECONDITION_FAILED",
+    "INVALID_CONNECT_CODE","CONNECT_CODE_EXPIRED","CONNECT_CODE_USED",
+    "BAD_REQUEST","INVALID_INPUT","INTERNAL_ERROR","IDEMPOTENCY_CONFLICT",
+})
+ROUTES = {
+    "/api/v2/hw/identity.connect_code.issue": "MINT",
+    "/api/v2/hw/identity.node.enroll": "ENROLL",
+    "/api/v2/g2/agents/connect/redeem": "AGENT_REDEEM",
+}
+
+def closed_error(data):
+    if type(data) is dict and type(data.get("error")) is dict:
+        code=data["error"].get("code")
+        if type(code) is str and code in HUB_ERRORS:
+            return code
+    return "OTHER_OR_ABSENT"
+
+def read_response(reply):
+    raw=reply.read(16385)
+    if not 1<=len(raw)<=16384:
+        raise ValueError("response size")
+    return json.loads(raw)
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         raise ValueError("redirect denied")
 
 def post(path, body, bearer=None):
-    require(path in {"/api/v2/hw/identity.connect_code.issue",
-                     "/api/v2/hw/identity.node.enroll",
-                     "/api/v2/g2/agents/connect/redeem"})
+    require(path in ROUTES)
+    route=ROUTES[path]
     headers = {"content-type":"application/json"}
     if bearer:
-        require(path.endswith("identity.connect_code.issue"))
+        require(route=="MINT")
         headers["authorization"] = "Bearer " + bearer
     request = urllib.request.Request(ORIGIN+path, data=encoded(body), headers=headers, method="POST")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-    with opener.open(request, timeout=15) as reply:
-        require(reply.status == 200 and reply.geturl() == ORIGIN+path)
-        raw = reply.read(16385)
-    require(1 <= len(raw) <= 16384)
-    return json.loads(raw)
+    print("BETA_HTTP_"+route+"_DISPATCH_ATTEMPT",flush=True)
+    try:
+        with opener.open(request, timeout=15) as reply:
+            status=reply.status
+            require(type(status) is int and 100<=status<=599)
+            print("BETA_HTTP_"+route+"_RESPONSE_"+str(status),flush=True)
+            require(status==200 and reply.geturl()==ORIGIN+path)
+            data=read_response(reply)
+            if type(data) is dict and (data.get("status") not in (None,"OK") or data.get("ok") is False):
+                print("BETA_HTTP_"+route+"_CODE_"+closed_error(data),flush=True)
+            return data
+    except urllib.error.HTTPError as exc:
+        status=exc.code
+        if type(status) is int and 100<=status<=599:
+            print("BETA_HTTP_"+route+"_RESPONSE_"+str(status),flush=True)
+        try:
+            code=closed_error(read_response(exc))
+        except Exception:
+            code="OTHER_OR_ABSENT"
+        finally:
+            exc.close()
+        print("BETA_HTTP_"+route+"_CODE_"+code,flush=True)
+        raise ValueError("HTTP denied") from None
+    except (urllib.error.URLError, TimeoutError, OSError):
+        print("BETA_HTTP_"+route+"_DELIVERY_UNKNOWN",flush=True)
+        raise ValueError("transport uncertain") from None
 
 def hw(verb, payload, bearer=None):
     req = "req_" + secrets.token_hex(16)
@@ -184,27 +235,32 @@ def run():
         # this runner even after a refusal or missing response.
         private_new(root/"enrollment.intent",encoded({"node_id":node,"public_key_b64":pub,"agent_id":AGENT}))
         print("BETA_NODE_INTENT "+node,flush=True)
-        stage="NODE_ENROLL"
+        stage="NODE_MINT"
         code=mint(session,True)
+        stage="NODE_PROOF"
         issued=now()
         proof=json.loads(invoke(paths["BETA_TERMINAL"],["beta-enroll-proof"],
                                 encoded(dict(selection,code=code,issued_at_ms=issued))))
         require(proof["public_key_b64"]==pub and proof["issued_at_ms"]==issued)
+        stage="NODE_ENROLL_HTTP"
         start=now()
         data=hw("identity.node.enroll",{"connect_code":code,"node_id":node,"agent_id":AGENT,
             "label":HANDLE,"platform":"macos","public_key_b64":pub,"signature_b64":proof["signature_b64"],"issued_at_ms":issued})
+        stage="NODE_RECEIPT"
         at=now()
         require(start<=at<start+20_000)
         record=node_record(data,node,proof,pub,at)
         private_new(root/"node-record.json",encoded(record))
         del code,data
         print("BETA_NODE_ENROLLED",flush=True)
-        stage="STANDARD_AGENT"
+        stage="STANDARD_MINT"
         code=mint(session,False)
+        stage="STANDARD_REDEEM"
         del session
         data=post("/api/v2/g2/agents/connect/redeem",{"connectCode":code,"agentId":AGENT,"requireCredentialMode":"STANDARD"})
         private_new(root/"agent.json",encoded(agent_record(data)))
         del code,data
+        stage="STANDARD_IDENTITY_CHECK"
         identity=invoke(paths["BETA_NODE_RUNTIME"],[str(paths["BETA_CONNECT_SCRIPT"]),"identity-check",
             "--as",HANDLE,"--credential-file",str(root/"agent.json"),"--expected-agent",AGENT,"--expected-origin",ORIGIN],b"")
         check=json.loads(identity)
