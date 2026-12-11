@@ -28,6 +28,8 @@ pub mod personal_receipt_recovery;
 pub mod macos_observation;
 #[cfg(any(target_os="macos",test))]
 pub mod macos_session;
+#[cfg(any(target_os="macos",test))]
+pub mod macos_execution_wire;
 use session_transport::SessionTransport;
 
 #[derive(Debug)]
