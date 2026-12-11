@@ -136,6 +136,20 @@ public enum MacTerminalCommand {
             return 0
         } catch { return 4 }
     }
+    // Proof may contain a one-use enrollment code on stdin. Output only to
+    // an anonymous pipe owned by the trusted CI driver, never job stdout.
+    public static func betaEnrollmentProof(_ raw: Data) -> Int32 {
+        var input = stat(), output = stat()
+        guard fstat(STDIN_FILENO, &input) == 0, fstat(STDOUT_FILENO, &output) == 0,
+              (input.st_mode & S_IFMT) == S_IFIFO, (output.st_mode & S_IFMT) == S_IFIFO
+        else { return 2 }
+        do {
+            var proof = try MacBetaTestBackend.enrollmentProof(raw)
+            defer { proof.resetBytes(in: 0..<proof.count) }
+            FileHandle.standardOutput.write(proof)
+            return 0
+        } catch { return 4 }
+    }
 #endif
     public static func run(_ raw: Data, recoveryOnly: Bool = false) -> Int32 {
         guard let r = decode(raw) else { print("INVALID_SELECTION"); return 2 }

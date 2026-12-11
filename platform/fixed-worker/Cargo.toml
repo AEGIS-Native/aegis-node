@@ -11,6 +11,7 @@ aegis-node-core = { path = "../.." }
 aegis-node-connect-adapter = { path = "../../connect_adapter" }
 libc = "=0.2.186"
 sha2 = "=0.10.9"
+serde_json = "=1.0.149"
 
 [[bin]]
 name = "aegis-node-cpu-worker"

@@ -16,6 +16,26 @@ enum MacBetaTestBackend {
         origin == stagingOrigin && service.hasPrefix(servicePrefix) &&
             service.utf8.count <= 128 && service.utf8.count > servicePrefix.utf8.count
     }
+    // Existing native NE9 proof; no alternate signer, credential minting or
+    // key initialization. Bound to the selected test service and staging.
+    static func enrollmentProof(_ raw: Data) throws -> Data {
+        guard (1...4096).contains(raw.count), let x = MacKeychainAuthority.object(raw),
+              Set(x.keys) == ["origin","key_service","node_id","code","issued_at_ms"],
+              let origin = x["origin"] as? String, let service = x["key_service"] as? String,
+              let node = x["node_id"] as? String, let code = x["code"] as? String,
+              let issued = x["issued_at_ms"] as? UInt64, permits(origin: origin, service: service)
+        else { throw NodePlatformError.denied }
+        let now = Date().timeIntervalSince1970 * 1000
+        guard now.isFinite, now >= 1, now < Double(MacIdleCPU.jsonMax),
+              issued > 0, issued <= UInt64(now), UInt64(now) - issued <= 60_000
+        else { throw NodePlatformError.denied }
+        let crypto = try MacDeviceCrypto(service: service, nodeID: node)
+        var request = try JSONSerialization.data(withJSONObject: [
+            "origin":origin,"node":node,"code":code,"issued_at_ms":issued
+        ])
+        defer { request.resetBytes(in: 0..<request.count) }
+        return try crypto.enrollmentProof(request: request)
+    }
     static func approved(_ policy: Data, digest: String?) -> Bool {
         guard let digest, digest.count == 64 else { return false }
         return SHA256.hash(data: policy).map { String(format: "%02x", $0) }.joined() == digest

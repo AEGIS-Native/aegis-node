@@ -8,10 +8,12 @@ import AEGISNodePlatform
 let args = Array(CommandLine.arguments.dropFirst())
 #if AEGIS_MAC_BETA_TEST
 let betaKeyCommand = args == ["beta-init-key"]
+let betaProofCommand = args == ["beta-enroll-proof"]
 #else
 let betaKeyCommand = false
+let betaProofCommand = false
 #endif
-guard args == ["run"] || args == ["run-batch"] || args == ["recover"] || args == ["install"] || betaKeyCommand else {
+guard args == ["run"] || args == ["run-batch"] || args == ["recover"] || args == ["install"] || betaKeyCommand || betaProofCommand else {
     print("Usage: aegis-node-mac-terminal install|run|run-batch|recover (non-secret selection JSON on stdin)")
     exit(2)
 }
@@ -26,6 +28,11 @@ do {
     if #available(macOS 12.0, *) {
 #if AEGIS_MAC_BETA_TEST
         if betaKeyCommand { exit(MacTerminalCommand.betaInitializeKey(raw)) }
+        if betaProofCommand {
+            let rc = MacTerminalCommand.betaEnrollmentProof(raw)
+            raw.resetBytes(in: 0..<raw.count)
+            exit(rc)
+        }
 #endif
         if args == ["install"] { exit(MacTerminalCommand.install(raw)) }
         if args == ["run-batch"] { exit(MacTerminalCommand.runBatch(raw)) }

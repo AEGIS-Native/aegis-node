@@ -48,7 +48,7 @@ jobs:
           test -x "$binary"
           nm "$binary" > "$RUNNER_TEMP/release-symbols"
           strings "$binary" > "$RUNNER_TEMP/release-strings"
-          if grep -E 'MacBetaTestBackend|betaInitializeKey|AEGIS_MAC_BETA_TEST_BACKEND_FILE_KEYCHAIN|AEGIS_MAC_BETA_POLICY_SHA256|beta-init-key' "$RUNNER_TEMP/release-symbols" "$RUNNER_TEMP/release-strings"; then exit 1; fi
+          if grep -E 'MacBetaTestBackend|betaInitializeKey|betaEnrollmentProof|beta-enroll-proof|AEGIS_MAC_BETA_TEST_BACKEND_FILE_KEYCHAIN|AEGIS_MAC_BETA_POLICY_SHA256|beta-init-key' "$RUNNER_TEMP/release-symbols" "$RUNNER_TEMP/release-strings"; then exit 1; fi
           echo RELEASE_TEST_BACKEND_ABSENT
       - name: isolated test-only file Keychain regression (not Data Protection or live Hub proof)
         run: |
@@ -64,3 +64,6 @@ jobs:
           chmod 600 "$root/beta.keychain-db"
           export AEGIS_MAC_BETA_KEYCHAIN="$root/beta.keychain-db"
           swift test --package-path platform/macos --scratch-path "$RUNNER_TEMP/mac-beta-test" -Xswiftc -DAEGIS_MAC_BETA_TEST -Xlinker -L"$PWD/platform/fixed-worker/target/debug" --filter MacBetaBackendTests
+      - name: beta-only original ledger scope tests
+        working-directory: platform/fixed-worker
+        run: cargo test --locked --example mac_beta_ledger
