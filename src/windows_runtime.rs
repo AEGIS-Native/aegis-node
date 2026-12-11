@@ -35,6 +35,39 @@ pub fn create_fresh_runtime_roots(parent:&Path)->Option<FreshRuntimeRoots>{
 }
 
 
+/// Fresh owner-local evidence directory (also for standalone qualification).
+/// The same fixed local NTFS parent and strict root ACL rules apply.
+pub fn prepare_owner_trial_evidence(root:&Path)->bool{
+    let result=(||{
+        let parent=root.parent()?;
+        if !matches!(root.components().last(),Some(std::path::Component::Normal(_))){return None;}
+        let (_parents,volume)=super::windows_snapshot::provisioning_parent(parent).ok()?;
+        if !super::windows_snapshot::absent(root).ok()?{return None;}
+        super::windows_acl::create_private_directory(root).ok()?;
+        let (_root,actual)=super::windows_snapshot::directory_chain(root).ok()?;
+        (actual==volume).then_some(())
+    })();
+    result.is_some()
+}
+
+/// Precreate only known owner-trial artifacts, in a verified private root.
+/// Scripts subsequently write the fresh files; no existing object is
+/// replaced, repaired or granted authority by this local provisioning step.
+pub fn prepare_owner_trial_file(dir:&Path,name:&str)->bool{
+    let allowed=matches!(name,"README.md"|"aggregate-qualification.ps1"|
+        "aegis-node-windows-host.exe"|"qualify_cpu.exe"|"aegis-node-cpu-worker.exe"|
+        "qualify_cpu.rs"|"qualify-owner-trial.ps1"|"setup-owner-trial.ps1"|
+        "BUILD-MANIFEST.json"|"owner-config.json"|"qualification-aggregate.json")
+        ||(1..=5).any(|i|name==format!("report-{i}.json")||name==format!("report-{i}.stderr.log"));
+    if !allowed{return false;}
+    let result=(||{
+        let (_dirs,volume)=super::windows_snapshot::directory_chain(dir).ok()?;
+        let f=super::windows_snapshot::file(&dir.join(name),true,true,volume).ok()?;
+        f.sync_all().ok()
+    })();
+    result.is_some()
+}
+
 /// Explicit fresh workspace provisioning. Only new directories are created;
 /// no existing ACL is changed and partial failure is never auto-cleaned.
 pub fn prepare_owner_trial_workspace(root:&Path)->bool{

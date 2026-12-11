@@ -519,6 +519,28 @@ mod tests{
     }}
     impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
     #[test]
+    fn owner_trial_precreation_preserves_owner_during_script_writes(){
+        use super::super::windows_runtime::{prepare_owner_trial_evidence,prepare_owner_trial_file};
+        let t=Temp::new();
+        let e=t.0.join("evidence");
+        assert!(prepare_owner_trial_evidence(&e));
+        assert!(!prepare_owner_trial_evidence(&e));
+        assert!(!prepare_owner_trial_file(&e,"../device.state"));
+        assert!(!prepare_owner_trial_file(&e,"device.state"));
+        assert!(prepare_owner_trial_file(&t.0,"owner-config.json"));
+        assert!(prepare_owner_trial_file(&e,"report-1.json"));
+        assert!(prepare_owner_trial_file(&e,"report-1.stderr.log"));
+        // Simulate existing-file redirection (CREATE_ALWAYS) and strict
+        // handle validation; elevated default owner must not replace SID.
+        fs::write(e.join("report-1.json"),b"report").unwrap();
+        let (_dirs,volume)=directory_chain(&e).unwrap();
+        let mut f=pin_read_only_file(&e.join("report-1.json"),volume).unwrap();
+        assert_eq!(read_bytes(&mut f).unwrap(),b"report");
+        drop(f);
+        assert!(!prepare_owner_trial_file(&e,"report-1.json"));
+        assert_eq!(fs::read(e.join("report-1.json")).unwrap(),b"report");
+    }
+    #[test]
     fn new_private_file_keeps_exact_owner_and_never_replaces_existing(){
         let t=Temp::new();
         let (_dirs,volume)=directory_chain(&t.0).unwrap();

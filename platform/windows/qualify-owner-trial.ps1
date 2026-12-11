@@ -45,21 +45,39 @@ if ($out -ieq $root -or $out.StartsWith($root + [IO.Path]::DirectorySeparatorCha
 if (-not $PSCmdlet.ShouldProcess($out,'Run five independent CPU qualification measurements on this computer')) { return }
 # The existing standalone qualifier rejects nested Job environments.
 # Invoke directly, with raw stdout and separate stderr retained for every run.
-if (-not $PreparedPrivateEvidenceDir) { New-Item -ItemType Directory -Path $out -ErrorAction Stop | Out-Null }
+$provisioner=Join-Path $root 'aegis-node-windows-host.exe'
+if (-not $PreparedPrivateEvidenceDir) {
+ & $provisioner 'prepare-trial-evidence' $out
+ if ($LASTEXITCODE -ne 0) { throw 'Private evidence directory preparation failed; preserve state' }
+}
+function Prepare-EvidenceFile([string]$Name) {
+ & $provisioner 'prepare-trial-file' $out $Name
+ if ($LASTEXITCODE -ne 0) { throw 'Private evidence file preparation failed; preserve state' }
+}
 $tool = Join-Path $root 'qualify_cpu.exe'
 $reports = @()
 for ($i=1;$i -le 5;$i++) {
  $report = Join-Path $out ("report-{0}.json" -f $i)
  $stderr = Join-Path $out ("report-{0}.stderr.log" -f $i)
  if ((Hash $tool) -cne $m.sha256.'qualify_cpu.exe') { throw 'Qualifier changed' }
- # Native file redirection avoids Windows PowerShell's UTF-16 text pipeline.
+ # Create with an explicit user SID first; redirection writes the existing
+ # empty files, not new default-owner objects. Preserve raw stdout/stderr.
+ Prepare-EvidenceFile ("report-{0}.json" -f $i)
+ Prepare-EvidenceFile ("report-{0}.stderr.log" -f $i)
  $p=Start-Process -FilePath $tool -NoNewWindow -Wait -PassThru -RedirectStandardOutput $report -RedirectStandardError $stderr
  if ($p.ExitCode -ne 0) { throw "Measurement $i failed; preserve evidence and reconcile" }
  $reports += $report
 }
 $aggregate = Join-Path $out 'qualification-aggregate.json'
-& (Join-Path $root 'aggregate-qualification.ps1') -Report $reports -ToolSource (Join-Path $root 'qualify_cpu.rs') -ExpectedToolSha256 $m.sha256.'qualify_cpu.rs' -ToolBinary $tool -ExpectedBinarySha256 $m.sha256.'qualify_cpu.exe' |
- Set-Content -LiteralPath $aggregate -Encoding UTF8
+$json=& (Join-Path $root 'aggregate-qualification.ps1') -Report $reports -ToolSource (Join-Path $root 'qualify_cpu.rs') -ExpectedToolSha256 $m.sha256.'qualify_cpu.rs' -ToolBinary $tool -ExpectedBinarySha256 $m.sha256.'qualify_cpu.exe'
+$raw=[Text.Encoding]::UTF8.GetBytes(($json -join "`n"))
+if ($raw.Length -eq 0 -or $raw.Length -gt 65536) { throw 'Invalid aggregate size' }
+Prepare-EvidenceFile 'qualification-aggregate.json'
+$f=[IO.File]::Open($aggregate,[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::None)
+try {
+ if ($f.Length -ne 0) { throw 'Unexpected nonempty aggregate' }
+ $f.Write($raw,0,$raw.Length); $f.Flush($true)
+} finally { $f.Dispose() }
 if ((Hash $manifestPath) -cne $ExpectedManifestSha256) { throw 'Manifest changed' }
 [ordered]@{ build_manifest_sha256=$ExpectedManifestSha256
  qualification_aggregate_sha256=(Hash $aggregate)

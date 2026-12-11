@@ -107,6 +107,20 @@ mod windows{
     pub fn run()->i32{
         let args:Vec<_>=std::env::args_os().skip(1).collect();
         let Some(command)=args.first().and_then(|a|a.to_str())else{return usage();};
+        // Local-only script helpers; no remote action or execution authority.
+        if command=="prepare-trial-evidence"{
+            if args.len()!=2{return usage();}
+            return if aegis_node_core::device::windows_runtime::prepare_owner_trial_evidence(&PathBuf::from(&args[1])){
+                0
+            }else{eprintln!("evidence_root_unverified; preserve partial state");1};
+        }
+        if command=="prepare-trial-file"{
+            if args.len()!=3{return usage();}
+            let Some(name)=args[2].to_str()else{return usage();};
+            return if aegis_node_core::device::windows_runtime::prepare_owner_trial_file(&PathBuf::from(&args[1]),name){
+                0
+            }else{eprintln!("trial_file_unverified; preserve partial state");1};
+        }
         if command=="prepare-owner-root"{
             if args.len()!=2{return usage();}
             let root=PathBuf::from(&args[1]);
@@ -301,7 +315,7 @@ mod windows{
         }
     }
     fn usage()->i32{
-        eprintln!("TEST ONLY: aegis-node-windows-host <install-check|install-pair|resume-pair|renew-allocation|pair|status|activation-check|trial-report|event-wake|event-drain|event-stream|turn-preflight|recover-claim|recover-return|settle-return|consent-init|consent-reauthorize> <key-dir> <receipt-dir> <ledger-dir> <worker-dir> <slot-tag-hex> <worker-sha256> <owner-id> <agent-id> <label> [evidence-dir for activation-check/trial-report | evidence-dir hint-seq memory-bytes expiry-ms for event-wake/event-drain | evidence-dir memory-bytes expiry-ms for event-stream | issue-id for turn-preflight | lease-id for recover-return/settle-return | cpu-us expiry-ms max-leases for install-pair/resume-pair/renew-allocation | cpu-us expiry-ms for consent-init/consent-reauthorize] OR consent-stop <receipt-dir> <slot-tag-hex> <owner-id> <agent-id> OR prepare-owner-root <new-workspace>");
+        eprintln!("TEST ONLY: aegis-node-windows-host <install-check|install-pair|resume-pair|renew-allocation|pair|status|activation-check|trial-report|event-wake|event-drain|event-stream|turn-preflight|recover-claim|recover-return|settle-return|consent-init|consent-reauthorize> <key-dir> <receipt-dir> <ledger-dir> <worker-dir> <slot-tag-hex> <worker-sha256> <owner-id> <agent-id> <label> [evidence-dir for activation-check/trial-report | evidence-dir hint-seq memory-bytes expiry-ms for event-wake/event-drain | evidence-dir memory-bytes expiry-ms for event-stream | issue-id for turn-preflight | lease-id for recover-return/settle-return | cpu-us expiry-ms max-leases for install-pair/resume-pair/renew-allocation | cpu-us expiry-ms for consent-init/consent-reauthorize] OR consent-stop <receipt-dir> <slot-tag-hex> <owner-id> <agent-id> OR prepare-owner-root <new-workspace> OR prepare-trial-evidence <new-evidence-dir> OR prepare-trial-file <private-dir> <fixed-trial-name>");
         2
     }
     #[cfg(test)]mod tests{

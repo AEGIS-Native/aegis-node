@@ -45,10 +45,21 @@ if (-not $PSCmdlet.ShouldProcess($root,'Create private workspace, pair, authoriz
 & (Join-Path $source 'aegis-node-windows-host.exe') 'prepare-owner-root' $root
 if ($LASTEXITCODE -ne 0) { throw 'Workspace preparation incomplete; preserve state' }
 $package=Join-Path $root 'package';$data=Join-Path $root 'data';$evidence=Join-Path $root 'evidence'
+$provisioner=Join-Path $source 'aegis-node-windows-host.exe'
+function Open-FreshPrivateFile([string]$Directory,[string]$Name) {
+ & $provisioner 'prepare-trial-file' $Directory $Name
+ if ($LASTEXITCODE -ne 0) { throw 'Private trial file preparation failed; preserve state' }
+ $f=[IO.File]::Open((Join-Path $Directory $Name),[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::None)
+ if ($f.Length -ne 0) { $f.Dispose(); throw 'Unexpected nonempty trial file' }
+ return $f
+}
 foreach ($name in $names+@('BUILD-MANIFEST.json')) {
  $to=Join-Path $package $name
- if (Test-Path -LiteralPath $to) { throw 'Unexpected existing package file' }
- Copy-Item -LiteralPath (Join-Path $source $name) -Destination $to
+ $inputFile=[IO.File]::Open((Join-Path $source $name),[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+ try {
+  $outputFile=Open-FreshPrivateFile $package $name
+  try { $inputFile.CopyTo($outputFile); $outputFile.Flush($true) } finally { $outputFile.Dispose() }
+ } finally { $inputFile.Dispose() }
  $expected=if ($name -eq 'BUILD-MANIFEST.json') {$ExpectedManifestSha256} else {$m.sha256.PSObject.Properties[$name].Value}
  if ((Hash $to) -cne $expected) { throw "Private package copy mismatch: $name" }
 }
@@ -65,7 +76,7 @@ $config=[ordered]@{schema='aegis.windows.owner-trial.v1';key_dir=$key;receipt_di
  evidence_dir=$evidence;build_manifest_sha256=$ExpectedManifestSha256;cpu_us=$CpuUs;memory_bytes=$MemoryBytes;expiry_ms=$ExpiryMs;max_leases=$MaxLeases}
 $configPath=Join-Path $root 'owner-config.json'
 $raw=[Text.Encoding]::UTF8.GetBytes(($config|ConvertTo-Json -Depth 4))
-$f=[IO.File]::Open($configPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+$f=Open-FreshPrivateFile $root 'owner-config.json'
 try {$f.Write($raw,0,$raw.Length);$f.Flush($true)} finally {$f.Dispose()}
 if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($configPath)) -cne [Convert]::ToBase64String($raw)) { throw 'Config readback failed' }
 $common=@($key,$receipt,$ledger,$package,$slot,$worker,$OwnerId,$AgentId,$Label)
