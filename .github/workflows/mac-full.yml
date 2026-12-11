@@ -13,8 +13,6 @@ defaults:
     shell: bash
 jobs:
   mac:
-    # One-time ATLAS T1-only dev-dependency relocation from exact prior tip.
-    if: github.event.before != '5142d06a9b41907c4ccfce5423a083f8b4b77dbd' || github.event.head_commit.message != 'fix(mac): move beta-only serde_json to dev-dependencies'
     runs-on: macos-latest
     timeout-minutes: 40
     steps:

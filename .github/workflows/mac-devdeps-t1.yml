@@ -11,12 +11,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 0
       - name: verify exact T1 delta and unchanged release dependency declaration
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = "5142d06a9b41907c4ccfce5423a083f8b4b77dbd"
-          git diff --exit-code HEAD^ HEAD -- . ':(exclude)platform/fixed-worker/Cargo.toml' ':(exclude).github/workflows/mac-full.yml' ':(exclude).github/workflows/mac-devdeps-t1.yml'
+          git merge-base --is-ancestor 5142d06a9b41907c4ccfce5423a083f8b4b77dbd HEAD
+          git diff --exit-code 5142d06a9b41907c4ccfce5423a083f8b4b77dbd HEAD -- . ':(exclude)platform/fixed-worker/Cargo.toml' ':(exclude).github/workflows/mac-full.yml' ':(exclude).github/workflows/mac-devdeps-t1.yml'
           cd platform/fixed-worker
           python3 - <<'PY'
           import tomllib,subprocess,pathlib
