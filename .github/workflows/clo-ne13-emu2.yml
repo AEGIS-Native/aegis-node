@@ -1,0 +1,181 @@
+name: clo-ne13-emu2
+# CLO 12-11: one authorized run (ATLAS 22:48Z T2 PASS NEXT 2) of REX ne13-emu2 unchanged except name/trigger, on be1e1635 (-107 fix). Enroll receipt only; no land, no APK to any phone.
+# REX 12-11 (ATLAS beta bar, Founder 2930): STEP 1 of the emulator lane on a GitHub-hosted ubuntu runner (included minutes, 0 GCP):
+# build the x86_64 debug APK with the SAME pinned toolchain as ne13-gate, boot a KVM Android emulator, install, launch, and leave a receipt
+# (build sha, apk sha, process alive, stage-code lines from logcat, screen text). No staging credential, no secrets, no deploy. Artifact retention 1 day.
+on:
+  push:
+    branches: ['clo/ci-ne13s2-**']
+permissions: { contents: read }
+jobs:
+  emu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: exact head
+        run: |
+          echo "HEAD $(git rev-parse HEAD)"; echo "PARENT $(git log -1 --format=%P)"
+          sha256sum ci/android_pins.json
+      - name: pinned Android toolchain (sha256-verified)
+        run: |
+          set -eu
+          SDK=$HOME/android-sdk; mkdir -p "$SDK" "$HOME/dl"
+          python3 - <<'PY' > "$HOME/pins.tsv"
+          import json
+          p = json.load(open("ci/android_pins.json"))
+          g = p["gradle"]
+          print("\t".join(["gradle", g["url"], g["sha256"], "-", "gradle-" + g["version"]]))
+          for s in p["sdk"]:
+              print("\t".join(["sdk", s["url"], s["sha256"], s["top"] or "-", s["dest"]]))
+          PY
+          while IFS=$'\t' read -r kind url sha top dest; do
+            f=$HOME/dl/$(basename "$url")
+            curl -fsSL --proto '=https' --retry 3 --max-time 1500 -o "$f" "$url"
+            got=$(sha256sum "$f" | cut -d' ' -f1)
+            [ "$got" = "$sha" ] || { echo "PIN_SHA_MISMATCH $(basename "$url") want=$sha got=$got"; exit 1; }
+            tmp=$(mktemp -d); unzip -q "$f" -d "$tmp"
+            if [ "$kind" = gradle ]; then mv "$tmp/$dest" "$HOME/$dest"
+            else mkdir -p "$SDK/$(dirname "$dest")"; if [ "$top" = - ]; then mv "$tmp" "$SDK/$dest"; else mv "$tmp/$top" "$SDK/$dest"; fi; fi
+            rm -f "$f"; echo "PIN_OK $(basename "$url") $sha"
+          done < "$HOME/pins.tsv"
+          mkdir -p "$SDK/licenses"; python3 -c 'import json;print("\n".join(json.load(open("ci/android_pins.json"))["licenses"]))' > "$SDK/licenses/android-sdk-license"
+          NDK=$(python3 -c 'import json;print(json.load(open("ci/android_pins.json"))["ndk_dest"])')
+          echo "SDK=$SDK" >> "$GITHUB_ENV"; echo "ANDROID_NDK_HOME=$SDK/$NDK" >> "$GITHUB_ENV"
+          echo "GRADLE_BIN=$(ls -d "$HOME"/gradle-*/bin/gradle | head -1)" >> "$GITHUB_ENV"
+          ls "$SDK" "$SDK/ndk" 2>&1 | head
+      - name: Rust android targets + locked crates
+        run: |
+          set -eu
+          TC=$(python3 -c 'import json;print(json.load(open("ci/android_pins.json"))["rust"]["toolchain"])')
+          rustup toolchain install "$TC" --profile minimal
+          rustup target add --toolchain "$TC" x86_64-linux-android
+          rustup default "$TC"; rustc -V
+          cargo fetch --locked --manifest-path platform/fixed-worker/Cargo.toml
+      - name: native arm64 build + Gradle assembleDebug
+        run: |
+          set -o pipefail
+          export ANDROID_HOME="$SDK" ANDROID_SDK_ROOT="$SDK" AEGIS_ANDROID_ABI=x86_64 JAVA_HOME="$JAVA_HOME_17_X64"
+          export AEGIS_NATIVE_OUT="$RUNNER_TEMP/native"
+          bash platform/build-native.sh android 2>&1 | tail -15
+          cd platform/android
+          "$GRADLE_BIN" --no-daemon --console=plain --max-workers=1 -PaegisAbi=x86_64 -PaegisNativeDir="$AEGIS_NATIVE_OUT/ndk" -PaegisSourceSha="$(git rev-parse HEAD^)" assembleDebug testDebugUnitTest 2>&1 | tail -40
+      - name: APK
+        run: |
+          set -eu
+          apk=$(find platform/android -path '*/build/outputs/apk/debug/*.apk' -type f | sort | head -1)
+          mkdir -p "$RUNNER_TEMP/out"; cp "$apk" "$RUNNER_TEMP/out/app-x86_64-debug.apk"
+          echo "APK size=$(stat -c %s "$apk") sha256=$(sha256sum "$apk" | cut -d' ' -f1)"
+          unzip -Z1 "$apk" | grep -E '^lib/' || true
+          "$SDK"/build-tools/*/aapt2 dump badging "$apk" | grep -E "^package" | head -1 | tee "$RUNNER_TEMP/out/badging.txt"
+          echo "PKG=$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" "$RUNNER_TEMP/out/badging.txt" | head -1)" >> "$GITHUB_ENV"
+      - name: throwaway CI debug signature (test install only; key made here, never stored, not a package signature)
+        run: |
+          set -eu
+          J="$JAVA_HOME_17_X64/bin"; BT=$(ls -d "$SDK"/build-tools/* | head -1)
+          "$J/keytool" -genkeypair -keystore "$RUNNER_TEMP/ci-debug.jks" -alias ci -keyalg RSA -keysize 2048 -validity 2 -storepass cidebug1 -keypass cidebug1 -dname "CN=ci-emulator-throwaway"
+          "$BT/zipalign" -p -f 4 "$RUNNER_TEMP/out/app-x86_64-debug.apk" "$RUNNER_TEMP/aligned.apk"
+          "$J/java" -jar "$BT/lib/apksigner.jar" sign --ks "$RUNNER_TEMP/ci-debug.jks" --ks-pass pass:cidebug1 --min-sdk-version 29 --out "$RUNNER_TEMP/out/app-x86_64-debug.apk" "$RUNNER_TEMP/aligned.apk"
+          "$J/java" -jar "$BT/lib/apksigner.jar" verify --print-certs "$RUNNER_TEMP/out/app-x86_64-debug.apk" | head -2
+          rm -f "$RUNNER_TEMP/ci-debug.jks" "$RUNNER_TEMP/aligned.apk"
+      - name: free disk for the emulator userdata (run 1 had 3.2 GB free, needs 7.4 GB)
+        run: |
+          df -h / | tail -1
+          rm -rf "$HOME/android-sdk" "$HOME"/gradle-* "$HOME/dl" "$HOME/.gradle" platform/android/build "$RUNNER_TEMP/native" || true
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift || true
+          df -h / | tail -1
+      - name: enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm; ls -l /dev/kvm
+      - name: step-2 driver (python helper + shell)
+        run: |
+          cat > "$RUNNER_TEMP/ui.py" <<'PY'
+          import re,sys,subprocess,xml.etree.ElementTree as ET
+          def dump():
+              subprocess.run(["adb","shell","uiautomator","dump","/sdcard/ui.xml"],capture_output=True)
+              x=subprocess.run(["adb","exec-out","cat","/sdcard/ui.xml"],capture_output=True,text=True).stdout
+              return ET.fromstring(x[x.index("<"):])
+          def texts(root): return [n.get("text") for n in root.iter("node") if n.get("text")]
+          def center(n):
+              m=re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]",n.get("bounds")); a=list(map(int,m.groups())); return (a[0]+a[2])//2,(a[1]+a[3])//2
+          def find(root,pred):
+              for n in root.iter("node"):
+                  if pred(n): return n
+          def tap(n): x,y=center(n); subprocess.run(["adb","shell","input","tap",str(x),str(y)])
+          def scroll_find(pred,tries=8):
+              seen=[]
+              for _ in range(tries):
+                  r=dump(); n=find(r,pred)
+                  seen+= [t for t in texts(r) if t not in seen]
+                  if n is not None: return n
+                  sz=subprocess.run(["adb","shell","wm","size"],capture_output=True,text=True).stdout
+                  m=re.search(r"(\d+)x(\d+)",sz.splitlines()[-1] if sz.strip() else "1080x2400"); W,H=(int(m.group(1)),int(m.group(2))) if m else (1080,2400)
+                  subprocess.run(["adb","shell","input","swipe",str(W//2),str(int(H*0.70)),str(W//2),str(int(H*0.30)),"600"])
+                  import time; time.sleep(1)
+              print("SEEN_TEXTS: "+" || ".join(t[:60] for t in seen[:90]))
+              return None
+          if sys.argv[1]=="texts":
+              print("\n".join(texts(dump())))
+          elif sys.argv[1]=="tap":
+              n=scroll_find(lambda n:(n.get("text") or "").upper().startswith(sys.argv[2].upper()))
+              if n is None: print("NOT_FOUND "+sys.argv[2]); sys.exit(3)
+              tap(n); print("TAPPED "+sys.argv[2])
+          elif sys.argv[1]=="type":
+              n=scroll_find(lambda n:(n.get("text") or "").upper().startswith(sys.argv[2].upper()) or (n.get("hint") or "").upper().startswith(sys.argv[2].upper()))
+              if n is None: print("NOT_FOUND "+sys.argv[2]); sys.exit(3)
+              tap(n); import time; time.sleep(1)
+              subprocess.run(["adb","shell","input","text",sys.argv[3]]); print("TYPED into "+sys.argv[2]+" ("+str(len(sys.argv[3]))+" chars)")
+          PY
+          cat > "$RUNNER_TEMP/step2.sh" <<'SH'
+          set +x
+          UI="python3 $RUNNER_TEMP/ui.py"
+          mint() { node -e '
+            const [mode]=process.argv.slice(1);
+            const call=async(v,p)=>{const r=await fetch(process.env.ORIGIN+"/api/v2/hw/"+v,{method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+process.env.SESSION},body:JSON.stringify({schema_version:"aegis.hearthwork.v0",request_id:"req_"+crypto.randomUUID(),idempotency_key:"emu-"+mode+"-"+Date.now(),payload:p}),signal:AbortSignal.timeout(20000)});return r.json()};
+            call("identity.connect_code.issue",{agent_id:process.env.AGENT_ID,...(mode==="NODE"?{credential_mode:"NODE"}:{})}).then(a=>{if(a.status!=="OK"){console.error("MINT_FAIL "+mode+" "+(a.error&&a.error.code));process.exit(4)}console.log(a.data.connect_code)});
+          ' "$1"; }
+          adb install -r "$RUNNER_TEMP/out/app-x86_64-debug.apk" | tail -1
+          echo "VERSION: $(adb shell dumpsys package "$PKG" | grep -m1 versionName)"
+          adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+          sleep 20
+          echo "SCREEN_BEFORE:"; $UI texts | head -14
+          $UI tap "Use manual Connect codes" || exit 3
+          sleep 2
+          NODE_CODE=$(mint NODE) || exit 4
+          STD_CODE=$(mint STANDARD) || exit 4
+          echo "CODES_MINTED node=${#NODE_CODE}chars std=${#STD_CODE}chars"
+          $UI type "Owner ID" "$OWNER_ID" || exit 3
+          $UI type "Agent ID" "$AGENT_ID" || exit 3
+          $UI type "NODE Connect code" "$NODE_CODE" || exit 3
+          $UI type "STANDARD Agent Connect code" "$STD_CODE" || exit 3
+          adb shell input keyevent KEYCODE_BACK
+          $UI tap "Enroll Node" || exit 3
+          sleep 25
+          echo "SCREEN_AFTER_ALL:"; $UI texts | head -60
+          echo "LOGCAT_APP:"; adb logcat -d --pid="$(adb shell pidof "$PKG" | tr -d '\r')" | grep -v -E "aaw_" | tail -70 | cut -c1-230
+          adb exec-out screencap -p > "$RUNNER_TEMP/out/after_enroll.png" || true
+          SH
+      - name: emulator enroll receipt
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          SESSION: ${{ secrets.BETA_EMU_SESSION }}
+          AGENT_ID: agt_7e3cee8690bf349f
+          OWNER_ID: own_3def5a59b69e6eeb
+          ORIGIN: https://ai-agent-world-staging.tradefabric-ops.workers.dev
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          disk-size: 4096M
+          force-avd-creation: true
+          script: bash "$RUNNER_TEMP/step2.sh"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: clo-ne13-emu2-receipt
+          path: ${{ runner.temp }}/out
+          retention-days: 1
