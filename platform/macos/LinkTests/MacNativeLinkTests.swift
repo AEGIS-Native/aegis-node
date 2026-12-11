@@ -3,6 +3,18 @@ import AEGISNodeNative
 @testable import AEGISNodePlatform
 
 final class MacNativeLinkTests: XCTestCase {
+    func testLinkedReceiptRecoveryDeniesNullAndNeverReportsNewSubmission() {
+        let raw = Data("{}".utf8)
+        let result = raw.withUnsafeBytes { bytes in
+            aegis_node_macos_session_recover_v1(nil, nil, nil,
+                bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
+        }
+        XCTAssertEqual(result, -1)
+        for code: Int32 in [1,2,3,4,5,9,10,-1] {
+            XCTAssertNotEqual(MacTerminalCommand.recoveryOutcome(code).0, 0)
+        }
+        XCTAssertEqual(MacTerminalCommand.recoveryOutcome(9).1, "ORIGINAL_CLAIM_HELD")
+    }
     func testTerminalCommandRejectsImplicitOrExtraAuthorityAndSeparatesRecovery() throws {
         var selection: [String: Any] = [
             "keyService":"test.fixture", "origin":"https://hub.example",

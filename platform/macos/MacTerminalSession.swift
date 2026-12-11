@@ -365,6 +365,26 @@ final class MacTerminalSession {
         default: throw NodePlatformError.denied
         }
     }
+    // A separate explicit recovery entry, never opens a Worker execution
+    // handle or creates a diagnostic reservation.
+    func recoverOriginal(storeDir: String, issue: String, originalKey: String) throws -> Int32 {
+        let request = try JSONSerialization.data(withJSONObject: [
+            "store_dir": storeDir, "issue": issue, "key": originalKey
+        ])
+        guard (1...4096).contains(request.count) else { throw NodePlatformError.denied }
+        lock.lock(); defer { lock.unlock() }
+        guard execution == nil else { throw NodePlatformError.denied }
+        let opaque = Unmanaged.passUnretained(context).toOpaque()
+        let rc = withExtendedLifetime(context) {
+            request.withUnsafeBytes { input in
+                aegis_node_macos_session_recover_v1(pointer, opaque, macSessionCallback,
+                    input.bindMemory(to: UInt8.self).baseAddress, input.count)
+            }
+        }
+        guard [1,2,3,4,5,9,10].contains(rc) else { throw NodePlatformError.denied }
+        return rc
+    }
+
     // No raw mission, bearer, receipt or grant returned through this bridge.
     // Actual claim/execute/dispatch use VerifiedMacSession in the Rust host.
     func readExact(issue: String) throws {

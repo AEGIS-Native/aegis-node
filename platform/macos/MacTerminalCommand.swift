@@ -84,7 +84,19 @@ public enum MacTerminalCommand {
     /// Keychain policy, independently approved diagnostic and locked ledger.
     /// The input contains only identifiers, settings and paths, no secrets.
     /// No policy publication or activation takes place on denial.
-    public static func run(_ raw: Data) -> Int32 {
+    static func recoveryOutcome(_ code: Int32) -> (Int32, String) {
+        switch code {
+        case 1: return (10,"HISTORICAL_RETURN_CONFIRMED")
+        case 2: return (11,"RECOVERY_REQUIRED")
+        case 3: return (12,"ORIGINAL_CLAIM_UNKNOWN")
+        case 4: return (13,"ORIGINAL_LEASE_EXPIRED")
+        case 5: return (14,"HISTORICAL_RETURN_UNKNOWN")
+        case 9: return (18,"ORIGINAL_CLAIM_HELD")
+        case 10: return (19,"NOTHING_PENDING")
+        default: return (4,"DENIED_OR_RECOVERY_REQUIRED")
+        }
+    }
+    public static func run(_ raw: Data, recoveryOnly: Bool = false) -> Int32 {
         guard let r = decode(raw) else { print("INVALID_SELECTION"); return 2 }
         do {
             let authority = try MacKeychainAuthority(keyService: r.keyService, nodeID: r.nodeID,
@@ -112,6 +124,15 @@ public enum MacTerminalCommand {
             defer {
                 authority.requestStop()
                 session.closeExecutionAfterStop()
+            }
+            if recoveryOnly {
+                guard authority.localStopClear() == true else {
+                    print("OWNER_POLICY_DENIED"); return 3
+                }
+                let (code,label) = recoveryOutcome(try session.recoverOriginal(
+                    storeDir: r.storeDir, issue: r.issue, originalKey: r.originalKey))
+                print(label)
+                return code
             }
             // Never qualify a new worker automatically following a recovery
             // result. All historical evidence remains in the original ledger.
