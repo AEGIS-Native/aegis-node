@@ -8,6 +8,7 @@ import Security
 @available(macOS 12.0, *)
 final class MacKeychainAuthority: MacInstallerAuthority {
     private let service: String
+    private let keyService: String
     private let nodeID: String
     private let generation: UInt64
     private let stopLock = NSLock()
@@ -19,6 +20,7 @@ final class MacKeychainAuthority: MacInstallerAuthority {
               ownerPolicyGeneration > 0, ownerPolicyGeneration <= MacIdleCPU.jsonMax
         else { throw NodePlatformError.denied }
         service = keyService + ".installer-policy.v1"
+        self.keyService = keyService
         self.nodeID = nodeID
         generation = ownerPolicyGeneration
     }
@@ -46,7 +48,7 @@ final class MacKeychainAuthority: MacInstallerAuthority {
         var value: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &value) == errSecSuccess,
               let data = value as? Data, (1...16384).contains(data.count),
-              let p = Self.object(data), Self.validPolicy(p, nodeID: nodeID, generation: generation,
+              let p = Self.object(data), Self.validPolicy(p, keyService: keyService, nodeID: nodeID, generation: generation,
                   now: Self.clock()), notStopped() else { return nil }
         return p
     }
@@ -63,8 +65,22 @@ final class MacKeychainAuthority: MacInstallerAuthority {
     }
     private static let identityKeys = ["origin","owner_id","agent_id","node_id",
         "key_generation","public_key_fingerprint","owner_policy_generation","profile"]
-    static func validPolicy(_ p: [String: Any], nodeID: String, generation: UInt64, now: UInt64) -> Bool {
-        guard now > 0, let c = p["consent"] as? [String: Any],
+    // v1 record (docs/design/mac-installer-record-v1.md, ATLAS option 1): the owner authorizes a SCOPE
+    // (cpu_time_us_v1, per-turn max, the original window); a mission grant is never stored, it is resolved at
+    // run time from the genuine Hub lease and held in memory for that turn only. A non-empty grants array is denied.
+    static let perTurnCPUUS: UInt64 = 2_000_000
+    static let maxWindowMS: UInt64 = 86_400_000
+    static func scopeValues(_ p: [String: Any], now: UInt64) -> (start: UInt64, end: UInt64, perTurn: UInt64)? {
+        guard let sc = p["scope"] as? [String: Any], Set(sc.keys) == Set(["day_start_ms","day_end_ms","per_turn_cpu_us"]),
+              let start = sc["day_start_ms"] as? UInt64, let end = sc["day_end_ms"] as? UInt64,
+              let perTurn = sc["per_turn_cpu_us"] as? UInt64,
+              start > 0, end > start, end - start <= maxWindowMS, end <= MacIdleCPU.jsonMax,
+              start <= now, now < end, perTurn == perTurnCPUUS else { return nil }
+        return (start, end, perTurn)
+    }
+    static func validPolicy(_ p: [String: Any], keyService: String, nodeID: String, generation: UInt64, now: UInt64) -> Bool {
+        guard now > 0, p["version"] as? UInt64 == 1, p["key_service"] as? String == keyService,
+              scopeValues(p, now: now) != nil, let c = p["consent"] as? [String: Any],
               c["node_id"] as? String == nodeID,
               c["owner_policy_generation"] as? UInt64 == generation,
               c["profile"] as? String == "cpu_time_us_v1", c["enabled"] as? Bool == true,
@@ -73,7 +89,7 @@ final class MacKeychainAuthority: MacInstallerAuthority {
               let daily = c["daily_cpu_us"] as? UInt64, daily >= 2_000_000, daily <= MacIdleCPU.jsonMax,
               p["execution_allowed"] as? Bool == true,
               p["owner_priority_clear"] as? Bool == true, p["local_stop_clear"] as? Bool == true,
-              let grants = p["grants"] as? [[String: Any]], grants.count <= 16,
+              let grants = p["grants"] as? [[String: Any]], grants.isEmpty,
               let diagnostics = p["diagnostics"] as? [[String: Any]], diagnostics.count <= 16,
               resourcePolicy(p) != nil else { return false }
         return identityKeys.allSatisfy { c[$0] != nil }
@@ -84,14 +100,14 @@ final class MacKeychainAuthority: MacInstallerAuthority {
               identityKeys.allSatisfy({ equal(c[$0], lookup[$0]) }) else { return nil }
         return c
     }
-    static func grant(_ p: [String: Any], _ lookup: [String: Any]) -> [String: Any]? {
-        guard let identity = lookup["identity"] as? [String: Any], consent(p, identity) != nil,
-              let grants = p["grants"] as? [[String: Any]] else { return nil }
-        let keys = ["mission","agent","node","lease","epoch","lease_expires_at_ms","attempt_id","required_cpu_us"]
-        guard Set(lookup.keys) == Set(keys + ["identity"]) else { return nil }
-        let exact = grants.filter { g in keys.allSatisfy { equal(g[$0], lookup[$0]) } }
-        // Return the stored original grant, never manufacture it from the request.
-        return exact.count == 1 ? exact[0] : nil
+    // op33: input is the EXACT identity (same as op30, no mission or lease fields); output is the stored consent
+    // exactly as stored, the original scope window and the per-turn ceiling, plus read_at_ms taken HERE, by the trusted
+    // host, at this read (ATLAS 12-11: freshness is judged on read_at_ms, age <= 60 s, never on checked_at_ms).
+    // Nothing is manufactured from the caller's request; there is no fallback to stored grants.
+    static func scope(_ p: [String: Any], _ lookup: [String: Any], readAt: UInt64) -> [String: Any]? {
+        guard readAt > 0, let c = consent(p, lookup), let sc = scopeValues(p, now: readAt) else { return nil }
+        return ["consent": c, "read_at_ms": readAt, "day_start_ms": sc.start, "day_end_ms": sc.end,
+                "per_turn_cpu_us": sc.perTurn]
     }
     static func diagnostic(_ p: [String: Any], _ lookup: [String: Any]) -> Bool {
         guard let identity = lookup["identity"] as? [String: Any], consent(p, identity) != nil,
@@ -116,7 +132,8 @@ final class MacKeychainAuthority: MacInstallerAuthority {
         return try? JSONSerialization.data(withJSONObject: c)
     }
     func readProtectedGrant(_ lookup: Data) -> Data? {
-        guard let p = readPolicy(), let r = Self.object(lookup), let g = Self.grant(p,r) else { return nil }
+        let readAt = Self.clock()
+        guard let p = readPolicy(), let r = Self.object(lookup), let g = Self.scope(p, r, readAt: readAt) else { return nil }
         return try? JSONSerialization.data(withJSONObject: g)
     }
     func separatelyApprovedDiagnostic(_ lookup: Data) -> Bool {

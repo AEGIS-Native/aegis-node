@@ -72,6 +72,8 @@ final class MacNativeLinkTests: XCTestCase {
         aegis_node_macos_session_close_v1(pointer)
     }
     func testProtectedAuthorityUsesExactStoredRecordAndSeparateDiagnostic() {
+        // v1 scope record (ATLAS option 1): the owner authorizes a SCOPE; no grant is ever stored; op33 returns the
+        // stored consent + the original window + the per-turn ceiling + read_at_ms taken by the host at the read.
         let identity: [String: Any] = [
             "origin": "https://hub.example", "owner_id": "own_fixture",
             "agent_id": "agt_fixture", "node_id": "nod_1111111111111111",
@@ -83,16 +85,8 @@ final class MacNativeLinkTests: XCTestCase {
         consent["checked_at_ms"] = UInt64(100)
         consent["expires_at_ms"] = UInt64(500)
         consent["daily_cpu_us"] = UInt64(10_000_000)
-        let grant: [String: Any] = [
-            "mission": "m", "agent": "agt_fixture", "node": "nod_1111111111111111",
-            "lease": "l", "epoch": UInt64(1), "lease_expires_at_ms": UInt64(400),
-            "attempt_id": UInt64(1), "required_cpu_us": UInt64(2_000_000),
-            "allowed": true, "policy_revision": UInt64(3)
-        ]
-        var grantLookup = grant
-        grantLookup.removeValue(forKey: "allowed")
-        grantLookup.removeValue(forKey: "policy_revision")
-        grantLookup["identity"] = identity
+        let scope: [String: Any] = ["day_start_ms": UInt64(100), "day_end_ms": UInt64(500),
+                                    "per_turn_cpu_us": UInt64(2_000_000)]
         let diagnostic: [String: Any] = [
             "day_start_ms": UInt64(100), "day_end_ms": UInt64(500),
             "diagnostic_cpu_us": UInt64(4_000_000), "diagnostic_sequence": UInt64(1),
@@ -101,30 +95,63 @@ final class MacNativeLinkTests: XCTestCase {
         var diagnosticLookup = diagnostic
         diagnosticLookup.removeValue(forKey: "approved")
         diagnosticLookup["identity"] = identity
-        var policy: [String: Any] = [
-            "consent": consent, "grants": [grant], "diagnostics": [diagnostic],
+        let base: [String: Any] = [
+            "version": UInt64(1), "key_service": "svc.fixture", "consent": consent, "scope": scope,
+            "grants": [[String: Any]](), "diagnostics": [diagnostic],
             "execution_allowed": true, "owner_priority_clear": true, "local_stop_clear": true,
             "resource_policy": ["require_ac": true, "min_battery_percent": UInt64(50),
                                 "min_free_bytes": UInt64(4096), "allow_low_power": false]
         ]
         let valid = { (p: [String: Any], now: UInt64) in
-            MacKeychainAuthority.validPolicy(p, nodeID: "nod_1111111111111111", generation: 1, now: now)
+            MacKeychainAuthority.validPolicy(p, keyService: "svc.fixture", nodeID: "nod_1111111111111111",
+                                             generation: 1, now: now)
         }
-        XCTAssertTrue(valid(policy, 110))
-        XCTAssertFalse(valid(policy, 500))
-        XCTAssertNotNil(MacKeychainAuthority.consent(policy, identity))
+        XCTAssertTrue(valid(base, 110))
+        XCTAssertFalse(valid(base, 500), "expired consent and window end")
+        XCTAssertFalse(valid(base, 99), "window not started")
+        XCTAssertFalse(MacKeychainAuthority.validPolicy(base, keyService: "other.service",
+            nodeID: "nod_1111111111111111", generation: 1, now: 110), "key_service must match the selected service")
+        XCTAssertFalse(MacKeychainAuthority.validPolicy(base, keyService: "svc.fixture",
+            nodeID: "nod_1111111111111111", generation: 2, now: 110), "wrong generation")
+        XCTAssertFalse(MacKeychainAuthority.validPolicy(base, keyService: "svc.fixture",
+            nodeID: "nod_2222222222222222", generation: 1, now: 110), "wrong node")
+        var p = base; p["version"] = UInt64(2); XCTAssertFalse(valid(p, 110))
+        p = base; p["grants"] = [["mission": "m"]]; XCTAssertFalse(valid(p, 110), "a stored grant is denied")
+        p = base; var c2 = consent; c2["enabled"] = false; p["consent"] = c2
+        XCTAssertFalse(valid(p, 110), "revoked")
+        p = base; var s2 = scope; s2["day_end_ms"] = UInt64(100); p["scope"] = s2
+        XCTAssertFalse(valid(p, 110), "window end not after start")
+        s2 = scope; s2["day_end_ms"] = UInt64(100 + 86_400_001); p["scope"] = s2
+        XCTAssertFalse(valid(p, 110), "window over 24 h")
+        s2 = scope; s2["per_turn_cpu_us"] = UInt64(3_000_000); p["scope"] = s2
+        XCTAssertFalse(valid(p, 110), "per-turn ceiling is the fixed workload")
+        s2 = scope; s2["extra"] = UInt64(1); p["scope"] = s2
+        XCTAssertFalse(valid(p, 110), "exact scope keys")
+        p = base; p.removeValue(forKey: "scope"); XCTAssertFalse(valid(p, 110), "no scope, no authority")
+        // consent / scope lookups: exact identity only
+        XCTAssertNotNil(MacKeychainAuthority.consent(base, identity))
         var wrong = identity; wrong["owner_policy_generation"] = UInt64(2)
-        XCTAssertNil(MacKeychainAuthority.consent(policy, wrong))
-        XCTAssertEqual(MacKeychainAuthority.grant(policy, grantLookup)?["policy_revision"] as? UInt64, 3)
-        grantLookup["lease"] = "other"
-        XCTAssertNil(MacKeychainAuthority.grant(policy, grantLookup))
-        grantLookup["lease"] = "l"; policy["grants"] = [grant, grant]
-        XCTAssertNil(MacKeychainAuthority.grant(policy, grantLookup))
-        XCTAssertTrue(MacKeychainAuthority.diagnostic(policy, diagnosticLookup))
+        XCTAssertNil(MacKeychainAuthority.consent(base, wrong))
+        var wrongOwner = identity; wrongOwner["owner_id"] = "own_other"
+        XCTAssertNil(MacKeychainAuthority.scope(base, wrongOwner, readAt: 110))
+        var extra = identity; extra["mission"] = "m"
+        XCTAssertNil(MacKeychainAuthority.scope(base, extra, readAt: 110), "no mission or lease fields in the lookup")
+        let got = MacKeychainAuthority.scope(base, identity, readAt: 110)
+        XCTAssertNotNil(got)
+        XCTAssertEqual(got?["read_at_ms"] as? UInt64, 110)
+        XCTAssertEqual(got?["day_start_ms"] as? UInt64, 100)
+        XCTAssertEqual(got?["day_end_ms"] as? UInt64, 500)
+        XCTAssertEqual(got?["per_turn_cpu_us"] as? UInt64, 2_000_000)
+        XCTAssertEqual((got?["consent"] as? [String: Any])?["checked_at_ms"] as? UInt64, 100,
+                       "the stored approval time is returned unchanged")
+        XCTAssertEqual(Set((got ?? [:]).keys), Set(["consent", "read_at_ms", "day_start_ms", "day_end_ms", "per_turn_cpu_us"]))
+        XCTAssertNil(MacKeychainAuthority.scope(base, identity, readAt: 500), "window and consent ended")
+        // the diagnostic gate stays independent
+        XCTAssertTrue(MacKeychainAuthority.diagnostic(base, diagnosticLookup))
         diagnosticLookup["diagnostic_sequence"] = UInt64(2)
-        XCTAssertFalse(MacKeychainAuthority.diagnostic(policy, diagnosticLookup))
-        policy["local_stop_clear"] = false
-        XCTAssertFalse(valid(policy, 110))
+        XCTAssertFalse(MacKeychainAuthority.diagnostic(base, diagnosticLookup))
+        p = base; p["local_stop_clear"] = false
+        XCTAssertFalse(valid(p, 110))
     }
     func testLinkedExecutionRejectsMissingSessionWithoutCallback() {
         let raw = Data("{}".utf8)
