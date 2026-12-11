@@ -1,0 +1,38 @@
+name: ne13-win-tests
+# REX 12-11 (AKI OPS-007): TESTS ONLY on a GitHub-hosted Windows runner (included minutes): cargo test --locked for the root crate, connect_adapter (the windows host bin) and fixed-worker.
+# No package, no signing, no installation, no qualification run (a hosted runner is nested in a Job, so the CPU qualifier must refuse there), no artifact.
+on:
+  push:
+    branches: ['rex/ci-ne13w-**']
+permissions: { contents: read }
+jobs:
+  win:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: exact head
+        shell: pwsh
+        run: |
+          'HEAD ' + (git rev-parse HEAD); 'PARENT ' + (git log -1 --format=%P)
+          rustc -V; cargo -V
+      - name: cargo test --locked (root, connect_adapter, fixed-worker)
+        shell: pwsh
+        run: |
+          # private TEMP: the product refuses a directory whose DACL is not owner-only (UntrustedDirectory); a hosted runner's default TEMP inherits broader rights
+          $p = Join-Path $env:RUNNER_TEMP 'priv'; New-Item -ItemType Directory -Force -Path $p | Out-Null
+          $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+          $acl = New-Object System.Security.AccessControl.DirectorySecurity
+          $acl.SetOwner($sid); $acl.SetAccessRuleProtection($true, $false)
+          $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+          Set-Acl -Path $p -AclObject $acl
+          $env:TEMP = $p; $env:TMP = $p
+          $fail = 0
+          foreach ($d in @('.', 'connect_adapter', 'platform/fixed-worker')) {
+            Write-Host "=== cargo test --locked in $d"
+            Push-Location $d
+            cargo test --locked 2>&1 | Out-String -Stream | ForEach-Object { $_ }
+            if ($LASTEXITCODE -ne 0) { Write-Host "TEST_FAIL $d (exit $LASTEXITCODE)"; $fail = 1 }
+            Pop-Location
+          }
+          if ($fail -ne 0) { exit 1 }
