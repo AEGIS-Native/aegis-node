@@ -745,6 +745,40 @@ mod tests{
         let legacy=Temp::new();drop(DurableDevice::create(&legacy.0,w()).unwrap());
         assert!(CpuTimeDevice::open(&legacy.0).is_err());
     }
+    #[test] fn mac_cumulative_window_keeps_five_independent_turn_debits_and_no_refill(){
+        let t=Temp::new();let daily=10_000_000;
+        let p=|budget|ProfiledBudget{profile:CPU_TIME_US_V1,budget};
+        let owner=p(b(daily,0));
+        let mut s=CpuTimeDevice::create(&t.0,"node".into(),owner,100,1000,10).unwrap();
+        for i in 0..5u64{
+            let now=110+i*10;
+            assert!(s.matches_allocated_day(100,1000,daily));
+            assert!(!s.matches_allocated_day(100,1000,daily+1));
+            let (mut a,mut o,mut g,_)=fixture();
+            a.scope.mission=format!("m-{i}");a.scope.lease=format!("l-{i}");
+            a.reservation=b(2_000_000,0);o.mission=a.scope.mission.clone();o.required=a.reservation;
+            g.scope=a.scope.clone();g.required=a.reservation;g.owner_limit=owner.budget;
+            let required=p(a.reservation);
+            // The separate live idle/worker gate has already passed. The
+            // common ledger receives only its original cumulative ceiling.
+            let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:Resources{
+                compute:Some(Observation{availability:Availability::Available(daily),
+                    observed_at_ms:now,expires_at_ms:now+9}),ai:None}};
+            let key=format!("claim-{i}");
+            s.hold_claim(ClaimHold{key:key.clone(),mission:a.scope.mission.clone(),agent:a.scope.agent.clone(),
+                policy_revision:1,required:a.reservation},required,owner,sample,sample,now).unwrap();
+            s.begin_held_claim(&key,a.clone(),&o,&g,required,owner,sample,sample,now+1).unwrap();
+            s.finish_after_reap(&a,[1;32],1_000_000,now+2).unwrap();
+            assert_eq!(s.remaining_cpu_us(),daily-(i+1)*2_000_000);
+            drop(s);s=CpuTimeDevice::open(&t.0).unwrap();
+            assert_eq!(s.recovery_candidates().unwrap().len(),(i+1) as usize);
+        }
+        // Fresh evidence cannot recreate capacity or erase old candidates.
+        let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:Resources{
+            compute:Some(Observation{availability:Availability::Available(daily),observed_at_ms:170,expires_at_ms:190}),ai:None}};
+        assert_eq!(s.preview_cpu_us(owner,sample,sample,171).unwrap(),0);
+        assert_eq!(s.remaining_cpu_us(),0);
+    }
     #[test] fn profiled_running_crash_keeps_charge_and_requires_exact_reap(){
         let t=Temp::new();let(mut a,mut o,mut g,mut r)=fixture();
         a.reservation=b(20,0);o.required=a.reservation;g.required=a.reservation;g.owner_limit=b(100,0);r.ai=None;

@@ -38,7 +38,11 @@ pub fn inspect(device:&CpuTimeDevice,binding:&EnrollmentBinding,
     if now>=binding.expires_at_ms||!safety.is_some_and(|s|live_safety(s,now)){return Unavailable;}
     let Some(os)=os.filter(|o|o.is_current(now)) else{return Unavailable;};
     let Some(e)=worker else{return Unavailable;};
-    let CpuSupply::MeasuredIdle{idle_cpu_us}=e.supply else{return Unavailable;};
+    let idle_cpu_us=match e.supply{
+        CpuSupply::MeasuredIdle{idle_cpu_us}|CpuSupply::MeasuredAllocated{idle_cpu_us,..}=>idle_cpu_us,
+        _=>return Unavailable,
+    };
+    if !e.supply.matches_device(device){return Unavailable;}
     // The worker must be independently verified. It cannot inflate or
     // extend the OS observation used for the same advisory projection.
     if idle_cpu_us>os.idle_cpu_us()||e.observed_at_ms<os.observed_at_ms()||
@@ -68,7 +72,7 @@ pub fn claim_selected<S,P>(
     selected:&aegis_node_connect_adapter::CpuTimeOpportunity,pinned_issue:&str,key:&str,
     consent:S,safety:P,consent_age_ms:u64,status_age_ms:u64,
     probe:&mut crate::FixedWorkerProbe,dir:&std::path::Path,memory_bytes:u64,
-    mut observe:impl FnMut()->Option<MacObservation>,clock:impl FnMut()->u64,
+    daily_cpu_us:u64,mut observe:impl FnMut()->Option<MacObservation>,clock:impl FnMut()->u64,
 )->Result<aegis_node_connect_adapter::CpuTimeClaimedLease,aegis_node_connect_adapter::BridgeError>
 where S:aegis_node_connect_adapter::device_authority::DeviceConsentSource,
     P:aegis_node_connect_adapter::platform_consent::PlatformSafetySource{
@@ -81,13 +85,15 @@ where S:aegis_node_connect_adapter::device_authority::DeviceConsentSource,
         return Err(BridgeError::Envelope);
     }
     let (start,end)=(device.starts_at_ms(),device.expires_at_ms());
+    if !device.matches_allocated_day(start,end,daily_cpu_us){probe.invalidate();return Err(BridgeError::Envelope);}
     let clock=std::cell::RefCell::new(clock);
     let result=personal_execution::claim_personal_selected(session,device,selected,pinned_issue,key,binding,status,
         consent,safety,consent_age_ms,status_age_ms,
         ||{
             let os=observe()?;
             let now=clock.borrow_mut()();
-            probe.macos_evidence(dir,memory_bytes,selected.required_cpu_us(),os,now,start,end)
+            probe.macos_evidence(dir,memory_bytes,selected.required_cpu_us(),os,now,start,end)?
+                .with_mac_allocation(daily_cpu_us,start,end)
         },||clock.borrow_mut()());
     if result.is_err(){probe.invalidate();}
     result
@@ -100,7 +106,7 @@ pub fn execute_held<A,S,P>(
     verified:&aegis_node_connect_adapter::macos_session::VerifiedMacSession,device:&mut CpuTimeDevice,key:&str,
     attempt:aegis_node_core::Attempt,
     mut local:A,consent:S,safety:P,consent_age_ms:u64,status_age_ms:u64,
-    probe:&mut crate::FixedWorkerProbe,dir:&std::path::Path,memory_bytes:u64,os:MacObservation,
+    probe:&mut crate::FixedWorkerProbe,dir:&std::path::Path,memory_bytes:u64,daily_cpu_us:u64,os:MacObservation,
 )->Result<aegis_node_core::cpu_supervisor::CpuProgress,aegis_node_connect_adapter::BridgeError>
 where A:aegis_node_connect_adapter::LocalAuthority,
     S:aegis_node_connect_adapter::device_authority::DeviceConsentSource,
@@ -113,8 +119,9 @@ where A:aegis_node_connect_adapter::LocalAuthority,
     }
     let now=local.now_ms();
     let evidence=probe.macos_evidence(dir,memory_bytes,attempt.reservation.compute_units,os,
-        now,device.starts_at_ms(),device.expires_at_ms());
-    if evidence.is_none(){probe.invalidate();return Err(BridgeError::Envelope);}
+        now,device.starts_at_ms(),device.expires_at_ms())
+        .and_then(|e|e.with_mac_allocation(daily_cpu_us,device.starts_at_ms(),device.expires_at_ms()));
+    if evidence.is_none()||!device.matches_allocated_day(device.starts_at_ms(),device.expires_at_ms(),daily_cpu_us){probe.invalidate();return Err(BridgeError::Envelope);}
     let result=personal_execution::execute_personal_held(session,device,key,attempt,binding,status,
         local,consent,safety,consent_age_ms,status_age_ms,evidence,
         |a,now,deadline,safe|{
@@ -180,7 +187,7 @@ pub fn run_one<A,S,P>(
     device:&mut CpuTimeDevice,pinned_issue:&str,new_key:&str,
     local:A,consent:S,safety:P,consent_age_ms:u64,status_age_ms:u64,
     probe:&mut crate::FixedWorkerProbe,dir:&std::path::Path,memory_bytes:u64,
-    mut observe:impl FnMut()->Option<MacObservation>,mut clock:impl FnMut()->u64,
+    daily_cpu_us:u64,mut observe:impl FnMut()->Option<MacObservation>,mut clock:impl FnMut()->u64,
 )->Result<TurnOutcome,aegis_node_connect_adapter::BridgeError>
 where A:aegis_node_connect_adapter::LocalAuthority+Clone,
     S:aegis_node_connect_adapter::device_authority::DeviceConsentSource+Clone,
@@ -233,7 +240,7 @@ where A:aegis_node_connect_adapter::LocalAuthority+Clone,
             let revision=selected.policy_revision();
             let required=selected.required_cpu_us();
             let lease=claim_selected(verified,device,&selected,pinned_issue,new_key,consent.clone(),safety.clone(),
-                consent_age_ms,status_age_ms,probe,dir,memory_bytes,&mut observe,&mut clock)?;
+                consent_age_ms,status_age_ms,probe,dir,memory_bytes,daily_cpu_us,&mut observe,&mut clock)?;
             (lease,new_key.to_owned(),revision,required)
         }
     };
@@ -254,7 +261,7 @@ where A:aegis_node_connect_adapter::LocalAuthority+Clone,
         id:1,reservation:Budget{compute_units:required,ai_tokens:0}};
     let Some(os)=observe()else{probe.invalidate();return Err(BridgeError::Envelope);};
     let progress=execute_held(verified,device,&key,attempt,local.clone(),consent.clone(),safety.clone(),
-        consent_age_ms,status_age_ms,probe,dir,memory_bytes,os)?;
+        consent_age_ms,status_age_ms,probe,dir,memory_bytes,daily_cpu_us,os)?;
     let candidate=match progress{
         CpuProgress::Interrupted=>return Ok(TurnOutcome::Interrupted),
         CpuProgress::Uncertain=>return Ok(TurnOutcome::WorkerUncertain),

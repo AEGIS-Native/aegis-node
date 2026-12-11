@@ -37,18 +37,21 @@ fn open_existing(path:&Path,node:&str)->Result<(CpuTimeDevice,DirectoryIdentity)
 pub struct MacTerminalHost{
     store:PathBuf,store_identity:DirectoryIdentity,identity:DeviceIdentity,
     device:CpuTimeDevice,probe:FixedWorkerProbe,
-    native_dir:PathBuf,memory_bytes:u64,
+    native_dir:PathBuf,memory_bytes:u64,daily_cpu_us:u64,
 }
 impl MacTerminalHost{
     pub fn attach(verified:&VerifiedMacSession,store:&Path,native_dir:&Path,
-        memory_bytes:u64,probe:FixedWorkerProbe)->Result<Self,BridgeError>{
+        memory_bytes:u64,daily_cpu_us:u64,probe:FixedWorkerProbe)->Result<Self,BridgeError>{
         let binding=verified.binding();
         if binding.identity.agent.is_none()||memory_bytes==0||memory_bytes!=probe.memory_bytes(){
             return Err(BridgeError::Envelope);
         }
         let (device,store_identity)=open_existing(store,&binding.identity.node)?;
+        if !device.matches_allocated_day(device.starts_at_ms(),device.expires_at_ms(),daily_cpu_us){
+            return Err(BridgeError::Envelope);
+        }
         Ok(Self{store:store.into(),store_identity,identity:binding.identity.clone(),device,probe,
-            native_dir:native_dir.into(),memory_bytes})
+            native_dir:native_dir.into(),memory_bytes,daily_cpu_us})
     }
     /// Invoke once with a freshly verified session for the same owner/node/
     /// agent/key and current independent installer policy sources. Never
@@ -64,7 +67,7 @@ impl MacTerminalHost{
         }
         let result=macos_turn::run_one(verified,&mut self.device,pinned_issue,original_key,
             local,consent,safety,consent_age_ms,status_age_ms,&mut self.probe,&self.native_dir,
-            self.memory_bytes,observe,clock);
+            self.memory_bytes,self.daily_cpu_us,observe,clock);
         // Never reinterpret an uncertain turn as reusable qualification.
         if !matches!(&result,Ok(TurnOutcome::SubmittedForReview|TurnOutcome::HistoricalReturnConfirmed)){
             self.probe.invalidate();
