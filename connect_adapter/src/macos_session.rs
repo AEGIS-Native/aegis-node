@@ -296,6 +296,90 @@ pub unsafe extern "C" fn aegis_node_macos_record_import_v1(context:*mut c_void,c
         Ok(Ok(()))=>0,_=>-1
     }
 }
+// The installer takes ONLY private source paths, never a bearer in CLI
+// arguments, environment, output or request JSON. No new file is created.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstallSelection{
+    origin:String,owner_id:String,agent_id:String,node_id:String,handle:String,
+    runtime:PathBuf,script:PathBuf,credential_file:PathBuf,store_dir:PathBuf,
+    node_record_file:PathBuf,policy_file:PathBuf,key_service:String,
+}
+fn read_private_input(path:&Path,uid:u32)->Option<Vec<u8>>{
+    use std::io::Read;
+    let before=private_file(path)?;
+    if before.uid!=uid{return None;}
+    let f=fs::File::open(path).ok()?;
+    let m=f.metadata().ok()?;
+    if (m.dev(),m.ino(),m.uid(),m.len())!=(before.dev,before.ino,before.uid,before.len){return None;}
+    let mut bytes=Vec::new();
+    f.take(16385).read_to_end(&mut bytes).ok()?;
+    if bytes.len()!=before.len as usize||private_file(path).as_ref()!=Some(&before){
+        bytes.fill(0);return None;
+    }
+    Some(bytes)
+}
+struct PrivateInput(Vec<u8>);
+impl Drop for PrivateInput{fn drop(&mut self){self.0.fill(0);}}
+fn install_existing(host:Host,raw:&[u8])->Result<i32,BridgeError>{
+    use crate::macos_execution_wire::validate_install_policy;
+    let deny=||BridgeError::Envelope;
+    let r:InstallSelection=serde_json::from_slice(raw).map_err(|_|deny())?;
+    if r.key_service.is_empty()||r.key_service.len()>128||r.key_service.chars().any(char::is_control)||
+        r.node_record_file==r.policy_file||r.node_record_file==r.credential_file||r.policy_file==r.credential_file{
+        return Err(deny());
+    }
+    let uid=private_file(&r.credential_file).ok_or_else(deny)?.uid;
+    // The host reports the actual effective uid (not a request field).
+    let observed_uid=u32::from_le_bytes(host.op(38,&[],4).map_err(|_|deny())?.try_into().map_err(|_|deny())?);
+    if uid!=observed_uid{return Err(deny());}
+    let node=PrivateInput(read_private_input(&r.node_record_file,uid).ok_or_else(deny)?);
+    let policy=PrivateInput(read_private_input(&r.policy_file,uid).ok_or_else(deny)?);
+    let selection=personal_recovery::PersonalRecovery{origin:&r.origin,owner_id:&r.owner_id,
+        agent_id:Some(&r.agent_id),node_id:&r.node_id};
+    let s=VerifiedMacSession::open(&node.0,&selection,MacKey(host),
+        MacConnectPaths{runtime:r.runtime,script:r.script,credential:r.credential_file,handle:r.handle},
+        ||host.clock_ms(),|origin,payload|{
+            let mut body=serde_json::to_vec(&serde_json::json!({"origin":origin,
+                "payload":serde_json::from_slice::<serde_json::Value>(payload).map_err(|_|())?})).map_err(|_|())?;
+            let raw=host.op(9,&body,16384);body.fill(0);
+            let mut raw=raw?;let result=crate::android_enrollment_ffi::checked_data(&raw);raw.fill(0);result
+        })?;
+    let (device,identity)=open_protected_ledger(&r.store_dir,&s.binding.identity.node,uid)?;
+    let valid=||{
+        let now=host.clock_ms();
+        protected_directory(&r.store_dir,uid)==Some(identity)&&
+            verified_status_deadline(&s.binding,&s.status,60_000,now).is_some()&&
+            s.session.transport.check().is_ok()&&
+            validate_install_policy(&policy.0,&r.key_service,&s.binding,&device,now)
+    };
+    // Initial import requires no outstanding candidate. A prior result is
+    // not erased or implicitly reconciled during installation.
+    if !device.recovery_candidates()?.is_empty()||!valid(){return Err(deny());}
+    // Both slots must be absent. Trusted UI confirms the exact validated
+    // nonsecret policy; device owner authentication is mandatory. Recheck
+    // freshness and the original directory/credential after that prompt.
+    if host.op(37,&[],0).is_err()||host.op(35,&policy.0,0).is_err()||!valid()||
+        host.op(37,&[],0).is_err(){return Err(deny());}
+    // The original ledger remains locked. SecItemAdd handles collisions.
+    // Never delete either item if the second write fails.
+    host.op(6,&node.0,0).map_err(|_|deny())?;
+    if !valid()||host.op(36,&policy.0,0).is_err(){return Ok(2);}
+    Ok(0)
+}
+/// Explicit installer only. No grants, enrollment, worker, credential
+/// renewal or rollback. 0 both added, 2 partial publication, -1 denied.
+/// Safety: trusted owner-confirming synchronous host; exact selection bytes.
+#[no_mangle]
+pub unsafe extern "C" fn aegis_node_macos_install_v1(context:*mut c_void,call:Option<Call>,
+    request:*const u8,n:usize)->i32{
+    if context.is_null()||request.is_null()||!(1..=4096).contains(&n){return -1;}
+    let Some(call)=call else{return -1;};
+    let raw=unsafe{std::slice::from_raw_parts(request,n)};
+    match catch_unwind(AssertUnwindSafe(||install_existing(Host{context,call},raw))){
+        Ok(Ok(v))=>v,_=>-1
+    }
+}
 /// Opaque owned session. Null on any denial. No credentials returned.
 /// Safety: synchronous valid callbacks, serialized owner key/credential
 /// lifecycle, trusted installer request, no concurrent use or double close.
@@ -467,6 +551,12 @@ pub unsafe extern "C" fn aegis_node_macos_session_close_v1(session:*mut c_void){
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn mac_installer_null_and_invalid_selection_never_publish(){
+        unsafe{
+            assert_eq!(aegis_node_macos_install_v1(std::ptr::null_mut(),None,std::ptr::null(),0),-1);
+        }
+        assert!(serde_json::from_str::<InstallSelection>("{}").is_err());
+    }
     #[test]fn mac_recovery_entry_never_chooses_new_claim_or_worker(){
         assert_eq!(receipt_route(1,false,0),RecoveryRoute::Blocked);
         assert_eq!(receipt_route(0,true,1),RecoveryRoute::Blocked);

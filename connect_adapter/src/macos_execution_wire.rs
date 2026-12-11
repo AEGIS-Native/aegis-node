@@ -54,6 +54,55 @@ struct ConsentWire{
 struct OwnerScopeWire{
     consent:ConsentWire,day_start_ms:u64,day_end_ms:u64,per_turn_cpu_us:u64,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredScope{day_start_ms:u64,day_end_ms:u64,per_turn_cpu_us:u64}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredResource{require_ac:bool,min_battery_percent:u64,min_free_bytes:u64,allow_low_power:bool}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredDiagnostic{day_start_ms:u64,day_end_ms:u64,diagnostic_cpu_us:u64,diagnostic_sequence:u64,approved:bool}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredPolicy{
+    version:u64,key_service:String,consent:ConsentWire,scope:StoredScope,
+    execution_allowed:bool,owner_priority_clear:bool,local_stop_clear:bool,
+    resource_policy:StoredResource,diagnostics:Vec<StoredDiagnostic>,grants:Vec<Value>,
+}
+/// Initial publication only. The original enrollment and independently
+/// authenticated Agent are verified by the caller, and the original ledger
+/// stays locked through both add-only writes. No stored lease grant accepted.
+pub fn validate_install_policy(raw:&[u8],service:&str,binding:&crate::node_enrollment::EnrollmentBinding,
+    device:&aegis_node_core::device::store::CpuTimeDevice,now:u64)->bool{
+    let Ok(p)=serde_json::from_slice::<StoredPolicy>(raw)else{return false;};
+    let c=p.consent;let s=p.scope;let r=p.resource_policy;
+    let Some(agent)=binding.identity.agent.as_deref()else{return false;};
+    let start=device.starts_at_ms();let end=device.expires_at_ms();
+    let _explicit_resource_choices=(r.require_ac,r.allow_low_power);
+    if raw.is_empty()||raw.len()>16384||service.is_empty()||service.len()>128||
+        p.version!=1||p.key_service!=service||binding.platform!=Platform::Macos||
+        device.node_id()!=binding.identity.node||!device.unresolved().is_empty()||device.pending_claim().is_some()||
+        c.origin!=binding.identity.origin||c.owner_id!=binding.identity.owner||c.agent_id!=agent||
+        c.node_id!=binding.identity.node||c.key_generation!=binding.identity.key_generation||
+        c.public_key_fingerprint!=binding.identity.public_key_fingerprint||
+        c.owner_policy_generation==0||c.owner_policy_generation>JSON_SAFE_MAX||
+        c.profile!="cpu_time_us_v1"||!c.enabled||!p.execution_allowed||!p.owner_priority_clear||!p.local_stop_clear||
+        start==0||end<=start||end-start>86_400_000||now<start||now>=end||
+        s.day_start_ms!=start||s.day_end_ms!=end||s.per_turn_cpu_us!=2_000_000||
+        c.daily_cpu_us<s.per_turn_cpu_us||c.daily_cpu_us>JSON_SAFE_MAX||
+        !device.matches_allocated_day(start,end,c.daily_cpu_us)||
+        c.checked_at_ms<start||c.checked_at_ms>now||c.expires_at_ms<=now||
+        c.expires_at_ms>end||c.expires_at_ms>binding.expires_at_ms||
+        now-c.checked_at_ms>=60_000||r.min_battery_percent>100||
+        r.min_free_bytes==0||r.min_free_bytes>JSON_SAFE_MAX||!p.grants.is_empty()||p.diagnostics.len()>16{
+        return false;
+    }
+    let mut seen=std::collections::BTreeSet::new();
+    p.diagnostics.iter().all(|d|d.day_start_ms==start&&d.day_end_ms==end&&
+        d.diagnostic_cpu_us==4_000_000&&(1..=16).contains(&d.diagnostic_sequence)&&
+        d.approved&&seen.insert(d.diagnostic_sequence))
+}
 // Memory-only local scope resolution. Not a Hub lease issuer. The common
 // execution/return engine independently checks the fresh authenticated
 // Hub binding before a debit, worker launch or result mutation.
