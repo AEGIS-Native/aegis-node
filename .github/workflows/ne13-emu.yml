@@ -1,0 +1,97 @@
+name: ne13-emu
+# REX 12-11 (ATLAS beta bar, Founder 2930): STEP 1 of the emulator lane on a GitHub-hosted ubuntu runner (included minutes, 0 GCP):
+# build the x86_64 debug APK with the SAME pinned toolchain as ne13-gate, boot a KVM Android emulator, install, launch, and leave a receipt
+# (build sha, apk sha, process alive, stage-code lines from logcat, screen text). No staging credential, no secrets, no deploy. Artifact retention 1 day.
+on:
+  push:
+    branches: ['rex/ci-ne13e-**']
+permissions: { contents: read }
+jobs:
+  emu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: exact head
+        run: |
+          echo "HEAD $(git rev-parse HEAD)"; echo "PARENT $(git log -1 --format=%P)"
+          sha256sum ci/android_pins.json
+      - name: pinned Android toolchain (sha256-verified)
+        run: |
+          set -eu
+          SDK=$HOME/android-sdk; mkdir -p "$SDK" "$HOME/dl"
+          python3 - <<'PY' > "$HOME/pins.tsv"
+          import json
+          p = json.load(open("ci/android_pins.json"))
+          g = p["gradle"]
+          print("\t".join(["gradle", g["url"], g["sha256"], "-", "gradle-" + g["version"]]))
+          for s in p["sdk"]:
+              print("\t".join(["sdk", s["url"], s["sha256"], s["top"] or "-", s["dest"]]))
+          PY
+          while IFS=$'\t' read -r kind url sha top dest; do
+            f=$HOME/dl/$(basename "$url")
+            curl -fsSL --proto '=https' --retry 3 --max-time 1500 -o "$f" "$url"
+            got=$(sha256sum "$f" | cut -d' ' -f1)
+            [ "$got" = "$sha" ] || { echo "PIN_SHA_MISMATCH $(basename "$url") want=$sha got=$got"; exit 1; }
+            tmp=$(mktemp -d); unzip -q "$f" -d "$tmp"
+            if [ "$kind" = gradle ]; then mv "$tmp/$dest" "$HOME/$dest"
+            else mkdir -p "$SDK/$(dirname "$dest")"; if [ "$top" = - ]; then mv "$tmp" "$SDK/$dest"; else mv "$tmp/$top" "$SDK/$dest"; fi; fi
+            rm -f "$f"; echo "PIN_OK $(basename "$url") $sha"
+          done < "$HOME/pins.tsv"
+          mkdir -p "$SDK/licenses"; python3 -c 'import json;print("\n".join(json.load(open("ci/android_pins.json"))["licenses"]))' > "$SDK/licenses/android-sdk-license"
+          NDK=$(python3 -c 'import json;print(json.load(open("ci/android_pins.json"))["ndk_dest"])')
+          echo "SDK=$SDK" >> "$GITHUB_ENV"; echo "ANDROID_NDK_HOME=$SDK/$NDK" >> "$GITHUB_ENV"
+          echo "GRADLE_BIN=$(ls -d "$HOME"/gradle-*/bin/gradle | head -1)" >> "$GITHUB_ENV"
+          ls "$SDK" "$SDK/ndk" 2>&1 | head
+      - name: Rust android targets + locked crates
+        run: |
+          set -eu
+          TC=$(python3 -c 'import json;print(json.load(open("ci/android_pins.json"))["rust"]["toolchain"])')
+          rustup toolchain install "$TC" --profile minimal
+          rustup target add --toolchain "$TC" x86_64-linux-android
+          rustup default "$TC"; rustc -V
+          cargo fetch --locked --manifest-path platform/fixed-worker/Cargo.toml
+      - name: native arm64 build + Gradle assembleDebug
+        run: |
+          set -o pipefail
+          export ANDROID_HOME="$SDK" ANDROID_SDK_ROOT="$SDK" AEGIS_ANDROID_ABI=x86_64 JAVA_HOME="$JAVA_HOME_17_X64"
+          export AEGIS_NATIVE_OUT="$RUNNER_TEMP/native"
+          bash platform/build-native.sh android 2>&1 | tail -15
+          cd platform/android
+          "$GRADLE_BIN" --no-daemon --console=plain --max-workers=1 -PaegisAbi=x86_64 -PaegisNativeDir="$AEGIS_NATIVE_OUT/ndk" assembleDebug testDebugUnitTest 2>&1 | tail -40
+      - name: APK
+        run: |
+          set -eu
+          apk=$(find platform/android -path '*/build/outputs/apk/debug/*.apk' -type f | sort | head -1)
+          mkdir -p "$RUNNER_TEMP/out"; cp "$apk" "$RUNNER_TEMP/out/app-x86_64-debug.apk"
+          echo "APK size=$(stat -c %s "$apk") sha256=$(sha256sum "$apk" | cut -d' ' -f1)"
+          unzip -Z1 "$apk" | grep -E '^lib/' || true
+          "$SDK"/build-tools/*/aapt2 dump badging "$apk" | grep -E "^package" | head -1 | tee "$RUNNER_TEMP/out/badging.txt"
+          echo "PKG=$(sed -n "s/.*name='\([^']*\)'.*/\1/p" "$RUNNER_TEMP/out/badging.txt" | head -1)" >> "$GITHUB_ENV"
+      - name: enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm; ls -l /dev/kvm
+      - name: emulator install + launch + receipt
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: |
+            set -x
+            adb install -r "$RUNNER_TEMP/out/app-x86_64-debug.apk"
+            adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1
+            sleep 25
+            echo "PROC_ALIVE: $(adb shell pidof "$PKG" || echo none)"
+            adb logcat -d | grep -i -E "aegis|stage|node" | head -80 > "$RUNNER_TEMP/out/logcat_aegis.txt" || true
+            wc -l "$RUNNER_TEMP/out/logcat_aegis.txt"
+            adb shell uiautomator dump /sdcard/ui.xml && adb pull /sdcard/ui.xml "$RUNNER_TEMP/out/ui.xml" || true
+            grep -o 'text="[^"]*"' "$RUNNER_TEMP/out/ui.xml" | head -40 || true
+            adb exec-out screencap -p > "$RUNNER_TEMP/out/screen.png" || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ne13-emu-receipt
+          path: ${{ runner.temp }}/out
+          retention-days: 1
