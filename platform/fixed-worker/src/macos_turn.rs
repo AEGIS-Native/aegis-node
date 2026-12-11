@@ -142,6 +142,122 @@ where A:aegis_node_connect_adapter::LocalAuthority,
         &crate::artifact(),&[],binding,status,local,consent,safety,consent_age_ms,status_age_ms)
 }
 
+/// The trusted Terminal host gets a single closed result, not a raw bearer
+/// or new permission. Historical success is distinct from a new submission.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum TurnOutcome{
+    RecoveryRequired,OriginalClaimUnknown,OriginalLeaseExpired,
+    HistoricalReturnConfirmed,HistoricalReturnUnknown,
+    Interrupted,WorkerUncertain,SubmittedForReview,SubmissionUnknown,
+}
+#[cfg(any(target_os="macos",test))]
+#[derive(Debug,PartialEq,Eq)]
+enum TurnRoute{Blocked,RecoverClaim,RecoverReturn,NewClaim}
+#[cfg(any(target_os="macos",test))]
+fn route(unresolved:usize,pending:bool,candidates:usize)->TurnRoute{
+    // Never skip a pending or uncertain worker. More than one candidate
+    // needs explicit reconciliation, not unbounded reads on each wake.
+    if unresolved!=0||candidates>1||(pending&&candidates!=0){TurnRoute::Blocked}
+    else if pending{TurnRoute::RecoverClaim}
+    else if candidates==1{TurnRoute::RecoverReturn}
+    else{TurnRoute::NewClaim}
+}
+
+/// One synchronous bounded turn. Called by the trusted installer host only,
+/// with an existing protected ledger, independently verified session,
+/// process-local qualified worker and live owner policy implementations.
+/// Never create a ledger, auto-probe, replay an uncertain worker, infer
+/// consent from a receipt, or automatically retry a mutation.
+#[cfg(target_os="macos")]
+pub fn run_one<A,S,P>(
+    verified:&aegis_node_connect_adapter::macos_session::VerifiedMacSession,
+    device:&mut CpuTimeDevice,pinned_issue:&str,new_key:&str,
+    local:A,consent:S,safety:P,consent_age_ms:u64,status_age_ms:u64,
+    probe:&mut crate::FixedWorkerProbe,dir:&std::path::Path,memory_bytes:u64,
+    mut observe:impl FnMut()->Option<MacObservation>,mut clock:impl FnMut()->u64,
+)->Result<TurnOutcome,aegis_node_connect_adapter::BridgeError>
+where A:aegis_node_connect_adapter::LocalAuthority+Clone,
+    S:aegis_node_connect_adapter::device_authority::DeviceConsentSource+Clone,
+    P:aegis_node_connect_adapter::platform_consent::PlatformSafetySource+Clone{
+    use aegis_node_connect_adapter::{BridgeError,CpuTimeClaimReceipt,CpuTimeOpportunity,
+        ReturnState,personal_receipt_recovery,device_authority::verified_status_deadline};
+    use aegis_node_core::{Attempt,Scope,Budget,admission::CPU_TIME_US_V1,cpu_supervisor::CpuProgress};
+    let binding=verified.binding();
+    let status=verified.status();
+    if binding.platform!=Platform::Macos||binding.identity.node!=device.node_id()||
+        binding.identity.agent.is_none()||
+        verified_status_deadline(binding,status,status_age_ms,clock()).is_none(){
+        probe.invalidate();return Err(BridgeError::Envelope);
+    }
+    if !device.unresolved().is_empty(){probe.invalidate();return Ok(TurnOutcome::RecoveryRequired);}
+    let candidates=device.recovery_candidates()?;
+    let (lease,key,revision,required)=match route(0,device.pending_claim().is_some(),candidates.len()){
+        TurnRoute::Blocked=>{probe.invalidate();return Ok(TurnOutcome::RecoveryRequired);},
+        TurnRoute::RecoverReturn=>{
+            // Positive historical receipt is observable, never an implicit
+            // release or a fresh grant. Keep the original candidate intact.
+            let outcome=personal_receipt_recovery::recover_personal_return(verified.session(),device,&candidates[0],binding)?;
+            return Ok(match outcome{
+                ReturnState::SubmittedForReview=>TurnOutcome::HistoricalReturnConfirmed,
+                ReturnState::Unknown=>TurnOutcome::HistoricalReturnUnknown,
+            });
+        }
+        TurnRoute::RecoverClaim=>{
+            let hold=device.pending_claim().ok_or(BridgeError::Envelope)?;
+            if hold.mission!=pinned_issue||hold.agent!=binding.identity.agent.as_deref().unwrap_or("")||
+                hold.required.ai_tokens!=0{
+                probe.invalidate();return Err(BridgeError::Envelope);
+            }
+            let original=CpuTimeOpportunity::restore_cpu_time_intent(hold.mission.clone(),"reconcile".into(),
+                hold.policy_revision,hold.required.compute_units,CPU_TIME_US_V1)?;
+            match personal_receipt_recovery::recover_personal_claim(verified.session(),device,&original,binding)?{
+                CpuTimeClaimReceipt::Unknown=>{probe.invalidate();return Ok(TurnOutcome::OriginalClaimUnknown);},
+                CpuTimeClaimReceipt::Claimed(l)=>(l,hold.key.clone(),hold.policy_revision,hold.required.compute_units),
+            }
+        }
+        TurnRoute::NewClaim=>{
+            // Existing exact issue read, only after all recovery gates clear.
+            let selected=verified.read_exact(pinned_issue,clock())?;
+            let revision=selected.policy_revision();
+            let required=selected.required_cpu_us();
+            let lease=claim_selected(verified,device,&selected,pinned_issue,new_key,consent.clone(),safety.clone(),
+                consent_age_ms,status_age_ms,probe,dir,memory_bytes,&mut observe,&mut clock)?;
+            (lease,new_key.to_owned(),revision,required)
+        }
+    };
+    let now=clock();
+    if now==0||now>=lease.expires_at_ms(){
+        probe.invalidate();return Ok(TurnOutcome::OriginalLeaseExpired);
+    }
+    let hold=device.pending_claim().ok_or(BridgeError::Envelope)?;
+    if hold.key!=key||hold.mission!=lease.issue_id()||hold.agent!=lease.agent_id()||
+        hold.policy_revision!=revision||hold.required!= (Budget{compute_units:required,ai_tokens:0}){
+        probe.invalidate();return Err(BridgeError::Envelope);
+    }
+    // Same exact lease/attempt shape as the existing fixed Android flow.
+    // LocalAuthority is independently supplied by the trusted owner host;
+    // no grant is constructed from the remote claim or these identifiers.
+    let attempt=Attempt{scope:Scope{mission:lease.issue_id().into(),agent:lease.agent_id().into(),
+        node:device.node_id().into(),lease:lease.lease_id().into(),epoch:1,expires_at_ms:lease.expires_at_ms()},
+        id:1,reservation:Budget{compute_units:required,ai_tokens:0}};
+    let Some(os)=observe()else{probe.invalidate();return Err(BridgeError::Envelope);};
+    let progress=execute_held(verified,device,&key,attempt,local.clone(),consent.clone(),safety.clone(),
+        consent_age_ms,status_age_ms,probe,dir,memory_bytes,os)?;
+    let candidate=match progress{
+        CpuProgress::Interrupted=>return Ok(TurnOutcome::Interrupted),
+        CpuProgress::Uncertain=>return Ok(TurnOutcome::WorkerUncertain),
+        CpuProgress::Candidate(c)=>c,
+    };
+    // The existing supervisor has already persisted measured usage and
+    // exact reaped candidate. First dispatch uses original claim key only.
+    let result=dispatch_candidate(verified,device,&candidate,&key,local,consent,safety,consent_age_ms,status_age_ms);
+    match result{
+        Ok(ReturnState::SubmittedForReview)=>Ok(TurnOutcome::SubmittedForReview),
+        Ok(ReturnState::Unknown)=>{probe.invalidate();Ok(TurnOutcome::SubmissionUnknown)},
+        Err(e)=>{probe.invalidate();Err(e)},
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,6 +265,15 @@ mod tests {
         PlatformSafety{platform:Platform::Macos,observed_at_ms:1000,valid_until_ms:2000,
             execution_allowed:Some(true),owner_priority_clear:Some(true),
             power_thermal_safe:Some(true),local_stop_clear:Some(true)}
+    }
+    #[test]fn terminal_turn_recovery_precedes_new_claim_and_never_skips_uncertainty(){
+        assert_eq!(route(0,false,0),TurnRoute::NewClaim);
+        assert_eq!(route(0,true,0),TurnRoute::RecoverClaim);
+        assert_eq!(route(0,false,1),TurnRoute::RecoverReturn);
+        assert_eq!(route(1,false,0),TurnRoute::Blocked);
+        assert_eq!(route(1,true,1),TurnRoute::Blocked);
+        assert_eq!(route(0,true,1),TurnRoute::Blocked);
+        assert_eq!(route(0,false,2),TurnRoute::Blocked);
     }
     #[test]fn fresh_safety_and_owner_stop_are_required(){
         assert!(live_safety(safe(),1000));
