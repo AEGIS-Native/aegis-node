@@ -279,7 +279,8 @@ mod tests{
                 11=>w["node"]["public_key_b64"]=json!("wrong"),
                 12=>w["credential_record"]["public_key_b64"]=json!(null),
                 13=>{w["node"].as_object_mut().unwrap().remove("public_key_b64");},
-                _=>w["node"]["updated_at"]=json!(112),
+                // Keep rejecting future timestamps outside the approved skew bound.
+                _=>w["node"]["updated_at"]=json!(111+MAX_SERVER_CLOCK_SKEW_MS+1),
             }
             assert!(validate_status(w.to_string().as_bytes(),&b,110,111,60).is_err(),"case {case}");
         }
