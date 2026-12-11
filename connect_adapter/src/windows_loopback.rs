@@ -121,6 +121,15 @@ mod accept_event{
         fn WaitForMultipleObjects(count:u32,handles:*const H,all:i32,ms:u32)->u32;
     }
     fn socket_error()->io::Error{io::Error::from_raw_os_error(unsafe{WSAGetLastError()})}
+    // Winsock accept inherits WSAEventSelect registration from its listener.
+    // Clear the child association before switching it to blocking mode;
+    // otherwise FIONBIO returns WSAEINVAL and rejects valid browser returns.
+    pub(super) fn detach_child(socket:&TcpStream)->io::Result<()>{
+        if unsafe{WSAEventSelect(socket.as_raw_socket() as usize,std::ptr::null_mut(),0)}!=0{
+            return Err(socket_error());
+        }
+        Ok(())
+    }
     pub(super) struct AcceptEvent<'a>{socket:&'a TcpListener,event:H}
     impl<'a> AcceptEvent<'a>{
         pub(super) fn new(socket:&'a TcpListener)->io::Result<Self>{
@@ -143,8 +152,10 @@ mod accept_event{
                     let mut events=NetworkEvents{events:0,errors:[0;10]};
                     if unsafe{WSAEnumNetworkEvents(self.socket.as_raw_socket() as usize,self.event,&mut events)}!=0{return Err(socket_error());}
                     if events.events&32!=0{return Err(invalid());}
-                    if events.events&8==0{return Err(invalid());}
-                    if events.errors[3]!=0{return Err(io::Error::from_raw_os_error(events.errors[3]));}
+                    // A previously accepted child may have signaled the
+                    // inherited event before detachment. Enum atomically
+                    // clears it; retry accept once, then wait on readiness.
+                    if events.events&8!=0&&events.errors[3]!=0{return Err(io::Error::from_raw_os_error(events.errors[3]));}
                     Ok(())
                 }
                 258=>Err(timeout()),
@@ -183,8 +194,10 @@ impl Listener{
             if Instant::now()>=end{return Err(timeout());}
             match self.socket.accept(){
                 Ok((mut s,peer))=>{
+                    #[cfg(windows)]
+                    accept_event::detach_child(&s)?;
                     if !peer.ip().is_loopback(){continue;}
-                    s.set_nonblocking(false)?;
+                    s.set_nonblocking(false).map_err(|e|io::Error::new(e.kind(),format!("accepted socket blocking mode: {e}")))?;
                     let limit=end.min(Instant::now()+Duration::from_millis(750));
                     let result=read_head(&mut s,limit).ok().and_then(|h|parse(&h,self.port,p.state,p.origin));
                     if cancel.cancelled(){respond(&mut s,false);return Err(io::Error::new(io::ErrorKind::Interrupted,"cancelled"));}
