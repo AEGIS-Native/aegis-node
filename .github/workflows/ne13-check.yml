@@ -1,0 +1,19 @@
+name: ne13-check
+# REX 12-11: full compiler output of one cargo check on the exact head (hosted ubuntu, included minutes, no GCP, no package).
+on:
+  push:
+    branches: ['rex/ci-ne13w-chk-**']
+permissions: { contents: read }
+jobs:
+  chk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: exact head
+        run: echo "HEAD $(git rev-parse HEAD)"; echo "PARENT $(git log -1 --format=%P)"; rustc -V
+      - name: connect_adapter cargo check --tests (full output)
+        working-directory: connect_adapter
+        run: |
+          cargo check --locked --tests 2>&1 | tee "$RUNNER_TEMP/chk.log" | tail -80
+          echo "CHECK_RC=${PIPESTATUS[0]}"
