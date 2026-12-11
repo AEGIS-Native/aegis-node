@@ -61,6 +61,18 @@ class ClosedDiagnostics(unittest.TestCase):
             self.assertEqual(factory.return_value.open.call_count,1)
         self.assertEqual(out.getvalue().splitlines(),[
             "BETA_HTTP_MINT_DISPATCH_ATTEMPT","BETA_HTTP_MINT_RESPONSE_403","BETA_HTTP_MINT_CODE_ROLE_DENIED"])
+    def test_exact_enrollment_denial_codes(self):
+        for code in ("UNAUTHENTICATED_CLAIM","LEASE_CONFLICT","CROSS_TENANT_WRITE_DENIED"):
+            body=json.dumps({"error":{"code":code,"message":"PRIVATE_SENTINEL"}}).encode()
+            error=urllib.error.HTTPError(b.ORIGIN,403,"PRIVATE_SENTINEL",{},io.BytesIO(body))
+            out=io.StringIO()
+            with patch("urllib.request.build_opener") as factory, contextlib.redirect_stdout(out):
+                factory.return_value.open.side_effect=error
+                with self.assertRaises(ValueError):
+                    b.post("/api/v2/hw/identity.node.enroll",{})
+                self.assertEqual(factory.return_value.open.call_count,1)
+            self.assertEqual(out.getvalue().splitlines(),[
+                "BETA_HTTP_ENROLL_DISPATCH_ATTEMPT","BETA_HTTP_ENROLL_RESPONSE_403","BETA_HTTP_ENROLL_CODE_"+code])
     def test_uncertain_delivery_and_no_retry(self):
         out=io.StringIO()
         with patch("urllib.request.build_opener") as factory, contextlib.redirect_stdout(out):
