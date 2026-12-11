@@ -33,7 +33,11 @@ final class MacKeychainAuthority: MacInstallerAuthority {
         stopLock.lock(); defer { stopLock.unlock() }
         return !stopped
     }
-    private func readPolicy() -> [String: Any]? {
+    // The protected reread and the sample of read_at_ms are one act: the clock is read right AFTER
+    // SecItemCopyMatching returns (the Rust side checks clock-before <= read_at_ms <= clock-after around the callback).
+    // The stored checked_at_ms stays the immutable approval time inside consent; there is no age guard on it here:
+    // approval validity = expires_at_ms, window, generation, identity (ATLAS freshness decision 12-11).
+    private func readPolicyAt() -> (p: [String: Any], at: UInt64)? {
         guard notStopped() else { return nil }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -46,12 +50,14 @@ final class MacKeychainAuthority: MacInstallerAuthority {
             kSecUseAuthenticationUI as String: kSecUseAuthenticationUIFail
         ]
         var value: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &value) == errSecSuccess,
-              let data = value as? Data, (1...16384).contains(data.count),
-              let p = Self.object(data), Self.validPolicy(p, keyService: keyService, nodeID: nodeID, generation: generation,
-                  now: Self.clock()), notStopped() else { return nil }
-        return p
+        guard SecItemCopyMatching(query as CFDictionary, &value) == errSecSuccess else { return nil }
+        let at = Self.clock()
+        guard let data = value as? Data, (1...16384).contains(data.count),
+              let p = Self.object(data), Self.validPolicy(p, keyService: keyService, nodeID: nodeID,
+                  generation: generation, now: at), notStopped() else { return nil }
+        return (p, at)
     }
+    private func readPolicy() -> [String: Any]? { readPolicyAt()?.p }
     private static func clock() -> UInt64 {
         let t = Date().timeIntervalSince1970 * 1000
         return t.isFinite && t >= 1 && t < Double(MacIdleCPU.jsonMax) ? UInt64(t) : 0
@@ -127,15 +133,13 @@ final class MacKeychainAuthority: MacInstallerAuthority {
         else { return nil }
         return .init(requireAC: ac, minBatteryPercent: battery, minFreeBytes: memory, allowLowPower: low)
     }
-    func readProtectedConsent(_ lookup: Data) -> Data? {
-        guard let p = readPolicy(), let r = Self.object(lookup), let c = Self.consent(p,r) else { return nil }
-        return try? JSONSerialization.data(withJSONObject: c)
-    }
-    func readProtectedGrant(_ lookup: Data) -> Data? {
-        let readAt = Self.clock()
-        guard let p = readPolicy(), let r = Self.object(lookup), let g = Self.scope(p, r, readAt: readAt) else { return nil }
+    // op30 and op33 return the SAME envelope {consent, read_at_ms, day_start_ms, day_end_ms, per_turn_cpu_us} (AKI a599d354).
+    func readProtectedConsent(_ lookup: Data) -> Data? { scopeEnvelope(lookup) }
+    private func scopeEnvelope(_ lookup: Data) -> Data? {
+        guard let (p, at) = readPolicyAt(), let r = Self.object(lookup), let g = Self.scope(p, r, readAt: at) else { return nil }
         return try? JSONSerialization.data(withJSONObject: g)
     }
+    func readProtectedGrant(_ lookup: Data) -> Data? { scopeEnvelope(lookup) }
     func separatelyApprovedDiagnostic(_ lookup: Data) -> Bool {
         guard let p = readPolicy(), let r = Self.object(lookup) else { return false }
         return Self.diagnostic(p,r)

@@ -152,6 +152,25 @@ final class MacNativeLinkTests: XCTestCase {
         XCTAssertFalse(MacKeychainAuthority.diagnostic(base, diagnosticLookup))
         p = base; p["local_stop_clear"] = false
         XCTAssertFalse(valid(p, 110))
+        // A LONG-LIVED approval stays valid: freshness is the separate read_at_ms, not the age of checked_at_ms.
+        var oldConsent = consent
+        oldConsent["checked_at_ms"] = UInt64(1)
+        oldConsent["expires_at_ms"] = UInt64(9_900_000)
+        let oldScope: [String: Any] = ["day_start_ms": UInt64(9_000_000), "day_end_ms": UInt64(9_500_000),
+                                       "per_turn_cpu_us": UInt64(2_000_000)]
+        var longLived = base
+        longLived["consent"] = oldConsent; longLived["scope"] = oldScope
+        XCTAssertTrue(valid(longLived, 9_100_000), "an approval made long ago, still unexpired and inside its window")
+        let env = MacKeychainAuthority.scope(longLived, identity, readAt: 9_100_000)
+        XCTAssertEqual(env?["read_at_ms"] as? UInt64, 9_100_000)
+        XCTAssertEqual((env?["consent"] as? [String: Any])?["checked_at_ms"] as? UInt64, 1)
+        XCTAssertNil(MacKeychainAuthority.scope(longLived, identity, readAt: 9_500_000), "read after the window end")
+        XCTAssertNil(MacKeychainAuthority.scope(longLived, identity, readAt: 8_999_999), "read before the window start")
+        XCTAssertNil(MacKeychainAuthority.scope(longLived, identity, readAt: 0), "no clock, no read")
+        var expired = longLived; var ec = oldConsent; ec["expires_at_ms"] = UInt64(9_050_000); expired["consent"] = ec
+        XCTAssertFalse(valid(expired, 9_100_000), "approval expired inside the window")
+        // op30 and op33 share ONE envelope builder: the same bytes for the same read
+        XCTAssertEqual(Set((env ?? [:]).keys), Set(["consent", "read_at_ms", "day_start_ms", "day_end_ms", "per_turn_cpu_us"]))
     }
     func testLinkedExecutionRejectsMissingSessionWithoutCallback() {
         let raw = Data("{}".utf8)
