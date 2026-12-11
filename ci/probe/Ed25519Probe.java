@@ -64,17 +64,30 @@ public final class Ed25519Probe {
             javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding"); c.init(javax.crypto.Cipher.ENCRYPT_MODE, kg.generateKey());
             int n = c.doFinal(msg).length; ks[0].deleteEntry(sealAlias); return "ciphertext " + n;
         });
-        for (final Provider p : Security.getProviders()) {
-            step("P provider " + p.getName() + " " + p.getVersionStr(), () -> {
-                List<String> hits = new ArrayList<>();
-                for (Provider.Service sv : p.getServices()) {
-                    String a = sv.getAlgorithm().toUpperCase(Locale.ROOT);
-                    if (a.contains("25519") || a.contains("EDDSA") || a.equals("XDH")) hits.add(sv.getType() + "." + sv.getAlgorithm());
-                }
-                Collections.sort(hits);
-                return hits;
-            });
-        }
+        // D. the hardware key WITHOUT KeyStore.PrivateKeyEntry (run 4: getEntry throws on API 33/34/35 although the key was made)
+        final String alias2 = alias + ".d";
+        step("D1 generate Keystore ed25519 key", () -> {
+            KeyPairGenerator g = KeyPairGenerator.getInstance("EC", "AndroidKeyStore");
+            g.initialize(new android.security.keystore.KeyGenParameterSpec.Builder(alias2, android.security.keystore.KeyProperties.PURPOSE_SIGN)
+                .setAlgorithmParameterSpec(new ECGenParameterSpec("ed25519")).setDigests(android.security.keystore.KeyProperties.DIGEST_NONE).build());
+            KeyPair kp = g.generateKeyPair();
+            return "private alg " + kp.getPrivate().getAlgorithm() + " class " + kp.getPrivate().getClass().getName() + " | public alg " + kp.getPublic().getAlgorithm();
+        });
+        final Key[] hk = new Key[1];
+        final java.security.cert.Certificate[] hc = new java.security.cert.Certificate[1];
+        step("D2 KeyStore.getKey(alias)", () -> { hk[0] = ks[0].getKey(alias2, null); return hk[0].getAlgorithm() + " " + hk[0].getClass().getName(); });
+        step("D3 KeyStore.getCertificate(alias).publicKey", () -> { hc[0] = ks[0].getCertificate(alias2); PublicKey pk = hc[0].getPublicKey(); return "alg " + pk.getAlgorithm() + " class " + pk.getClass().getName() + " spki " + hex(pk.getEncoded(), 12); });
+        final byte[][] s1 = new byte[1][], s2 = new byte[1][];
+        step("D4 Signature.getInstance(Ed25519).initSign(getKey) sign", () -> { Signature g = Signature.getInstance("Ed25519"); g.initSign((PrivateKey) hk[0]); g.update(msg); s1[0] = g.sign(); return g.getProvider().getName() + " len " + s1[0].length; });
+        step("D5 sign the same bytes again: Ed25519 is deterministic, equal signatures", () -> { Signature g = Signature.getInstance("Ed25519"); g.initSign((PrivateKey) hk[0]); g.update(msg); s2[0] = g.sign(); return Arrays.equals(s1[0], s2[0]); });
+        step("D6 verify: Signature.getInstance(Ed25519).initVerify(certificate.publicKey)", () -> { Signature v = Signature.getInstance("Ed25519"); v.initVerify(hc[0].getPublicKey()); v.update(msg); return v.getProvider().getName() + " " + v.verify(s1[0]); });
+        step("D7 verify: Signature.getInstance(Ed25519).initVerify(certificate)", () -> { Signature v = Signature.getInstance("Ed25519"); v.initVerify(hc[0]); v.update(msg); return v.getProvider().getName() + " " + v.verify(s1[0]); });
+        step("D8 verify: Signature.getInstance(Ed25519, AndroidKeyStore)", () -> { Signature v = Signature.getInstance("Ed25519", "AndroidKeyStore"); v.initVerify(hc[0].getPublicKey()); v.update(msg); return v.verify(s1[0]); });
+        step("D9 verify: the self-signed key certificate checks itself (certificate.verify(publicKey))", () -> { hc[0].verify(hc[0].getPublicKey()); return "ok sigalg " + ((java.security.cert.X509Certificate) hc[0]).getSigAlgName(); });
+        step("D10 cleanup", () -> { if (ks[0].containsAlias(alias2)) ks[0].deleteEntry(alias2); return "ok"; });
+        StringBuilder names = new StringBuilder();
+        for (Provider p : Security.getProviders()) names.append(p.getName()).append(' ');
+        line("PROVIDERS " + names);
         line("DONE");
     }
 }
