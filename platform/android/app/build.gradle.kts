@@ -4,6 +4,11 @@ plugins {
     id("com.android.application") version "8.7.3"
     id("org.jetbrains.kotlin.android") version "2.2.21"
 }
+// CI passes the exact reviewed source SHA, not its workflow-only wrapper.
+ // Local unlabelled builds remain visibly unidentified and are not trial artifacts.
+val trialSourceSha = providers.gradleProperty("aegisSourceSha").orNull
+require(trialSourceSha == null || trialSourceSha.matches(Regex("[0-9a-f]{40}"))) { "Supply exact reviewed source SHA" }
+val trialSourceLabel = trialSourceSha?.take(8) ?: "unidentified"
 val selectedAbi = providers.gradleProperty("aegisAbi").orElse("arm64-v8a").get()
 require(selectedAbi in setOf("arm64-v8a", "x86_64"))
 val nativeDir = providers.gradleProperty("aegisNativeDir").orNull
@@ -31,8 +36,8 @@ android {
         applicationId = "aegis.node.platform.trial"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-trial"
+        versionCode = 2
+        versionName = "0.1.0-trial-$trialSourceLabel"
         ndk { abiFilters += selectedAbi }
     }
     buildTypes {

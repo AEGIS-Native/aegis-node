@@ -503,11 +503,31 @@ where T:aegis_node_connect_adapter::session_transport::SessionTransport,
     A:aegis_node_connect_adapter::LocalAuthority,
     S:aegis_node_connect_adapter::device_authority::DeviceConsentSource,
     P:aegis_node_connect_adapter::platform_consent::PlatformSafetySource{
+    let mut stage=aegis_node_connect_adapter::personal_execution::PersonalExecutionStage::Other;
+    execute_personal_fixed_held_diagnosed(session,device,key,a,binding,status,local,consent,safety,
+        consent_age_ms,status_age_ms,evidence,native_dir,memory_bytes,duty,&mut stage)
+}
+#[cfg(any(target_os="linux",target_os="android"))]
+pub fn execute_personal_fixed_held_diagnosed<T,A,S,P>(
+    session:&aegis_node_connect_adapter::ConnectSession<T>,
+    device:&mut CpuTimeDevice,key:&str,a:Attempt,
+    binding:aegis_node_connect_adapter::node_enrollment::EnrollmentBinding,
+    status:aegis_node_connect_adapter::node_enrollment::StatusEvidence,
+    local:A,consent:S,safety:P,consent_age_ms:u64,status_age_ms:u64,
+    evidence:Option<aegis_node_connect_adapter::personal_cpu::CpuWorkerEvidence>,
+    native_dir:&Path,memory_bytes:u64,duty:impl FnMut()->u8,
+    stage:&mut aegis_node_connect_adapter::personal_execution::PersonalExecutionStage,
+)->Result<CpuProgress,aegis_node_connect_adapter::BridgeError>
+where T:aegis_node_connect_adapter::session_transport::SessionTransport,
+    A:aegis_node_connect_adapter::LocalAuthority,
+    S:aegis_node_connect_adapter::device_authority::DeviceConsentSource,
+    P:aegis_node_connect_adapter::platform_consent::PlatformSafetySource{
+    *stage=aegis_node_connect_adapter::personal_execution::PersonalExecutionStage::Evidence;
     if guard_us(a.reservation.compute_units).is_none()||memory_bytes==0||
         trusted_worker(native_dir).is_none(){return Err(RunError::NotStarted.into());}
-    aegis_node_connect_adapter::personal_execution::execute_personal_held(
+    aegis_node_connect_adapter::personal_execution::execute_personal_held_diagnosed(
         session,device,key,a,binding,status,local,consent,safety,
-        consent_age_ms,status_age_ms,evidence,
+        consent_age_ms,status_age_ms,evidence,stage,
         |attempt,now,deadline,safe|{
             if attempt.reservation.ai_tokens!=0{return CpuWorkerResult::ProvenStopped;}
             run_bounded_inner(native_dir,attempt.reservation.compute_units,now,deadline,memory_bytes,safe,Some(duty)).0

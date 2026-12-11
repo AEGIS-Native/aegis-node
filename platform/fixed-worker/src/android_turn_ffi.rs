@@ -2,7 +2,7 @@
 //! (`probe_fixed_worker` + `execute_personal_fixed_held` + `wait4`),
 //! decision 29042 `CpuSupply::OwnerAllocated`, fail-closed device open/create,
 //! and original receipt recovery.
-use crate::{artifact, execute_personal_fixed_held, probe_fixed_worker_diagnosed, FixedWorkerProbe, ProbeOutcome, ProbeFailure, ANDROID_FIXED_QUALIFIED_CPU_US};
+use crate::{artifact, execute_personal_fixed_held_diagnosed, probe_fixed_worker_diagnosed, FixedWorkerProbe, ProbeOutcome, ProbeFailure, ANDROID_FIXED_QUALIFIED_CPU_US};
 use aegis_node_connect_adapter::{
     android_turn_wire::{make_consent, recover_binding, Call, Host, HostLocal, HostSafety, TurnRequest},
     node_enrollment::{EnrollmentBinding, StatusEvidence},
@@ -29,7 +29,26 @@ enum TurnStage { Request=-10, Safety=-11, Binding=-12, Store=-13, ReturnRecovery
     Allocation=-15, ClaimRecovery=-16, Discovery=-17, WorkerProof=-18, Claim=-19,
     Execute=-20, Settlement=-21, Submit=-22,
     StoreBusy=-23,StoreMissing=-24,StoreDecode=-25,StoreProfile=-26,StoreIo=-27,StoreUnsafe=-28,StoreBusySelf=-29,StoreIoPermission=-30,StoreIoUnsupported=-31,
-    StoreIoInterrupted=-32,StoreIoInvalid=-33,StoreIoNoLocks=-34,StoreIoBadFd=-35 }
+    StoreIoInterrupted=-32,StoreIoInvalid=-33,StoreIoNoLocks=-34,StoreIoBadFd=-35,
+    ExecuteExpired=-37,ExecuteHold=-38,ExecuteAuthority=-39,ExecuteEvidence=-40,
+    ExecuteBindingTransport=-41,ExecuteBindingReceipt=-42,ExecuteAdmission=-43,
+    ExecuteLedgerBegin=-44,ExecuteSettlement=-45,ExecuteWorkerUncertain=-46,
+    ExecuteOther=-47 }
+fn execution_stage(detail:personal_execution::PersonalExecutionStage,observed_at:u64,lease_expires:u64)->TurnStage{
+    use personal_execution::PersonalExecutionStage as D;
+    // Only a known expired lease and an existing authority/admission denial
+    // justify this label. Never mask an uncertain worker or a store failure.
+    if matches!(detail,D::Authority|D::Admission)&&observed_at>0&&lease_expires>0&&observed_at>=lease_expires{
+        return TurnStage::ExecuteExpired;
+    }
+    match detail{
+        D::Other=>TurnStage::ExecuteOther,D::HoldMismatch=>TurnStage::ExecuteHold,
+        D::Authority=>TurnStage::ExecuteAuthority,D::Evidence=>TurnStage::ExecuteEvidence,
+        D::BindingTransport=>TurnStage::ExecuteBindingTransport,D::BindingReceipt=>TurnStage::ExecuteBindingReceipt,
+        D::Admission=>TurnStage::ExecuteAdmission,D::LedgerBegin=>TurnStage::ExecuteLedgerBegin,
+        D::Settlement=>TurnStage::ExecuteSettlement,D::WorkerUncertain=>TurnStage::ExecuteWorkerUncertain,
+    }
+}
 impl TurnStage{
     fn ledger(e:LedgerOpenFailure)->Self{match e{
         LedgerOpenFailure::Busy=>Self::StoreBusy,LedgerOpenFailure::BusySelf=>Self::StoreBusySelf,LedgerOpenFailure::Missing=>Self::StoreMissing,
@@ -230,7 +249,8 @@ fn execute_and_dispatch(
 
     let exec_now = host.clock_ms();
     let exec_evidence = probe.android_evidence(native_dir, r.memory_bytes, required_cpu_us, supply, exec_now);
-    let progress = match execute_personal_fixed_held(
+    let mut execution_detail=personal_execution::PersonalExecutionStage::Other;
+    let progress = match execute_personal_fixed_held_diagnosed(
         session,
         device,
         claim_key,
@@ -246,9 +266,11 @@ fn execute_and_dispatch(
         native_dir,
         r.memory_bytes,
         || host_duty(host),
+        &mut execution_detail,
     ) {
         Ok(p) => p,
         Err(_) => {
+            *stage=execution_stage(execution_detail,exec_now,lease.expires_at_ms());
             probe.invalidate();
             return Err(());
         }
@@ -261,7 +283,10 @@ fn execute_and_dispatch(
             // No candidate, return or new mutation. Keep original debit.
             probe.invalidate();return Ok(2);
         },
-        _=>{probe.invalidate();return Err(());}
+        _=>{
+            *stage=execution_stage(execution_detail,exec_now,lease.expires_at_ms());
+            probe.invalidate();return Err(());
+        }
     };
 
     *stage=TurnStage::Settlement;
@@ -655,6 +680,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn execution_failure_codes_are_distinct_and_expiry_never_masks_uncertainty(){
+        use personal_execution::PersonalExecutionStage as D;
+        let rows=[(D::Other,-47),(D::HoldMismatch,-38),(D::Authority,-39),(D::Evidence,-40),
+            (D::BindingTransport,-41),(D::BindingReceipt,-42),(D::Admission,-43),
+            (D::LedgerBegin,-44),(D::Settlement,-45),(D::WorkerUncertain,-46)];
+        for (detail,code) in rows{assert_eq!(execution_stage(detail,100,200) as i32,code);}
+        assert_eq!(execution_stage(D::Authority,200,200) as i32,-37);
+        assert_eq!(execution_stage(D::Admission,201,200) as i32,-37);
+        assert_eq!(execution_stage(D::Authority,0,200) as i32,-39);
+        assert_eq!(execution_stage(D::WorkerUncertain,201,200) as i32,-46);
+        assert_eq!(execution_stage(D::LedgerBegin,201,200) as i32,-44);
+    }
     #[test]
     fn local_cpu_screen_never_admits_over_owner_or_remaining_limit(){
         assert_eq!(cpu_selection_reason(false,2_000_000,10_000_000,10_000_000),0);

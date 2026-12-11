@@ -39,12 +39,24 @@ internal object TurnDiagnostics {
         -29 to "Resource ledger Busy (own process lock observed)",
         -30 to "Resource ledger IO (permission denied)", -31 to "Resource ledger IO (locking unsupported)",
         -32 to "Resource ledger IO (interrupted)", -33 to "Resource ledger IO (invalid argument/data)",
-        -34 to "Resource ledger IO (ENOLCK)", -35 to "Resource ledger IO (EBADF)", -36 to "CPU availability report")
+        -34 to "Resource ledger IO (ENOLCK)", -35 to "Resource ledger IO (EBADF)", -36 to "CPU availability report",
+        -37 to "Original lease expired; keep app paused",
+        -38 to "Original claim or local hold mismatch; reconciliation required",
+        -39 to "Current execution authority denied",
+        -40 to "Worker or resource evidence unavailable",
+        -41 to "Execution binding transport unavailable",
+        -42 to "Execution binding receipt invalid or mismatched",
+        -43 to "Execution admission denied",
+        -44 to "Durable ledger begin failed",
+        -45 to "Execution settlement failed; reconciliation required",
+        -46 to "Worker outcome uncertain; reconciliation required",
+        -47 to "Other execution failure")
     private val callbacks=setOf("device key","sealed node record","Hub node status transport",
         "agent credential or Connect transport","device clock","local callback","node capacity report")
     fun failure(rc:Int,callback:String?):String {
         val stage=stages[rc] ?: "Native turn unavailable"
         val detail=callback?.takeIf{it in callbacks}?.let{" ($it)"} ?: ""
-        return "$stage$detail; existing data preserved"
+        val code=if(rc in -47..-37) " [$rc]" else ""
+        return "$stage$code$detail; existing data preserved"
     }
 }

@@ -13,6 +13,20 @@ class TurnDiagnosticsTest {
         }
         assertEquals(13,(-35..-23).map{TurnDiagnostics.failure(it,null)}.toSet().size)
     }
+    @Test fun executionSubstagesShowClosedNumericCodesAndSafeAction() {
+        val codes=(-47..-37).map{TurnDiagnostics.failure(it,"raw private path")}
+        assertEquals(11,codes.toSet().size)
+        for (code in -47..-37) {
+            val message=TurnDiagnostics.failure(code,"raw private path")
+            assertTrue(message.contains("[$code]"))
+            assertTrue(message.contains("existing data preserved"))
+            assertFalse(message.contains("raw private path"))
+        }
+        assertTrue(TurnDiagnostics.failure(-37,null).contains("keep app paused"))
+        assertTrue(TurnDiagnostics.failure(-42,null).contains("receipt invalid or mismatched"))
+        assertTrue(TurnDiagnostics.failure(-44,null).contains("ledger begin failed"))
+        assertTrue(TurnDiagnostics.failure(-46,null).contains("Worker outcome uncertain"))
+    }
     @Test fun stableStageNamesAndUnknownCallbacksAreBounded() {
         val stages=(-22..-10).map{TurnDiagnostics.failure(it,null)}
         assertEquals(13,stages.toSet().size)
