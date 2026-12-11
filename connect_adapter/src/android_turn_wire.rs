@@ -287,7 +287,16 @@ impl SessionTransport for Host {
         self.transport_call(13, &Req { issue, key, agent, origin })
     }
 
+    // The shared CPU admission and return engine invokes binding(), not
+    // binding_within(). Use the SAME authenticated read-only op14 instead
+    // of the trait's fail-closed default. Match the existing HTTPS ceiling.
+    fn binding(&self, issue: &str) -> Result<ConnectReply, TransportError> {
+        self.binding_within(issue, Duration::from_secs(15))
+    }
+
     fn binding_within(&self, issue: &str, remaining: Duration) -> Result<ConnectReply, TransportError> {
+        let remaining_ms=remaining.as_millis().min(15_000) as u64;
+        if remaining_ms==0{return Err(TransportError::Configuration);}
         #[derive(Serialize)]
         struct Req<'a> {
             issue: &'a str,
@@ -297,7 +306,7 @@ impl SessionTransport for Host {
             14,
             &Req {
                 issue,
-                remaining_ms: remaining.as_millis() as u64,
+                remaining_ms,
             },
         )
     }
@@ -523,6 +532,50 @@ mod journal_tests {
         if reply.len()>cap{return -1;}
         unsafe{std::ptr::copy_nonoverlapping(reply.as_ptr(),out,reply.len());}
         reply.len() as i32
+    }
+    // Real Android Host trait implementation + shared CPU binding
+    // verifier. A synthetic callback supplies the existing op14 response;
+    // no Hub, device credentials, claim, worker or submission mutation.
+    #[test]
+    fn android_host_cpu_binding_uses_existing_read_only_callback(){
+        struct Local(AdmissionGrant);
+        impl LocalAuthority for Local{
+            fn now_ms(&mut self)->u64{110}
+            fn current(&mut self,_:&Attempt)->Option<AdmissionGrant>{None}
+            fn current_cpu_time(&mut self,_:&Attempt)->Option<AdmissionGrant>{Some(self.0.clone())}
+        }
+        unsafe extern "C" fn binding_callback(ctx:*mut c_void,op:u32,input:*const u8,n:usize,out:*mut u8,cap:usize)->i32{
+            let ops=unsafe{&*(ctx as *const RefCell<Vec<u32>>)};
+            ops.borrow_mut().push(op);
+            if op!=14{return -1;}
+            let input=unsafe{std::slice::from_raw_parts(input,n)};
+            let Ok(req)=serde_json::from_slice::<serde_json::Value>(input)else{return -1;};
+            if req["issue"]!="m"||req["remaining_ms"]!=15_000{return -1;}
+            let envelope=serde_json::json!({"ok":true,"contract":1,"command":"execution-binding",
+                "as":"agent","data":{"issue_id":"m","agent_id":"agent","lease_id":"lease","policy_revision":1,
+                "required":{"compute_units":2_000_000,"ai_tokens":0,"profile":"cpu_time_us_v1"},
+                "checked_at":100,"expires_at":500}}).to_string();
+            let Ok(reply)=serde_json::to_vec(&ConnectReplyWire{exit:0,envelope})else{return -1;};
+            if reply.len()>cap{return -1;}
+            unsafe{std::ptr::copy_nonoverlapping(reply.as_ptr(),out,reply.len());}
+            reply.len() as i32
+        }
+        let ops=RefCell::new(Vec::<u32>::new());
+        let host=Host{context:(&ops as *const RefCell<Vec<u32>>).cast_mut().cast(),call:binding_callback};
+        let a=Attempt{scope:Scope{mission:"m".into(),agent:"agent".into(),node:"node".into(),
+            lease:"lease".into(),epoch:1,expires_at_ms:500},id:1,reservation:Budget{compute_units:2_000_000,ai_tokens:0}};
+        let mut local=Local(AdmissionGrant{scope:a.scope.clone(),policy_revision:1,required:a.reservation,
+            owner_limit:Budget{compute_units:4_000_000,ai_tokens:0},allowed:true,expires_at_ms:400});
+        let session=crate::ConnectSession::with_transport(host,"agent".into(),100).unwrap();
+        assert!(host.binding_within("m",Duration::ZERO).is_err());
+        assert!(ops.borrow().is_empty());
+        let (binding,_,now)=session.cpu_time_binding(&a,1,&mut local).expect("Android Host must implement binding()");
+        assert_eq!(binding.lease_id,"lease");
+        assert_eq!(now,110);
+        assert_eq!(&*ops.borrow(),&[14]);
+        let mut wrong=a.clone();wrong.scope.lease="other".into();
+        assert!(session.cpu_time_binding(&wrong,1,&mut local).is_none());
+        assert_eq!(&*ops.borrow(),&[14,14]);
     }
     #[test]
     fn original_intent_fences_second_send_and_recovery_is_read_only(){
