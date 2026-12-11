@@ -20,6 +20,13 @@ class Gates(unittest.TestCase):
             x=copy.deepcopy(f);del x[k]
             with self.assertRaises(ValueError): b.fixture(x)
         with self.assertRaises(ValueError): b.fixture(dict(f,require_ac=1))
+    def test_exact_standard_agent_credential_shape(self):
+        d={"ok":True,"credential":"aaw_agt_"+"1"*12+"_"+"2"*48,
+           "credentialRecord":{"credentialMode":"STANDARD","agentId":b.AGENT,"ownerId":b.OWNER,
+                               "status":"ACTIVE","expiresAt":b.now()+9_000_000}}
+        self.assertEqual(b.agent_record(d)["agent"],b.HANDLE)
+        for bad in ("aaw_ops_"+"1"*12+"_"+"2"*48,"aaw_agt_1_2"):
+            with self.assertRaises(ValueError): b.agent_record(dict(d,credential=bad))
     def test_policy_preserves_exact_approved_budget_and_expiry(self):
         r={"origin":b.ORIGIN,"owner_id":b.OWNER,"agent_id":b.AGENT,
            "node_id":"nod_1111111111111111","key_generation":1,

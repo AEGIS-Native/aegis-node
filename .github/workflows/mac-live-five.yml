@@ -1,0 +1,88 @@
+name: mac-live-five
+# Inert until the exact REX-approved five missions and policy are committed
+# in ci/mac-beta-approved.json. Never run with partial approval or a retry.
+on:
+  push:
+    branches: ['aki/ops008-mac-beta-20261211']
+    paths: ['ci/mac-beta-approved.json']
+permissions:
+  contents: read
+concurrency:
+  group: mac-live-five-staging-owner
+  cancel-in-progress: false
+jobs:
+  beta:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: validate exact approved fixture before building
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          PYTHONPATH=ci python3 - <<'PY'
+          import json, pathlib
+          from mac_beta_live import fixture
+          fixture(json.loads(pathlib.Path("ci/mac-beta-approved.json").read_bytes()))
+          print("FIVE_OWNER_SELECTIONS_READY")
+          PY
+      - name: build only existing native test executables (no package)
+        run: |
+          set -euo pipefail
+          cargo build --locked --manifest-path platform/fixed-worker/Cargo.toml --bin aegis-node-cpu-worker --example mac_beta_ledger
+          cargo rustc --locked --manifest-path platform/fixed-worker/Cargo.toml --lib --crate-type staticlib
+          swift build --package-path platform/macos --scratch-path "$RUNNER_TEMP/mac-live-build" -Xswiftc -DAEGIS_MAC_BETA_TEST -Xlinker -L"$PWD/platform/fixed-worker/target/debug"
+      - name: prepare isolated local test fixture and immutable worker
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$(mktemp -d "$RUNNER_TEMP/mac-live.XXXXXX")"
+          root="$(cd "$root" && pwd -P)"
+          mkdir -m 700 "$root/cpu-device-v1"
+          echo "AEGIS_MAC_BETA_ROOT=$root" >> "$GITHUB_ENV"
+          echo "AEGIS_MAC_BETA_KEYCHAIN=$root/beta.keychain-db" >> "$GITHUB_ENV"
+          pw="$(openssl rand -hex 32)"
+          echo "::add-mask::$pw"
+          security create-keychain -p "$pw" "$root/beta.keychain-db"
+          security unlock-keychain -p "$pw" "$root/beta.keychain-db"
+          unset pw
+          chmod 600 "$root/beta.keychain-db"
+          native="/private/var/db/aegis-beta-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          sudo mkdir -m 755 "$native"
+          echo "BETA_NATIVE_DIR=$native" >> "$GITHUB_ENV"
+          sudo install -o root -g wheel -m 755 platform/fixed-worker/target/debug/aegis-node-cpu-worker "$native/aegis-node-cpu-worker"
+          pin=a329682836ffcf03de3935bdeb9c6c0c254d5e30157186e6f33110359560a2a2
+          origin=https://ai-agent-world-staging.tradefabric-ops.workers.dev
+          curl --fail --silent --show-error --proto '=https' --max-time 20 --max-filesize 4194304 --output "$root/hub-cli.mjs" "$origin/app/onboarding/hub-cli.$pin.mjs"
+          test "$(shasum -a 256 "$root/hub-cli.mjs" | cut -d' ' -f1)" = "$pin"
+          runtime="$(python3 -c 'import pathlib,shutil; print(pathlib.Path(shutil.which("node")).resolve(strict=True))')"
+          echo "BETA_NODE_RUNTIME=$runtime" >> "$GITHUB_ENV"
+          echo "BETA_CONNECT_SCRIPT=$root/hub-cli.mjs" >> "$GITHUB_ENV"
+          echo "BETA_TERMINAL=$RUNNER_TEMP/mac-live-build/debug/aegis-node-mac-terminal" >> "$GITHUB_ENV"
+          echo "BETA_LEDGER=$PWD/platform/fixed-worker/target/debug/examples/mac_beta_ledger" >> "$GITHUB_ENV"
+      - name: one genuine five-cycle sequence (no automatic retry)
+        env:
+          BETA_EMU_SESSION: ${{ secrets.BETA_EMU_SESSION }}
+        run: python3 ci/mac_beta_live.py ci/mac-beta-approved.json
+      - name: discard only this ephemeral runner's local fixture
+        if: always()
+        run: |
+          set -euo pipefail
+          # No remote revocation, claim cancellation, replay or reset. Any
+          # unresolved remote state is reconciled by the test owner from logs.
+          if [ -n "${AEGIS_MAC_BETA_ROOT:-}" ]; then
+            case "$AEGIS_MAC_BETA_ROOT" in
+              */mac-live.*) security delete-keychain "$AEGIS_MAC_BETA_KEYCHAIN" >/dev/null 2>&1 || true; rm -rf -- "$AEGIS_MAC_BETA_ROOT";;
+              *) exit 1;;
+            esac
+          fi
+          if [ -n "${BETA_NATIVE_DIR:-}" ]; then
+            test "$BETA_NATIVE_DIR" = "/private/var/db/aegis-beta-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            sudo rm -f "$BETA_NATIVE_DIR/aegis-node-cpu-worker"
+            sudo rmdir "$BETA_NATIVE_DIR"
+          fi

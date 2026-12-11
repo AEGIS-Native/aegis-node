@@ -127,7 +127,7 @@ def agent_record(data):
     require(data["ok"] is True and r["credentialMode"]=="STANDARD")
     require(r["agentId"]==AGENT and r["ownerId"]==OWNER and r["status"]=="ACTIVE")
     require(type(r["expiresAt"]) is int and r["expiresAt"] > now()+7_200_000)
-    require(type(data["credential"]) is str and re.fullmatch(r"aaw_(?:agt|ag)_[0-9a-f]+_[0-9a-f]+",data["credential"]))
+    require(type(data["credential"]) is str and re.fullmatch(r"aaw_agt_[0-9a-f]{12}_[0-9a-f]{48}",data["credential"]))
     return {"origin":ORIGIN,"agent":HANDLE,"credential":data["credential"],"expires_at":r["expiresAt"]}
 
 def policy(cfg, record, service, at):
