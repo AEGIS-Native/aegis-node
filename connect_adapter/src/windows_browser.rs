@@ -398,13 +398,14 @@ mod native{
                     !stop_clear(){return Err(EnrollError::Invalid);}
                 let expiry=window.expires_at_ms.min(r.agent_expires_at_ms).min(r.binding.expires_at_ms);
                 if expiry<=now{return Err(EnrollError::Invalid);}
-                let stream=match crate::windows_https::connect_hint_stream(ORIGIN,bearer,signals).map_err(|_|EnrollError::Uncertain)?{
+                let stream=match crate::windows_https::connect_hint_stream(ORIGIN,bearer,signals,expiry.saturating_sub(clock())).map_err(|_|EnrollError::Uncertain)?{
                     crate::windows_https::StreamOpen::Ready(stream)=>stream,
                     crate::windows_https::StreamOpen::Retry=>return Ok(None),
                     crate::windows_https::StreamOpen::End=>return Err(EnrollError::Invalid),
                 };
-                if !stop_clear(){return Err(EnrollError::Invalid);}
+                if !stop_clear()||clock()>=expiry{return Err(EnrollError::Invalid);}
                 let raw=crate::windows_https::dispatch_next_event(ORIGIN,bearer,after).map_err(|_|EnrollError::Uncertain)?;
+                if !stop_clear()||clock()>=expiry{return Err(EnrollError::Invalid);}
                 let head=crate::windows_event_turn::catchup_head(&raw,after).map_err(|_|EnrollError::Uncertain)?;
                 Ok(Some((stream,head,expiry)))
             })?;
@@ -448,7 +449,14 @@ mod native{
                     if installation.has_verified_event_return(&expected.node,selection.agent,expected.key_generation,issue,&key){
                         EventDisposition::Confirmed
                     }else{EventDisposition::ReconcileRequired}
-                },|old,new|if stop_clear()&&cursor.confirm(old,new){Ok(())}else{Err(())});
+                },|old,new|{
+                    let at=clock();
+                    let still_authorized=at>=now&&stop_clear()&&
+                        crate::device_authority::verified_status_deadline(&r.binding,status,20_000,at).is_some()&&
+                        source.current_cpu_time(selection.agent).and_then(|c|
+                            crate::device_authority::check_consent(expected,selection.agent,&c,at,20_000)).is_some();
+                    if still_authorized&&cursor.confirm(old,new){Ok(())}else{Err(())}
+                });
                 Ok(matches!(result,WakeResult::Confirmed{after,..} if after==seq))
             })?;
         Ok(result)

@@ -326,11 +326,11 @@ mod native{
             }
         }
     }
-    pub(crate) fn connect_hint_stream(origin:&str,bearer:&str,signals:&Signals)->Result<StreamOpen,()>{
+    pub(crate) fn connect_hint_stream(origin:&str,bearer:&str,signals:&Signals,remaining_ms:u64)->Result<StreamOpen,()>{
         if origin!=ORIGIN||!valid_bearer(bearer,"aaw_agt_"){return Err(());}
-        if !signals.clear(){return Ok(StreamOpen::End);}
+        if !signals.clear()||remaining_ms==0{return Ok(StreamOpen::End);}
         let start=Instant::now();
-        let left=||20_000u64.saturating_sub(start.elapsed().as_millis().min(u64::MAX as u128) as u64);
+        let left=||remaining_ms.min(20_000).saturating_sub(start.elapsed().as_millis().min(u64::MAX as u128) as u64);
         let agent=wide("AegisNode-Windows/0.1");
         let session=Handle::new(unsafe{WinHttpOpen(agent.as_ptr(),1,ptr::null(),ptr::null(),0x10000000)})?;
         ok(unsafe{WinHttpSetTimeouts(session.0,4000,4000,4000,4000)})?;
@@ -346,14 +346,14 @@ mod native{
         headers.0.extend(bearer.encode_utf16());headers.0.extend("\r\nCache-Control: no-store\r\n".encode_utf16());headers.0.push(0);
         let req_state=AsyncState::new(headers)?;
         let context=request_context(&request,&req_state)?;
-        if !signals.clear(){return Ok(StreamOpen::End);}
+        if !signals.clear()||left()==0{return Ok(StreamOpen::End);}
         ok(unsafe{WinHttpSendRequest(request.0,req_state.headers.0.as_ptr(),(req_state.headers.0.len()-1) as u32,
             ptr::null_mut(),0,0,context)})?;
         match req_state.wait(signals,left())?{
             Some(Completion::Sent)=>{},Some(Completion::Error(e)) if retryable(e)=>return Ok(StreamOpen::Retry),
             None=>return Ok(StreamOpen::End),_=>return Err(())
         }
-        if !signals.clear(){return Ok(StreamOpen::End);}
+        if !signals.clear()||left()==0{return Ok(StreamOpen::End);}
         ok(unsafe{WinHttpReceiveResponse(request.0,ptr::null_mut())})?;
         match req_state.wait(signals,left())?{
             Some(Completion::Headers)=>{},Some(Completion::Error(e)) if retryable(e)=>return Ok(StreamOpen::Retry),
@@ -375,7 +375,7 @@ mod native{
         let socket=Handle(h);
         callback(&socket)?;
         drop(request);
-        if !signals.clear(){return Ok(StreamOpen::End);}
+        if !signals.clear()||left()==0{return Ok(StreamOpen::End);}
         Ok(StreamOpen::Ready(HintStream{socket,state,_connection:connection,_session:session}))
     }
     fn request_id()->Result<String,()>{

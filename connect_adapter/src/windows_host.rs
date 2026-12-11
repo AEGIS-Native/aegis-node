@@ -385,6 +385,7 @@ impl WindowsHost{
                 .ok_or(HostError::Configuration)?;
             (signals,consent.identity,consent.expires_at_ms.min(limits.consent_expires_at_ms).min(limits.qualification_expires_at_ms))
         };
+        let mut retry_budget=crate::windows_event_turn::ReconnectBudget::new();
         let mut last_clock=clock();
         let started=Instant::now();
         let original_duration=Duration::from_millis(expiry.saturating_sub(last_clock));
@@ -438,15 +439,23 @@ impl WindowsHost{
                         StreamRead::Hint(next)=>hint=next,
                     }
                 }
-                // Async handle is cancelled/dropped before waiting for another
-                // real interface event. No open socket or secret in the wait.
+                // Actual retryable close/error of an established socket is
+                // one event. Drop the async handle before a bounded, stopped
+                // wait. Repeated server closes cannot renew this permit.
                 drop(stream);
+                if retry_budget.established_closed(){
+                    let left=remaining(clock(),expiry);
+                    if !signals.wait_retry_delay(left,Instant::now()+Duration::from_secs(30))
+                        .map_err(|_|HostError::StatusUnverified)?{return Ok(WakeResult::Idle);}
+                    continue;
+                }
             }
             if !signals.clear()||!stop_clear(){return Ok(WakeResult::Idle);}
             let left=remaining(clock(),expiry);
             if left==0||!signals.reconnect(left,Instant::now()+Duration::from_secs(30)).map_err(|_|HostError::StatusUnverified)?{
                 return Ok(WakeResult::Idle);
             }
+            retry_budget.network_changed();
         }
     }
     /// Explicit owner action to send only the measured trial hashes through

@@ -96,12 +96,20 @@ impl Signals{
             0|WAIT_TIMEOUT=>return Ok(false),1=>{},_=>return Err(())
         }
         let left=remaining.saturating_sub(start.elapsed().as_millis().min(u64::MAX as u128) as u64);
-        let delay=not_before.saturating_duration_since(Instant::now());
-        if delay>=Duration::from_millis(left){return Ok(false);}
+        self.wait_retry_delay(left,not_before)
+    }
+    /// One cancellation-aware wait for an already authorized reconnect.
+    /// A wait completing never creates a retry permit by itself.
+    pub(crate) fn wait_retry_delay(&self,remaining:u64,not_before:Instant)->Result<bool,()>{
+        let start=Instant::now();
+        let delay=not_before.saturating_duration_since(start);
+        if remaining==0||delay>=Duration::from_millis(remaining){return Ok(false);}
         if !delay.is_zero(){
             let ms=delay.as_millis().saturating_add(1).min(MAX_WAIT as u128) as u32;
-            if unsafe{WaitForSingleObject(self.stop.0,ms)}!=WAIT_TIMEOUT{return Ok(false);}
+            match unsafe{WaitForSingleObject(self.stop.0,ms)}{
+                WAIT_TIMEOUT=>{},0=>return Ok(false),_=>return Err(())
+            }
         }
-        Ok(self.clear()&&start.elapsed()<Duration::from_millis(remaining))
+        Ok(self.clear()&&Instant::now()>=not_before&&start.elapsed()<Duration::from_millis(remaining))
     }
 }

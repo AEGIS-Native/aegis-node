@@ -107,11 +107,32 @@ pub(crate) fn drain_hint<E>(hint:Option<u64>,max_turns:u8,
     }
     Ok(WakeResult::ReconcileRequired)
 }
+/// One retry permit for a real established-socket failure, not a clock
+/// or a refused handshake. A subsequent native network change renews it.
+/// A succession of server closes alone cannot form an endless retry loop.
+pub(crate) struct ReconnectBudget{server_retry_available:bool}
+impl ReconnectBudget{
+    pub(crate) fn new()->Self{Self{server_retry_available:true}}
+    pub(crate) fn established_closed(&mut self)->bool{
+        std::mem::replace(&mut self.server_retry_available,false)
+    }
+    pub(crate) fn network_changed(&mut self){self.server_retry_available=true;}
+}
 #[cfg(test)]
 mod tests{
     use super::*;use serde_json::json;use std::cell::Cell;
     fn page()->serde_json::Value{json!({"events":[{"seq":8,"kind":"NEW_MISSION_AVAILABLE","issue_id":"m1",
         "at":100,"offer":{"note":"untrusted data"}}],"next_after":8,"head":9})}
+    #[test]
+    fn established_disconnect_allows_one_retry_until_real_network_change(){
+        let mut budget=ReconnectBudget::new();
+        assert!(budget.established_closed());
+        assert!(!budget.established_closed());
+        assert!(!budget.established_closed());
+        budget.network_changed();
+        assert!(budget.established_closed());
+        assert!(!budget.established_closed());
+    }
     #[test]
     fn no_clock_poll_or_duplicate_wake_and_one_serial_event(){
         let reads=Cell::new(0);let saved=Cell::new(7);
