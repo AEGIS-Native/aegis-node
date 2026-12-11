@@ -193,7 +193,7 @@ mod native{
     // Private first-mutation transport. Caller must own the original locked
     // hold or reserved send intent. No CLI route, fallback or auto retry.
     pub(crate) fn dispatch_first_claim_controlled(origin:&str,credential:&str,hold:&aegis_node_core::device::ClaimHold,
-        fence:Option<&RequestFence<'_>>)->Result<crate::claim_receipt::ClaimedLease,()>{
+        fence:&RequestFence<'_>)->Result<crate::claim_receipt::ClaimedLease,()>{
         if origin!=ORIGIN||!valid_bearer(credential,"aaw_agt_")||
             !crate::exact_cpu_contract::safe_id(&hold.mission)||!crate::exact_cpu_contract::safe_id(&hold.agent)||
             hold.required.ai_tokens!=0||hold.required.compute_units==0||
@@ -201,23 +201,23 @@ mod native{
             hold.policy_revision==0||hold.policy_revision>aegis_node_core::admission::JSON_SAFE_MAX{return Err(());}
         let body=mutation_body(&request_id()?,&hold.key,serde_json::json!({"issue_id":hold.mission,
             "resource_profile":aegis_node_core::admission::CPU_TIME_US_V1}))?;
-        let raw=Body(post_controlled(Endpoint::FirstClaim,body,credential,fence)?);
+        let raw=Body(post_fenced(Endpoint::FirstClaim,body,credential,fence)?);
         crate::claim_receipt::parse_first_cpu_claim(&status_data(&raw.0)?,hold)
     }
     pub(crate) fn dispatch_execution_binding_controlled(origin:&str,credential:&str,issue:&str,
-        fence:Option<&RequestFence<'_>>)->Result<Vec<u8>,()>{
+        fence:&RequestFence<'_>)->Result<Vec<u8>,()>{
         if origin!=ORIGIN||!valid_bearer(credential,"aaw_agt_")||!crate::exact_cpu_contract::safe_id(issue){return Err(());}
         let body=envelope_body(&request_id()?,serde_json::json!({"issue_id":issue,"execution_binding":true}))?;
-        let raw=Body(post_controlled(Endpoint::ExactIssue,body,credential,fence)?);
+        let raw=Body(post_fenced(Endpoint::ExactIssue,body,credential,fence)?);
         status_data(&raw.0)
     }
     pub(crate) fn dispatch_first_return_controlled(origin:&str,credential:&str,handle:&str,
-        c:&aegis_node_core::Candidate,spool:&[u8],intent:&[u8],fence:Option<&RequestFence<'_>>)->Result<crate::return_receipt::ReturnState,()>{
+        c:&aegis_node_core::Candidate,spool:&[u8],intent:&[u8],fence:&RequestFence<'_>)->Result<crate::return_receipt::ReturnState,()>{
         if origin!=ORIGIN||!valid_bearer(credential,"aaw_agt_"){return Err(());}
         let (key,payload)=crate::return_receipt::first_fixed_return_payload(spool,intent,c,origin,handle,
             aegis_node_core::device::windows_key::DeviceKeyVault::sha256)?;
         let body=mutation_body(&request_id()?,&key,payload)?;
-        let raw=Body(post_controlled(Endpoint::FirstReturn,body,credential,fence)?);
+        let raw=Body(post_fenced(Endpoint::FirstReturn,body,credential,fence)?);
         crate::return_receipt::parse_first_fixed_return(&status_data(&raw.0)?,c)
     }
     // Shared async request/socket state. Cancellation closes only the child
@@ -415,8 +415,11 @@ mod native{
             if end<=Instant::now(){return Err(());}
             Ok(Self{signals:self.signals,end})
         }
+        pub(crate) fn clear(&self)->bool{
+            Instant::now()<self.end&&self.signals.clear()
+        }
         fn left(&self,start:Instant)->u64{
-            if !self.signals.clear(){return 0;}
+            if !self.clear(){return 0;}
             self.end.saturating_duration_since(Instant::now()).as_millis().min(
                 Duration::from_secs(20).saturating_sub(start.elapsed()).as_millis()) as u64
         }
@@ -447,7 +450,7 @@ mod native{
     fn post_controlled(endpoint:Endpoint,body:Body,bearer:&str,fence:Option<&RequestFence<'_>>)->Result<Vec<u8>,()>{
         match fence{Some(f)=>post_fenced(endpoint,body,bearer,f),None=>post(endpoint,body,Some(bearer))}
     }
-    // Exact event-turn endpoints only, with the existing original
+    // Exact approved-turn endpoints only, with the existing original
     // idempotency key and durable intent. Closing a request never proves
     // it was not committed: every failure returns uncertainty to the core.
     fn post_fenced(endpoint:Endpoint,body:Body,bearer:&str,fence:&RequestFence<'_>)->Result<Vec<u8>,()>{
@@ -548,6 +551,21 @@ mod native{
             assert!(fence.wait(&state,Instant::now()).is_err());
             writer.join().unwrap();
             assert!(!signals.clear());
+        }
+        #[test]
+        fn nested_turn_fence_cannot_extend_original_authority(){
+            let dir=Temp::new();let signals=Signals::stop_only(&dir.0).unwrap();
+            let original=RequestFence::new(&signals,3000).unwrap();
+            let shorter=original.bounded(50).unwrap();
+            let cannot_extend=shorter.bounded(60_000).unwrap();
+            assert_eq!(cannot_extend.end,shorter.end);
+            assert!(cannot_extend.end<=original.end);
+            assert!(original.clear());
+            std::fs::write(dir.0.join("owner.stop"),b"stop").unwrap();
+            let state=AsyncState::with_body(Header(Vec::new()),Some(Body(vec![]))).unwrap();
+            assert!(cannot_extend.wait(&state,Instant::now()).is_err());
+            assert!(!original.clear());
+            assert!(!cannot_extend.clear());
         }
         #[test]
         fn pending_http_completion_expires_without_retry(){

@@ -303,6 +303,7 @@ impl WindowsHost{
         ->Result<aegis_node_core::device::windows_runtime::FixedTurnResult,HostError>
     where T:Fn()->u64+Copy{
         use aegis_node_core::device::windows_runtime::FixedTurnResult;
+        use crate::device_authority::DeviceConsentSource;
         if !stop_clear(){return Ok(FixedTurnResult::Disabled);}
         let evidence=crate::windows_trial_evidence::load_running_trial(evidence_dir,clock())
             .ok_or(HostError::Configuration)?;
@@ -316,9 +317,16 @@ impl WindowsHost{
         let i=&self.installation;
         let mut source=crate::windows_owner_consent::OwnerConsent::open(&i.receipt_dir,&i.slot_tag,&i.owner,&i.agent,clock)
             .map_err(|_|HostError::Configuration)?;
+        let signals=crate::windows_stream_signal::Signals::stop_only(source.stop_directory())
+            .map_err(|_|HostError::Configuration)?;
+        let consent=source.current_cpu_time(&i.agent).filter(|_|signals.clear()).ok_or(HostError::Configuration)?;
+        let deadline=consent.expires_at_ms.min(limits.consent_expires_at_ms).min(limits.qualification_expires_at_ms);
+        let fence=crate::windows_https::RequestFence::new(&signals,deadline.saturating_sub(clock()))
+            .map_err(|_|HostError::Configuration)?;
         let selection=Selection{owner:&i.owner,agent:&i.agent,label:&i.label};
         windows_browser::approved_fixed_turn(selection,&i.receipt_dir,&i.key_dir,&i.slot_tag,
-            &self._guard,issue,claim_key,return_key,limits,&evidence,power_policy,&mut self.power_recovery,&mut source,clock,stop_clear)
+            &self._guard,issue,claim_key,return_key,limits,&evidence,power_policy,&mut self.power_recovery,&mut source,clock,&fence,
+            ||fence.clear()&&stop_clear())
             .map_err(|_|HostError::StatusUnverified)
     }
     /// Process one trusted stream hint (or drain its confirmed head).
@@ -365,7 +373,7 @@ impl WindowsHost{
         let selection=Selection{owner:&i.owner,agent:&i.agent,label:&i.label};
         windows_browser::approved_event(selection,&i.receipt_dir,&i.key_dir,&i.slot_tag,&self._guard,
             &consent.identity,&mut cursor,hint,limits,&evidence,power_policy,&mut self.power_recovery,
-            &mut source,clock,&fence,||signals.clear()&&stop_clear()).map_err(|_|HostError::StatusUnverified)
+            &mut source,clock,&fence,||fence.clear()&&stop_clear()).map_err(|_|HostError::StatusUnverified)
     }
     /// Existing event receiver drives this continuation, not an idle timer.
     /// Each turn rechecks protected consent, power, activation, cursor and

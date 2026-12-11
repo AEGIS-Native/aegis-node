@@ -215,7 +215,7 @@ mod native{
         activation:&'a node_enrollment::WindowsActivationEvidence,
         evidence:&'a crate::windows_trial_evidence::TrialEvidence,
         identity:&'a crate::device_authority::DeviceIdentity,deadline:u64,
-        fence:Option<&'a crate::windows_https::RequestFence<'a>>,
+        fence:&'a crate::windows_https::RequestFence<'a>,
     }
     impl<T:Fn()->u64> aegis_node_core::device::windows_runtime::FirstFixedTurnWire for FixedWire<'_,T>{
         fn activation_matches(&self,id:&aegis_node_core::device::windows_runtime::FixedTurnIdentity<'_>,
@@ -249,7 +249,7 @@ mod native{
             self.return_sent=true;
             crate::windows_https::dispatch_first_return_controlled(ORIGIN,self.bearer,self.handle,c,raw,intent,self.fence)?;
             // Require exact historical positive receipt; never retry submit.
-            let reply=crate::windows_https::dispatch_return_receipt_controlled(ORIGIN,self.bearer,payload,self.fence)?;
+            let reply=crate::windows_https::dispatch_return_receipt_controlled(ORIGIN,self.bearer,payload,Some(self.fence))?;
             Ok(matches!(crate::return_receipt::parse_fixed_return(&reply,c)?,crate::return_receipt::ReturnState::SubmittedForReview))
         }
     }
@@ -312,7 +312,7 @@ mod native{
         evidence:&crate::windows_trial_evidence::TrialEvidence,
         power_policy:aegis_node_core::windows_power::ContinuousPowerPolicy,
         power:&mut aegis_node_core::windows_power::PowerRecovery,
-        source:&mut S,clock:T,fence:Option<&crate::windows_https::RequestFence<'_>>,
+        source:&mut S,clock:T,fence:&crate::windows_https::RequestFence<'_>,
         mut stop_clear:impl FnMut()->bool,before_engine:impl FnOnce()->bool,
     )->Result<aegis_node_core::device::windows_runtime::FixedTurnResult,EnrollError>
     where T:Fn()->u64+Copy,S:crate::device_authority::DeviceConsentSource{
@@ -323,11 +323,9 @@ mod native{
         if !stop_clear(){return Ok(FixedTurnResult::Disabled);}
         let Some(read_deadline)=verified_status_deadline(&r.binding,status,20_000,now)else{return Ok(FixedTurnResult::Disabled);};
         let read_deadline=read_deadline.min(r.agent_expires_at_ms).min(limits.consent_expires_at_ms).min(limits.qualification_expires_at_ms);
-        let read_fence=fence.map(|f|f.bounded(read_deadline.saturating_sub(now))).transpose().map_err(|_|EnrollError::Invalid)?;
-        let raw=match read_fence.as_ref(){
-            Some(f)=>crate::windows_https::dispatch_exact_issue_fenced(ORIGIN,bearer,issue,f),
-            None=>crate::windows_https::dispatch_exact_issue(ORIGIN,bearer,issue),
-        }.map_err(|_|EnrollError::Uncertain)?;
+        let read_fence=fence.bounded(read_deadline.saturating_sub(now)).map_err(|_|EnrollError::Invalid)?;
+        let raw=crate::windows_https::dispatch_exact_issue_fenced(ORIGIN,bearer,issue,&read_fence)
+            .map_err(|_|EnrollError::Uncertain)?;
         if !stop_clear(){return Ok(FixedTurnResult::Disabled);}
         let selected=crate::exact_cpu_contract::parse_exact_cpu_data(&raw,issue).map_err(|_|EnrollError::Invalid)?;
         let now=clock();
@@ -348,18 +346,18 @@ mod native{
             qualification_expires_at_ms:limits.qualification_expires_at_ms.min(window.expires_at_ms),
             ..limits};
         let wire_deadline=deadline.min(limits.consent_expires_at_ms).min(limits.qualification_expires_at_ms);
-        let wire_fence=fence.map(|f|f.bounded(wire_deadline.saturating_sub(clock()))).transpose().map_err(|_|EnrollError::Invalid)?;
-        if !stop_clear()||!before_engine(){return Ok(FixedTurnResult::ReconcileRequired);}
+        let wire_fence=fence.bounded(wire_deadline.saturating_sub(clock())).map_err(|_|EnrollError::Invalid)?;
+        if !wire_fence.clear()||!stop_clear()||!before_engine(){return Ok(FixedTurnResult::ReconcileRequired);}
         let hold=ClaimHold{key:claim_key.to_owned(),mission:issue.to_owned(),agent:selection.agent.to_owned(),
             policy_revision:selected.policy_revision,required};
         let mut wire=FixedWire{bearer,handle,selected,lease:None,claim_sent:false,return_sent:false,clock,
-            activation,evidence,identity,deadline,fence:wire_fence.as_ref()};
+            activation,evidence,identity,deadline,fence:&wire_fence};
         // The owner host owns this latch across successive turns.
         let result=installation.approved_fixed_turn(FixedTurnIdentity{node:&identity.node,agent:selection.agent,
             origin:ORIGIN,handle,epoch:identity.key_generation,authority_deadline:deadline},
             &limits,hold,return_key,&mut wire,clock,||{
                 let at=clock();
-                stop_clear()&&at<deadline&&at<limits.consent_expires_at_ms&&
+                wire_fence.clear()&&stop_clear()&&at<deadline&&at<limits.consent_expires_at_ms&&
                 source.current_cpu_time(selection.agent).and_then(|c|
                     check_consent(identity,selection.agent,&c,at,20_000)).is_some_and(|c|c.allows(required))&&
                 power.check(power_policy,aegis_node_core::windows_power::observe()).is_ok()
@@ -374,15 +372,15 @@ mod native{
         evidence:&crate::windows_trial_evidence::TrialEvidence,
         power_policy:aegis_node_core::windows_power::ContinuousPowerPolicy,
         power:&mut aegis_node_core::windows_power::PowerRecovery,
-        source:&mut S,clock:T,mut stop_clear:impl FnMut()->bool,
+        source:&mut S,clock:T,fence:&crate::windows_https::RequestFence<'_>,mut stop_clear:impl FnMut()->bool,
     )->Result<aegis_node_core::device::windows_runtime::FixedTurnResult,EnrollError>
     where T:Fn()->u64+Copy,S:crate::device_authority::DeviceConsentSource{
         if receipt_dir==key_dir||!crate::exact_cpu_contract::safe_id(issue)||!stop_clear(){return Err(EnrollError::Invalid);}
         let mut crypto=bind_existing(key_dir,slot_tag)?;
         let (_,_,result)=windows_pairing::recover_native_read_with_activation(receipt_dir,ORIGIN,selection.owner,selection.agent,
-            &mut crypto,clock,crate::windows_https::dispatch_status,|r,status,activation,bearer,handle|{
+            &mut crypto,clock,|origin,payload|crate::windows_https::dispatch_status_fenced(origin,payload,fence),|r,status,activation,bearer,handle|{
                 execute_approved_turn(&selection,r,status,activation,bearer,handle,installation,
-                    issue,claim_key,return_key,limits,evidence,power_policy,power,source,clock,None,&mut stop_clear,||true)
+                    issue,claim_key,return_key,limits,evidence,power_policy,power,source,clock,fence,&mut stop_clear,||true)
             })?;
         Ok(result)
     }
@@ -520,7 +518,7 @@ mod native{
                     let Some(issue)=issue.filter(|_|kind=="NEW_MISSION_AVAILABLE")else{return EventDisposition::ReconcileRequired;};
                     let (claim,returned)=event_keys(slot_tag,&expected.node,event,issue);
                     match execute_approved_turn(&selection,r,status,activation,bearer,handle,installation,
-                        issue,&claim,&returned,limits,evidence,power_policy,power,source,clock,Some(fence),&mut stop_clear,
+                        issue,&claim,&returned,limits,evidence,power_policy,power,source,clock,fence,&mut stop_clear,
                         ||cursor.borrow_mut().begin(event)){
                         Ok(FixedTurnResult::SubmittedForReview)=>EventDisposition::Confirmed,
                         _=>EventDisposition::ReconcileRequired,
