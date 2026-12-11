@@ -7,7 +7,7 @@ permissions: { contents: read }
 jobs:
   diagnostics:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - name: compile and run closed diagnostics (no APK, no keys)
@@ -18,3 +18,48 @@ jobs:
           kotlinc -version
           kotlinc platform/android/app/src/main/kotlin/aegis/node/platform/EnrollmentDiagnostics.kt platform/android/diagnostics/EnrollmentDiagnosticsCheck.kt -d "$RUNNER_TEMP/diagnostics"
           kotlin -classpath "$RUNNER_TEMP/diagnostics" aegis.node.platform.EnrollmentDiagnosticsCheckKt
+      - name: pinned Android toolchain (sha256-verified)
+        run: |
+          set -eu
+          SDK=$HOME/android-sdk; mkdir -p "$SDK" "$HOME/dl"
+          python3 - <<'PY' > "$HOME/pins.tsv"
+          import json
+          p = json.load(open("ci/android_pins.json"))
+          g = p["gradle"]
+          print("\t".join(["gradle", g["url"], g["sha256"], "-", "gradle-" + g["version"]]))
+          for s in p["sdk"]:
+              print("\t".join(["sdk", s["url"], s["sha256"], s["top"] or "-", s["dest"]]))
+          PY
+          while IFS=$'\t' read -r kind url sha top dest; do
+            f=$HOME/dl/$(basename "$url")
+            curl -fsSL --proto '=https' --retry 3 --max-time 1500 -o "$f" "$url"
+            got=$(sha256sum "$f" | cut -d' ' -f1)
+            [ "$got" = "$sha" ] || { echo "PIN_SHA_MISMATCH $(basename "$url") want=$sha got=$got"; exit 1; }
+            tmp=$(mktemp -d); unzip -q "$f" -d "$tmp"
+            if [ "$kind" = gradle ]; then mv "$tmp/$dest" "$HOME/$dest"
+            else mkdir -p "$SDK/$(dirname "$dest")"; if [ "$top" = - ]; then mv "$tmp" "$SDK/$dest"; else mv "$tmp/$top" "$SDK/$dest"; fi; fi
+            rm -f "$f"; echo "PIN_OK $(basename "$url") $sha"
+          done < "$HOME/pins.tsv"
+          mkdir -p "$SDK/licenses"; python3 -c 'import json;print("\n".join(json.load(open("ci/android_pins.json"))["licenses"]))' > "$SDK/licenses/android-sdk-license"
+          NDK=$(python3 -c 'import json;print(json.load(open("ci/android_pins.json"))["ndk_dest"])')
+          echo "SDK=$SDK" >> "$GITHUB_ENV"; echo "ANDROID_NDK_HOME=$SDK/$NDK" >> "$GITHUB_ENV"
+          echo "GRADLE_BIN=$(ls -d "$HOME"/gradle-*/bin/gradle | head -1)" >> "$GITHUB_ENV"
+          ls "$SDK" "$SDK/ndk" 2>&1 | head
+      - name: Rust android targets + locked crates
+        run: |
+          set -eu
+          TC=$(python3 -c 'import json;print(json.load(open("ci/android_pins.json"))["rust"]["toolchain"])')
+          rustup toolchain install "$TC" --profile minimal
+          rustup target add --toolchain "$TC" aarch64-linux-android x86_64-linux-android
+          rustup default "$TC"; rustc -V
+          cargo fetch --locked --manifest-path platform/fixed-worker/Cargo.toml
+      - name: compile real Android Kotlin sources (no assemble, sign or package)
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="$SDK" ANDROID_SDK_ROOT="$SDK" AEGIS_ANDROID_ABI=arm64-v8a JAVA_HOME="$JAVA_HOME_17_X64"
+          export AEGIS_NATIVE_OUT="$RUNNER_TEMP/native"
+          bash platform/build-native.sh android
+          cd platform/android
+          "$GRADLE_BIN" --no-daemon --console=plain --max-workers=1 -PaegisAbi=arm64-v8a -PaegisNativeDir="$AEGIS_NATIVE_OUT/ndk" :app:compileDebugKotlin
+          echo ANDROID_KOTLIN_COMPILE_PASS

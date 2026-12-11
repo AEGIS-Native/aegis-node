@@ -12,5 +12,15 @@ fun main() {
         check(nested is EnrollmentFailure && nested.stage == stage)
     }
     check(enrollmentStage(EnrollmentStage.NODE_ID) { 42 } == 42)
-    println("ENROLLMENT_DIAGNOSTICS_PASS stages=" + stages.size)
+    for (stage in listOf(EnrollmentStage.INTENT_PUBLISH, EnrollmentStage.NATIVE_PROOF,
+        EnrollmentStage.NODE_TRANSPORT, EnrollmentStage.NODE_SEAL)) {
+        val negative = runCatching { requireNativeEnrollment({ stage }) { -1 } }.exceptionOrNull()
+        check(negative is EnrollmentFailure && negative.stage == stage)
+        val thrown = runCatching { requireNativeEnrollment({ stage }) { error("PRIVATE_PROVIDER_MESSAGE") } }.exceptionOrNull()
+        check(thrown is EnrollmentFailure && thrown.stage == stage)
+    }
+    val unknown = runCatching { requireNativeEnrollment({ null }) { -1 } }.exceptionOrNull()
+    check(unknown is EnrollmentFailure && unknown.stage == EnrollmentStage.NATIVE_ENROLL)
+    requireNativeEnrollment({ null }) { 0 }
+    println("ENROLLMENT_DIAGNOSTICS_PASS stages=" + stages.size + " JNI_CALLBACK_CASES=10")
 }

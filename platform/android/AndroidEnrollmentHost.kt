@@ -249,7 +249,7 @@ internal class AndroidEnrollmentHost(
         enrollmentFailure=null
         enrollmentActive=true
         try {
-            if (enroll(request) != 0) throw EnrollmentFailure(enrollmentFailure ?: EnrollmentStage.NATIVE_ENROLL)
+            requireNativeEnrollment({ enrollmentFailure }) { enroll(request) }
         } finally { enrollmentActive=false; enrollmentFailure=null; request.fill(0) }
     }
     /** Execute at most one bounded claim/execute/return turn per wake via native personal_execution. */

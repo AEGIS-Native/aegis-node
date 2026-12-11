@@ -18,3 +18,11 @@ internal inline fun <T> enrollmentStage(stage: EnrollmentStage, block: () -> T):
     catch (_: Exception) { throw EnrollmentFailure(stage) }
 internal fun enrollmentFailureMessage(stage: EnrollmentStage): String =
     "Enrollment refused or failed [${stage.code} ${stage.name}]; reconcile before retry"
+
+// JNI may either return a negative status or propagate a Java exception.
+// Preserve only the recorded closed callback stage in both cases.
+internal inline fun requireNativeEnrollment(callbackStage: () -> EnrollmentStage?, invoke: () -> Int) {
+    val rc = try { invoke() }
+    catch (e: Exception) { throw EnrollmentFailure(callbackStage() ?: (e as? EnrollmentFailure)?.stage ?: EnrollmentStage.NATIVE_ENROLL) }
+    if (rc != 0) throw EnrollmentFailure(callbackStage() ?: EnrollmentStage.NATIVE_ENROLL)
+}

@@ -341,7 +341,7 @@ class TrialActivity : Activity() {
         limitsCard.addView(charging)
         limitsCard.addView(saver)
         limitsCard.addView(actionRow)
-        val repairBtn=Button(this).apply { text="Repair node ledger (failed initialization)" }
+        val repairBtn=Button(this).apply { text="Repair node ledger (if initialization failed)" }
         limitsCard.addView(repairBtn)
         limitsCard.addView(limitsFeedback)
         body.addView(limitsCard)
@@ -739,10 +739,10 @@ class TrialActivity : Activity() {
             enrollFeedback.text = "Opening AEGIS Hub in your browser..."
             ioExecutor.execute {
                 val urlOrError = try {
-                    val slotNodeId = AndroidEnrollmentVault.loadOrCreateNodeId(this@TrialActivity)
-                    val vault = AndroidEnrollmentVault(this@TrialActivity, slotNodeId)
-                    check(!vault.hasExistingNode() && !vault.hasAgentCredential()) { "ALREADY_PAIRED" }
-                    val pub = vault.ensureDevicePublicKey()
+                    val slotNodeId = enrollmentStage(EnrollmentStage.NODE_ID) { AndroidEnrollmentVault.loadOrCreateNodeId(this@TrialActivity) }
+                    val vault = enrollmentStage(EnrollmentStage.SLOT_ACCESS) { AndroidEnrollmentVault(this@TrialActivity, slotNodeId) }
+                    check(!enrollmentStage(EnrollmentStage.SLOT_ACCESS) { vault.hasExistingNode() || vault.hasAgentCredential() }) { "ALREADY_PAIRED" }
+                    val pub = enrollmentStage(EnrollmentStage.EXISTING_KEY) { vault.ensureDevicePublicKey() }
                     val pkce = DevicePairing.generatePkceRequest(
                         origin = ConnectCodeParser.STAGING_ORIGIN,
                         devicePub32 = pub
@@ -769,8 +769,9 @@ class TrialActivity : Activity() {
                             showResult(enrollFeedback, "No browser app was found to open AEGIS Hub.")
                         }
                     }.onFailure { e ->
-                        // the exact reason as a code only (class + short message of our own checks), never a secret
-                        showResult(enrollFeedback, "Could not start pairing on this device. (" + e.javaClass.simpleName + ": " + (e.message ?: "-").take(60) + ")")
+                        // Closed stage only: provider exception text can contain private paths.
+                        val stage = (e as? EnrollmentFailure)?.stage ?: EnrollmentStage.BROWSER_REQUEST
+                        showResult(enrollFeedback, enrollmentFailureMessage(stage))
                     }
                 }
             }
