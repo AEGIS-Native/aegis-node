@@ -175,6 +175,10 @@ mod native{
         status_data(&raw.0)
     }
     pub(crate) fn dispatch_return_receipt(origin:&str,credential:&str,payload:serde_json::Value)->Result<Vec<u8>,()>{
+        dispatch_return_receipt_controlled(origin,credential,payload,None)
+    }
+    pub(crate) fn dispatch_return_receipt_controlled(origin:&str,credential:&str,payload:serde_json::Value,
+        fence:Option<&RequestFence<'_>>)->Result<Vec<u8>,()>{
         if origin!=ORIGIN||!valid_bearer(credential,"aaw_agt_")||
             !payload.get("execution_receipt").is_some_and(|v|v.is_object())||
             !payload.get("issue_id").and_then(|v|v.as_str()).is_some_and(crate::exact_cpu_contract::safe_id){
@@ -183,13 +187,13 @@ mod native{
         let id=request_id()?;
         let body=envelope_body(&id,payload)?;
         if body.0.len()>262144{return Err(());}
-        let raw=Body(post(Endpoint::ExecutionReceipt,body,Some(credential))?);
+        let raw=Body(post_controlled(Endpoint::ExecutionReceipt,body,credential,fence)?);
         status_data(&raw.0)
     }
     // Private first-mutation transport. Caller must own the original locked
     // hold or reserved send intent. No CLI route, fallback or auto retry.
-    pub(crate) fn dispatch_first_claim(origin:&str,credential:&str,hold:&aegis_node_core::device::ClaimHold)
-        ->Result<crate::claim_receipt::ClaimedLease,()>{
+    pub(crate) fn dispatch_first_claim_controlled(origin:&str,credential:&str,hold:&aegis_node_core::device::ClaimHold,
+        fence:Option<&RequestFence<'_>>)->Result<crate::claim_receipt::ClaimedLease,()>{
         if origin!=ORIGIN||!valid_bearer(credential,"aaw_agt_")||
             !crate::exact_cpu_contract::safe_id(&hold.mission)||!crate::exact_cpu_contract::safe_id(&hold.agent)||
             hold.required.ai_tokens!=0||hold.required.compute_units==0||
@@ -197,22 +201,23 @@ mod native{
             hold.policy_revision==0||hold.policy_revision>aegis_node_core::admission::JSON_SAFE_MAX{return Err(());}
         let body=mutation_body(&request_id()?,&hold.key,serde_json::json!({"issue_id":hold.mission,
             "resource_profile":aegis_node_core::admission::CPU_TIME_US_V1}))?;
-        let raw=Body(post(Endpoint::FirstClaim,body,Some(credential))?);
+        let raw=Body(post_controlled(Endpoint::FirstClaim,body,credential,fence)?);
         crate::claim_receipt::parse_first_cpu_claim(&status_data(&raw.0)?,hold)
     }
-    pub(crate) fn dispatch_execution_binding(origin:&str,credential:&str,issue:&str)->Result<Vec<u8>,()>{
+    pub(crate) fn dispatch_execution_binding_controlled(origin:&str,credential:&str,issue:&str,
+        fence:Option<&RequestFence<'_>>)->Result<Vec<u8>,()>{
         if origin!=ORIGIN||!valid_bearer(credential,"aaw_agt_")||!crate::exact_cpu_contract::safe_id(issue){return Err(());}
         let body=envelope_body(&request_id()?,serde_json::json!({"issue_id":issue,"execution_binding":true}))?;
-        let raw=Body(post(Endpoint::ExactIssue,body,Some(credential))?);
+        let raw=Body(post_controlled(Endpoint::ExactIssue,body,credential,fence)?);
         status_data(&raw.0)
     }
-    pub(crate) fn dispatch_first_return(origin:&str,credential:&str,handle:&str,
-        c:&aegis_node_core::Candidate,spool:&[u8],intent:&[u8])->Result<crate::return_receipt::ReturnState,()>{
+    pub(crate) fn dispatch_first_return_controlled(origin:&str,credential:&str,handle:&str,
+        c:&aegis_node_core::Candidate,spool:&[u8],intent:&[u8],fence:Option<&RequestFence<'_>>)->Result<crate::return_receipt::ReturnState,()>{
         if origin!=ORIGIN||!valid_bearer(credential,"aaw_agt_"){return Err(());}
         let (key,payload)=crate::return_receipt::first_fixed_return_payload(spool,intent,c,origin,handle,
             aegis_node_core::device::windows_key::DeviceKeyVault::sha256)?;
         let body=mutation_body(&request_id()?,&key,payload)?;
-        let raw=Body(post(Endpoint::FirstReturn,body,Some(credential))?);
+        let raw=Body(post_controlled(Endpoint::FirstReturn,body,credential,fence)?);
         crate::return_receipt::parse_first_fixed_return(&status_data(&raw.0)?,c)
     }
     // Shared async request/socket state. Cancellation closes only the child
@@ -404,6 +409,12 @@ mod native{
             if remaining_ms==0||!signals.clear(){return Err(());}
             Ok(Self{signals,end:Instant::now().checked_add(Duration::from_millis(remaining_ms)).ok_or(())?})
         }
+        pub(crate) fn bounded(&self,remaining_ms:u64)->Result<Self,()>{
+            if remaining_ms==0||!self.signals.clear(){return Err(());}
+            let end=Instant::now().checked_add(Duration::from_millis(remaining_ms)).ok_or(())?.min(self.end);
+            if end<=Instant::now(){return Err(());}
+            Ok(Self{signals:self.signals,end})
+        }
         fn left(&self,start:Instant)->u64{
             if !self.signals.clear(){return 0;}
             self.end.saturating_duration_since(Instant::now()).as_millis().min(
@@ -419,24 +430,29 @@ mod native{
     }
     pub(crate) fn dispatch_status_fenced(origin:&str,payload:&[u8],fence:&RequestFence<'_>)->Result<Vec<u8>,()>{
         let bearer=status_input(origin,payload)?;
-        let raw=Body(post_read_fenced(Endpoint::NodeStatus,status_body(&request_id()?)?,bearer,fence)?);
+        let raw=Body(post_fenced(Endpoint::NodeStatus,status_body(&request_id()?)?,bearer,fence)?);
         status_data(&raw.0)
     }
     pub(crate) fn dispatch_next_event_fenced(origin:&str,credential:&str,after:u64,fence:&RequestFence<'_>)->Result<Vec<u8>,()>{
         if origin!=ORIGIN||!valid_bearer(credential,"aaw_agt_")||after>aegis_node_core::admission::JSON_SAFE_MAX{return Err(());}
         let body=envelope_body(&request_id()?,serde_json::json!({"after":after,"limit":1}))?;
-        let raw=Body(post_read_fenced(Endpoint::EventsNext,body,credential,fence)?);
+        let raw=Body(post_fenced(Endpoint::EventsNext,body,credential,fence)?);
         status_data(&raw.0)
     }
     pub(crate) fn dispatch_exact_issue_fenced(origin:&str,credential:&str,issue:&str,fence:&RequestFence<'_>)->Result<Vec<u8>,()>{
         if origin!=ORIGIN||!valid_bearer(credential,"aaw_agt_")||!crate::exact_cpu_contract::safe_id(issue){return Err(());}
-        let raw=Body(post_read_fenced(Endpoint::ExactIssue,read_body(&request_id()?,Some(issue))?,credential,fence)?);
+        let raw=Body(post_fenced(Endpoint::ExactIssue,read_body(&request_id()?,Some(issue))?,credential,fence)?);
         status_data(&raw.0)
     }
-    // Read-only lane: one request, existing exact endpoint and envelope.
-    // Mutations retain the original uncertainty handling; no automatic retry.
-    fn post_read_fenced(endpoint:Endpoint,body:Body,bearer:&str,fence:&RequestFence<'_>)->Result<Vec<u8>,()>{
-        if !matches!(endpoint,Endpoint::NodeStatus|Endpoint::EventsNext|Endpoint::ExactIssue){return Err(());}
+    fn post_controlled(endpoint:Endpoint,body:Body,bearer:&str,fence:Option<&RequestFence<'_>>)->Result<Vec<u8>,()>{
+        match fence{Some(f)=>post_fenced(endpoint,body,bearer,f),None=>post(endpoint,body,Some(bearer))}
+    }
+    // Exact event-turn endpoints only, with the existing original
+    // idempotency key and durable intent. Closing a request never proves
+    // it was not committed: every failure returns uncertainty to the core.
+    fn post_fenced(endpoint:Endpoint,body:Body,bearer:&str,fence:&RequestFence<'_>)->Result<Vec<u8>,()>{
+        if !matches!(endpoint,Endpoint::NodeStatus|Endpoint::EventsNext|Endpoint::ExactIssue|
+            Endpoint::ExecutionReceipt|Endpoint::FirstClaim|Endpoint::FirstReturn){return Err(());}
         let start=Instant::now();
         if fence.left(start)==0{return Err(());}
         let agent=wide("AegisNode-Windows/0.1");
@@ -598,7 +614,7 @@ mod native{
     }
 }
 #[cfg(windows)]
-pub(crate) use native::{dispatch,dispatch_status,dispatch_agent_settings,dispatch_exact_issue,dispatch_claim_receipt,dispatch_return_receipt,dispatch_first_claim,dispatch_execution_binding,dispatch_first_return,dispatch_next_event,dispatch_trial_evidence,connect_hint_stream,HintStream,StreamRead,StreamOpen,RequestFence,dispatch_status_fenced,dispatch_next_event_fenced,dispatch_exact_issue_fenced};
+pub(crate) use native::{dispatch,dispatch_status,dispatch_agent_settings,dispatch_exact_issue,dispatch_claim_receipt,dispatch_return_receipt,dispatch_first_claim_controlled,dispatch_execution_binding_controlled,dispatch_first_return_controlled,dispatch_return_receipt_controlled,dispatch_next_event,dispatch_trial_evidence,connect_hint_stream,HintStream,StreamRead,StreamOpen,RequestFence,dispatch_status_fenced,dispatch_next_event_fenced,dispatch_exact_issue_fenced};
 #[cfg(test)]
 mod tests{
     use super::*;
