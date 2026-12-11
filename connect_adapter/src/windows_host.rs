@@ -328,7 +328,14 @@ impl WindowsHost{
     pub fn wake_once<T>(&mut self,evidence_dir:&std::path::Path,hint:Option<u64>,
         limits:aegis_node_core::device::windows_runtime::FixedTurnLimits,
         power_policy:aegis_node_core::windows_power::ContinuousPowerPolicy,
-        clock:T,mut stop_clear:impl FnMut()->bool)->Result<WakeResult,HostError>
+        clock:T,stop_clear:impl FnMut()->bool)->Result<WakeResult,HostError>
+    where T:Fn()->u64+Copy{
+        self.wake_once_in_generation(evidence_dir,hint,limits,power_policy,clock,None,stop_clear)
+    }
+    fn wake_once_in_generation<T>(&mut self,evidence_dir:&std::path::Path,hint:Option<u64>,
+        limits:aegis_node_core::device::windows_runtime::FixedTurnLimits,
+        power_policy:aegis_node_core::windows_power::ContinuousPowerPolicy,
+        clock:T,generation:Option<&std::path::Path>,mut stop_clear:impl FnMut()->bool)->Result<WakeResult,HostError>
     where T:Fn()->u64+Copy{
         use crate::device_authority::DeviceConsentSource;
         if hint.is_none(){return Ok(WakeResult::Idle);}
@@ -336,6 +343,7 @@ impl WindowsHost{
         let i=&self.installation;
         let mut source=crate::windows_owner_consent::OwnerConsent::open(&i.receipt_dir,&i.slot_tag,&i.owner,&i.agent,clock)
             .map_err(|_|HostError::Configuration)?;
+        if generation.is_some_and(|g|g!=source.stop_directory()){return Ok(WakeResult::ReconcileRequired);}
         let consent=source.current_cpu_time(&i.agent).ok_or(HostError::Configuration)?;
         let mut cursor=self._guard.open_event_cursor(event_tag(&i.slot_tag,&consent.identity))
             .ok_or(HostError::InitialLedgerUnverified)?;
@@ -375,7 +383,7 @@ impl WindowsHost{
         use crate::windows_https::StreamRead;
         use std::time::{Instant,Duration};
         if !stop_clear(){return Ok(WakeResult::Idle);}
-        let (signals,identity,mut expiry)={
+        let (signals,generation,identity,mut expiry)={
             let i=&self.installation;
             let mut source=crate::windows_owner_consent::OwnerConsent::open(&i.receipt_dir,&i.slot_tag,&i.owner,&i.agent,clock)
                 .map_err(|_|HostError::Configuration)?;
@@ -383,7 +391,7 @@ impl WindowsHost{
                 .map_err(|_|HostError::Configuration)?;
             let consent=source.current_cpu_time(&i.agent).filter(|_|signals.clear())
                 .ok_or(HostError::Configuration)?;
-            (signals,consent.identity,consent.expires_at_ms.min(limits.consent_expires_at_ms).min(limits.qualification_expires_at_ms))
+            (signals,source.stop_directory().to_owned(),consent.identity,consent.expires_at_ms.min(limits.consent_expires_at_ms).min(limits.qualification_expires_at_ms))
         };
         let mut retry_budget=crate::windows_event_turn::ReconnectBudget::new();
         let mut last_clock=clock();
@@ -402,11 +410,11 @@ impl WindowsHost{
                 let mut source=crate::windows_owner_consent::OwnerConsent::open(&i.receipt_dir,&i.slot_tag,&i.owner,&i.agent,clock)
                     .map_err(|_|HostError::Configuration)?;
                 let consent=source.current_cpu_time(&i.agent).ok_or(HostError::Configuration)?;
-                if consent.identity!=identity||!signals.clear(){return Ok(WakeResult::Idle);}
+                if consent.identity!=identity||source.stop_directory()!=generation.as_path()||!signals.clear(){return Ok(WakeResult::Idle);}
                 let mut cursor=self._guard.open_event_cursor(event_tag(&i.slot_tag,&identity))
                     .ok_or(HostError::InitialLedgerUnverified)?;
                 if cursor.pending().is_some()&&!windows_browser::recover_pending_event(self.selection(),&i.receipt_dir,&i.key_dir,&i.slot_tag,
-                    &self._guard,&identity,&mut cursor,&mut source,clock,||signals.clear()&&stop_clear())
+                    &self._guard,&identity,&mut cursor,&mut source,clock,||remaining(clock(),expiry)>0&&signals.clear()&&stop_clear())
                     .map_err(|_|HostError::StatusUnverified)?{
                     return Ok(WakeResult::ReconcileRequired);
                 }
@@ -416,8 +424,12 @@ impl WindowsHost{
                 if evidence.worker_sha256!=worker||self.power_recovery.check(power_policy,aegis_node_core::windows_power::observe()).is_err(){
                     return Ok(WakeResult::ReconcileRequired);
                 }
+                let at=clock();
+                let deadline=at.saturating_add(remaining(at,expiry));
+                if deadline<=at{return Ok(WakeResult::Idle);}
                 windows_browser::open_hint_stream(self.selection(),&i.receipt_dir,&i.key_dir,&i.slot_tag,
-                    &identity,after,&evidence,&mut source,clock,&signals,||signals.clear()&&stop_clear())
+                    &identity,after,&evidence,&mut source,clock,&signals,deadline,
+                    ||remaining(clock(),expiry)>0&&signals.clear()&&stop_clear())
                     .map_err(|_|HostError::StatusUnverified)?
             };
             if let Some((stream,head,remote_expiry))=opened{
@@ -426,7 +438,14 @@ impl WindowsHost{
                 loop{
                     if remaining(clock(),expiry)==0||!signals.clear()||!stop_clear(){return Ok(WakeResult::Idle);}
                     if let Some(seq)=hint.take(){
-                        match self.wake_batch(evidence_dir,Some(seq),8,limits,power_policy,clock,||signals.clear()&&stop_clear())?{
+                        let at=clock();
+                        let deadline=at.saturating_add(remaining(at,expiry));
+                        if deadline<=at{return Ok(WakeResult::Idle);}
+                        let mut session_limits=limits;
+                        session_limits.consent_expires_at_ms=session_limits.consent_expires_at_ms.min(deadline);
+                        match crate::windows_event_turn::drain_hint(Some(seq),8,|head|
+                            self.wake_once_in_generation(evidence_dir,Some(head),session_limits,power_policy,clock,
+                                Some(&generation),||remaining(clock(),expiry)>0&&signals.clear()&&stop_clear()))?{
                             WakeResult::AlreadyConfirmed=>{},
                             WakeResult::Confirmed{after,..} if after==seq=>{},
                             WakeResult::Confirmed{after,more:true} if after<seq=>{hint=Some(seq);continue;},

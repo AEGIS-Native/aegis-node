@@ -381,7 +381,7 @@ mod native{
     pub(crate) fn open_hint_stream<T,S>(selection:Selection<'_>,receipt_dir:&Path,key_dir:&Path,slot_tag:&[u8;32],
         expected:&crate::device_authority::DeviceIdentity,after:u64,
         evidence:&crate::windows_trial_evidence::TrialEvidence,source:&mut S,clock:T,
-        signals:&crate::windows_stream_signal::Signals,
+        signals:&crate::windows_stream_signal::Signals,session_deadline:u64,
         mut stop_clear:impl FnMut()->bool)->Result<Option<(crate::windows_https::HintStream,u64,u64)>,EnrollError>
     where T:Fn()->u64+Copy,S:crate::device_authority::DeviceConsentSource{
         if receipt_dir==key_dir||!stop_clear(){return Err(EnrollError::Invalid);}
@@ -396,7 +396,7 @@ mod native{
                 if &r.binding.identity!=expected||!activation.is_some_and(|a|evidence.matches_approval(a))||
                     crate::device_authority::verified_status_deadline(&r.binding,status,20_000,now).is_none()||
                     !stop_clear(){return Err(EnrollError::Invalid);}
-                let expiry=window.expires_at_ms.min(r.agent_expires_at_ms).min(r.binding.expires_at_ms);
+                let expiry=window.expires_at_ms.min(r.agent_expires_at_ms).min(r.binding.expires_at_ms).min(session_deadline);
                 if expiry<=now{return Err(EnrollError::Invalid);}
                 let stream=match crate::windows_https::connect_hint_stream(ORIGIN,bearer,signals,expiry.saturating_sub(clock())).map_err(|_|EnrollError::Uncertain)?{
                     crate::windows_https::StreamOpen::Ready(stream)=>stream,
@@ -495,6 +495,7 @@ mod native{
                 }
                 let raw=crate::windows_https::dispatch_next_event(ORIGIN,bearer,after).map_err(|_|EnrollError::Uncertain)?;
                 let cursor=std::cell::RefCell::new(cursor);
+                let confirmation=std::cell::Cell::new(None);
                 let result=wake_one(after,Some(seq),clock(),|_|Ok(raw),|event,kind,issue|{
                     // Never pretend a non-CPU event was handled. Preserve the
                     // cursor for its actual handler/owner reconciliation.
@@ -506,7 +507,19 @@ mod native{
                         Ok(FixedTurnResult::SubmittedForReview)=>EventDisposition::Confirmed,
                         _=>EventDisposition::ReconcileRequired,
                     }
-                },|old,new|if cursor.borrow_mut().confirm(old,new){Ok(())}else{Err(())});
+                },|old,new|{confirmation.set(Some((old,new)));Ok(())});
+                // A terminal journal receipt is necessary, not permission
+                // to advance after this owner session has ended. Preserve
+                // pending for exact receipt reconciliation on a later Start.
+                if let Some((old,new))=confirmation.get(){
+                    let at=clock();
+                    let authorized=at>=now&&at<limits.consent_expires_at_ms&&
+                        at<limits.qualification_expires_at_ms&&stop_clear()&&
+                        crate::device_authority::verified_status_deadline(&r.binding,status,20_000,at).is_some()&&
+                        source.current_cpu_time(selection.agent).and_then(|c|
+                            crate::device_authority::check_consent(expected,selection.agent,&c,at,20_000)).is_some();
+                    if !authorized||!cursor.borrow_mut().confirm(old,new){return Ok(WakeResult::ReconcileRequired);}
+                }
                 Ok(result)
             })?;
         Ok(result)
