@@ -68,7 +68,15 @@ mod tests{
         let dir=std::env::temp_dir().join(format!("aegis-image-pin-{}-{}",std::process::id(),SEQ.fetch_add(1,Ordering::Relaxed)));
         super::super::windows_acl::create_test_directory(&dir,false);
         let path=dir.join("aegis-node-cpu-worker.exe");
-        std::fs::write(&path,b"synthetic image fixture").unwrap();
+        // The production verifier must remain strict; stage this fixture
+        // with the same explicit-owner create-new primitive.
+        let (_dirs,volume)=directory_chain(&dir).unwrap();
+        {
+            use std::io::Write;
+            let mut f=super::super::windows_snapshot::file(&path,true,true,volume).unwrap();
+            f.write_all(b"synthetic image fixture").unwrap();f.sync_all().unwrap();
+        }
+        drop(_dirs);
         assert!(PinnedFixedImage::open(&dir,[0;32]).is_err());
         assert!(PinnedFixedImage::open(&dir,[1;32]).is_err());
         let image=PinnedFixedImage::open(&dir,sha256(b"synthetic image fixture").unwrap()).unwrap();

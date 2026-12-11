@@ -63,8 +63,9 @@ pub(super) fn absent(p:&Path)->Result<bool>{
     }
 }
 pub(super) fn file(p:&Path,new:bool,write:bool,volume:u32)->Result<File>{
-    let f=OpenOptions::new().read(true).write(write).create_new(new)
-        .share_mode(0).custom_flags(OPEN_REPARSE|if write{WRITE_THROUGH}else{0}).open(p)?;
+    let flags=OPEN_REPARSE|if write{WRITE_THROUGH}else{0};
+    let f=if new{super::windows_acl::create_private_file(p,write,flags)?}
+        else{OpenOptions::new().read(true).write(write).share_mode(0).custom_flags(flags).open(p)?};
     inspect(&f,false,Some(volume))?;
     verify_private_acl(&f,false)?;
     Ok(f)
@@ -517,6 +518,17 @@ mod tests{
         super::super::windows_acl::create_test_directory(&p,false);Self(p)
     }}
     impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    #[test]
+    fn new_private_file_keeps_exact_owner_and_never_replaces_existing(){
+        let t=Temp::new();
+        let (_dirs,volume)=directory_chain(&t.0).unwrap();
+        let p=t.0.join("explicit-owner");
+        let mut f=file(&p,true,true,volume).unwrap();
+        f.write_all(b"original").unwrap();f.sync_all().unwrap();drop(f);
+        assert!(file(&p,true,true,volume).is_err());
+        let mut f=file(&p,false,false,volume).unwrap();
+        assert_eq!(read_bytes(&mut f).unwrap(),b"original");
+    }
     #[test]
     fn event_cursor_durable_pending_and_exact_confirmation(){
         let temp=Temp::new();let tag=[7;32];
