@@ -267,7 +267,7 @@ final class MacTerminalSession {
                           dailyCPUUs: UInt64, diagnosticCPUUs: UInt64, diagnosticSequence: UInt64,
                           ownerPolicyGeneration: UInt64, consentAgeMs: UInt64,
                           statusAgeMs: UInt64, minFreeBytes: UInt64,
-                          authority: MacInstallerAuthority) throws {
+                          authority: MacKeychainAuthority) throws {
         let request = try JSONSerialization.data(withJSONObject: [
             "store_dir": storeDir, "native_dir": nativeDir, "memory_bytes": memoryBytes,
             "daily_cpu_us": dailyCPUUs, "diagnostic_cpu_us": diagnosticCPUUs,

@@ -1,5 +1,6 @@
 import XCTest
 import AEGISNodeNative
+@testable import AEGISNodePlatform
 
 final class MacNativeLinkTests: XCTestCase {
     func testLinkedTerminalSessionRejectsMalformedOpen() {
@@ -22,6 +23,61 @@ final class MacNativeLinkTests: XCTestCase {
                 bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, 100), -1)
         }
         aegis_node_macos_session_close_v1(pointer)
+    }
+    func testProtectedAuthorityUsesExactStoredRecordAndSeparateDiagnostic() {
+        let identity: [String: Any] = [
+            "origin": "https://hub.example", "owner_id": "own_fixture",
+            "agent_id": "agt_fixture", "node_id": "nod_1111111111111111",
+            "key_generation": UInt64(1), "public_key_fingerprint": Array(repeating: 3, count: 32),
+            "owner_policy_generation": UInt64(1), "profile": "cpu_time_us_v1"
+        ]
+        var consent = identity
+        consent["enabled"] = true
+        consent["checked_at_ms"] = UInt64(100)
+        consent["expires_at_ms"] = UInt64(500)
+        consent["daily_cpu_us"] = UInt64(10_000_000)
+        let grant: [String: Any] = [
+            "mission": "m", "agent": "agt_fixture", "node": "nod_1111111111111111",
+            "lease": "l", "epoch": UInt64(1), "lease_expires_at_ms": UInt64(400),
+            "attempt_id": UInt64(1), "required_cpu_us": UInt64(2_000_000),
+            "allowed": true, "policy_revision": UInt64(3)
+        ]
+        var grantLookup = grant
+        grantLookup.removeValue(forKey: "allowed")
+        grantLookup.removeValue(forKey: "policy_revision")
+        grantLookup["identity"] = identity
+        let diagnostic: [String: Any] = [
+            "day_start_ms": UInt64(100), "day_end_ms": UInt64(500),
+            "diagnostic_cpu_us": UInt64(4_000_000), "diagnostic_sequence": UInt64(1),
+            "approved": true
+        ]
+        var diagnosticLookup = diagnostic
+        diagnosticLookup.removeValue(forKey: "approved")
+        diagnosticLookup["identity"] = identity
+        var policy: [String: Any] = [
+            "consent": consent, "grants": [grant], "diagnostics": [diagnostic],
+            "execution_allowed": true, "owner_priority_clear": true, "local_stop_clear": true,
+            "resource_policy": ["require_ac": true, "min_battery_percent": UInt64(50),
+                                "min_free_bytes": UInt64(4096), "allow_low_power": false]
+        ]
+        let valid = { (p: [String: Any], now: UInt64) in
+            MacKeychainAuthority.validPolicy(p, nodeID: "nod_1111111111111111", generation: 1, now: now)
+        }
+        XCTAssertTrue(valid(policy, 110))
+        XCTAssertFalse(valid(policy, 500))
+        XCTAssertNotNil(MacKeychainAuthority.consent(policy, identity))
+        var wrong = identity; wrong["owner_policy_generation"] = UInt64(2)
+        XCTAssertNil(MacKeychainAuthority.consent(policy, wrong))
+        XCTAssertEqual(MacKeychainAuthority.grant(policy, grantLookup)?["policy_revision"] as? UInt64, 3)
+        grantLookup["lease"] = "other"
+        XCTAssertNil(MacKeychainAuthority.grant(policy, grantLookup))
+        grantLookup["lease"] = "l"; policy["grants"] = [grant, grant]
+        XCTAssertNil(MacKeychainAuthority.grant(policy, grantLookup))
+        XCTAssertTrue(MacKeychainAuthority.diagnostic(policy, diagnosticLookup))
+        diagnosticLookup["diagnostic_sequence"] = UInt64(2)
+        XCTAssertFalse(MacKeychainAuthority.diagnostic(policy, diagnosticLookup))
+        policy["local_stop_clear"] = false
+        XCTAssertFalse(valid(policy, 110))
     }
     func testLinkedExecutionRejectsMissingSessionWithoutCallback() {
         let raw = Data("{}".utf8)

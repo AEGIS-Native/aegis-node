@@ -21,9 +21,20 @@ Keystore access. Release remains blocked pending those tests, enrollment
 store, lifecycle, cumulative resource enforcement and owner approval.
 
 Mac Terminal has an explicit qualifyExecution/runOnce interface, not an
-automatic installer or scheduler. It requires a real protected installer
-authority provider, the existing enrolled ledger and independently approved
-4M CPUus diagnostic reservation. The native one-shot intent persists even
-after successful proof; another process cannot reset it or silently requalify.
-A later authorized diagnostic reconciliation procedure is still required.
+automatic installer or scheduler. The Swift entry requires MacKeychainAuthority,
+which reads the existing device-local Data Protection Keychain slot
+<key service>.installer-policy.v1 / <node ID>. A trusted owner installer
+must provision the exact consent, resource policy, independently authorized
+lease grants and separate diagnostic approvals before use; this reader
+does not create or edit authority. Missing or changed generation denies.
+
+Each explicit 4M CPUus diagnostic reservation has a sequence (1..16).
+The existing locked ledger preserves its original intent and a positive
+receipt only after genuine completion and exact stop/reap verification.
+A later process requires its own separately approved next sequence and
+all earlier positive receipts in the same original window/generation.
+Neither missing/uncertain proof nor a legacy intent may be bypassed.
+No proof is serialized for reuse; every approved requalification performs
+the real provider check. Window/generation transition or unresolved
+diagnostic reconciliation remains a separate owner-controlled procedure.
 No live mission is authorized by successful compilation or a null-ABI test.
