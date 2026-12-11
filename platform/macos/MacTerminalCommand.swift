@@ -99,7 +99,10 @@ public enum MacTerminalCommand {
     public static func install(_ raw: Data) -> Int32 {
         let fields: Set<String> = ["origin","owner_id","agent_id","node_id","handle",
             "runtime","script","credential_file","store_dir","node_record_file","policy_file","key_service"]
-        guard (1...4096).contains(raw.count), isatty(STDERR_FILENO) == 1,
+#if !AEGIS_MAC_BETA_TEST
+        guard isatty(STDERR_FILENO) == 1 else { print("INSTALL_SELECTION_DENIED"); return 2 }
+#endif
+        guard (1...4096).contains(raw.count),
               let object = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any],
               Set(object.keys) == fields, object.values.allSatisfy({ $0 is String }),
               let service = object["key_service"] as? String,
@@ -118,6 +121,22 @@ public enum MacTerminalCommand {
             print("INSTALL_DENIED"); return 4
         }
     }
+#if AEGIS_MAC_BETA_TEST
+    // Only test binary supports generating a new test device key. Print only
+    // its public key for genuine staging registration, never private data.
+    public static func betaInitializeKey(_ raw: Data) -> Int32 {
+        guard let x = MacKeychainAuthority.object(raw), Set(x.keys) == ["origin","key_service","node_id"],
+              let origin = x["origin"] as? String, let service = x["key_service"] as? String,
+              let node = x["node_id"] as? String, MacBetaTestBackend.permits(origin: origin, service: service)
+        else { return 2 }
+        do {
+            let crypto = try MacDeviceCrypto(service: service, nodeID: node)
+            let key = try crypto.initializeNew()
+            print(key.base64EncodedString())
+            return 0
+        } catch { return 4 }
+    }
+#endif
     public static func run(_ raw: Data, recoveryOnly: Bool = false) -> Int32 {
         guard let r = decode(raw) else { print("INVALID_SELECTION"); return 2 }
         return runSelected(r, recoveryOnly: recoveryOnly, batch: nil)
@@ -130,6 +149,9 @@ public enum MacTerminalCommand {
     }
     private static func runSelected(_ r: Request, recoveryOnly: Bool,
                                     batch: [MacBetaSequence.Turn]?) -> Int32 {
+#if AEGIS_MAC_BETA_TEST
+        guard MacBetaTestBackend.permits(origin: r.origin, service: r.keyService) else { return 2 }
+#endif
         do {
             let authority = try MacKeychainAuthority(keyService: r.keyService, nodeID: r.nodeID,
                 ownerPolicyGeneration: r.ownerPolicyGeneration)

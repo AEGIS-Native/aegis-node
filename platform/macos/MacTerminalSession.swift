@@ -92,6 +92,14 @@ private final class MacSessionContext {
     // This is called only after Rust validates the complete nonsecret policy,
     // both independent identities and the original protected ledger.
     func confirmInstallerPolicy(_ bytes: Data) -> Bool {
+#if AEGIS_MAC_BETA_TEST
+        guard installerMode, !installerApproved, origin == MacBetaTestBackend.stagingOrigin,
+              MacBetaTestBackend.approved(bytes, digest: ProcessInfo.processInfo.environment["AEGIS_MAC_BETA_POLICY_SHA256"])
+        else { return false }
+        installerApproved = true
+        print(MacBetaTestBackend.marker)
+        return true
+#else
         guard installerMode, !installerApproved, isatty(STDERR_FILENO) == 1,
               let summary = String(data: bytes, encoding: .utf8) else { return false }
         let ui = LAContext()
@@ -112,6 +120,7 @@ private final class MacSessionContext {
         lock.lock(); defer { lock.unlock() }
         installerApproved = completed && approved
         return installerApproved
+#endif
     }
     init(crypto: MacDeviceCrypto, origin: String) {
         self.crypto = crypto
@@ -257,6 +266,9 @@ final class MacTerminalSession {
     private var execution: UnsafeMutableRawPointer?
     init(keyService: String, origin: String, ownerID: String, agentID: String, nodeID: String,
          handle: String, runtime: String, script: String, credentialFile: String) throws {
+#if AEGIS_MAC_BETA_TEST
+        guard MacBetaTestBackend.permits(origin: origin, service: keyService) else { throw NodePlatformError.denied }
+#endif
         let crypto = try MacDeviceCrypto(service: keyService, nodeID: nodeID)
         let context = MacSessionContext(crypto: crypto, origin: origin)
         let request = try JSONSerialization.data(withJSONObject: [
@@ -283,6 +295,9 @@ final class MacTerminalSession {
     static func importExistingRecord(_ record: Data, keyService: String, origin: String,
                                      ownerID: String, agentID: String, nodeID: String) throws {
         guard (1...16384).contains(record.count) else { throw NodePlatformError.denied }
+#if AEGIS_MAC_BETA_TEST
+        guard MacBetaTestBackend.permits(origin: origin, service: keyService) else { throw NodePlatformError.denied }
+#endif
         let crypto = try MacDeviceCrypto(service: keyService, nodeID: nodeID)
         let context = MacSessionContext(crypto: crypto, origin: origin)
         let request = try JSONSerialization.data(withJSONObject: [
@@ -305,6 +320,9 @@ final class MacTerminalSession {
     // reads the pre-existing protected sources and checks both records before
     // asking this trusted host for explicit owner approval and two adds.
     static func installExisting(_ request: Data, keyService: String, origin: String, nodeID: String) throws -> Int32 {
+#if AEGIS_MAC_BETA_TEST
+        guard MacBetaTestBackend.permits(origin: origin, service: keyService) else { throw NodePlatformError.denied }
+#endif
         let crypto = try MacDeviceCrypto(service: keyService, nodeID: nodeID)
         let context = MacSessionContext(crypto: crypto, origin: origin)
         context.installerMode = true

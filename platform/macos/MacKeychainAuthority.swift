@@ -39,6 +39,11 @@ final class MacKeychainAuthority: MacInstallerAuthority {
     // approval validity = expires_at_ms, window, generation, identity (ATLAS freshness decision 12-11).
     private func readPolicyAt() -> (p: [String: Any], at: UInt64)? {
         guard notStopped() else { return nil }
+#if AEGIS_MAC_BETA_TEST
+        guard var query = try? MacBetaTestBackend.query(service: service, account: nodeID, add: false) else { return nil }
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+#else
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -49,6 +54,7 @@ final class MacKeychainAuthority: MacInstallerAuthority {
             kSecMatchLimit as String: kSecMatchLimitOne,
             kSecUseAuthenticationUI as String: kSecUseAuthenticationUIFail
         ]
+#endif
         var value: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &value) == errSecSuccess else { return nil }
         let at = Self.clock()

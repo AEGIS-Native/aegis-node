@@ -20,26 +20,32 @@ final class MacDeviceCrypto {
         self.service = service
         self.account = nodeID
     }
-    private var query: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
+    private func query(add: Bool = false) throws -> [String: Any] {
+#if AEGIS_MAC_BETA_TEST
+        return try MacBetaTestBackend.query(service: service, account: account, add: add)
+#else
+        return [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: service,
          kSecAttrAccount as String: account,
          kSecUseDataProtectionKeychain as String: true,
          kSecAttrSynchronizable as String: false]
+#endif
     }
     // Explicit new enrollment only. SecItemAdd refuses an existing slot;
     // never delete/overwrite it or initialize as a recovery action.
     func initializeNew() throws -> Data {
         let key = Curve25519.Signing.PrivateKey()
-        var item = query
+        var item = try query(add: true)
         item[kSecValueData as String] = key.rawRepresentation
+#if !AEGIS_MAC_BETA_TEST
         item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+#endif
         let status = SecItemAdd(item as CFDictionary, nil)
         guard status == errSecSuccess else { throw NodePlatformError.keychain(status) }
         return key.publicKey.rawRepresentation
     }
     private func existing() throws -> Curve25519.Signing.PrivateKey {
-        var item = query
+        var item = try query()
         item[kSecReturnData as String] = true
         item[kSecMatchLimit as String] = kSecMatchLimitOne
         var value: CFTypeRef?
@@ -60,10 +66,12 @@ final class MacDeviceCrypto {
     // or delete fallback, and no auto-import during session recovery.
     func addValidatedEnrollmentRecord(_ bytes: Data) throws {
         guard (1...16384).contains(bytes.count) else { throw NodePlatformError.denied }
-        var item = query
+        var item = try query(add: true)
         item[kSecAttrService as String] = service + ".node-record.v1"
         item[kSecValueData as String] = bytes
+#if !AEGIS_MAC_BETA_TEST
         item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+#endif
         let status = SecItemAdd(item as CFDictionary, nil)
         guard status == errSecSuccess else { throw NodePlatformError.keychain(status) }
     }
@@ -72,25 +80,29 @@ final class MacDeviceCrypto {
     // file keychain, update, or delete an occupied item.
     func installerSlotsEmpty() -> Bool {
         for suffix in [".node-record.v1", ".installer-policy.v1"] {
-            var item = query
+            guard var item = try? query() else { return false }
             item[kSecAttrService as String] = service + suffix
             item[kSecMatchLimit as String] = kSecMatchLimitOne
+#if !AEGIS_MAC_BETA_TEST
             item[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
+#endif
             guard SecItemCopyMatching(item as CFDictionary, nil) == errSecItemNotFound else { return false }
         }
         return true
     }
     func addValidatedInstallerPolicy(_ bytes: Data) throws {
         guard (1...16384).contains(bytes.count) else { throw NodePlatformError.denied }
-        var item = query
+        var item = try query(add: true)
         item[kSecAttrService as String] = service + ".installer-policy.v1"
         item[kSecValueData as String] = bytes
+#if !AEGIS_MAC_BETA_TEST
         item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+#endif
         let status = SecItemAdd(item as CFDictionary, nil)
         guard status == errSecSuccess else { throw NodePlatformError.keychain(status) }
     }
     func loadEnrollmentRecord() throws -> Data {
-        var item = query
+        var item = try query()
         item[kSecAttrService as String] = service + ".node-record.v1"
         item[kSecReturnData as String] = true
         item[kSecMatchLimit as String] = kSecMatchLimitOne

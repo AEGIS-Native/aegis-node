@@ -17,6 +17,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - name: exact head
         run: |
           echo "HEAD $(git rev-parse HEAD)"; echo "PARENT $(git log -1 --format=%P)"; sw_vers | head -2; rustc -V; cargo -V; swift --version 2>&1 | head -1
@@ -39,3 +41,26 @@ jobs:
         run: swift build --package-path platform/macos -Xlinker -L"$PWD/platform/fixed-worker/target/debug"
       - name: swift test (all link tests)
         run: swift test --package-path platform/macos -Xlinker -L"$PWD/platform/fixed-worker/target/debug"
+      - name: release product excludes test backend (can-fail)
+        run: |
+          swift build -c release --package-path platform/macos --scratch-path "$RUNNER_TEMP/mac-release" -Xlinker -L"$PWD/platform/fixed-worker/target/debug"
+          binary="$RUNNER_TEMP/mac-release/release/aegis-node-mac-terminal"
+          test -x "$binary"
+          nm "$binary" > "$RUNNER_TEMP/release-symbols"
+          strings "$binary" > "$RUNNER_TEMP/release-strings"
+          if grep -E 'MacBetaTestBackend|betaInitializeKey|AEGIS_MAC_BETA_TEST_BACKEND_FILE_KEYCHAIN|AEGIS_MAC_BETA_POLICY_SHA256|beta-init-key' "$RUNNER_TEMP/release-symbols" "$RUNNER_TEMP/release-strings"; then exit 1; fi
+          echo RELEASE_TEST_BACKEND_ABSENT
+      - name: isolated test-only file Keychain regression (not Data Protection or live Hub proof)
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$(mktemp -d "$RUNNER_TEMP/aegis-beta.XXXXXX")"
+          trap 'security delete-keychain "$root/beta.keychain-db" >/dev/null 2>&1 || true; rm -rf "$root"' EXIT
+          pw="$(openssl rand -hex 32)"
+          echo "::add-mask::$pw"
+          security create-keychain -p "$pw" "$root/beta.keychain-db"
+          security unlock-keychain -p "$pw" "$root/beta.keychain-db"
+          unset pw
+          chmod 600 "$root/beta.keychain-db"
+          export AEGIS_MAC_BETA_KEYCHAIN="$root/beta.keychain-db"
+          swift test --package-path platform/macos --scratch-path "$RUNNER_TEMP/mac-beta-test" -Xswiftc -DAEGIS_MAC_BETA_TEST -Xlinker -L"$PWD/platform/fixed-worker/target/debug" --filter MacBetaBackendTests
