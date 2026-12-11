@@ -164,6 +164,8 @@ impl ConsentRoot{
 }
 impl ProtectedConsent{
     pub fn stop_clear(&self)->bool{self.root.stop_clear()}
+    /// Original verified generation only; notification is a cancellation hint, never authority.
+    pub fn stop_directory(&self)->&Path{&self.root.dir}
 }
 #[cfg(test)]
 mod tests{

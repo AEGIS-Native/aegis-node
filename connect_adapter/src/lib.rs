@@ -32,6 +32,8 @@ mod windows_cancel;
 #[cfg(any(windows,test))]
 mod windows_https;
 #[cfg(windows)]
+mod windows_stream_signal;
+#[cfg(windows)]
 pub mod windows_host;
 #[cfg(windows)]
 mod windows_owner_consent;

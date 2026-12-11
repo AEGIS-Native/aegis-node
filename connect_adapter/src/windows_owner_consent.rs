@@ -48,6 +48,7 @@ pub(crate) struct OwnerConsent<T>{
     guard:ProtectedConsent, policy:Policy,clock:T,last:u64,stopped:bool,
 }
 impl<T:Fn()->u64> OwnerConsent<T>{
+    pub(crate) fn stop_directory(&self)->&std::path::Path{self.guard.stop_directory()}
     pub(crate) fn open(receipt:&std::path::Path,slot:&[u8;32],owner:&str,agent:&str,clock:T)->Result<Self,()>{
         let now=clock();
         let (guard,policy)=windows_owner_consent::read_installation_consent(receipt,&tag(slot,owner,agent).ok_or(())?,|bytes|{
