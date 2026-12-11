@@ -6,7 +6,7 @@ use aegis_node_connect_adapter::{BridgeError,LocalAuthority,device_authority::{D
     platform_consent::PlatformSafetySource,macos_observation::MacObservation,
     macos_session::{VerifiedMacSession,ProtectedDirectoryIdentity,open_protected_ledger}};
 use aegis_node_core::device::store::CpuTimeDevice;
-use std::{path::{Path,PathBuf},fs,io::Write,os::unix::fs::OpenOptionsExt,
+use std::{path::{Path,PathBuf},fs,io::{Read,Write},os::unix::fs::{OpenOptionsExt,MetadataExt},
     ffi::c_void,panic::{catch_unwind,AssertUnwindSafe}};
 use aegis_node_connect_adapter::{android_turn_wire::{Host,Call},
     macos_execution_wire::{InstallRequest,Selection,MacPolicy},device_authority::verified_status_deadline};
@@ -66,19 +66,76 @@ impl MacTerminalHost{
     pub fn pause(&mut self){self.probe.invalidate();}
 }
 
-/// Preserve one separately approved diagnostic reservation before spawning
-/// either qualification child. The exclusive original ledger lock covers
-/// this write. A crash, uncertain result or existing marker denies retry.
-/// The marker deliberately remains on success too: a new process needs
-/// an explicit independently reconciled diagnostic reservation, not reset.
-fn reserve_diagnostic(store:&Path,start:u64,end:u64,generation:u64,cpu:u64)->std::io::Result<()>{
-    if start==0||end<=start||generation==0||cpu!=4_000_000{
-        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+// Each diagnostic has a separately approved sequence and an immutable
+// intent. Only the genuine successful completion+stop/reap provider may
+// publish a positive receipt. Never recover a process-local proof from it.
+fn qualification_path(store:&Path,sequence:u64,suffix:&str)->PathBuf{
+    if sequence==1{store.join(format!("mac-worker-qualification.{suffix}"))}
+    else{store.join(format!("mac-worker-qualification-{sequence}.{suffix}"))}
+}
+fn qualification_intent(start:u64,end:u64,generation:u64,cpu:u64,sequence:u64)->String{
+    format!("v2 {start} {end} {generation} {cpu} {sequence}\n")
+}
+fn qualification_denied()->std::io::Error{std::io::Error::from(std::io::ErrorKind::InvalidData)}
+fn read_qualification(path:&Path)->std::io::Result<Vec<u8>>{
+    let m=fs::symlink_metadata(path)?;
+    if !m.is_file()||m.uid()!=unsafe{libc::geteuid()}||m.mode()&0o077!=0||m.nlink()!=1||m.len()>256{
+        return Err(qualification_denied());
     }
-    let path=store.join("mac-worker-qualification.intent");
+    let file=fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path)?;
+    let actual=file.metadata()?;
+    if (actual.dev(),actual.ino(),actual.len(),actual.uid(),actual.mode(),actual.nlink())!=
+        (m.dev(),m.ino(),m.len(),m.uid(),m.mode(),m.nlink()){return Err(qualification_denied());}
+    let mut bytes=Vec::new();file.take(257).read_to_end(&mut bytes)?;
+    if bytes.len()!=m.len() as usize{return Err(qualification_denied());}Ok(bytes)
+}
+fn publish_qualification(store:&Path,path:&Path,bytes:&[u8])->std::io::Result<()>{
     let mut file=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
-    writeln!(file,"v1 {start} {end} {generation} {cpu}")?;
-    file.sync_all()?;fs::File::open(store)?.sync_all()
+    file.write_all(bytes)?;file.sync_all()?;fs::File::open(store)?.sync_all()
+}
+fn qualification_receipt(intent:&str,verified_at:u64,measured:u64)->String{
+    format!("{intent}verified {verified_at} {measured}\n")
+}
+fn positive_qualification(store:&Path,start:u64,end:u64,generation:u64,cpu:u64,sequence:u64,now:u64)->std::io::Result<()>{
+    let expected=qualification_intent(start,end,generation,cpu,sequence);
+    if read_qualification(&qualification_path(store,sequence,"intent"))?!=expected.as_bytes(){
+        return Err(qualification_denied());
+    }
+    let raw=read_qualification(&qualification_path(store,sequence,"receipt"))?;
+    let text=std::str::from_utf8(&raw).map_err(|_|qualification_denied())?;
+    let tail=text.strip_prefix(&expected).and_then(|s|s.strip_prefix("verified ")).ok_or_else(qualification_denied)?;
+    let mut fields=tail.split_whitespace();
+    let at:u64=fields.next().and_then(|v|v.parse().ok()).ok_or_else(qualification_denied)?;
+    let used:u64=fields.next().and_then(|v|v.parse().ok()).ok_or_else(qualification_denied)?;
+    if fields.next().is_some()||at<start||at>=end||at>now||used==0||used>2_000_000||
+        text!=qualification_receipt(&expected,at,used){return Err(qualification_denied());}
+    Ok(())
+}
+/// The original ledger lock covers these checks and the append. No skipped
+/// or unknown diagnostic may be bypassed by choosing a higher sequence.
+/// An old v1 intent without positive proof also remains blocked.
+fn reserve_diagnostic(store:&Path,start:u64,end:u64,generation:u64,cpu:u64,sequence:u64,now:u64)->std::io::Result<()>{
+    if start==0||end<=start||now<start||now>=end||generation==0||cpu!=4_000_000||!(1..=16).contains(&sequence){
+        return Err(qualification_denied());
+    }
+    for prior in 1..sequence{positive_qualification(store,start,end,generation,cpu,prior,now)?;}
+    // An orphan receipt is a conflict, not permission to overwrite it.
+    match fs::symlink_metadata(qualification_path(store,sequence,"receipt")){
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+        _=>return Err(qualification_denied()),
+    }
+    publish_qualification(store,&qualification_path(store,sequence,"intent"),
+        qualification_intent(start,end,generation,cpu,sequence).as_bytes())
+}
+fn confirm_diagnostic(store:&Path,start:u64,end:u64,generation:u64,cpu:u64,sequence:u64,
+    verified_at:u64,measured:u64)->std::io::Result<()>{
+    let intent=qualification_intent(start,end,generation,cpu,sequence);
+    if verified_at<start||verified_at>=end||measured==0||measured>2_000_000||
+        read_qualification(&qualification_path(store,sequence,"intent"))?!=intent.as_bytes(){
+        return Err(qualification_denied());
+    }
+    publish_qualification(store,&qualification_path(store,sequence,"receipt"),
+        qualification_receipt(&intent,verified_at,measured).as_bytes())
 }
 struct Execution{terminal:MacTerminalHost,request:InstallRequest}
 fn qualify(s:&VerifiedMacSession,h:Host,r:InstallRequest)->Option<Execution>{
@@ -99,10 +156,15 @@ fn qualify(s:&VerifiedMacSession,h:Host,r:InstallRequest)->Option<Execution>{
     if !policy.diagnostic_approved(start,end,r.diagnostic_cpu_us)||
         policy.observation()?.idle_cpu_us()<2_000_000||!live()||
         protected_directory(&r.store_dir)!=Some(store_identity){return None;}
-    reserve_diagnostic(&r.store_dir,start,end,r.owner_policy_generation,r.diagnostic_cpu_us).ok()?;
+    reserve_diagnostic(&r.store_dir,start,end,r.owner_policy_generation,r.diagnostic_cpu_us,
+        r.diagnostic_sequence,policy.now()).ok()?;
     let crate::ProbeOutcome::Verified(probe)=crate::probe_fixed_worker(&r.native_dir,r.memory_bytes,
         r.diagnostic_cpu_us,||policy.now(),||live()&&policy.now()<end&&
+            policy.diagnostic_approved(start,end,r.diagnostic_cpu_us)&&
             protected_directory(&r.store_dir)==Some(store_identity))else{return None;};
+    if protected_directory(&r.store_dir)!=Some(store_identity){return None;}
+    confirm_diagnostic(&r.store_dir,start,end,r.owner_policy_generation,r.diagnostic_cpu_us,
+        r.diagnostic_sequence,probe.diagnostic_verified_at_ms(),probe.measured_cpu_us()).ok()?;
     if !live()||policy.now()>=end{return None;}
     // Retain the original lock; never reopen/reset the store after proof.
     let terminal=MacTerminalHost{store:r.store_dir.clone(),store_identity,identity:binding.identity.clone(),
@@ -177,13 +239,21 @@ mod tests{
         struct Cleanup(PathBuf);
         impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
         let _cleanup=Cleanup(dir.clone());
-        assert!(reserve_diagnostic(&dir,100,200,1,2_000_000).is_err());
+        assert!(reserve_diagnostic(&dir,100,200,1,2_000_000,1,110).is_err());
         let path=dir.join("mac-worker-qualification.intent");
         assert!(!path.exists());
-        reserve_diagnostic(&dir,100,200,1,4_000_000).unwrap();
+        assert!(reserve_diagnostic(&dir,100,200,1,4_000_000,2,110).is_err());
+        reserve_diagnostic(&dir,100,200,1,4_000_000,1,110).unwrap();
         let bytes=fs::read(&path).unwrap();
         assert_eq!(fs::metadata(&path).unwrap().mode()&0o077,0);
-        assert!(reserve_diagnostic(&dir,200,300,2,4_000_000).is_err());
+        assert!(reserve_diagnostic(&dir,100,200,1,4_000_000,1,111).is_err());
+        assert!(reserve_diagnostic(&dir,100,200,1,4_000_000,2,111).is_err());
+        assert!(confirm_diagnostic(&dir,100,200,1,4_000_000,1,112,0).is_err());
+        confirm_diagnostic(&dir,100,200,1,4_000_000,1,112,1000).unwrap();
+        assert!(reserve_diagnostic(&dir,100,200,2,4_000_000,2,113).is_err());
+        assert!(reserve_diagnostic(&dir,100,200,1,4_000_000,3,113).is_err());
+        reserve_diagnostic(&dir,100,200,1,4_000_000,2,113).unwrap();
+        assert!(reserve_diagnostic(&dir,100,200,1,4_000_000,3,114).is_err());
         assert_eq!(fs::read(path).unwrap(),bytes);
         unsafe{
             assert!(aegis_node_macos_terminal_qualify_v1(std::ptr::null_mut(),std::ptr::null_mut(),

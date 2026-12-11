@@ -264,13 +264,14 @@ final class MacTerminalSession {
     // status or retry. The native host preserves the reservation and owns
     // the real worker proof + original locked ledger.
     func qualifyExecution(storeDir: String, nativeDir: String, memoryBytes: UInt64,
-                          dailyCPUUs: UInt64, diagnosticCPUUs: UInt64,
+                          dailyCPUUs: UInt64, diagnosticCPUUs: UInt64, diagnosticSequence: UInt64,
                           ownerPolicyGeneration: UInt64, consentAgeMs: UInt64,
                           statusAgeMs: UInt64, minFreeBytes: UInt64,
                           authority: MacInstallerAuthority) throws {
         let request = try JSONSerialization.data(withJSONObject: [
             "store_dir": storeDir, "native_dir": nativeDir, "memory_bytes": memoryBytes,
             "daily_cpu_us": dailyCPUUs, "diagnostic_cpu_us": diagnosticCPUUs,
+            "diagnostic_sequence": diagnosticSequence,
             "owner_policy_generation": ownerPolicyGeneration, "consent_age_ms": consentAgeMs,
             "status_age_ms": statusAgeMs, "min_free_bytes": minFreeBytes
         ])

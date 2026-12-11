@@ -14,7 +14,7 @@ use std::path::PathBuf;
 #[serde(deny_unknown_fields)]
 pub struct InstallRequest{
     pub store_dir:PathBuf,pub native_dir:PathBuf,pub memory_bytes:u64,
-    pub daily_cpu_us:u64,pub diagnostic_cpu_us:u64,pub owner_policy_generation:u64,
+    pub daily_cpu_us:u64,pub diagnostic_cpu_us:u64,pub diagnostic_sequence:u64,pub owner_policy_generation:u64,
     pub consent_age_ms:u64,pub status_age_ms:u64,pub min_free_bytes:u64,
 }
 impl InstallRequest{
@@ -23,7 +23,8 @@ impl InstallRequest{
         if !r.store_dir.is_absolute()||!r.native_dir.is_absolute()||
             !(1..=JSON_SAFE_MAX).contains(&r.memory_bytes)||r.min_free_bytes<r.memory_bytes||
             r.min_free_bytes>JSON_SAFE_MAX||!(2_000_000..=JSON_SAFE_MAX).contains(&r.daily_cpu_us)||
-            r.diagnostic_cpu_us!=4_000_000||!(1..=JSON_SAFE_MAX).contains(&r.owner_policy_generation)||
+            r.diagnostic_cpu_us!=4_000_000||!(1..=16).contains(&r.diagnostic_sequence)||
+            !(1..=JSON_SAFE_MAX).contains(&r.owner_policy_generation)||
             !(1..=60_000).contains(&r.consent_age_ms)||!(1..=60_000).contains(&r.status_age_ms){return None;}
         Some(r)
     }
@@ -66,13 +67,13 @@ struct SafetyWire{
 struct ObservationWire{idle_cpu_us:u64,free_bytes:u64,observed_at_ms:u64,valid_until_ms:u64}
 #[derive(Clone)]
 pub struct MacPolicy{
-    host:Host,identity:DeviceIdentity,daily:u64,generation:u64,max_age:u64,min_free:u64,
+    host:Host,identity:DeviceIdentity,daily:u64,generation:u64,max_age:u64,min_free:u64,diagnostic_sequence:u64,
     last_valid:Option<u64>,
 }
 impl MacPolicy{
     pub fn new(host:Host,identity:DeviceIdentity,r:&InstallRequest)->Self{
         Self{host,identity,daily:r.daily_cpu_us,generation:r.owner_policy_generation,
-            max_age:r.consent_age_ms,min_free:r.min_free_bytes,last_valid:Some(0)}
+            max_age:r.consent_age_ms,min_free:r.min_free_bytes,diagnostic_sequence:r.diagnostic_sequence,last_valid:Some(0)}
     }
     fn call<T:for<'de> Deserialize<'de>>(&self,op:u32,input:Value)->Option<T>{
         let raw=serde_json::to_vec(&input).ok()?;
@@ -101,7 +102,7 @@ impl MacPolicy{
     pub fn diagnostic_approved(&self,start:u64,end:u64,cpu_us:u64)->bool{
         if cpu_us!=4_000_000||!self.ready(){return false;}
         let req=json!({"identity":self.identity_request(),"day_start_ms":start,"day_end_ms":end,
-            "diagnostic_cpu_us":cpu_us});
+            "diagnostic_cpu_us":cpu_us,"diagnostic_sequence":self.diagnostic_sequence});
         let Ok(raw)=serde_json::to_vec(&req)else{return false;};
         self.host.op(34,&raw,0).is_ok()
     }
@@ -175,10 +176,13 @@ mod tests{
     use super::*;
     #[test]fn mac_execution_wire_rejects_unbounded_or_implicit_configuration(){
         let mut r=json!({"store_dir":"/private/store","native_dir":"/private/native",
-            "memory_bytes":4096,"daily_cpu_us":10000000,"diagnostic_cpu_us":4000000,
+            "memory_bytes":4096,"daily_cpu_us":10000000,"diagnostic_cpu_us":4000000,"diagnostic_sequence":1,
             "owner_policy_generation":1,"consent_age_ms":1000,"status_age_ms":1000,"min_free_bytes":4096});
         let decode=|x:&Value|InstallRequest::decode(&serde_json::to_vec(x).unwrap()).is_some();
         assert!(decode(&r));
+        r["diagnostic_sequence"]=json!(0);assert!(!decode(&r));
+        r["diagnostic_sequence"]=json!(17);assert!(!decode(&r));
+        r["diagnostic_sequence"]=json!(1);
         r["owner_policy_generation"]=json!(0);assert!(!decode(&r));
         r["owner_policy_generation"]=json!(1);r["diagnostic_cpu_us"]=json!(8000000);assert!(!decode(&r));
         r["diagnostic_cpu_us"]=json!(4000000);r["min_free_bytes"]=json!(1);assert!(!decode(&r));
