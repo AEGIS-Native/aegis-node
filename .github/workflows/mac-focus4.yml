@@ -1,0 +1,49 @@
+name: mac-focus4
+# REX 12-11 (AKI OPS-007 MAIL-2DED8953 / MAIL-C4EACF73): ONLY the named new tests + Mac-only compile + Swift link on the existing GitHub-hosted macOS lane (included minutes, no GCP, no package/sign/upload, no Keychain mutation).
+on:
+  push:
+    branches: ['rex/ci-macf-**']
+permissions: { contents: read }
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: exact head
+        run: |
+          echo "HEAD $(git rev-parse HEAD)"; echo "PARENT $(git log -1 --format=%P)"; sw_vers | head -2; rustc -V; cargo -V; swift --version 2>&1 | head -1
+      - name: root (core) crate named tests
+        run: |
+          rc=0
+          for f in xxxx_none_xxxx; do
+            echo "== root filter $f"; cargo test --locked "$f" 2>&1 | grep -E "^test |test result|^error|panicked" ; [ ${PIPESTATUS[0]} -eq 0 ] || rc=1
+          done
+          echo "ROOT_RC=$rc"
+      - name: connect_adapter named tests
+        working-directory: connect_adapter
+        run: |
+          rc=0
+          for f in mac_recovery_entry_never_chooses_new_claim_or_worker; do
+            echo "== adapter filter $f"; cargo test --locked "$f" 2>&1 | grep -E "^test |test result|^error|panicked" ; [ ${PIPESTATUS[0]} -eq 0 ] || rc=1
+          done
+          echo "ADAPTER_RC=$rc"
+      - name: fixed-worker Mac-only compile + named tests
+        working-directory: platform/fixed-worker
+        run: |
+          rc=0
+          cargo check --locked 2>&1 | tail -3; [ ${PIPESTATUS[0]} -eq 0 ] || rc=1
+          echo "FW_CHECK_RC=$rc"
+          for f in xxxx_none_xxxx; do
+            echo "== fixed-worker filter $f"; cargo test --locked "$f" 2>&1 | grep -E "^test |test result|^error|panicked" ; [ ${PIPESTATUS[0]} -eq 0 ] || rc=1
+          done
+          echo "FW_RC=$rc"
+      - name: fixed-worker static library for the Swift link (one archive, AKI MAIL-3B2EDEC2)
+        working-directory: platform/fixed-worker
+        run: cargo rustc --locked --lib --crate-type staticlib 2>&1 | tail -3; ls -la target/debug/*.a target/release/*.a 2>/dev/null || true; echo "STATICLIB_RC=${PIPESTATUS[0]}"
+      - name: swift build (compiles MacTerminalSession.swift and the ABI)
+        run: swift build --package-path platform/macos -Xlinker -L"$PWD/platform/fixed-worker/target/debug" 2>&1 | tail -8; echo "SWIFT_BUILD_RC=${PIPESTATUS[0]}"
+      - name: swift named test
+        run: |
+          S=".*testLinkedReceiptRecoveryDeniesNullAndNeverReportsNewSubmission"; if [ "$S" = "-" ]; then echo "SWIFT_TEST skipped (none requested)"; exit 0; fi
+          swift test --package-path platform/macos --filter "$S" -Xlinker -L"$PWD/platform/fixed-worker/target/debug" 2>&1 | tail -12; echo "SWIFT_TEST_RC=${PIPESTATUS[0]}"
