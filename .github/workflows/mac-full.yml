@@ -32,7 +32,8 @@ jobs:
           cargo test --locked
       - name: fixed-worker static archive (one archive for the Swift link)
         working-directory: platform/fixed-worker
-        run: cargo rustc --locked --lib --crate-type staticlib
+        run: |
+          cargo rustc --locked --lib --crate-type staticlib
           test -s target/debug/libaegis_node_fixed_worker.a
       - name: swift build (all targets)
         run: swift build --package-path platform/macos -Xlinker -L"$PWD/platform/fixed-worker/target/debug"
