@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "note": "Owner config for aegis gcpbuild android (REX, ATLAS decision 2026-12-08; AKI toolchain MAIL-E6A082A8). sha256 measured by REX on 2026-12-08 from a TLS download and cross-checked against Google's published sha1 (repository2-3.xml) and Gradle's published .sha256 (8.9: d725d707...). JDK = Debian 12 openjdk-17-jdk-headless (distro-signed apt, version logged in setup.log). Licence file = the standard android-sdk-license hash lines.",
+  "gradle": {
+    "version": "8.9",
+    "url": "https://services.gradle.org/distributions/gradle-8.9-bin.zip",
+    "sha256": "d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab"
+  },
+  "sdk": [
+    {
+      "name": "platform-35_r02",
+      "url": "https://dl.google.com/android/repository/platform-35_r02.zip",
+      "sha256": "0988cacad01b38a18a47bac14a0695f246bc76c1b06c0eeb8eb0dc825ab0c8e0",
+      "top": "android-35",
+      "dest": "platforms/android-35"
+    },
+    {
+      "name": "build-tools_r34",
+      "url": "https://dl.google.com/android/repository/build-tools_r34-linux.zip",
+      "sha256": "e858c4b60069d0431051b225d384413b1643e1289b00a4825aed347f25bd510f",
+      "top": "android-14",
+      "dest": "build-tools/34.0.0"
+    },
+    {
+      "name": "cmake-3.22.1",
+      "url": "https://dl.google.com/android/repository/cmake-3.22.1-linux.zip",
+      "sha256": "9196644852a978012caf7a4067ba1898debf6cc204c3341562771e31080d6869",
+      "top": "",
+      "dest": "cmake/3.22.1"
+    },
+    {
+      "name": "ndk-r27",
+      "url": "https://dl.google.com/android/repository/android-ndk-r27-linux.zip",
+      "sha256": "2f17eb8bcbfdc40201c0b36e9a70826fcd2524ab7a2a235e2c71186c302da1dc",
+      "top": "android-ndk-r27",
+      "dest": "ndk/27.0.12077973"
+    }
+  ],
+  "licenses": [
+    "24333f8a63b6825ea9c5514f83c2829b004d1fee",
+    "84831b9409646a918e30573bab4c9c91346d8abd"
+  ],
+  "proxy_allow": [
+    "dl.google.com",
+    "maven.google.com",
+    "repo.maven.apache.org",
+    "repo1.maven.org",
+    "plugins.gradle.org",
+    "plugins-artifacts.gradle.org",
+    "services.gradle.org",
+    "downloads.gradle.org"
+  ],
+  "ndk_dest": "ndk/27.0.12077973",
+  "rust": {
+    "toolchain": "1.95.0",
+    "targets": [
+      "aarch64-linux-android",
+      "x86_64-linux-android"
+    ],
+    "note": "same rustup route as the Rust lane (sh.rustup.rs); fetch as root with cargo fetch --locked, build offline as gbtest"
+  }
+}
