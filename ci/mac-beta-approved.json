@@ -1,0 +1,16 @@
+{
+  "issues": [
+    "i-unit-beta-mac-cpu1-20261211",
+    "i-unit-beta-mac-cpu2-20261211",
+    "i-unit-beta-mac-cpu3-20261211",
+    "i-unit-beta-mac-cpu4-20261211",
+    "i-unit-beta-mac-cpu5-20261211"
+  ],
+  "approval_ref": "MAIL-1A06C9CE",
+  "owner_policy_generation": 1,
+  "memory_bytes": 268435456,
+  "min_free_bytes": 536870912,
+  "require_ac": true,
+  "min_battery_percent": 50,
+  "allow_low_power": false
+}
