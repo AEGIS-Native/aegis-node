@@ -314,6 +314,9 @@ impl SnapshotFiles {
     // reconciliation. Existing spool and intent stay pinned during the check.
     // This is a private durable completion marker, not a new grant.
     pub(super) fn has_verified_return(&self,c:&crate::Candidate)->Result<bool>{
+        self.has_verified_return_for_key(c,None)
+    }
+    pub(super) fn has_verified_return_for_key(&self,c:&crate::Candidate,expected_key:Option<&str>)->Result<bool>{
         let name=super::return_journal::return_name(c)?;
         let path=self.dir.join(format!("{name}.receipt"));
         let checked=self.with_return_spool(c,|raw,intent|->Result<bool>{
@@ -324,6 +327,7 @@ impl SnapshotFiles {
             let text=std::str::from_utf8(intent).map_err(|_|StoreError::ReturnDenied)?;
             let key=text.strip_suffix("\"}\n").and_then(|s|s.rsplit_once("\"retry_key\":\"").map(|(_,k)|k))
                 .ok_or(StoreError::ReturnDenied)?;
+            if expected_key.is_some_and(|expected|expected!=key){return Ok(false);}
             let marker=super::return_journal::encode_send_intent(raw,key)?;
             let tail=format!(",\"retry_key\":\"{key}\",\"local_allowed\":true}}}}\n");
             if marker.as_bytes()!=intent||!raw.ends_with(tail.as_bytes()){

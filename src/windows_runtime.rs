@@ -329,6 +329,30 @@ impl InstallationGuard{
         if hold.agent!=agent||hold.required.ai_tokens!=0||hold.required.compute_units==0{return None;}
         Some(read(hold))
     }
+    /// Recover only a pending event whose original immutable return key
+    /// and verified receipt identify exactly one candidate in this ledger.
+    /// A terminal-looking ledger, an unrelated receipt or missing intent
+    /// is NOT evidence of completion. No remote mutation, reset or replay.
+    pub fn has_verified_event_return(&self,node:&str,agent:&str,epoch:u64,issue:&str,key:&str)->bool{
+        let checked=(||{
+            let files=super::windows_snapshot::SnapshotFiles::acquire_private_installer_directory(&self.ledger,false).ok()?;
+            let (window,usage)=files.inspect_recovery(true).ok()?;
+            if window.node_id()!=node||window.pending_claim().is_some()||
+                window.leases.values().any(|c|c.active.is_some()||c.scope.agent!=agent||c.scope.node!=node){return None;}
+            let candidates=super::snapshot::cpu_recovery_candidates(&window,&usage).ok()?;
+            let mut matches=0usize;
+            for c in &candidates{
+                let scope=&c.attempt.scope;
+                if scope.node==node&&scope.agent==agent&&scope.epoch==epoch&&scope.mission==issue&&
+                    files.has_verified_return_for_key(c,Some(key)).ok()?{
+                    matches+=1;
+                    if matches>1{return None;}
+                }
+            }
+            Some(matches==1)
+        })();
+        checked==Some(true)
+    }
     /// Existing exact candidate and its original private send intent only.
     /// None inside Some means no original intent; no synthetic submission.
     pub fn with_original_return<R>(&self,node:&str,agent:&str,lease:&str,

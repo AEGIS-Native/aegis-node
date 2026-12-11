@@ -402,8 +402,13 @@ impl WindowsHost{
                     .map_err(|_|HostError::Configuration)?;
                 let consent=source.current_cpu_time(&i.agent).ok_or(HostError::Configuration)?;
                 if consent.identity!=identity||!signals.clear(){return Ok(WakeResult::Idle);}
-                let cursor=self._guard.open_event_cursor(event_tag(&i.slot_tag,&identity))
+                let mut cursor=self._guard.open_event_cursor(event_tag(&i.slot_tag,&identity))
                     .ok_or(HostError::InitialLedgerUnverified)?;
+                if cursor.pending().is_some()&&!windows_browser::recover_pending_event(self.selection(),&i.receipt_dir,&i.key_dir,&i.slot_tag,
+                    &self._guard,&identity,&mut cursor,&mut source,clock,||signals.clear()&&stop_clear())
+                    .map_err(|_|HostError::StatusUnverified)?{
+                    return Ok(WakeResult::ReconcileRequired);
+                }
                 let Some(after)=cursor.confirmed()else{return Ok(WakeResult::ReconcileRequired);};
                 let evidence=crate::windows_trial_evidence::load_running_trial(evidence_dir,clock()).ok_or(HostError::Configuration)?;
                 let worker:String=i.worker_release_sha256.iter().map(|b|format!("{b:02x}")).collect();
