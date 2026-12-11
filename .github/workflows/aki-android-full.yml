@@ -13,10 +13,15 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: exact source head
         run: |
           git rev-parse HEAD
-          test "$(git rev-parse HEAD^)" = "b6ceb53d4a0e284ddb4a6e9ee2c66428b1ab1256"
+          BASE=b6ceb53d4a0e284ddb4a6e9ee2c66428b1ab1256
+          git merge-base --is-ancestor "$BASE" HEAD
+          git diff --exit-code "$BASE" HEAD -- . ':(exclude).github/workflows/aki-android-full.yml'
+          echo "PRODUCT_SOURCE=$BASE"
       - name: full Rust core, adapter and fixed-worker regressions
         run: |
           cargo test --locked
