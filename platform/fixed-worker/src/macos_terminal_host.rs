@@ -137,6 +137,15 @@ fn confirm_diagnostic(store:&Path,start:u64,end:u64,generation:u64,cpu:u64,seque
     publish_qualification(store,&qualification_path(store,sequence,"receipt"),
         qualification_receipt(&intent,verified_at,measured).as_bytes())
 }
+// The observation can expire during the independent authority and store
+// rechecks. Fence the durable intent with the actual reservation clock.
+fn reserve_observed_diagnostic(r:&InstallRequest,start:u64,end:u64,
+    observation:MacObservation,now:u64)->Result<(),&'static str>{
+    if !observation.is_current(now){return Err("OBSERVATION_EXPIRED_BEFORE_RESERVATION");}
+    if observation.idle_cpu_us()<2_000_000{return Err("OBSERVATION_INSUFFICIENT");}
+    reserve_diagnostic(&r.store_dir,start,end,r.owner_policy_generation,r.diagnostic_cpu_us,
+        r.diagnostic_sequence,now).map_err(|_|"RESERVATION")
+}
 struct Execution{terminal:MacTerminalHost,request:InstallRequest}
 // Closed debug-only reasons: never emit raw policy, paths, quantities or errors.
 // The feature is opt-in for the already isolated beta static archive.
@@ -177,8 +186,9 @@ fn qualify(s:&VerifiedMacSession,h:Host,r:InstallRequest)->Option<Execution>{
     if observation.idle_cpu_us()<2_000_000{return qualify_denied("OBSERVATION_INSUFFICIENT");}
     if !live(){return qualify_denied("AUTHORITY_AFTER_OBSERVATION");}
     if protected_directory(&r.store_dir)!=Some(store_identity){return qualify_denied("STORE_CHANGED");}
-    reserve_diagnostic(&r.store_dir,start,end,r.owner_policy_generation,r.diagnostic_cpu_us,
-        r.diagnostic_sequence,policy.now()).ok().or_else(||qualify_denied("RESERVATION"))?;
+    if let Err(reason)=reserve_observed_diagnostic(&r,start,end,observation,policy.now()){
+        return qualify_denied(reason);
+    }
     let probe=match crate::probe_fixed_worker(&r.native_dir,r.memory_bytes,
         r.diagnostic_cpu_us,||policy.now(),||live()&&policy.now()<end&&
             policy.diagnostic_approved(start,end,r.diagnostic_cpu_us)&&
@@ -269,7 +279,22 @@ mod tests{
         let path=dir.join("mac-worker-qualification.intent");
         assert!(!path.exists());
         assert!(reserve_diagnostic(&dir,100,200,1,4_000_000,2,110).is_err());
-        reserve_diagnostic(&dir,100,200,1,4_000_000,1,110).unwrap();
+        use aegis_node_connect_adapter::{node_enrollment::Platform,platform_consent::PlatformSafety};
+        let request=InstallRequest{store_dir:dir.clone(),native_dir:dir.clone(),memory_bytes:4096,
+            daily_cpu_us:10_000_000,diagnostic_cpu_us:4_000_000,diagnostic_sequence:1,
+            owner_policy_generation:1,consent_age_ms:1000,status_age_ms:1000,min_free_bytes:4096};
+        let safety=PlatformSafety{platform:Platform::Macos,observed_at_ms:100,valid_until_ms:150,
+            execution_allowed:Some(true),owner_priority_clear:Some(true),power_thermal_safe:Some(true),local_stop_clear:Some(true)};
+        let sample=MacObservation::checked(2_500_000,100,150,8192,4096,safety,110).unwrap();
+        for now in [0,99,150,151]{
+            assert_eq!(reserve_observed_diagnostic(&request,100,200,sample,now),
+                Err("OBSERVATION_EXPIRED_BEFORE_RESERVATION"));
+            assert!(!path.exists());
+        }
+        let insufficient=MacObservation::checked(1_999_999,100,150,8192,4096,safety,110).unwrap();
+        assert_eq!(reserve_observed_diagnostic(&request,100,200,insufficient,110),Err("OBSERVATION_INSUFFICIENT"));
+        assert!(!path.exists());
+        reserve_observed_diagnostic(&request,100,200,sample,110).unwrap();
         let bytes=fs::read(&path).unwrap();
         assert_eq!(fs::metadata(&path).unwrap().mode()&0o077,0);
         assert!(reserve_diagnostic(&dir,100,200,1,4_000_000,1,111).is_err());
