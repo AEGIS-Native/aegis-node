@@ -98,6 +98,20 @@ pub(super) fn lower_hex(b:u8)->bool{b.is_ascii_digit()||(b'a'..=b'f').contains(&
 fn fingerprint(b:[u8;32])->String{
     format!("sha256:{}",b.iter().map(|v|format!("{v:02x}")).collect::<String>())
 }
+// Closed diagnostic label of the check that refused the last
+// accept_fresh_enrollment on this thread (0 = none). A log label only: never
+// an authority, never a field value, never read to decide anything.
+thread_local!{static LAST_ACCEPT_CHECK:std::cell::Cell<u8>=const{std::cell::Cell::new(0)};}
+pub fn last_accept_check()->u8{LAST_ACCEPT_CHECK.with(|c|c.get())}
+pub mod accept_check{
+    pub const PRECONDITION:u8=1;pub const PARSE:u8=2;pub const TENANT:u8=3;pub const NODE_ID:u8=4;
+    pub const AGENT:u8=5;pub const PLATFORM:u8=6;pub const PUBLIC_KEY:u8=7;pub const FINGERPRINT:u8=8;
+    pub const KEY_GENERATION:u8=9;pub const STATUS:u8=10;pub const REVOKED_OR_ROTATED:u8=11;
+    pub const CREDENTIAL_ID:u8=12;pub const LABEL:u8=13;pub const ISSUED_AT:u8=14;
+    pub const CREATED_UPDATED:u8=15;pub const EXPIRES_AT:u8=16;pub const KEY_PREFIX:u8=17;
+    pub const CREDENTIAL_SHAPE:u8=18;pub const STORE:u8=19;
+    pub const PARSE_UNKNOWN_FIELD:u8=20;pub const PARSE_MISSING_FIELD:u8=21;
+}
 /// Fresh enrollment only: host-generated unique nod_ ID, expected owner from
 /// approved enrollment, exact public SHA256 fingerprint from its local key.
 /// Call only after the trusted HTTPS/Connect layer verifies the endpoint and
@@ -106,7 +120,18 @@ fn fingerprint(b:[u8;32])->String{
 pub fn accept_fresh_enrollment<S:EnrollmentStore>(
     raw_data:&[u8],expected:&DeviceIdentity,proof:&super::node_pop::Proof,platform:Platform,now_ms:u64,store:&mut S,
 )->Result<EnrollmentBinding,EnrollmentError>{
-    let deny=EnrollmentError::Invalid;
+    LAST_ACCEPT_CHECK.with(|c|c.set(0));
+    let r=accept_classified(raw_data,expected,proof,platform,now_ms,store);
+    if let Err((_,check))=&r{LAST_ACCEPT_CHECK.with(|c|c.set(*check));}
+    r.map_err(|(e,_)|e)
+}
+// Same checks, same order of evaluation and the same overall verdict as the
+// single combined condition it replaces; each group only carries its label.
+fn accept_classified<S:EnrollmentStore>(
+    raw_data:&[u8],expected:&DeviceIdentity,proof:&super::node_pop::Proof,platform:Platform,now_ms:u64,store:&mut S,
+)->Result<EnrollmentBinding,(EnrollmentError,u8)>{
+    use accept_check as c;
+    let deny=|k:u8|Err((EnrollmentError::Invalid,k));
     if raw_data.len()>16384||now_ms==0||now_ms>JSON_SAFE_MAX||
         expected.key_generation!=1||expected.public_key_fingerprint==[0;32]||
         proof.public_key_fingerprint!=expected.public_key_fingerprint||
@@ -114,31 +139,40 @@ pub fn accept_fresh_enrollment<S:EnrollmentStore>(
         now_ms-proof.issued_at_ms>300_000||
         !id(&expected.owner,"own_")||!id(&expected.node,"nod_")||
         expected.agent.as_ref().is_some_and(|a|!id(a,"agt_"))||
-        !expected.origin.starts_with("https://")||expected.origin.len()>256{return Err(deny);}
-    let d:Data=serde_json::from_slice(raw_data).map_err(|_|EnrollmentError::Invalid)?;
+        !expected.origin.starts_with("https://")||expected.origin.len()>256{return deny(c::PRECONDITION);}
+    let d:Data=match serde_json::from_slice(raw_data){
+        Ok(d)=>d,
+        // Classify by serde's fixed message prefix; the message (which names
+        // a field) is never stored or logged.
+        Err(e)=>{let m=e.to_string();return deny(if m.starts_with("unknown field"){c::PARSE_UNKNOWN_FIELD}
+            else if m.starts_with("missing field"){c::PARSE_MISSING_FIELD}else{c::PARSE});}
+    };
     let n=&d.node;let r=&d.credential_record;
     let fp=fingerprint(expected.public_key_fingerprint);
-    if d.bound_tenant!=expected.owner||n.owner_id!=expected.owner||r.owner_id!=expected.owner||
-        n.node_id!=expected.node||r.node_id!=expected.node||
-        n.agent_id!=expected.agent||r.agent_id!=expected.agent||
-        n.platform!=platform.wire()||n.public_key_b64!=proof.public_key_b64||r.public_key_b64!=proof.public_key_b64||
-        n.public_fingerprint!=fp||r.public_fingerprint!=fp||
-        n.key_generation!=1||r.key_generation!=1||n.status!="active"||r.status!="ACTIVE"||
-        n.revoked_at.is_some()||r.revoked_at.is_some()||n.rotated_at.is_some()||
-        !id(&n.credential_id,"nodcred_")||r.credential_id!=n.credential_id||
-        n.label.trim().is_empty()||n.label.encode_utf16().count()>80||
-        n.label.chars().any(|c|c.is_control()||c=='<'||c=='>')||
-        r.issued_at==0||r.issued_at>now_ms||n.created_at!=r.issued_at||n.updated_at!=r.issued_at||
-        r.expires_at<=now_ms||r.expires_at>JSON_SAFE_MAX{return Err(deny);}
+    if d.bound_tenant!=expected.owner||n.owner_id!=expected.owner||r.owner_id!=expected.owner{return deny(c::TENANT);}
+    if n.node_id!=expected.node||r.node_id!=expected.node{return deny(c::NODE_ID);}
+    if n.agent_id!=expected.agent||r.agent_id!=expected.agent{return deny(c::AGENT);}
+    if n.platform!=platform.wire(){return deny(c::PLATFORM);}
+    if n.public_key_b64!=proof.public_key_b64||r.public_key_b64!=proof.public_key_b64{return deny(c::PUBLIC_KEY);}
+    if n.public_fingerprint!=fp||r.public_fingerprint!=fp{return deny(c::FINGERPRINT);}
+    if n.key_generation!=1||r.key_generation!=1{return deny(c::KEY_GENERATION);}
+    if n.status!="active"||r.status!="ACTIVE"{return deny(c::STATUS);}
+    if n.revoked_at.is_some()||r.revoked_at.is_some()||n.rotated_at.is_some(){return deny(c::REVOKED_OR_ROTATED);}
+    if !id(&n.credential_id,"nodcred_")||r.credential_id!=n.credential_id{return deny(c::CREDENTIAL_ID);}
+    if n.label.trim().is_empty()||n.label.encode_utf16().count()>80||
+        n.label.chars().any(|c|c.is_control()||c=='<'||c=='>'){return deny(c::LABEL);}
+    if r.issued_at==0||r.issued_at>now_ms{return deny(c::ISSUED_AT);}
+    if n.created_at!=r.issued_at||n.updated_at!=r.issued_at{return deny(c::CREATED_UPDATED);}
+    if r.expires_at<=now_ms||r.expires_at>JSON_SAFE_MAX{return deny(c::EXPIRES_AT);}
     // Wire shape from Hub: prefix + 12 lowercase hex + '_' + 48 lowercase hex.
     // Shape and exact prefix check only; this is not cryptographic validation.
-    let tail=r.key_prefix.strip_prefix("aaw_nod_").ok_or(EnrollmentError::Invalid)?;
-    if tail.len()!=12||!tail.bytes().all(lower_hex){return Err(EnrollmentError::Invalid);}
-    let body=d.credential.strip_prefix(&r.key_prefix).and_then(|s|s.strip_prefix('_')).ok_or(EnrollmentError::Invalid)?;
-    if body.len()!=48||!body.bytes().all(lower_hex){return Err(EnrollmentError::Invalid);}
+    let Some(tail)=r.key_prefix.strip_prefix("aaw_nod_") else{return deny(c::KEY_PREFIX)};
+    if tail.len()!=12||!tail.bytes().all(lower_hex){return deny(c::KEY_PREFIX);}
+    let Some(body)=d.credential.strip_prefix(&r.key_prefix).and_then(|s|s.strip_prefix('_')) else{return deny(c::CREDENTIAL_SHAPE)};
+    if body.len()!=48||!body.bytes().all(lower_hex){return deny(c::CREDENTIAL_SHAPE);}
     let binding=EnrollmentBinding{identity:expected.clone(),platform,credential_id:n.credential_id.clone(),
         public_key_b64:proof.public_key_b64.clone(),expires_at_ms:r.expires_at};
-    store.store_new(&binding,&d.credential).map_err(|_|EnrollmentError::Store)?;
+    store.store_new(&binding,&d.credential).map_err(|_|(EnrollmentError::Store,c::STORE))?;
     Ok(binding)
 }
 
@@ -205,6 +239,45 @@ mod tests{
             assert!(matches!(accept(&x,&v,&mut s),Err(EnrollmentError::Invalid)),"case {case}");
             assert_eq!(s.writes,0);
         }
+    }
+    #[test]
+    fn refusal_carries_a_closed_label_of_the_failing_check(){
+        use accept_check as c;
+        let (x,v)=fixture();let mut s=Store::default();
+        assert!(accept(&x,&v,&mut s).is_ok());assert_eq!(last_accept_check(),0);
+        for (case,want) in [(0,c::TENANT),(2,c::NODE_ID),(3,c::AGENT),(4,c::FINGERPRINT),(5,c::KEY_GENERATION),
+            (6,c::REVOKED_OR_ROTATED),(7,c::EXPIRES_AT),(9,c::PLATFORM),(10,c::CREDENTIAL_SHAPE),
+            (11,c::CREDENTIAL_ID),(12,c::PUBLIC_KEY),(13,c::PARSE),(14,c::PARSE_MISSING_FIELD),
+            (15,c::PARSE_UNKNOWN_FIELD),(16,c::ISSUED_AT),(17,c::CREATED_UPDATED),(18,c::STATUS),(19,c::KEY_PREFIX)]{
+            let (x,mut v)=fixture();let mut s=Store::default();
+            match case{
+                0=>v["bound_tenant"]=json!("wrong"),
+                2=>v["credential_record"]["node_id"]=json!("wrong"),
+                3=>v["node"]["agent_id"]=json!("wrong"),
+                4=>v["node"]["public_fingerprint"]=json!("wrong"),
+                5=>v["credential_record"]["key_generation"]=json!(2),
+                6=>v["node"]["revoked_at"]=json!(101),
+                7=>v["credential_record"]["expires_at"]=json!(101),
+                9=>v["node"]["platform"]=json!("android"),
+                10=>v["credential"]=json!("wrong"),
+                11=>v["credential_record"]["credential_id"]=json!("wrong"),
+                12=>v["node"]["public_key_b64"]=json!("wrong"),
+                13=>v["credential_record"]["public_key_b64"]=json!(null),
+                14=>{v["node"].as_object_mut().unwrap().remove("public_key_b64");},
+                15=>v["unexpected"]=json!(true),
+                // Hub clock ahead of the device clock (now=101).
+                16=>{v["credential_record"]["issued_at"]=json!(150);v["node"]["created_at"]=json!(150);v["node"]["updated_at"]=json!(150);},
+                17=>v["node"]["updated_at"]=json!(101),
+                18=>v["node"]["status"]=json!("pending"),
+                _=>v["credential_record"]["key_prefix"]=json!("aaw_xxx_555555555555"),
+            }
+            assert!(accept(&x,&v,&mut s).is_err(),"case {case}");
+            assert_eq!(last_accept_check(),want,"case {case}");assert_eq!(s.writes,0);
+        }
+        let (x,v)=fixture();let mut s=Store{fail:true,..Store::default()};
+        assert_eq!(accept(&x,&v,&mut s).unwrap_err(),EnrollmentError::Store);
+        assert_eq!(last_accept_check(),c::STORE);
+        let mut s=Store::default();assert!(accept(&x,&v,&mut s).is_ok());assert_eq!(last_accept_check(),0);
     }
     #[test]
     fn status_is_observation_not_new_authority(){

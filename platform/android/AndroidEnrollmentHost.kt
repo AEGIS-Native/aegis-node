@@ -171,6 +171,9 @@ internal class AndroidEnrollmentHost(
                 .putLong(System.currentTimeMillis()).array()
         }
         8 -> { require(data.isEmpty()); vault.readExisting() }
+        // Native hands a closed refusal label (stage, check). Log only; it
+        // never changes the result and never throws back into native.
+        23 -> { if (enrollmentActive && data.size == 2) EnrollWireDiag.nativeRefusal(data[0].toInt() and 255, data[1].toInt() and 255); byteArrayOf() }
         9 -> transport.status(data)
         in 10..16 -> {
             val agentBytes = vault.readAgentCredential()

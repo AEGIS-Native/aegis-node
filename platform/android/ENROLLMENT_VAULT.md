@@ -27,3 +27,23 @@ and its local self-check uses the platform verifier where one exists and the det
 only where none does. The Hub remains the verifier of every signature. The software fallback is unchanged
 and works only where the platform has an Ed25519 provider. On-device check:
 `diagnostics/DeviceKeyOnDeviceCheck.kt` (app_process, no APK, no secret).
+
+## Enrollment refusal labels (-109 diagnostics)
+
+A `-109 NATIVE_ENROLL` refusal now leaves closed labels in logcat (tag
+`AegisEnrollDiag`), and changes nothing else: same checks, same verdict, no
+retry, nothing sealed on refusal.
+
+- `NATIVE_REFUSAL stage=<S> check=<C> code=<s>.<c>`: native hands the first
+  refusing step to the host as op 23 (two bytes). Stages: REQUEST, DEVICE_KEY,
+  BEFORE_DISPATCH, RESERVE, TRANSPORT, ENVELOPE_PARSE, ENVELOPE_FIELD,
+  RESPONSE_WINDOW, ACCEPT, PUBLISH, PANIC. For ACCEPT the check names the
+  `accept_fresh_enrollment` group (e.g. PARSE_UNKNOWN_FIELD, ISSUED_AT).
+- `ENROLL_HTTP call=<n> status=<http> bytes=<len>`: app-level enroll calls by
+  this transport (1 expected; a second Hub-side POST with call=1 is below the
+  app) and the HTTP status.
+- `ENROLL_ENVELOPE / ENROLL_DATA / ENROLL_DATA_NODE / ENROLL_DATA_RECORD`:
+  JSON key names only, plus the envelope status and error code when each is a
+  short upper-case word. The scan never builds a string longer than 48 bytes,
+  so the bearer is never copied into a String. Check:
+  `diagnostics/EnrollWireShapeCheck.kt` (JVM, no APK).

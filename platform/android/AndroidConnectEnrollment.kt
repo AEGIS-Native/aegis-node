@@ -9,6 +9,7 @@ import java.net.URLEncoder
 import java.util.UUID
 import javax.net.ssl.HttpsURLConnection
 import android.os.SystemClock
+import android.util.Log
 
 /** Native transport implementation of the existing Connect node-enroll,
  * agent-redeem, and SessionTransport contracts. Staging HTTPS origin only.
@@ -22,6 +23,11 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
             u.rawPath == "" && u.port == -1 && u.rawAuthority == u.host &&
             u.host == u.host.lowercase(java.util.Locale.ROOT))
     }
+
+    // Diagnostics only: app-level enroll calls made by this transport and the
+    // last HTTP status. Never a retry signal or an authority.
+    private var enrollDispatches = 0
+    private var lastStatus = -1
 
     override fun dispatch(originAndPayload: ByteArray): ByteArray = request(originAndPayload, false)
     override fun status(originAndPayload: ByteArray): ByteArray = request(originAndPayload, true)
@@ -61,7 +67,16 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
             require(bytes.size in 1..16384)
             val verb = if (readOnly) "identity.node.status" else "identity.node.enroll"
             val endpoint = "$origin/api/v2/hw/$verb"
-            return postHttps(endpoint, credential, bytes)
+            if (!readOnly) enrollDispatches++
+            lastStatus = -1
+            try {
+                val out = postHttps(endpoint, credential, bytes)
+                if (!readOnly) EnrollWireDiag.response(enrollDispatches, lastStatus, out)
+                return out
+            } catch (e: Exception) {
+                if (!readOnly) EnrollWireDiag.response(enrollDispatches, lastStatus, null)
+                throw e
+            }
         } catch (_: Exception) {
             // Never reflect endpoint, body, connect code, bearer or exception.
             throw IllegalStateException("NODE_ENROLLMENT_UNVERIFIED")
@@ -395,6 +410,7 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
             https.outputStream.use { it.write(bytes) }
             https.readTimeout = remaining()
             val status = https.responseCode
+            lastStatus = status
             remaining()
             check(https.url.toExternalForm() == endpoint)
             if (!allowError) check(status in 200..299)
@@ -418,5 +434,35 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
         } finally {
             conn?.disconnect()
         }
+    }
+}
+
+/** Enrollment wire diagnostics for logcat: closed labels and JSON KEY NAMES
+ * only. Never a value, body, endpoint, connect code, bearer or exception
+ * text; the only values printed are the envelope status and error code, and
+ * only when each is a short upper-case enum word. Never throws, never decides. */
+internal object EnrollWireDiag {
+    private const val TAG = "AegisEnrollDiag"
+    private val stages = mapOf(1 to "REQUEST", 2 to "DEVICE_KEY", 3 to "BEFORE_DISPATCH", 4 to "RESERVE",
+        5 to "TRANSPORT", 6 to "ENVELOPE_PARSE", 7 to "ENVELOPE_FIELD", 8 to "RESPONSE_WINDOW",
+        9 to "ACCEPT", 10 to "PUBLISH", 11 to "PANIC")
+    private val envelopeChecks = mapOf(1 to "SCHEMA", 2 to "STATUS", 3 to "OBSERVED_AT", 4 to "SOURCE_OF_TRUTH",
+        5 to "AUTHORITATIVE_REF", 6 to "ERROR_PRESENT", 7 to "DATA_NOT_OBJECT", 8 to "SIZE")
+    private val acceptChecks = mapOf(1 to "PRECONDITION", 2 to "PARSE", 3 to "TENANT", 4 to "NODE_ID",
+        5 to "AGENT", 6 to "PLATFORM", 7 to "PUBLIC_KEY", 8 to "FINGERPRINT", 9 to "KEY_GENERATION",
+        10 to "STATUS", 11 to "REVOKED_OR_ROTATED", 12 to "CREDENTIAL_ID", 13 to "LABEL", 14 to "ISSUED_AT",
+        15 to "CREATED_UPDATED", 16 to "EXPIRES_AT", 17 to "KEY_PREFIX", 18 to "CREDENTIAL_SHAPE",
+        19 to "STORE", 20 to "PARSE_UNKNOWN_FIELD", 21 to "PARSE_MISSING_FIELD")
+
+    fun label(stage: Int, check: Int): String {
+        val s = stages[stage] ?: "UNKNOWN"
+        val c = when (stage) { 7 -> envelopeChecks[check]; 9 -> acceptChecks[check]; else -> if (check == 0) "-" else null } ?: "UNKNOWN"
+        return "stage=$s check=$c code=$stage.$check"
+    }
+
+    fun nativeRefusal(stage: Int, check: Int) { runCatching { Log.w(TAG, "NATIVE_REFUSAL " + label(stage, check)) } }
+
+    fun response(dispatches: Int, status: Int, body: ByteArray?) {
+        runCatching { EnrollWireShape.lines(dispatches, status, body).forEach { Log.w(TAG, it) } }
     }
 }

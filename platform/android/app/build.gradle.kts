@@ -20,7 +20,7 @@ require(File(nativeDir).isAbsolute && nativeFile.isFile && nativeFile.length() >
     "Exact ABI-matching native library required"
 }
 val nativeSources by tasks.registering(Sync::class) {
-    from(rootProject.projectDir) { include("NodePlatform.kt", "AndroidProofBridge.kt", "AndroidEnrollmentVault.kt", "AndroidEnrollmentHost.kt", "AndroidConnectEnrollment.kt") }
+    from(rootProject.projectDir) { include("NodePlatform.kt", "AndroidProofBridge.kt", "AndroidEnrollmentVault.kt", "AndroidEnrollmentHost.kt", "AndroidConnectEnrollment.kt", "EnrollWireShape.kt") }
     into(layout.buildDirectory.dir("generated/aegisNativeSources"))
 }
 val nativeLibraries by tasks.registering(Sync::class) {
