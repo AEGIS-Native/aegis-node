@@ -119,7 +119,10 @@ fn receipt_with_uses(reply:ConnectReply,handle:&str,c:&Candidate,expected:&[Arti
     receipt_for_profile(reply,handle,c,expected,None)
 }
 fn receipt_for_profile(reply:ConnectReply,handle:&str,c:&Candidate,expected:&[ArtifactUse],profile:Option<&str>)->Result<ReturnState,BridgeError>{
-    match decode::<WireReceipt>(reply,"execution-return",handle)?{
+    verify_wire_receipt(decode::<WireReceipt>(reply,"execution-return",handle)?,c,expected,profile)
+}
+fn verify_wire_receipt(wire:WireReceipt,c:&Candidate,expected:&[ArtifactUse],profile:Option<&str>)->Result<ReturnState,BridgeError>{
+    match wire{
         WireReceipt::Unknown{}=>Ok(ReturnState::Unknown),
         WireReceipt::Submitted{issue_id,agent_id,lease_id,artifact_sha256,criteria_revision,uses,resource_profile}=>{
             let digest=c.artifact_sha256.iter().map(|b|format!("{b:02x}")).collect::<String>();
@@ -298,18 +301,18 @@ impl<T:SessionTransport> ConnectSession<T>{
     /// Optional owner-local proof generation on the existing recovery boundary.
     /// The device lock, positive usage, original immutable spool and exact
     /// authenticated return must all agree before touching the device signer.
-    /// No extra recovery read, submission, grant, or proof of physical execution.
+    /// One additional explicit proof read only; no submission, grant, or physical execution proof.
     pub fn recover_cpu_time_attested<C:crate::node_pop::DeviceCrypto>(
         &self,store:&CpuTimeDevice,c:&Candidate,b:&crate::node_enrollment::EnrollmentBinding,
         crypto:&mut C,mut clock:impl FnMut()->u64)
-        ->Result<(ReturnState,Option<serde_json::Value>),BridgeError>{
+        ->Result<(ReturnState,bool),BridgeError>{
         let (saved,used)=store.candidate(&c.attempt.scope.lease)?.ok_or(BridgeError::Envelope)?;
         let scope=&c.attempt.scope;
         if &saved!=c||used==0||used>c.attempt.reservation.compute_units||
             c.attempt.reservation.ai_tokens!=0||store.node_id()!=scope.node||
             b.identity.node!=scope.node||b.identity.agent.as_deref()!=Some(scope.agent.as_str())||
             !b.identity.valid(){return Err(BridgeError::Envelope);}
-        let Some(path)=store.recovery_path(c)?else{return Ok((ReturnState::Unknown,None));};
+        let Some(path)=store.recovery_path(c)?else{return Ok((ReturnState::Unknown,false));};
         use std::io::Read;
         let mut raw=Vec::new();
         std::fs::File::open(&path).map_err(StoreError::Io)?.take(262145)
@@ -333,7 +336,7 @@ impl<T:SessionTransport> ConnectSession<T>{
         let uses=spooled_uses(&raw)?;
         let state=receipt_for_profile(self.transport.recover(&path)?,&self.handle,c,&uses,
             Some(aegis_node_core::admission::CPU_TIME_US_V1))?;
-        if state!=ReturnState::SubmittedForReview{return Ok((state,None));}
+        if state!=ReturnState::SubmittedForReview{return Ok((state,false));}
         let pairs=uses.iter().map(|u|serde_json::json!([u.artifact_id,u.sha256])).collect::<Vec<_>>();
         let canonical=serde_json::to_vec(&serde_json::json!(["aegis-execution-receipt/v1",scope.mission,
             scope.agent,scope.lease,revision,artifact,retry,aegis_node_core::admission::CPU_TIME_US_V1,pairs]))
@@ -341,7 +344,20 @@ impl<T:SessionTransport> ConnectSession<T>{
         let digest=crypto.sha256(&canonical).map_err(|_|BridgeError::Envelope)?
             .iter().map(|b|format!("{b:02x}")).collect::<String>();
         let proof=crate::node_pop::receipt_proof(crypto,b,&digest,clock()).map_err(|_|BridgeError::Envelope)?;
-        Ok((state,Some(proof)))
+        let bytes=serde_json::to_vec(&proof).map_err(|_|BridgeError::Envelope)?;
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Evidence{evidence_source:String,execution_verified:bool}
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Attested{receipt:WireReceipt,node_receipt_evidence:Evidence}
+        let response:Attested=decode(self.transport.recover_attested(&path,&bytes)?,"execution-return",&self.handle)?;
+        if response.node_receipt_evidence.evidence_source!="NODE_KEY_ATTESTED_RECEIPT"||
+            response.node_receipt_evidence.execution_verified||
+            verify_wire_receipt(response.receipt,c,&uses,Some(aegis_node_core::admission::CPU_TIME_US_V1))?!=ReturnState::SubmittedForReview{
+            return Err(BridgeError::Envelope);
+        }
+        Ok((state,true))
     }
     /// Read-only recovery can proceed after local grant or lease expiry.
     /// Only exact persisted candidate identity and artifact are returned.

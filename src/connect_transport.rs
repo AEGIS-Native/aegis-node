@@ -134,6 +134,12 @@ impl ConnectTransport{
     pub fn recover(&self,candidate:&Path)->Result<ConnectReply,TransportError>{
         self.run("execution-return",None,Some(candidate),true)
     }
+    /// Explicit proof read; original spool is never rewritten. Proof bytes
+    /// travel only on a bounded private inherited descriptor, not argv/env.
+    pub fn recover_attested(&self,candidate:&Path,proof:&[u8])->Result<ConnectReply,TransportError>{
+        if self.expected_origin.is_none()||proof.is_empty()||proof.len()>512{return Err(TransportError::Configuration);}
+        self.run_words_with_input(&["execution-return","--recover","--node-proof-stdin"],Some(candidate),self.timeout,Some(proof))
+    }
     fn run(&self,verb:&str,issue:Option<&str>,candidate:Option<&Path>,recover:bool)->Result<ConnectReply,TransportError>{
         let mut words=vec![verb];
         if let Some(i)=issue{words.push(i);}
@@ -144,6 +150,9 @@ impl ConnectTransport{
         self.run_words_within(words,candidate,self.timeout)
     }
     fn run_words_within(&self,words:&[&str],candidate:Option<&Path>,timeout:Duration)->Result<ConnectReply,TransportError>{
+        self.run_words_with_input(words,candidate,timeout,None)
+    }
+    fn run_words_with_input(&self,words:&[&str],candidate:Option<&Path>,timeout:Duration,input:Option<&[u8]>)->Result<ConnectReply,TransportError>{
         if !trusted_file(&self.runtime,false)||!trusted_file(&self.script,false)||
             !trusted_file(&self.credential,true)||candidate.is_some_and(|p|!trusted_file(p,true)){
             return Err(TransportError::Configuration)
@@ -165,8 +174,17 @@ impl ConnectTransport{
         let (mut output,writer)=UnixStream::pair().map_err(|_|TransportError::Unavailable)?;
         output.set_nonblocking(true).map_err(|_|TransportError::Unavailable)?;
         let stdout_fd:OwnedFd=writer.into();
+        let stdin=if let Some(bytes)=input{
+            use std::io::Write;
+            if bytes.is_empty()||bytes.len()>512{return Err(TransportError::Configuration);}
+            let (reader,mut writer)=UnixStream::pair().map_err(|_|TransportError::Unavailable)?;
+            writer.set_nonblocking(true).map_err(|_|TransportError::Unavailable)?;
+            writer.write_all(bytes).map_err(|_|TransportError::Unavailable)?;
+            drop(writer);
+            let fd:OwnedFd=reader.into();Stdio::from(fd)
+        }else{Stdio::null()};
         cmd.args(["--as",&self.handle,"--credential-file"]).arg(&self.credential)
-            .env_clear().stdin(Stdio::null()).stdout(Stdio::from(stdout_fd)).stderr(Stdio::null());
+            .env_clear().stdin(stdin).stdout(Stdio::from(stdout_fd)).stderr(Stdio::null());
         let deadline=Instant::now()+timeout;
         if let Some(observe)=self.attempt_observer{
             // All words originate in the private fixed-command builders above.
