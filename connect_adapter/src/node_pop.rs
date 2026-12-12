@@ -114,6 +114,27 @@ pub fn rotation<C:DeviceCrypto>(c:&mut C,old:&EnrollmentBinding,t:u64)->Result<P
     finish(c,fp,p,t,&msg)
 }
 
+/// Internal exact receipt signature. The caller must derive the digest
+/// from an authenticated, confirmed original receipt and durable candidate.
+/// This proves key association only, not remote execution or acceptance.
+#[cfg(unix)]
+pub(crate) fn receipt_proof<C:DeviceCrypto>(c:&mut C,b:&EnrollmentBinding,receipt_digest:&str,t:u64)
+    ->Result<serde_json::Value,ProofError>{
+    let x=&b.identity;
+    let agent=x.agent.as_deref().ok_or(ProofError::InvalidInput)?;
+    if !x.valid()||!origin_ok(&x.origin)||!id(agent,"agt_")||!id(&b.credential_id,"nodcred_")||
+        !time_ok(t)||t>=b.expires_at_ms||receipt_digest.len()!=64||!receipt_digest.bytes().all(lower_hex){
+        return Err(ProofError::InvalidInput);
+    }
+    let (fp,pk)=key(c)?;
+    if fp!=x.public_key_fingerprint||pk!=b.public_key_b64{return Err(ProofError::InvalidInput);}
+    let msg=serde_json::to_vec(&serde_json::json!(["aegis-node-receipt/v1",x.origin,x.owner,agent,
+        x.node,b.credential_id,x.key_generation,receipt_digest,t])).map_err(|_|ProofError::InvalidInput)?;
+    let proof=finish(c,fp,pk,t,std::str::from_utf8(&msg).map_err(|_|ProofError::InvalidInput)?)?;
+    Ok(serde_json::json!({"node_id":x.node,"key_generation":x.key_generation,
+        "issued_at_ms":t,"signature_b64":proof.signature_b64}))
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -137,6 +158,22 @@ mod tests{
         platform:Platform::Macos,credential_id:format!("nodcred_{}","5".repeat(16)),
         public_key_b64:"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=".into(),expires_at_ms:2000,
     }}
+    #[cfg(unix)]
+    #[test]
+    fn receipt_signature_binds_exact_enrollment_and_digest(){
+        let mut c=Crypto::default();let mut b=old();
+        b.identity.agent=Some(format!("agt_{}","2".repeat(16)));
+        b.identity.public_key_fingerprint=[3;32];b.public_key_b64=base64(&[1;32]);
+        let d="ab".repeat(32);
+        let proof=receipt_proof(&mut c,&b,&d,1000).unwrap();
+        assert_eq!(proof["key_generation"],1);assert_eq!(proof["node_id"],b.identity.node);
+        assert_eq!(c.signed,serde_json::to_vec(&serde_json::json!(["aegis-node-receipt/v1",
+            b.identity.origin,b.identity.owner,b.identity.agent.as_deref().unwrap(),b.identity.node,
+            b.credential_id,1,d,1000])).unwrap());
+        c.signed.clear();assert!(receipt_proof(&mut c,&b,&d,2000).is_err());
+        b.identity.public_key_fingerprint=[9;32];assert!(receipt_proof(&mut c,&b,&d,1000).is_err());
+        assert!(c.signed.is_empty());
+    }
     #[test]
     fn enrollment_signs_exact_canonical_bytes(){
         let mut c=Crypto::default();let b=old();

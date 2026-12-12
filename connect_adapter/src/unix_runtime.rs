@@ -295,6 +295,54 @@ impl<T:SessionTransport> ConnectSession<T>{
         let uses=spooled_uses(&raw)?;
         receipt_for_profile(self.transport.recover(&path)?,&self.handle,c,&uses,Some(aegis_node_core::admission::CPU_TIME_US_V1))
     }
+    /// Optional owner-local proof generation on the existing recovery boundary.
+    /// The device lock, positive usage, original immutable spool and exact
+    /// authenticated return must all agree before touching the device signer.
+    /// No extra recovery read, submission, grant, or proof of physical execution.
+    pub fn recover_cpu_time_attested<C:crate::node_pop::DeviceCrypto>(
+        &self,store:&CpuTimeDevice,c:&Candidate,b:&crate::node_enrollment::EnrollmentBinding,
+        crypto:&mut C,mut clock:impl FnMut()->u64)
+        ->Result<(ReturnState,Option<serde_json::Value>),BridgeError>{
+        let (saved,used)=store.candidate(&c.attempt.scope.lease)?.ok_or(BridgeError::Envelope)?;
+        let scope=&c.attempt.scope;
+        if &saved!=c||used==0||used>c.attempt.reservation.compute_units||
+            c.attempt.reservation.ai_tokens!=0||store.node_id()!=scope.node||
+            b.identity.node!=scope.node||b.identity.agent.as_deref()!=Some(scope.agent.as_str())||
+            !b.identity.valid(){return Err(BridgeError::Envelope);}
+        let Some(path)=store.recovery_path(c)?else{return Ok((ReturnState::Unknown,None));};
+        use std::io::Read;
+        let mut raw=Vec::new();
+        std::fs::File::open(&path).map_err(StoreError::Io)?.take(262145)
+            .read_to_end(&mut raw).map_err(StoreError::Io)?;
+        if raw.len()>262144{return Err(BridgeError::Envelope);}
+        let v:serde_json::Value=serde_json::from_slice(&raw).map_err(|_|BridgeError::Envelope)?;
+        let p=&v["candidate"];
+        let revision=c.policy_revision.ok_or(BridgeError::Envelope)?;
+        let artifact=c.artifact_sha256.iter().map(|b|format!("{b:02x}")).collect::<String>();
+        let retry=p["retry_key"].as_str().filter(|s|safe_id(s)).ok_or(BridgeError::Envelope)?;
+        let required:WireBudget=serde_json::from_value(p["required"].clone()).map_err(|_|BridgeError::Envelope)?;
+        if v["hub_origin"].as_str()!=Some(b.identity.origin.as_str())||
+            v["agent_handle"].as_str()!=Some(self.handle.as_str())||
+            p["issue_id"].as_str()!=Some(scope.mission.as_str())||p["agent_id"].as_str()!=Some(scope.agent.as_str())||
+            p["lease_id"].as_str()!=Some(scope.lease.as_str())||p["policy_revision"].as_u64()!=Some(revision)||
+            p["artifact_sha256"].as_str()!=Some(artifact.as_str())||
+            required.profile.as_deref()!=Some(aegis_node_core::admission::CPU_TIME_US_V1)||
+            required.compute_units!=c.attempt.reservation.compute_units||required.ai_tokens!=0{
+            return Err(BridgeError::Envelope);
+        }
+        let uses=spooled_uses(&raw)?;
+        let state=receipt_for_profile(self.transport.recover(&path)?,&self.handle,c,&uses,
+            Some(aegis_node_core::admission::CPU_TIME_US_V1))?;
+        if state!=ReturnState::SubmittedForReview{return Ok((state,None));}
+        let pairs=uses.iter().map(|u|serde_json::json!([u.artifact_id,u.sha256])).collect::<Vec<_>>();
+        let canonical=serde_json::to_vec(&serde_json::json!(["aegis-execution-receipt/v1",scope.mission,
+            scope.agent,scope.lease,revision,artifact,retry,aegis_node_core::admission::CPU_TIME_US_V1,pairs]))
+            .map_err(|_|BridgeError::Envelope)?;
+        let digest=crypto.sha256(&canonical).map_err(|_|BridgeError::Envelope)?
+            .iter().map(|b|format!("{b:02x}")).collect::<String>();
+        let proof=crate::node_pop::receipt_proof(crypto,b,&digest,clock()).map_err(|_|BridgeError::Envelope)?;
+        Ok((state,Some(proof)))
+    }
     /// Read-only recovery can proceed after local grant or lease expiry.
     /// Only exact persisted candidate identity and artifact are returned.
     pub fn recover(&self,c:&Candidate,path:&Path)->Result<ReturnState,BridgeError>{
