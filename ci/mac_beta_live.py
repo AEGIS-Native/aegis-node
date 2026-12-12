@@ -20,7 +20,9 @@ ORIGIN = "https://ai-agent-world-staging.tradefabric-ops.workers.dev"
 OWNER = "own_3def5a59b69e6eeb"
 AGENT = "agt_d1e361fe221f614d"
 HANDLE = "beta-mac-1"
-CLI_SHA = "a329682836ffcf03de3935bdeb9c6c0c254d5e30157186e6f33110359560a2a2"
+# Pinned reviewed staging CLI; workflow must read this same literal before download.
+# Changing this pin alone never authorizes a new live run.
+CLI_SHA = "f17c2800354221a0cf66dec11cd8d1f27b8dfa61c31279d4450a238e0fb3e16a"
 DAILY, PER_TURN, DIAGNOSTIC = 14_000_000, 2_000_000, 4_000_000
 # Match native authenticated server timestamp tolerance; never extend expiry.
 MAX_SERVER_CLOCK_SKEW_MS = 5_000
