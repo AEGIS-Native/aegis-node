@@ -159,6 +159,24 @@ class NativeBatchDiagnostics(unittest.TestCase):
         self.assertEqual(out.getvalue().splitlines(),[
             "BETA_DIAG_QUALIFY_BEGIN","BETA_DIAG_SAFETY_AC_REQUIRED","BETA_DIAG_NODE_STATUS_HTTP_200",
             "BETA_DIAG_TURN_1_BEGIN","BETA_NATIVE_BATCH_EXIT_4","BETA_NATIVE_NO_TURN_RESULT"])
+    def test_observation_denials_are_closed_and_never_turn_receipts(self):
+        labels = ("OBSERVATION_AUTHORITY_MISSING","OBSERVATION_POLICY_UNAVAILABLE",
+                  "OBSERVATION_OWNER_PRIORITY_NOT_CLEAR","OBSERVATION_LOCAL_STOP_NOT_CLEAR",
+                  "IDLE_CPU_FIRST_SAMPLE_UNAVAILABLE","IDLE_CPU_SECOND_SAMPLE_UNAVAILABLE",
+                  "IDLE_CPU_PROJECTION_DENIED","OBSERVATION_FINAL_TIMESTAMP_RANGE")
+        valid = ["BETA_DIAG_"+label for label in labels]
+        invalid = ["BETA_DIAG_OBSERVATION_PRIVATE_SENTINEL","BETA_DIAG_IDLE_CPU_42",
+                   "BETA_DIAG_OBSERVATION_POLICY_UNAVAILABLE secret"]
+        for token in valid:
+            self.assertTrue(b.closed_native_diag(token))
+        for token in invalid:
+            self.assertFalse(b.closed_native_diag(token))
+        result = SimpleNamespace(returncode=4,stdout=("\n".join(valid+invalid)+"\n").encode("ascii"))
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(b.report_batch(result),[])
+        self.assertEqual(out.getvalue().splitlines(),valid+[
+            "BETA_NATIVE_BATCH_EXIT_4","BETA_NATIVE_NO_TURN_RESULT"])
     def test_preserves_exact_turn_receipts(self):
         result=SimpleNamespace(returncode=11,stdout=b"BETA_TURN_1_EXIT_0\nBETA_TURN_2_EXIT_11\n")
         out=io.StringIO()
