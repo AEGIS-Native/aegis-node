@@ -137,10 +137,15 @@ private final class MacSessionContext {
         return UInt64(t)
     }
     func liveSafety() -> Data? {
-        guard let a = authority, let policy = a.currentResourcePolicy(),
-              a.executionAllowed() == true, a.ownerPriorityClear() == true,
-              a.localStopClear() == true, let s = MacResourceSafety.observe(),
-              let now = Self.clock(), MacResourceSafety.permits(s, policy, nowMs: now),
+        guard let a = authority else { return nil }
+        func currentPolicy() -> MacResourceSafety.Policy? {
+            guard let policy = a.currentResourcePolicy(),
+                  a.executionAllowed() == true, a.ownerPriorityClear() == true,
+                  a.localStopClear() == true else { return nil }
+            return policy
+        }
+        guard let s = MacResourceSafety.checkedCurrentSample(authority: currentPolicy,
+                collect: { MacResourceSafety.observe() }, clock: { Self.clock() }),
               s.observedAtMs < MacIdleCPU.jsonMax - 1000 else { return nil }
         return try? JSONSerialization.data(withJSONObject: [
             "observed_at_ms": s.observedAtMs, "valid_until_ms": s.observedAtMs + 1000,

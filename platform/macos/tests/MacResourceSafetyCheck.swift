@@ -31,6 +31,23 @@
         precondition(R.collectionTimestamp(startMs: 1000, thermalMs: 1100, endMs: 1401, elapsedNs: 300_000_000) == nil)
         precondition(R.collectionTimestamp(startMs: 1000, thermalMs: 1100, endMs: 1199, elapsedNs: 300_000_000) == nil)
         precondition(R.collectionTimestamp(startMs: 0, thermalMs: 1, endMs: 2, elapsedNs: 2_000_000) == nil)
-        print("Mac resource safety: 22/22 PASS (portable fixtures, not macOS runtime)")
+        // A stop or protected policy change during collection is not
+        // permission to return a positive safety envelope.
+        var reads = 0
+        precondition(R.checkedCurrentSample(authority: { reads += 1; return p },
+            collect: { s() }, clock: { 1100 }) != nil && reads == 2)
+        reads = 0
+        precondition(R.checkedCurrentSample(authority: { reads += 1; return reads == 1 ? p : nil },
+            collect: { s() }, clock: { 1100 }) == nil && reads == 2)
+        let changed = R.Policy(requireAC: true, minBatteryPercent: 30, minFreeBytes: 200, allowLowPower: false)
+        reads = 0
+        precondition(R.checkedCurrentSample(authority: { reads += 1; return reads == 1 ? p : changed },
+            collect: { s() }, clock: { 1100 }) == nil)
+        var collected = false
+        precondition(R.checkedCurrentSample(authority: { nil },
+            collect: { collected = true; return s() }, clock: { 1100 }) == nil && !collected)
+        precondition(R.checkedCurrentSample(authority: { p }, collect: { s() }, clock: { 2000 }) == nil)
+        precondition(R.checkedCurrentSample(authority: { p }, collect: { s() }, clock: { nil }) == nil)
+        print("Mac resource safety: 28/28 PASS (portable fixtures, not macOS runtime)")
     }
 }

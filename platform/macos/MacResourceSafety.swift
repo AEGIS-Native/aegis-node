@@ -15,7 +15,7 @@ struct MacResourceSafety {
         let lowPower: Bool
         let observedAtMs: UInt64
     }
-    struct Policy {
+    struct Policy: Equatable {
         let requireAC: Bool
         let minBatteryPercent: UInt64
         let minFreeBytes: UInt64
@@ -32,6 +32,16 @@ struct MacResourceSafety {
         let wallDelta = endMs - startMs
         guard max(elapsedMs, wallDelta) - min(elapsedMs, wallDelta) <= 100 else { return nil }
         return startMs
+    }
+    // The caller supplies the existing protected policy only while every
+    // lifecycle gate is affirmative. A change during collection denies.
+    static func checkedCurrentSample(authority: () -> Policy?,
+                                     collect: () -> Sample?,
+                                     clock: () -> UInt64?) -> Sample? {
+        guard let before = authority(), let sample = collect(),
+              let after = authority(), before == after,
+              let now = clock(), permits(sample, after, nowMs: now) else { return nil }
+        return sample
     }
     static func conservativeFreeBytes(free: UInt64, speculative: UInt64,
                                       pageSize: UInt64, physicalBytes: UInt64) -> UInt64? {
