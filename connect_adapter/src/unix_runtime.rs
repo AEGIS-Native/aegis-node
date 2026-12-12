@@ -122,7 +122,10 @@ fn receipt_with_uses(reply:ConnectReply,handle:&str,c:&Candidate,expected:&[Arti
     receipt_for_profile(reply,handle,c,expected,None)
 }
 fn receipt_for_profile(reply:ConnectReply,handle:&str,c:&Candidate,expected:&[ArtifactUse],profile:Option<&str>)->Result<ReturnState,BridgeError>{
-    match decode::<WireReceipt>(reply,"execution-return",handle)?{
+    verify_wire_receipt(decode::<WireReceipt>(reply,"execution-return",handle)?,c,expected,profile)
+}
+fn verify_wire_receipt(wire:WireReceipt,c:&Candidate,expected:&[ArtifactUse],profile:Option<&str>)->Result<ReturnState,BridgeError>{
+    match wire{
         WireReceipt::Unknown{}=>Ok(ReturnState::Unknown),
         WireReceipt::Submitted{issue_id,agent_id,lease_id,artifact_sha256,criteria_revision,uses,resource_profile}=>{
             let digest=c.artifact_sha256.iter().map(|b|format!("{b:02x}")).collect::<String>();
@@ -136,6 +139,17 @@ fn receipt_for_profile(reply:ConnectReply,handle:&str,c:&Candidate,expected:&[Ar
             if actual.as_slice()!=expected{return Err(BridgeError::Envelope)}
             Ok(ReturnState::SubmittedForReview)
         }
+    }
+}
+fn receipt_dispatch_current(signed_at:u64,sent_at:u64,expires_at:u64)->bool{
+    signed_at>0&&sent_at>=signed_at&&sent_at<=JSON_SAFE_MAX&&sent_at<expires_at&&expires_at<=JSON_SAFE_MAX
+}
+#[cfg(test)]
+#[test]
+fn receipt_dispatch_rechecks_clock_and_expiry_after_signing(){
+    assert!(receipt_dispatch_current(100,110,120));
+    for (a,b,c) in [(100,0,120),(100,99,120),(100,120,120),(100,121,120),(0,1,120),(100,110,JSON_SAFE_MAX+1)]{
+        assert!(!receipt_dispatch_current(a,b,c));
     }
 }
 fn fresh_at(g:&AdmissionGrant,sampled_at:u64,now:u64,valid_until:Option<u64>)->bool{
@@ -304,6 +318,73 @@ impl<T:SessionTransport> ConnectSession<T>{
             b.compute_units!=c.attempt.reservation.compute_units||b.ai_tokens!=c.attempt.reservation.ai_tokens{return Err(BridgeError::Envelope);}
         let uses=spooled_uses(&raw)?;
         receipt_for_profile(self.transport.recover(&path)?,&self.handle,c,&uses,Some(aegis_node_core::admission::CPU_TIME_US_V1))
+    }
+    /// Optional owner-local proof generation on the existing recovery boundary.
+    /// The device lock, positive usage, original immutable spool and exact
+    /// authenticated return must all agree before touching the device signer.
+    /// One additional explicit proof read only; no submission, grant, or physical execution proof.
+    pub fn recover_cpu_time_attested<C:crate::node_pop::DeviceCrypto>(
+        &self,store:&CpuTimeDevice,c:&Candidate,b:&crate::node_enrollment::EnrollmentBinding,
+        crypto:&mut C,mut clock:impl FnMut()->u64)
+        ->Result<(ReturnState,bool),BridgeError>{
+        let (saved,used)=store.candidate(&c.attempt.scope.lease)?.ok_or(BridgeError::Envelope)?;
+        let scope=&c.attempt.scope;
+        if &saved!=c||used==0||used>c.attempt.reservation.compute_units||
+            c.attempt.reservation.ai_tokens!=0||store.node_id()!=scope.node||
+            b.identity.node!=scope.node||b.identity.agent.as_deref()!=Some(scope.agent.as_str())||
+            !b.identity.valid(){return Err(BridgeError::Envelope);}
+        let Some(path)=store.recovery_path(c)?else{return Ok((ReturnState::Unknown,false));};
+        use std::io::Read;
+        let mut raw=Vec::new();
+        std::fs::File::open(&path).map_err(StoreError::Io)?.take(262145)
+            .read_to_end(&mut raw).map_err(StoreError::Io)?;
+        if raw.len()>262144{return Err(BridgeError::Envelope);}
+        let v:serde_json::Value=serde_json::from_slice(&raw).map_err(|_|BridgeError::Envelope)?;
+        let p=&v["candidate"];
+        let revision=c.policy_revision.ok_or(BridgeError::Envelope)?;
+        let artifact=c.artifact_sha256.iter().map(|b|format!("{b:02x}")).collect::<String>();
+        let retry=p["retry_key"].as_str().filter(|s|safe_id(s)).ok_or(BridgeError::Envelope)?;
+        let required:WireBudget=serde_json::from_value(p["required"].clone()).map_err(|_|BridgeError::Envelope)?;
+        if v["hub_origin"].as_str()!=Some(b.identity.origin.as_str())||
+            v["agent_handle"].as_str()!=Some(self.handle.as_str())||
+            p["issue_id"].as_str()!=Some(scope.mission.as_str())||p["agent_id"].as_str()!=Some(scope.agent.as_str())||
+            p["lease_id"].as_str()!=Some(scope.lease.as_str())||p["policy_revision"].as_u64()!=Some(revision)||
+            p["artifact_sha256"].as_str()!=Some(artifact.as_str())||
+            required.profile.as_deref()!=Some(aegis_node_core::admission::CPU_TIME_US_V1)||
+            required.compute_units!=c.attempt.reservation.compute_units||required.ai_tokens!=0{
+            return Err(BridgeError::Envelope);
+        }
+        let uses=spooled_uses(&raw)?;
+        let state=receipt_for_profile(self.transport.recover(&path)?,&self.handle,c,&uses,
+            Some(aegis_node_core::admission::CPU_TIME_US_V1))?;
+        if state!=ReturnState::SubmittedForReview{return Ok((state,false));}
+        let pairs=uses.iter().map(|u|serde_json::json!([u.artifact_id,u.sha256])).collect::<Vec<_>>();
+        let canonical=serde_json::to_vec(&serde_json::json!(["aegis-execution-receipt/v1",scope.mission,
+            scope.agent,scope.lease,revision,artifact,retry,aegis_node_core::admission::CPU_TIME_US_V1,pairs]))
+            .map_err(|_|BridgeError::Envelope)?;
+        let digest=crypto.sha256(&canonical).map_err(|_|BridgeError::Envelope)?
+            .iter().map(|b|format!("{b:02x}")).collect::<String>();
+        let signed_at=clock();
+        let proof=crate::node_pop::receipt_proof(crypto,b,&digest,signed_at).map_err(|_|BridgeError::Envelope)?;
+        let bytes=serde_json::to_vec(&proof).map_err(|_|BridgeError::Envelope)?;
+        // The pinned platform signer may block. Recheck the caller's
+        // protected status/setup fence and credential expiry after signing,
+        // before dispatching the optional second read.
+        let sent_at=clock();
+        if !receipt_dispatch_current(signed_at,sent_at,b.expires_at_ms){return Err(BridgeError::Envelope);}
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Evidence{evidence_source:String,execution_verified:bool}
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Attested{receipt:WireReceipt,node_receipt_evidence:Evidence}
+        let response:Attested=decode(self.transport.recover_attested(&path,&bytes)?,"execution-return",&self.handle)?;
+        if response.node_receipt_evidence.evidence_source!="NODE_KEY_ATTESTED_RECEIPT"||
+            response.node_receipt_evidence.execution_verified||
+            verify_wire_receipt(response.receipt,c,&uses,Some(aegis_node_core::admission::CPU_TIME_US_V1))?!=ReturnState::SubmittedForReview{
+            return Err(BridgeError::Envelope);
+        }
+        Ok((state,true))
     }
     /// Read-only recovery can proceed after local grant or lease expiry.
     /// Only exact persisted candidate identity and artifact are returned.
