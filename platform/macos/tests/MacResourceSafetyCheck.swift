@@ -21,6 +21,16 @@
         precondition(R.conservativeFreeBytes(free: 1, speculative: 2, pageSize: 4096, physicalBytes: 65536) == nil)
         precondition(R.conservativeFreeBytes(free: UInt64.max, speculative: 0, pageSize: 4096, physicalBytes: UInt64.max) == nil)
         precondition(R.conservativeFreeBytes(free: 10, speculative: 0, pageSize: 4096, physicalBytes: 4096) == nil)
-        print("Mac resource safety: 14/14 PASS (portable fixtures, not macOS runtime)")
+        // The earliest component is the freshness anchor; late thermal
+        // measurements may not extend the power/memory evidence lifetime.
+        precondition(R.collectionTimestamp(startMs: 1000, thermalMs: 1200, endMs: 1300, elapsedNs: 300_000_000) == 1000)
+        precondition(!R.permits(s(.ac, 60, 100, true, false, 1000), p, nowMs: 2000))
+        precondition(R.collectionTimestamp(startMs: 1000, thermalMs: 999, endMs: 1300, elapsedNs: 300_000_000) == nil)
+        precondition(R.collectionTimestamp(startMs: 1000, thermalMs: 1301, endMs: 1300, elapsedNs: 300_000_000) == nil)
+        precondition(R.collectionTimestamp(startMs: 1000, thermalMs: 1200, endMs: 1500, elapsedNs: 500_000_000) == nil)
+        precondition(R.collectionTimestamp(startMs: 1000, thermalMs: 1100, endMs: 1401, elapsedNs: 300_000_000) == nil)
+        precondition(R.collectionTimestamp(startMs: 1000, thermalMs: 1100, endMs: 1199, elapsedNs: 300_000_000) == nil)
+        precondition(R.collectionTimestamp(startMs: 0, thermalMs: 1, endMs: 2, elapsedNs: 2_000_000) == nil)
+        print("Mac resource safety: 22/22 PASS (portable fixtures, not macOS runtime)")
     }
 }

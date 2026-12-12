@@ -21,6 +21,18 @@ struct MacResourceSafety {
         let minFreeBytes: UInt64
         let allowLowPower: Bool
     }
+    // The composite sample expires from the earliest collection time,
+    // never from the later thermal read. Refuse clock rollback or drift.
+    static func collectionTimestamp(startMs: UInt64, thermalMs: UInt64,
+                                    endMs: UInt64, elapsedNs: UInt64) -> UInt64? {
+        guard startMs > 0, startMs <= thermalMs, thermalMs <= endMs,
+              endMs <= 9_007_199_254_740_991 - 1000,
+              elapsedNs < 500_000_000 else { return nil }
+        let elapsedMs = elapsedNs / 1_000_000
+        let wallDelta = endMs - startMs
+        guard max(elapsedMs, wallDelta) - min(elapsedMs, wallDelta) <= 100 else { return nil }
+        return startMs
+    }
     static func conservativeFreeBytes(free: UInt64, speculative: UInt64,
                                       pageSize: UInt64, physicalBytes: UInt64) -> UInt64? {
         guard free >= speculative, pageSize > 0, physicalBytes > 0 else { return nil }
@@ -105,6 +117,9 @@ struct MacResourceSafety {
     @available(macOS 12.0, *)
     static func observe() -> Sample? {
         let started = DispatchTime.now().uptimeNanoseconds
+        let startedWall = Date().timeIntervalSince1970 * 1000
+        guard startedWall.isFinite, startedWall >= 1,
+              startedWall < 9_007_199_254_740_991 - 1000 else { return nil }
         guard let (source, battery) = power() else {
 #if AEGIS_MAC_BETA_TEST
             print("BETA_DIAG_SAFETY_POWER_SAMPLE_UNAVAILABLE")
@@ -123,11 +138,16 @@ struct MacResourceSafety {
 #endif
             return nil
         }
+        let endedWall = Date().timeIntervalSince1970 * 1000
         let end = DispatchTime.now().uptimeNanoseconds
-        guard end >= started, end - started < 500_000_000 else { return nil }
+        guard endedWall.isFinite, endedWall >= 1,
+              endedWall < 9_007_199_254_740_991 - 1000, end >= started,
+              let observedAt = collectionTimestamp(startMs: UInt64(startedWall),
+                thermalMs: safety.observedAtMs, endMs: UInt64(endedWall),
+                elapsedNs: end - started) else { return nil }
         return Sample(power: source, batteryPercent: battery, freeBytes: free,
             thermalSafe: safety.thermalSafe, lowPower: safety.lowPowerMode,
-            observedAtMs: safety.observedAtMs)
+            observedAtMs: observedAt)
     }
 #endif
 }

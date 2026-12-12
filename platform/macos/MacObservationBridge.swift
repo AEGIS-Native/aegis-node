@@ -48,8 +48,11 @@ struct MacObservationBridge {
         guard let s = MacResourceSafety.observe() else {
             _ = denied("FINAL_SAFETY_SAMPLE_UNAVAILABLE"); return nil
         }
+        guard lifecycleClear() else { return nil }
+        // Protected lifecycle reads may consume the remaining sample TTL.
+        // Use the actual projection time, not the earlier callback time.
         guard let now = wallMs() else { _ = denied("FINAL_CLOCK_UNAVAILABLE"); return nil }
-        guard lifecycleClear(), MacResourceSafety.permits(s, policy, nowMs: now) else { return nil }
+        guard MacResourceSafety.permits(s, policy, nowMs: now) else { return nil }
         guard s.observedAtMs < MacIdleCPU.jsonMax - 1000 else {
             _ = denied("FINAL_TIMESTAMP_RANGE"); return nil
         }
