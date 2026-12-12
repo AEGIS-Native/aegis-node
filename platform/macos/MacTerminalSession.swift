@@ -149,15 +149,30 @@ private final class MacSessionContext {
         ])
     }
     func liveObservation() -> Data? {
-        guard let a = authority, let policy = a.currentResourcePolicy(),
-              let sample = MacObservationBridge.observe(policy: policy,
+        guard let a = authority else {
+#if AEGIS_MAC_BETA_TEST
+            print("BETA_DIAG_OBSERVATION_AUTHORITY_MISSING")
+#endif
+            return nil
+        }
+        guard let policy = a.currentResourcePolicy() else {
+#if AEGIS_MAC_BETA_TEST
+            print("BETA_DIAG_OBSERVATION_POLICY_UNAVAILABLE")
+#endif
+            return nil
+        }
+        guard let sample = MacObservationBridge.observe(policy: policy,
                 executionAllowed: { a.executionAllowed() },
                 ownerPriorityClear: { a.ownerPriorityClear() },
                 localStopClear: { a.localStopClear() }) else { return nil }
-        return try? JSONSerialization.data(withJSONObject: [
+        let data = try? JSONSerialization.data(withJSONObject: [
             "idle_cpu_us": sample.idleCPUUs, "free_bytes": sample.freeBytes,
             "observed_at_ms": sample.observedAtMs, "valid_until_ms": sample.validUntilMs
         ])
+#if AEGIS_MAC_BETA_TEST
+        if data == nil { print("BETA_DIAG_OBSERVATION_ENCODING_DENIED") }
+#endif
+        return data
     }
     func status(_ raw: Data) throws -> Data {
         // Same read-only identity.node.status wire as Android/Connect.

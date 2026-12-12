@@ -70,13 +70,29 @@ struct MacIdleCPU {
     }
     // One caller-triggered 1.5s observation only. No persistent timer.
     static func observe(safe: () -> Bool) -> Observation? {
-        guard safe(), let a = sample() else { return nil }
+        guard safe() else { return nil }
+        guard let a = sample() else {
+#if AEGIS_MAC_BETA_TEST
+            print("BETA_DIAG_IDLE_CPU_FIRST_SAMPLE_UNAVAILABLE")
+#endif
+            return nil
+        }
         for _ in 0..<15 {
             Thread.sleep(forTimeInterval: 0.1)
             guard safe() else { return nil }
         }
-        guard let b = sample(), safe() else { return nil }
-        return project(a, b)
+        guard let b = sample() else {
+#if AEGIS_MAC_BETA_TEST
+            print("BETA_DIAG_IDLE_CPU_SECOND_SAMPLE_UNAVAILABLE")
+#endif
+            return nil
+        }
+        guard safe() else { return nil }
+        let result = project(a, b)
+#if AEGIS_MAC_BETA_TEST
+        if result == nil { print("BETA_DIAG_IDLE_CPU_PROJECTION_DENIED") }
+#endif
+        return result
     }
 #endif
 }
