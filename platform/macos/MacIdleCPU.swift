@@ -19,6 +19,16 @@ struct MacIdleCPU {
         let validUntilMs: UInt64
         let idleCPUUs: UInt64
     }
+    // The 1.5s target is elapsed monotonic time, not 15 sleeps PLUS
+    // protected policy, safety and Keychain read latency. Preserve the
+    // original 2s observation limit and <=100ms sleep between safety checks.
+    static func samplingDelayNs(from start: UInt64, at now: UInt64) -> UInt64? {
+        guard now >= start else { return nil }
+        let elapsed = now - start
+        guard elapsed < 2_000_000_000 else { return nil }
+        if elapsed >= 1_500_000_000 { return 0 }
+        return min(100_000_000, 1_500_000_000 - elapsed)
+    }
     static func project(_ a: Sample, _ b: Sample) -> Observation? {
         guard a.ticks.count == 4, b.ticks.count == 4,
               a.hz == b.hz, (1...10_000).contains(a.hz),
@@ -77,8 +87,20 @@ struct MacIdleCPU {
 #endif
             return nil
         }
-        for _ in 0..<15 {
-            Thread.sleep(forTimeInterval: 0.1)
+        while true {
+            guard let delay = samplingDelayNs(from: a.monoNs, at: DispatchTime.now().uptimeNanoseconds) else {
+#if AEGIS_MAC_BETA_TEST
+                print("BETA_DIAG_IDLE_CPU_PROJECTION_DENIED")
+#endif
+                return nil
+            }
+            if delay == 0 {
+                // Recheck before sampling even if the initial kernel read
+                // or scheduler delay already consumed the target window.
+                guard safe() else { return nil }
+                break
+            }
+            Thread.sleep(forTimeInterval: Double(delay) / 1_000_000_000)
             guard safe() else { return nil }
         }
         guard let b = sample() else {
