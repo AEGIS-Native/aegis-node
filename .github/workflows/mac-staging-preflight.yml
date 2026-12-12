@@ -16,7 +16,7 @@ jobs:
           set -euo pipefail
           umask 077
           # Native Hub 405e1158c9fa4b78704cff49859fbf4a647e6cc6, shared/hub-cli-sha.mjs
-          pin=a329682836ffcf03de3935bdeb9c6c0c254d5e30157186e6f33110359560a2a2
+          pin=f17c2800354221a0cf66dec11cd8d1f27b8dfa61c31279d4450a238e0fb3e16a
           origin=https://ai-agent-world-staging.tradefabric-ops.workers.dev
           dir="$(mktemp -d "$HOME/aegis-connect-preflight.XXXXXX")"
           trap 'rm -rf "$dir"' EXIT

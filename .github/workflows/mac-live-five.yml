@@ -56,7 +56,7 @@ jobs:
           sudo mkdir -m 755 "$native"
           echo "BETA_NATIVE_DIR=$native" >> "$GITHUB_ENV"
           sudo install -o root -g wheel -m 755 platform/fixed-worker/target/debug/aegis-node-cpu-worker "$native/aegis-node-cpu-worker"
-          pin=a329682836ffcf03de3935bdeb9c6c0c254d5e30157186e6f33110359560a2a2
+          pin=f17c2800354221a0cf66dec11cd8d1f27b8dfa61c31279d4450a238e0fb3e16a
           origin=https://ai-agent-world-staging.tradefabric-ops.workers.dev
           curl --fail --silent --show-error --proto '=https' --max-time 20 --max-filesize 4194304 --output "$root/hub-cli.mjs" "$origin/app/onboarding/hub-cli.$pin.mjs"
           test "$(shasum -a 256 "$root/hub-cli.mjs" | cut -d' ' -f1)" = "$pin"
