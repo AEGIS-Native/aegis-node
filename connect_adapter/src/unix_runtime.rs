@@ -705,6 +705,90 @@ mod tests{
         }
         assert!(read(&raw.replace(r#","profile":"cpu_time_us_v1""#,"")).is_err());
     }
+    #[test]fn durable_receipt_recovery_never_signs_unknown_or_mismatched_scope(){
+        use aegis_node_core::admission::{Availability,Observation,MissionOffer,ProfiledBudget,ProfiledResources,CPU_TIME_US_V1};
+        use aegis_node_core::device::ClaimHold;
+        use crate::{device_authority::DeviceIdentity,node_enrollment::{EnrollmentBinding,Platform},node_pop::DeviceCrypto};
+        use std::{cell::Cell,fs,path::PathBuf};
+        use std::os::unix::fs::{DirBuilderExt,OpenOptionsExt};
+        use std::sync::atomic::{AtomicU64,Ordering};
+        static SEQ:AtomicU64=AtomicU64::new(0);
+        struct Temp(PathBuf);
+        impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let t=Temp(std::env::temp_dir().join(format!("aegis-attested-recovery-{}-{}",std::process::id(),SEQ.fetch_add(1,Ordering::Relaxed))));
+        fs::DirBuilder::new().mode(0o700).create(&t.0).unwrap();
+        let origin="https://hub.example";
+        let agent="agt_2222222222222222";let node="nod_3333333333333333";
+        let mut a=attempt();a.scope.agent=agent.into();a.scope.node=node.into();
+        a.scope.expires_at_ms=1000;a.reservation=Budget{compute_units:20,ai_tokens:0};
+        let owner=Budget{compute_units:100,ai_tokens:0};
+        let p=|budget|ProfiledBudget{profile:CPU_TIME_US_V1,budget};
+        let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:Resources{
+            compute:Some(Observation{availability:Availability::Available(100),observed_at_ms:100,expires_at_ms:999}),ai:None}};
+        let offer=MissionOffer{mission:a.scope.mission.clone(),policy_revision:1,open:true,required:a.reservation};
+        let grant=AdmissionGrant{scope:a.scope.clone(),policy_revision:1,required:a.reservation,owner_limit:owner,allowed:true,expires_at_ms:999};
+        let mut store=CpuTimeDevice::create(&t.0,node.into(),p(owner),100,1000,8).unwrap();
+        store.hold_claim(ClaimHold{key:"original_claim".into(),mission:a.scope.mission.clone(),agent:agent.into(),policy_revision:1,required:a.reservation},
+            p(a.reservation),p(owner),sample,sample,101).unwrap();
+        store.begin_held_claim("original_claim",a.clone(),&offer,&grant,p(a.reservation),p(owner),sample,sample,102).unwrap();
+        let c=store.finish_after_reap(&a,[1;32],7,103).unwrap();
+        let b=EnrollmentBinding{identity:DeviceIdentity{origin:origin.into(),owner:"own_1111111111111111".into(),
+            agent:Some(agent.into()),node:node.into(),key_generation:1,public_key_fingerprint:[3;32]},
+            platform:Platform::Linux,credential_id:"nodcred_5555555555555555".into(),
+            public_key_b64:crate::node_pop::base64(&[1;32]),expires_at_ms:3000};
+        let binding=HubBinding{issue_id:a.scope.mission.clone(),agent_id:agent.into(),lease_id:a.scope.lease.clone(),
+            policy_revision:1,required:a.reservation,checked_at_ms:104,expires_at_ms:1000};
+        let retry="original_return";
+        store.dispatch_return_with_uses(&a.scope.lease,origin,"agent",retry,"fixture",[1;32],30_000,&[],
+            |_|Some((binding.clone(),grant.clone(),104)),|path|{
+                let mut i=path.as_os_str().to_os_string();i.push(".intent");
+                fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(PathBuf::from(i)).unwrap();
+            }).unwrap();
+        let wire=serde_json::json!({"status":"SUBMITTED_FOR_REVIEW","issue_id":a.scope.mission,"agent_id":agent,
+            "lease_id":a.scope.lease,"artifact_sha256":"01".repeat(32),"criteria_revision":1,"resource_profile":CPU_TIME_US_V1});
+        struct Transport{unknown:Cell<bool>,reads:Cell<u32>,proofs:Cell<u32>,wire:serde_json::Value}
+        impl SessionTransport for &Transport{
+            fn receipt_origin_matches(&self,origin:&str)->bool{origin=="https://hub.example"}
+            fn recover(&self,_:&Path)->Result<ConnectReply,TransportError>{
+                self.reads.set(self.reads.get()+1);
+                let v=if self.unknown.get(){serde_json::json!({"status":"UNKNOWN"})}else{self.wire.clone()};
+                Ok(reply("execution-return",&v.to_string()))
+            }
+            fn recover_attested(&self,_:&Path,proof:&[u8])->Result<ConnectReply,TransportError>{
+                self.proofs.set(self.proofs.get()+1);
+                let p:serde_json::Value=serde_json::from_slice(proof).unwrap();
+                assert_eq!(p["node_id"],"nod_3333333333333333");
+                Ok(reply("execution-return",&serde_json::json!({"receipt":self.wire,"node_receipt_evidence":{
+                    "evidence_source":"NODE_KEY_ATTESTED_RECEIPT","execution_verified":false}}).to_string()))
+            }
+        }
+        #[derive(Default)]struct Crypto{signs:u32,preimage:Vec<u8>}
+        impl DeviceCrypto for Crypto{
+            fn public_key(&mut self)->Result<[u8;32],()>{Ok([1;32])}
+            fn sha256(&mut self,v:&[u8])->Result<[u8;32],()>{
+                if v==[1;32]{Ok([3;32])}else{self.preimage=v.to_vec();Ok([4;32])}
+            }
+            fn sign_ed25519(&mut self,_:&[u8])->Result<[u8;64],()>{self.signs+=1;Ok([2;64])}
+        }
+        let transport=Transport{unknown:Cell::new(true),reads:Cell::new(0),proofs:Cell::new(0),wire};
+        let session=ConnectSession::with_transport(&transport,"agent".into(),30_000).unwrap();
+        let mut crypto=Crypto::default();
+        for field in ["lease","agent","node","artifact"]{
+            let mut bad=c.clone();
+            match field{"lease"=>bad.attempt.scope.lease="wrong".into(),"agent"=>bad.attempt.scope.agent="wrong".into(),
+                "node"=>bad.attempt.scope.node="wrong".into(),_=>bad.artifact_sha256=[2;32]}
+            assert!(matches!(session.recover_cpu_time_attested(&store,&bad,&b,&mut crypto,||1100),Err(BridgeError::Envelope)));
+        }
+        assert_eq!((crypto.signs,transport.reads.get(),transport.proofs.get()),(0,0,0));
+        assert_eq!(session.recover_cpu_time_attested(&store,&c,&b,&mut crypto,||1100).unwrap(),(ReturnState::Unknown,false));
+        assert_eq!((crypto.signs,transport.reads.get(),transport.proofs.get()),(0,1,0));
+        transport.unknown.set(false);
+        assert_eq!(session.recover_cpu_time_attested(&store,&c,&b,&mut crypto,||1100).unwrap(),(ReturnState::SubmittedForReview,true));
+        assert_eq!((crypto.signs,transport.reads.get(),transport.proofs.get()),(1,2,1));
+        assert_eq!(crypto.preimage,receipt_preimage(&c,retry,&[]).unwrap());
+        assert_eq!(store.candidate(&a.scope.lease).unwrap(),Some((c,7)));
+        assert_eq!(store.remaining_cpu_us(),80);
+    }
     #[test]fn attested_receipt_preimage_and_response_are_exact(){
         let mut a=attempt();a.reservation.ai_tokens=0;
         let c=Candidate{attempt:a,policy_revision:Some(1),artifact_sha256:[1;32]};
