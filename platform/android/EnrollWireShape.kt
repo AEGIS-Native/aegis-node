@@ -2,10 +2,17 @@ package aegis.node.platform
 
 /** Pure key-name scan of the enroll envelope. It never builds a string longer
  * than 48 bytes, so the one-time bearer (69 bytes) is never copied into an
- * immutable String; key names and the two enum words are the only output. */
+ * immutable String. Output is key names plus two closed labels: the envelope
+ * status and error.code are printed only as one of the fixed words below
+ * (taken from this file, never from the response) or as OTHER. */
 internal object EnrollWireShape {
     private val key = Regex("[a-z][a-z0-9_]{0,39}")
-    private val word = Regex("[A-Z][A-Z0-9_]{0,47}")
+    private val statusLabels = listOf("OK", "QUEUED", "REFUSED", "ERROR")
+    private val codeLabels = listOf("UNAVAILABLE", "MAX_NODES_REACHED", "NODE_LIMIT", "RATE_LIMITED",
+        "INVALID_REQUEST", "UNAUTHORIZED", "FORBIDDEN", "CONFLICT", "NOT_FOUND", "EXPIRED")
+    /** The matching constant from [labels], or OTHER; the response text is never returned. */
+    private fun closed(v: String?, labels: List<String>): String =
+        if (v == null) "OTHER" else labels.firstOrNull { it == v } ?: "OTHER"
     private val wanted = listOf("" to "ENROLL_ENVELOPE", "data" to "ENROLL_DATA",
         "data.node" to "ENROLL_DATA_NODE", "data.credential_record" to "ENROLL_DATA_RECORD")
 
@@ -43,9 +50,8 @@ internal object EnrollWireShape {
                             if (path.size in 1..3) keys.getOrPut(at()) { ArrayList() }.add(name)
                             pending = name; expectKey = false; i++
                         } else {
-                            val v = if (small != null && word.matches(small)) small else "?"
-                            if (path.size == 1 && pending == "status") envStatus = v
-                            if (at() == "error" && pending == "code") error = "code=$v"
+                            if (path.size == 1 && pending == "status") envStatus = closed(small, statusLabels)
+                            if (at() == "error" && pending == "code") error = "code=" + closed(small, codeLabels)
                             pending = null
                         }
                     }
@@ -53,7 +59,7 @@ internal object EnrollWireShape {
                     else -> {
                         // scalar value: number, true, false or null
                         if (path.size == 1 && pending == "error") error = if (body[i] == 'n'.code.toByte()) "null" else "?"
-                        if (path.size == 1 && pending == "status") envStatus = "?"
+                        if (path.size == 1 && pending == "status") envStatus = "OTHER"
                         while (i < n && body[i].toInt().toChar() !in ",}] \t\r\n") i++
                         pending = null
                     }

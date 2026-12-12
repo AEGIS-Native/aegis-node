@@ -23,7 +23,12 @@ fun main() {
     check(r.none { it.contains("secret") })
     val lower = """{"status":"ok-ish value","error":{"code":"lower case"}}"""
     val l = EnrollWireShape.lines(1, 200, lower.toByteArray()); l.forEach(::println)
-    check(l[1] == "ENROLL_ENVELOPE keys=[error,status] status=? error=code=?")
+    check(l[1] == "ENROLL_ENVELOPE keys=[error,status] status=OTHER error=code=OTHER")
+    // Unknown upper-case values (FORGE T1 09:13Z): never printed, only OTHER.
+    val unknown = """{"status":"SECRETTOKEN42","error":{"code":"AAW_NOD_ABCDEF"}}"""
+    val u = EnrollWireShape.lines(1, 200, unknown.toByteArray()); u.forEach(::println)
+    check(u[1] == "ENROLL_ENVELOPE keys=[error,status] status=OTHER error=code=OTHER")
+    check(u.none { it.contains("SECRETTOKEN42") || it.contains("AAW_NOD") })
     check(EnrollWireShape.lines(1, 200, "not json".toByteArray()) == listOf("ENROLL_HTTP call=1 status=200 bytes=8 json=no"))
     check(EnrollWireShape.lines(1, 200, "{\"a\":".toByteArray()).last().endsWith("json=no"))
     check(EnrollWireShape.lines(1, 500, null) == listOf("ENROLL_HTTP call=1 status=500 bytes=-1"))
