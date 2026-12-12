@@ -22,17 +22,37 @@ struct MacObservationBridge {
                         executionAllowed: () -> Bool?,
                         ownerPriorityClear: () -> Bool?,
                         localStopClear: () -> Bool?) -> Observation? {
+        // Closed diagnostic categories only, no values or synthetic evidence.
+        func denied(_ reason: String) -> Bool {
+#if AEGIS_MAC_BETA_TEST
+            print("BETA_DIAG_OBSERVATION_" + reason)
+#endif
+            return false
+        }
+        func lifecycleClear() -> Bool {
+            guard executionAllowed() == true else { return denied("EXECUTION_NOT_CLEAR") }
+            guard ownerPriorityClear() == true else { return denied("OWNER_PRIORITY_NOT_CLEAR") }
+            guard localStopClear() == true else { return denied("LOCAL_STOP_NOT_CLEAR") }
+            return true
+        }
         func safe() -> Bool {
-            guard executionAllowed() == true, ownerPriorityClear() == true,
-                  localStopClear() == true, let s = MacResourceSafety.observe(),
-                  let now = wallMs() else { return false }
+            guard lifecycleClear() else { return false }
+            guard let s = MacResourceSafety.observe() else { return denied("SAFETY_SAMPLE_UNAVAILABLE") }
+            guard let now = wallMs() else { return denied("CLOCK_UNAVAILABLE") }
             return MacResourceSafety.permits(s, policy, nowMs: now)
         }
-        guard let cpu = MacIdleCPU.observe(safe: safe),
-              let s = MacResourceSafety.observe(), let now = wallMs(),
-              executionAllowed() == true, ownerPriorityClear() == true, localStopClear() == true,
-              MacResourceSafety.permits(s, policy, nowMs: now),
-              s.observedAtMs < MacIdleCPU.jsonMax - 1000 else { return nil }
+        guard let cpu = MacIdleCPU.observe(safe: safe) else {
+            _ = denied("IDLE_CPU_UNAVAILABLE")
+            return nil
+        }
+        guard let s = MacResourceSafety.observe() else {
+            _ = denied("FINAL_SAFETY_SAMPLE_UNAVAILABLE"); return nil
+        }
+        guard let now = wallMs() else { _ = denied("FINAL_CLOCK_UNAVAILABLE"); return nil }
+        guard lifecycleClear(), MacResourceSafety.permits(s, policy, nowMs: now) else { return nil }
+        guard s.observedAtMs < MacIdleCPU.jsonMax - 1000 else {
+            _ = denied("FINAL_TIMESTAMP_RANGE"); return nil
+        }
         let until = s.observedAtMs + 1000
 #if AEGIS_MAC_BETA_TEST
         print("BETA_DIAG_OBSERVATION_PROJECT_BEGIN")
