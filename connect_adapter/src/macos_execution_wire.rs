@@ -144,6 +144,9 @@ struct SafetyWire{
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ObservationWire{idle_cpu_us:u64,free_bytes:u64,observed_at_ms:u64,valid_until_ms:u64}
+/// Closed classification only; absence never implies usable observation.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum ObservationDenied{Wire,Safety,Projection}
 #[derive(Clone)]
 pub struct MacPolicy{
     host:Host,identity:DeviceIdentity,daily:u64,generation:u64,max_age:u64,min_free:u64,diagnostic_sequence:u64,
@@ -211,11 +214,14 @@ impl MacPolicy{
         self.host.op(34,&raw,0).is_ok()
     }
     pub fn observation(&self)->Option<MacObservation>{
-        let o:ObservationWire=self.call(32,json!({}))?;
+        self.observation_checked().ok()
+    }
+    pub fn observation_checked(&self)->Result<MacObservation,ObservationDenied>{
+        let o:ObservationWire=self.call(32,json!({})).ok_or(ObservationDenied::Wire)?;
         let mut source=self.clone();
-        let (s,now)=PlatformSafetySource::current(&mut source)?;
+        let (s,now)=PlatformSafetySource::current(&mut source).ok_or(ObservationDenied::Safety)?;
         MacObservation::checked(o.idle_cpu_us,o.observed_at_ms,o.valid_until_ms,
-            o.free_bytes,self.min_free,s,now)
+            o.free_bytes,self.min_free,s,now).ok_or(ObservationDenied::Projection)
     }
 }
 impl DeviceConsentSource for MacPolicy{

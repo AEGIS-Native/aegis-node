@@ -138,35 +138,60 @@ fn confirm_diagnostic(store:&Path,start:u64,end:u64,generation:u64,cpu:u64,seque
         qualification_receipt(&intent,verified_at,measured).as_bytes())
 }
 struct Execution{terminal:MacTerminalHost,request:InstallRequest}
+// Closed debug-only reasons: never emit raw policy, paths, quantities or errors.
+// The feature is opt-in for the already isolated beta static archive.
+fn qualify_denied<T>(reason:&'static str)->Option<T>{
+    #[cfg(all(feature="mac-beta-diagnostics",debug_assertions))]
+    println!("BETA_DIAG_QUALIFY_{reason}");
+    #[cfg(not(all(feature="mac-beta-diagnostics",debug_assertions)))]
+    let _=reason;
+    None
+}
 fn qualify(s:&VerifiedMacSession,h:Host,r:InstallRequest)->Option<Execution>{
     use sha2::{Digest,Sha256};
     let binding=s.binding();
     let policy=MacPolicy::new(h,binding.identity.clone(),&r);
     let live=||policy.ready()&&verified_status_deadline(binding,s.status(),r.status_age_ms,policy.now()).is_some();
-    if !live(){return None;}
-    let (device,store_identity)=open_existing(&r.store_dir,&binding.identity.node).ok()?;
+    if !live(){return qualify_denied("INITIAL_AUTHORITY_OR_STATUS");}
+    let (device,store_identity)=open_existing(&r.store_dir,&binding.identity.node).ok()
+        .or_else(||qualify_denied("LEDGER_OPEN"))?;
     let (start,end)=(device.starts_at_ms(),device.expires_at_ms());
-    if !device.matches_allocated_day(start,end,r.daily_cpu_us)||device.pending_claim().is_some()||
-        !device.unresolved().is_empty()||!s.pending_returns(&device,|b|Sha256::digest(b).into()).ok()?.is_empty()||
-        policy.now()<start||policy.now()>=end||device.remaining_cpu_us()<2_000_000||
-        device.new_lease_slots(policy.now()).ok()?==0{return None;}
-    if !policy.clone().with_window(start,end)?.scope_ready(){return None;}
-    // Explicit separate approval, independently observed OS safety/idle,
-    // then durable intent under the original lock. No diagnostic work if
-    // an earlier result is uncertain or the reservation already exists.
-    if !policy.diagnostic_approved(start,end,r.diagnostic_cpu_us)||
-        policy.observation()?.idle_cpu_us()<2_000_000||!live()||
-        protected_directory(&r.store_dir)!=Some(store_identity){return None;}
+    if !device.matches_allocated_day(start,end,r.daily_cpu_us){return qualify_denied("LEDGER_ALLOCATION");}
+    if device.pending_claim().is_some()||!device.unresolved().is_empty(){return qualify_denied("LEDGER_PENDING");}
+    if !s.pending_returns(&device,|b|Sha256::digest(b).into()).ok()
+        .or_else(||qualify_denied("RETURN_READ"))?.is_empty(){return qualify_denied("RETURN_PENDING");}
+    if policy.now()<start||policy.now()>=end{return qualify_denied("ALLOCATION_WINDOW");}
+    if device.remaining_cpu_us()<2_000_000{return qualify_denied("ALLOCATION_CPU");}
+    if device.new_lease_slots(policy.now()).ok().or_else(||qualify_denied("LEASE_SLOT_READ"))?==0{
+        return qualify_denied("LEASE_SLOTS");}
+    if !policy.clone().with_window(start,end).or_else(||qualify_denied("SCOPE_WINDOW"))?.scope_ready(){
+        return qualify_denied("SCOPE");}
+    // Preserve original ordering and all checks before any durable intent.
+    if !policy.diagnostic_approved(start,end,r.diagnostic_cpu_us){return qualify_denied("DIAGNOSTIC_APPROVAL");}
+    let observation=match policy.observation_checked(){
+        Ok(o)=>o,
+        Err(aegis_node_connect_adapter::macos_execution_wire::ObservationDenied::Wire)=>return qualify_denied("OBSERVATION_WIRE"),
+        Err(aegis_node_connect_adapter::macos_execution_wire::ObservationDenied::Safety)=>return qualify_denied("OBSERVATION_SAFETY"),
+        Err(aegis_node_connect_adapter::macos_execution_wire::ObservationDenied::Projection)=>return qualify_denied("OBSERVATION_PROJECTION"),
+    };
+    if observation.idle_cpu_us()<2_000_000{return qualify_denied("OBSERVATION_INSUFFICIENT");}
+    if !live(){return qualify_denied("AUTHORITY_AFTER_OBSERVATION");}
+    if protected_directory(&r.store_dir)!=Some(store_identity){return qualify_denied("STORE_CHANGED");}
     reserve_diagnostic(&r.store_dir,start,end,r.owner_policy_generation,r.diagnostic_cpu_us,
-        r.diagnostic_sequence,policy.now()).ok()?;
-    let crate::ProbeOutcome::Verified(probe)=crate::probe_fixed_worker(&r.native_dir,r.memory_bytes,
+        r.diagnostic_sequence,policy.now()).ok().or_else(||qualify_denied("RESERVATION"))?;
+    let probe=match crate::probe_fixed_worker(&r.native_dir,r.memory_bytes,
         r.diagnostic_cpu_us,||policy.now(),||live()&&policy.now()<end&&
             policy.diagnostic_approved(start,end,r.diagnostic_cpu_us)&&
-            protected_directory(&r.store_dir)==Some(store_identity))else{return None;};
-    if protected_directory(&r.store_dir)!=Some(store_identity){return None;}
+            protected_directory(&r.store_dir)==Some(store_identity)){
+        crate::ProbeOutcome::Verified(p)=>p,
+        crate::ProbeOutcome::Unavailable=>return qualify_denied("WORKER_UNAVAILABLE"),
+        crate::ProbeOutcome::Uncertain=>return qualify_denied("WORKER_UNCERTAIN"),
+    };
+    if protected_directory(&r.store_dir)!=Some(store_identity){return qualify_denied("STORE_AFTER_PROBE");}
     confirm_diagnostic(&r.store_dir,start,end,r.owner_policy_generation,r.diagnostic_cpu_us,
-        r.diagnostic_sequence,probe.diagnostic_verified_at_ms(),probe.measured_cpu_us()).ok()?;
-    if !live()||policy.now()>=end{return None;}
+        r.diagnostic_sequence,probe.diagnostic_verified_at_ms(),probe.measured_cpu_us()).ok()
+        .or_else(||qualify_denied("RECEIPT"))?;
+    if !live()||policy.now()>=end{return qualify_denied("FINAL_AUTHORITY_OR_WINDOW");}
     // Retain the original lock; never reopen/reset the store after proof.
     let terminal=MacTerminalHost{store:r.store_dir.clone(),store_identity,identity:binding.identity.clone(),
         device,probe,native_dir:r.native_dir.clone(),memory_bytes:r.memory_bytes,daily_cpu_us:r.daily_cpu_us};

@@ -6,6 +6,10 @@ publish = false
 
 [workspace]
 
+[features]
+# Explicit debug beta builds only; production release emits no diagnostic tokens.
+mac-beta-diagnostics = []
+
 [dependencies]
 aegis-node-core = { path = "../.." }
 aegis-node-connect-adapter = { path = "../../connect_adapter" }

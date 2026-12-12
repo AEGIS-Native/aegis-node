@@ -177,6 +177,18 @@ class NativeBatchDiagnostics(unittest.TestCase):
             self.assertEqual(b.report_batch(result),[])
         self.assertEqual(out.getvalue().splitlines(),valid+[
             "BETA_NATIVE_BATCH_EXIT_4","BETA_NATIVE_NO_TURN_RESULT"])
+    def test_native_qualification_denials_are_closed(self):
+        valid = ["BETA_DIAG_QUALIFY_"+token for token in (
+            "INITIAL_AUTHORITY_OR_STATUS","LEDGER_OPEN","SCOPE","DIAGNOSTIC_APPROVAL",
+            "OBSERVATION_WIRE","OBSERVATION_SAFETY","OBSERVATION_PROJECTION",
+            "OBSERVATION_INSUFFICIENT","RESERVATION","WORKER_UNAVAILABLE","WORKER_UNCERTAIN","RECEIPT")]
+        invalid = ["BETA_DIAG_QUALIFY_PRIVATE_SENTINEL","BETA_DIAG_QUALIFY_OBSERVATION_INSUFFICIENT 123"]
+        result = SimpleNamespace(returncode=4,stdout=("\n".join(valid+invalid)+"\n").encode("ascii"))
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(b.report_batch(result),[])
+        self.assertEqual(out.getvalue().splitlines(),valid+[
+            "BETA_NATIVE_BATCH_EXIT_4","BETA_NATIVE_NO_TURN_RESULT"])
     def test_preserves_exact_turn_receipts(self):
         result=SimpleNamespace(returncode=11,stdout=b"BETA_TURN_1_EXIT_0\nBETA_TURN_2_EXIT_11\n")
         out=io.StringIO()
