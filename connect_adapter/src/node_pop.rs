@@ -175,6 +175,23 @@ mod tests{
         b.identity.public_key_fingerprint=[9;32];assert!(receipt_proof(&mut c,&b,&d,1000).is_err());
         assert!(c.signed.is_empty());
     }
+    #[cfg(unix)]
+    #[test]
+    fn receipt_proof_refuses_wrong_key_agent_digest_and_time_before_signing(){
+        let mut c=Crypto::default();let mut b=old();
+        b.identity.agent=Some(format!("agt_{}","2".repeat(16)));
+        b.identity.public_key_fingerprint=[3;32];b.public_key_b64=base64(&[1;32]);
+        let d="ab".repeat(32);
+        for invalid in ["AB".repeat(32),"a".repeat(63),"a".repeat(65)]{
+            assert!(receipt_proof(&mut c,&b,&invalid,1000).is_err());
+        }
+        assert!(receipt_proof(&mut c,&b,&d,0).is_err());
+        b.public_key_b64=base64(&[2;32]);
+        assert!(receipt_proof(&mut c,&b,&d,1000).is_err());
+        b.public_key_b64=base64(&[1;32]);b.identity.agent=None;
+        assert!(receipt_proof(&mut c,&b,&d,1000).is_err());
+        assert!(c.signed.is_empty());
+    }
     #[test]
     fn enrollment_signs_exact_canonical_bytes(){
         let mut c=Crypto::default();let b=old();

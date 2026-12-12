@@ -278,6 +278,28 @@ mod tests{
         fs::set_permissions(&c.credential,fs::Permissions::from_mode(0o644)).unwrap();
         assert!(matches!(c.binding("issue-1"),Err(TransportError::Configuration)));
     }
+    #[test]fn attested_recovery_requires_origin_and_bounded_private_stdin(){
+        let t=Temp::new();
+        let c=fixture(&t,r#"[ "$#" -eq 11 ] &&
+[ "$1" = execution-return ] && [ "$2" = --recover ] &&
+[ "$3" = --node-proof-stdin ] && [ "$4" = --expected-origin ] &&
+[ "$5" = https://hub.example ] && [ "$6" = --candidate-file ] &&
+[ -f "$7" ] && [ "$8" = --as ] && [ "$9" = fixture-agent ] &&
+[ "${10}" = --credential-file ] && [ -f "${11}" ] &&
+[ -z "$NODE_OPTIONS" ] &&
+case "$* $(/usr/bin/env)" in *synthetic-proof-marker*) exit 9;; *) ;; esac &&
+[ "$(/bin/cat)" = synthetic-proof-marker ] && printf '{}'"#,Duration::from_secs(2));
+        let p=t.0.join("candidate.json");
+        fs::write(&p,b"fixture").unwrap();
+        fs::set_permissions(&p,fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(matches!(c.recover_attested(&p,b"synthetic-proof-marker"),Err(TransportError::Configuration)));
+        let c=c.with_expected_origin("https://hub.example".into()).unwrap();
+        for invalid in [&[][..],&[1u8;513][..]]{
+            assert!(matches!(c.recover_attested(&p,invalid),Err(TransportError::Configuration)));
+        }
+        let answer=c.recover_attested(&p,b"synthetic-proof-marker").unwrap();
+        assert_eq!(answer.exit,0);assert_eq!(answer.envelope,"{}");
+    }
     #[test]fn observer_counts_attempts_only_after_preflight_and_never_receives_arguments(){
         static SEEN:AtomicU64=AtomicU64::new(0);
         fn observed(verb:&str){
