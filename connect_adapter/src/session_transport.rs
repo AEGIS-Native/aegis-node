@@ -21,6 +21,7 @@ pub trait SessionTransport {
     fn submit(&self,_candidate:&Path)->Reply{Err(TransportError::Configuration)}
     fn recover(&self,_candidate:&Path)->Reply{Err(TransportError::Configuration)}
     fn recover_attested(&self,_candidate:&Path,_proof:&[u8])->Reply{Err(TransportError::Configuration)}
+    fn receipt_origin_matches(&self,_origin:&str)->bool{false}
 }
 impl SessionTransport for ConnectTransport{
     fn resources(&self,l:u8,c:Option<&str>)->Reply{ConnectTransport::resources(self,l,c)}
@@ -36,6 +37,7 @@ impl SessionTransport for ConnectTransport{
     fn submit(&self,p:&Path)->Reply{ConnectTransport::submit(self,p)}
     fn recover(&self,p:&Path)->Reply{ConnectTransport::recover(self,p)}
     fn recover_attested(&self,p:&Path,proof:&[u8])->Reply{ConnectTransport::recover_attested(self,p,proof)}
+    fn receipt_origin_matches(&self,origin:&str)->bool{ConnectTransport::receipt_origin_matches(self,origin)}
 }
 #[cfg(test)]
 mod tests{

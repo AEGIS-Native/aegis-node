@@ -56,6 +56,8 @@ impl ConnectTransport{
         }
         self.expected_origin=Some(origin);Ok(self)
     }
+    /// Compare only against the trusted host pin; no authority or fallback.
+    pub fn receipt_origin_matches(&self,origin:&str)->bool{self.expected_origin.as_deref()==Some(origin)}
     /// Bounded public resource declarations only. No execution permission.
     pub fn resources(&self,limit:u8,cursor:Option<&str>)->Result<ConnectReply,TransportError>{
         if !(1..=20).contains(&limit)||cursor.is_some_and(|s|!identifier(s)||s.len()<3||s.len()>64){return Err(TransportError::Configuration)}
