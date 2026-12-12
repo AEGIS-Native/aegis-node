@@ -268,7 +268,7 @@ mod tests{
         use crate::node_enrollment::accept_check as a;
         let mut extra=data();extra["max_nodes"]=serde_json::json!(3);
         let mut node_extra=data();node_extra["node"]["plan"]=serde_json::json!("staff");
-        let mut future=data();for k in [("credential_record","issued_at"),("node","created_at"),("node","updated_at")]{future[k.0][k.1]=serde_json::json!(150);}
+        let mut future=data();for k in [("credential_record","issued_at"),("node","created_at"),("node","updated_at")]{future[k.0][k.1]=serde_json::json!(101+crate::node_enrollment::HUB_CLOCK_AHEAD_MS+1);}
         let mut queued=envelope(data());queued["status"]=serde_json::json!("QUEUED");
         let mut refused=envelope(serde_json::Value::Null);refused["status"]=serde_json::json!("REFUSED");
         let ok=serde_json::to_vec(&envelope(data())).unwrap();

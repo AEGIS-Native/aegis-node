@@ -81,8 +81,8 @@ pub fn validate_status(raw_data:&[u8],binding:&EnrollmentBinding,request_started
         n.credential_id!=binding.credential_id||r.credential_id!=binding.credential_id||
         !id(&r.credential_id,"nodcred_")||n.status!="active"||r.status!="ACTIVE"||
         n.revoked_at.is_some()||r.revoked_at.is_some()||n.created_at==0||
-        n.created_at>n.updated_at||n.updated_at>received_ms||
-        r.issued_at<n.created_at||r.issued_at>received_ms||
+        n.created_at>n.updated_at||n.updated_at>received_ms.saturating_add(HUB_CLOCK_AHEAD_MS)||
+        r.issued_at<n.created_at||r.issued_at>received_ms.saturating_add(HUB_CLOCK_AHEAD_MS)||
         n.updated_at<r.issued_at||n.rotated_at.is_some_and(|t|t<n.created_at||t>n.updated_at)||
         r.expires_at<=received_ms||r.expires_at>binding.expires_at_ms{return Err(deny);}
     let tail=r.key_prefix.strip_prefix("aaw_nod_").ok_or(EnrollmentError::Invalid)?;
@@ -91,6 +91,10 @@ pub fn validate_status(raw_data:&[u8],binding:&EnrollmentBinding,request_started
     // cannot extend the freshness window.
     Ok(StatusEvidence{checked_at_ms:request_started_ms,expires_at_ms:r.expires_at})
 }
+/// Largest amount the Hub's clock may run ahead of (or behind) this device's
+/// clock when Hub timestamps are compared with local time. Enrollment -109 on
+/// 2026-12-12 was a Hub `issued_at` later than the device's receipt time.
+pub const HUB_CLOCK_AHEAD_MS:u64=120_000;
 pub(super) fn id(s:&str,prefix:&str)->bool{
     s.strip_prefix(prefix).is_some_and(|v|v.len()==16&&v.bytes().all(lower_hex))
 }
@@ -161,7 +165,10 @@ fn accept_classified<S:EnrollmentStore>(
     if !id(&n.credential_id,"nodcred_")||r.credential_id!=n.credential_id{return deny(c::CREDENTIAL_ID);}
     if n.label.trim().is_empty()||n.label.encode_utf16().count()>80||
         n.label.chars().any(|c|c.is_control()||c=='<'||c=='>'){return deny(c::LABEL);}
-    if r.issued_at==0||r.issued_at>now_ms{return deny(c::ISSUED_AT);}
+    // Hub time vs device time: allow the Hub clock to run ahead by a bounded
+    // amount, and never accept a record stamped before this request was signed.
+    if r.issued_at==0||r.issued_at>now_ms.saturating_add(HUB_CLOCK_AHEAD_MS)||
+        r.issued_at.saturating_add(HUB_CLOCK_AHEAD_MS)<proof.issued_at_ms{return deny(c::ISSUED_AT);}
     if n.created_at!=r.issued_at||n.updated_at!=r.issued_at{return deny(c::CREATED_UPDATED);}
     if r.expires_at<=now_ms||r.expires_at>JSON_SAFE_MAX{return deny(c::EXPIRES_AT);}
     // Wire shape from Hub: prefix + 12 lowercase hex + '_' + 48 lowercase hex.
@@ -205,6 +212,26 @@ mod tests{
         let proof=super::super::node_pop::Proof{public_key_b64:"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=".into(),
             signature_b64:String::new(),issued_at_ms:99,public_key_fingerprint:x.public_key_fingerprint};
         accept_fresh_enrollment(v.to_string().as_bytes(),x,&proof,Platform::Macos,101,s)
+    }
+    fn stamp(v:&mut Value,t:u64){
+        v["credential_record"]["issued_at"]=json!(t);v["node"]["created_at"]=json!(t);v["node"]["updated_at"]=json!(t);
+        v["credential_record"]["expires_at"]=json!(t+10_000_000);
+    }
+    fn accept_at(x:&DeviceIdentity,v:&Value,signed:u64,now:u64,s:&mut Store)->Result<EnrollmentBinding,EnrollmentError>{
+        let proof=super::super::node_pop::Proof{public_key_b64:"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=".into(),
+            signature_b64:String::new(),issued_at_ms:signed,public_key_fingerprint:x.public_key_fingerprint};
+        accept_fresh_enrollment(v.to_string().as_bytes(),x,&proof,Platform::Macos,now,s)
+    }
+    // -109 on 2026-12-12: the Hub stamped issued_at after the device's receipt time.
+    #[test]
+    fn hub_clock_ahead_is_accepted_only_within_the_allowance(){
+        let (signed,now)=(1_765_000_000_000u64,1_765_000_000_700u64);
+        for (t,ok) in [(now+1,true),(now+HUB_CLOCK_AHEAD_MS,true),(now+HUB_CLOCK_AHEAD_MS+1,false),
+            (signed-HUB_CLOCK_AHEAD_MS,true),(signed-HUB_CLOCK_AHEAD_MS-1,false)]{
+            let (x,mut v)=fixture();stamp(&mut v,t);let mut s=Store::default();
+            assert_eq!(accept_at(&x,&v,signed,now,&mut s).is_ok(),ok,"issued_at {t}");
+            if !ok{assert_eq!(last_accept_check(),accept_check::ISSUED_AT);assert_eq!(s.writes,0);}
+        }
     }
     #[test]
     fn exact_owner_and_agent_bound_enrollment(){
@@ -265,8 +292,8 @@ mod tests{
                 13=>v["credential_record"]["public_key_b64"]=json!(null),
                 14=>{v["node"].as_object_mut().unwrap().remove("public_key_b64");},
                 15=>v["unexpected"]=json!(true),
-                // Hub clock ahead of the device clock (now=101).
-                16=>{v["credential_record"]["issued_at"]=json!(150);v["node"]["created_at"]=json!(150);v["node"]["updated_at"]=json!(150);},
+                // Hub clock ahead of the device clock (now=101) by more than the allowance.
+                16=>{let t=101+HUB_CLOCK_AHEAD_MS+1;v["credential_record"]["issued_at"]=json!(t);v["node"]["created_at"]=json!(t);v["node"]["updated_at"]=json!(t);},
                 17=>v["node"]["updated_at"]=json!(101),
                 18=>v["node"]["status"]=json!("pending"),
                 _=>v["credential_record"]["key_prefix"]=json!("aaw_xxx_555555555555"),
@@ -312,7 +339,8 @@ mod tests{
                 11=>w["node"]["public_key_b64"]=json!("wrong"),
                 12=>w["credential_record"]["public_key_b64"]=json!(null),
                 13=>{w["node"].as_object_mut().unwrap().remove("public_key_b64");},
-                _=>w["node"]["updated_at"]=json!(112),
+                // Hub clock ahead of the device by more than the allowance.
+                _=>w["node"]["updated_at"]=json!(111+HUB_CLOCK_AHEAD_MS+1),
             }
             assert!(validate_status(w.to_string().as_bytes(),&b,110,111,60).is_err(),"case {case}");
         }
