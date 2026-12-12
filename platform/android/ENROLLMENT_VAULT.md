@@ -43,7 +43,9 @@ retry, nothing sealed on refusal.
   this transport (1 expected; a second Hub-side POST with call=1 is below the
   app) and the HTTP status.
 - `ENROLL_ENVELOPE / ENROLL_DATA / ENROLL_DATA_NODE / ENROLL_DATA_RECORD`:
-  JSON key names only, plus the envelope status and error code as closed
+  known JSON key names per object (a fixed list in `EnrollWireShape.kt`;
+  other key names are only counted as `unknown=N`, never printed), plus the
+  envelope status and error code as closed
   labels: one of the fixed words in `EnrollWireShape.kt`, else OTHER (the
   response's own value is never printed). The scan never builds a string longer than 48 bytes,
   so the bearer is never copied into a String. Check:

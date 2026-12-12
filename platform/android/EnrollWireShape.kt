@@ -2,7 +2,8 @@ package aegis.node.platform
 
 /** Pure key-name scan of the enroll envelope. It never builds a string longer
  * than 48 bytes, so the one-time bearer (69 bytes) is never copied into an
- * immutable String. Output is key names plus two closed labels: the envelope
+ * immutable String. Output is closed labels only: known key names per object
+ * (unknown ones counted, never named), and the envelope
  * status and error.code are printed only as one of the fixed words below
  * (taken from this file, never from the response) or as OTHER. */
 internal object EnrollWireShape {
@@ -15,6 +16,15 @@ internal object EnrollWireShape {
         if (v == null) "OTHER" else labels.firstOrNull { it == v } ?: "OTHER"
     private val wanted = listOf("" to "ENROLL_ENVELOPE", "data" to "ENROLL_DATA",
         "data.node" to "ENROLL_DATA_NODE", "data.credential_record" to "ENROLL_DATA_RECORD")
+    /** Known key names per object (the parser's schema). Only these constants are
+     * printed; any other key name is never printed, only counted as unknown=N. */
+    private val knownKeys = mapOf(
+        "" to listOf("data", "error", "observed_at_utc", "provenance", "schema_version", "status"),
+        "data" to listOf("bound_tenant", "credential", "credential_record", "node"),
+        "data.node" to listOf("agent_id", "created_at", "credential_id", "key_generation", "label", "node_id",
+            "owner_id", "platform", "public_fingerprint", "public_key_b64", "revoked_at", "rotated_at", "status", "updated_at"),
+        "data.credential_record" to listOf("agent_id", "credential_id", "expires_at", "issued_at", "key_generation",
+            "key_prefix", "node_id", "owner_id", "public_fingerprint", "public_key_b64", "revoked_at", "status"))
 
     /** One line per object, so no line is cut by the CI log filter. */
     fun lines(dispatches: Int, status: Int, body: ByteArray?): List<String> {
@@ -70,7 +80,12 @@ internal object EnrollWireShape {
         if (path.isNotEmpty() || keys.isEmpty()) return listOf("$head json=no")
         return listOf(head) + wanted.map { (p, tag) ->
             val k = keys[p]
-            val list = k?.take(32)?.sorted()?.joinToString(",", "[", "]")?.let { if (k.size > 32) "$it+" else it } ?: "absent"
+            val list = if (k == null) "absent" else {
+                val allowed = knownKeys.getValue(p)
+                // Printed names are the constants of `allowed`, never the response's text.
+                val known = allowed.filter { it in k }
+                known.joinToString(",", "[", "]") + " unknown=" + k.count { it !in allowed }
+            }
             if (p == "") "$tag keys=$list status=$envStatus error=$error" else "$tag keys=$list"
         }
     }
