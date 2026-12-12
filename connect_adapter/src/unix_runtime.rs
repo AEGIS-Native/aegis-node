@@ -138,6 +138,17 @@ fn verify_wire_receipt(wire:WireReceipt,c:&Candidate,expected:&[ArtifactUse],pro
         }
     }
 }
+fn receipt_dispatch_current(signed_at:u64,sent_at:u64,expires_at:u64)->bool{
+    signed_at>0&&sent_at>=signed_at&&sent_at<=JSON_SAFE_MAX&&sent_at<expires_at&&expires_at<=JSON_SAFE_MAX
+}
+#[cfg(test)]
+#[test]
+fn receipt_dispatch_rechecks_clock_and_expiry_after_signing(){
+    assert!(receipt_dispatch_current(100,110,120));
+    for (a,b,c) in [(100,0,120),(100,99,120),(100,120,120),(100,121,120),(0,1,120),(100,110,JSON_SAFE_MAX+1)]{
+        assert!(!receipt_dispatch_current(a,b,c));
+    }
+}
 fn fresh_at(g:&AdmissionGrant,sampled_at:u64,now:u64,valid_until:Option<u64>)->bool{
     sampled_at>0&&now>=sampled_at&&now<=JSON_SAFE_MAX&&now<g.expires_at_ms&&
         valid_until.map_or(true,|end|now<end)
@@ -343,8 +354,14 @@ impl<T:SessionTransport> ConnectSession<T>{
             .map_err(|_|BridgeError::Envelope)?;
         let digest=crypto.sha256(&canonical).map_err(|_|BridgeError::Envelope)?
             .iter().map(|b|format!("{b:02x}")).collect::<String>();
-        let proof=crate::node_pop::receipt_proof(crypto,b,&digest,clock()).map_err(|_|BridgeError::Envelope)?;
+        let signed_at=clock();
+        let proof=crate::node_pop::receipt_proof(crypto,b,&digest,signed_at).map_err(|_|BridgeError::Envelope)?;
         let bytes=serde_json::to_vec(&proof).map_err(|_|BridgeError::Envelope)?;
+        // The pinned platform signer may block. Recheck the caller's
+        // protected status/setup fence and credential expiry after signing,
+        // before dispatching the optional second read.
+        let sent_at=clock();
+        if !receipt_dispatch_current(signed_at,sent_at,b.expires_at_ms){return Err(BridgeError::Envelope);}
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Evidence{evidence_source:String,execution_verified:bool}
