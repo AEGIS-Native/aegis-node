@@ -122,7 +122,8 @@ pub(crate) fn receipt_proof<C:DeviceCrypto>(c:&mut C,b:&EnrollmentBinding,receip
     ->Result<serde_json::Value,ProofError>{
     let x=&b.identity;
     let agent=x.agent.as_deref().ok_or(ProofError::InvalidInput)?;
-    if !x.valid()||!origin_ok(&x.origin)||!id(agent,"agt_")||!id(&b.credential_id,"nodcred_")||
+    if !x.valid()||!origin_ok(&x.origin)||!id(&x.owner,"own_")||!id(&x.node,"nod_")||
+        !id(agent,"agt_")||!id(&b.credential_id,"nodcred_")||x.key_generation>JSON_SAFE_MAX||
         !time_ok(t)||t>=b.expires_at_ms||receipt_digest.len()!=64||!receipt_digest.bytes().all(lower_hex){
         return Err(ProofError::InvalidInput);
     }
