@@ -13,7 +13,7 @@ pub enum TransportError{Configuration,Unavailable,Uncertain,OutputLimit,InvalidE
 /// Raw bounded CLI envelope; even exit 0 is NOT proof of a current grant or
 /// accepted contribution. The trusted caller must decode and validate it.
 pub struct ConnectReply{pub exit:i32,pub envelope:String}
-pub struct ConnectTransport{runtime:PathBuf,script:PathBuf,credential:PathBuf,handle:String,timeout:Duration,expected_origin:Option<String>,attempt_observer:Option<fn(&str)>}
+pub struct ConnectTransport{runtime:PathBuf,script:PathBuf,credential:PathBuf,handle:String,timeout:Duration,expected_origin:Option<String>,attempt_observer:Option<fn(&str)>,repository_proof_enabled:bool}
 
 fn trusted_file(p:&Path,private:bool)->bool{
     // These paths come from the owner runtime's trusted installation config.
@@ -38,7 +38,7 @@ impl ConnectTransport{
         ->Result<Self,TransportError>{
         if !trusted_file(&runtime,false)||!trusted_file(&script,false)||!trusted_file(&credential,true)||
             !identifier(&handle)||timeout.is_zero()||timeout>MAX_WAIT{return Err(TransportError::Configuration)}
-        Ok(Self{runtime,script,credential,handle,timeout,expected_origin:None,attempt_observer:None})
+        Ok(Self{runtime,script,credential,handle,timeout,expected_origin:None,attempt_observer:None,repository_proof_enabled:false})
     }
     /// Optional trusted host telemetry. Called once per attempted fixed-command
     /// spawn, after configuration checks. Not an HTTP count or a receipt:
@@ -131,6 +131,30 @@ impl ConnectTransport{
     /// Invoke only from DurableDevice::dispatch_return with live local grant.
     pub fn submit(&self,candidate:&Path)->Result<ConnectReply,TransportError>{
         self.run("execution-return",None,Some(candidate),false)
+    }
+    /// Explicit trusted installer opt-in, only after verifying the installed
+    /// Connect bundle supports the coordinated current repository contract.
+    /// Never discover this capability from a mission, response or credential.
+    /// This flag is not a Hub grant; the existing owner runtime must compose
+    /// it only when the independently measured verifier is enabled.
+    pub fn with_current_repository_proof(mut self)->Result<Self,TransportError>{
+        if !self.expected_origin.as_deref().is_some_and(|o|o.starts_with("https://")){
+            return Err(TransportError::Configuration);
+        }
+        self.repository_proof_enabled=true;Ok(self)
+    }
+    pub fn repository_proof_supported(&self)->bool{
+        self.repository_proof_enabled&&self.expected_origin.is_some()
+    }
+    /// Same execution-return journal, distinct current proof flag. No proof
+    /// on argv/env, no recovery flag and no fallback to unsigned submit.
+    /// The installed CLI must independently validate the proof, exact spool,
+    /// current authority and receipt; an unsupported CLI must refuse.
+    pub fn submit_repository_attested(&self,candidate:&Path,proof:&[u8])->Result<ConnectReply,TransportError>{
+        if !self.repository_proof_supported()||proof.is_empty()||proof.len()>512{
+            return Err(TransportError::Configuration);
+        }
+        self.run_words_with_input(&["execution-return","--repository-proof-stdin"],Some(candidate),self.timeout,Some(proof))
     }
     /// Read-only after uncertainty, including expired local execution grants.
     pub fn recover(&self,candidate:&Path)->Result<ConnectReply,TransportError>{
@@ -300,6 +324,31 @@ case "$* $(/usr/bin/env)" in *synthetic-proof-marker*) exit 9;; *) ;; esac &&
             assert!(matches!(c.recover_attested(&p,invalid),Err(TransportError::Configuration)));
         }
         let answer=c.recover_attested(&p,b"synthetic-proof-marker").unwrap();
+        assert_eq!(answer.exit,0);assert_eq!(answer.envelope,"{}");
+    }
+    #[test]fn current_repository_proof_is_opt_in_and_private_fixed_command(){
+        let t=Temp::new();
+        let c=fixture(&t,r#"[ "$#" -eq 10 ] &&
+[ "$1" = execution-return ] && [ "$2" = --repository-proof-stdin ] &&
+[ "$3" = --expected-origin ] && [ "$4" = https://hub.example ] &&
+[ "$5" = --candidate-file ] && [ -f "$6" ] &&
+[ "$7" = --as ] && [ "$8" = fixture-agent ] &&
+[ "$9" = --credential-file ] && [ -f "${10}" ] &&
+case "$* $(/usr/bin/env)" in *synthetic-current-proof*) exit 9;; *) ;; esac &&
+[ "$(/bin/cat)" = synthetic-current-proof ] && printf '{}'"#,Duration::from_secs(2));
+        let p=t.0.join("candidate.json");
+        fs::write(&p,b"fixture").unwrap();
+        fs::set_permissions(&p,fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(!c.repository_proof_supported());
+        assert!(matches!(c.submit_repository_attested(&p,b"synthetic-current-proof"),Err(TransportError::Configuration)));
+        let c=c.with_expected_origin("https://hub.example".into()).unwrap();
+        assert!(!c.repository_proof_supported());
+        let c=c.with_current_repository_proof().unwrap();
+        assert!(c.repository_proof_supported());
+        for invalid in [&[][..],&[1u8;513][..]]{
+            assert!(matches!(c.submit_repository_attested(&p,invalid),Err(TransportError::Configuration)));
+        }
+        let answer=c.submit_repository_attested(&p,b"synthetic-current-proof").unwrap();
         assert_eq!(answer.exit,0);assert_eq!(answer.envelope,"{}");
     }
     #[test]fn observer_counts_attempts_only_after_preflight_and_never_receives_arguments(){
