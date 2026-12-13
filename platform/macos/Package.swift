@@ -13,7 +13,7 @@ let package = Package(
         .target(name: "AEGISNodePlatform", dependencies: ["AEGISNodeNative"],
                 path: ".", exclude: ["CBridge", "tests", "LinkTests", "App", "PairingTests"],
                 sources: ["NodePlatform.swift", "NodeProofBridge.swift", "MacIdleCPU.swift", "MacResourceSafety.swift", "MacObservationBridge.swift",
-                          "PairingCore.swift", "LoopbackListener.swift", "PairingStore.swift", "PairingModel.swift"],
+                          "PairingCore.swift", "LoopbackListener.swift", "LoopbackRequestHead.swift", "PairingStore.swift", "PairingModel.swift"],
                 linkerSettings: [.linkedLibrary("aegis_node_connect_adapter")]),
         .executableTarget(name: "AEGISNodeMac", dependencies: ["AEGISNodePlatform"], path: "App"),
         .testTarget(name: "MacNativeLinkTests", dependencies: ["AEGISNodePlatform", "AEGISNodeNative"],
