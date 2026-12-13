@@ -7,8 +7,11 @@ use aegis_node_core::{Attempt,admission::AdmissionGrant};
 pub mod device_authority;
 pub mod node_enrollment;
 pub mod node_pop;
-// Internal candidate contract; not a live transport or publication grant.
+// Internal candidate contract; only the trusted host's observed measurement
+// crosses the crate boundary. This is not an authentication or authority token.
 mod repository_receipt;
+#[cfg(unix)]
+pub use repository_receipt::MeasuredRepositoryTest;
 pub mod storage_settings;
 pub mod platform_consent;
 pub mod native_device_crypto;
