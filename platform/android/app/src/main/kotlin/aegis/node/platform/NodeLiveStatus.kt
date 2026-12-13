@@ -26,6 +26,18 @@ internal data class NodeLiveSnapshot(
 )
 
 internal object NodeLiveStatus {
+    internal data class ServiceCompletion(val blockedReason: String?)
+
+    /** Only the matching runner may publish teardown. Pause disables
+     * consent, not the responsibility to report a failed native turn. */
+    fun serviceCompletion(expectedGeneration: Long, storedGeneration: Long,
+        reason: String?, wasBlocked: Boolean, detail: String?): ServiceCompletion? {
+        if (expectedGeneration <= 0L || expectedGeneration != storedGeneration) return null
+        return ServiceCompletion(reason?.let {
+            if (wasBlocked && !detail.isNullOrBlank()) detail else it
+        })
+    }
+
     fun validateSliderLimits(
         batteryPercent: Int,
         memoryMiB: Long,
