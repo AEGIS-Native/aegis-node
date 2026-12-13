@@ -151,18 +151,31 @@ where T:SessionTransport,A:LocalAuthority,S:DeviceConsentSource,P:PlatformSafety
         session.max_age_ms_for_platform(),platform==Platform::Android,||cell.borrow_mut().now_ms(),
         |a,start,end|{
             provider_entered=true;
+            // A denial is terminal for this invocation, even if the owner
+            // subsequently resumes. No new grant or replacement worker.
+            let mut allowed=true;
+            let mut last=start;
             let mut safe=||{
+                if !allowed{return false;}
                 let mut auth=cell.borrow_mut();
                 let current=auth.current_cpu_time(a);
                 let now=auth.now_ms();
-                now>=start&&now<end&&
+                allowed=now>=last&&now<end&&
                     auth.observation_valid_until_ms().is_some_and(|until|now<until)&&
                     current.is_some_and(|g|g.policy_revision==revision&&g.scope==a.scope&&
                         g.required==a.reservation&&g.allowed&&g.expires_at_ms>now&&
-                        cpu_inputs(platform,p(g.owner_limit),Some(e),now).is_some())
+                        cpu_inputs(platform,p(g.owner_limit),Some(e),now).is_some());
+                last=last.max(now);
+                allowed
             };
             if !safe(){return CpuWorkerResult::ProvenStopped;}
-            execute(a,start,end,&mut safe)
+            let result=execute(a,start,end,&mut safe);
+            // Completed already promises exact worker/descendant reap.
+            // Deny candidate and measured refund if safety failed, including
+            // a stop during the final reap. Never turn Uncertain into proof.
+            if matches!(result,CpuWorkerResult::Completed{..})&&!safe(){
+                CpuWorkerResult::ProvenStopped
+            }else{result}
         }).map_err(|e|{
             *stage=if provider_entered{Settlement}else{match &e{
                 RunError::Store(_)=>LedgerBegin,
@@ -433,6 +446,42 @@ mod tests{
             assert_eq!(reads.get(),0);
             assert_eq!(d.remaining_cpu_us(),93);
             assert!(d.candidate("lease").unwrap().is_some());
+        }
+    }
+    #[test]fn denied_turn_cannot_resume_or_refund_and_uncertainty_survives_reopen(){
+        for case in 0..4{
+            let t=Temp::new();let(mut d,a,b,l,c,e)=fixture(&t);
+            let original=a.clone();
+            let reads=Cell::new(0);let stop=Cell::new(true);
+            let s=ConnectSession::with_transport(Wire(&reads),"agent".into(),100).unwrap();
+            let result=execute_personal_held(&s,&mut d,"task-1",a,b,status(),l,c,Safety(&stop),100,100,Some(e),
+                |_,_,_,safe|{
+                    assert!(safe());
+                    stop.set(false);
+                    if case!=2{
+                        assert!(!safe());
+                        stop.set(true);
+                        assert!(!safe(),"denial must remain terminal for the same worker");
+                    }
+                    match case{
+                        0|2=>CpuWorkerResult::Completed{digest:[2;32],used_cpu_us:7},
+                        1=>CpuWorkerResult::Uncertain,
+                        _=>CpuWorkerResult::ProvenStopped,
+                    }
+                }).unwrap();
+            if case==1{assert_eq!(result,CpuProgress::Uncertain);}
+            else{assert_eq!(result,CpuProgress::Interrupted);}
+            assert_eq!(d.remaining_cpu_us(),80);
+            drop(d);let d=CpuTimeDevice::open(&t.0).unwrap();
+            assert_eq!(d.remaining_cpu_us(),80);
+            assert!(d.pending_claim().is_none());
+            if case==1{
+                assert_eq!(d.unresolved(),vec![original]);
+                assert!(d.candidate("lease").is_err());
+            }else{
+                assert!(d.unresolved().is_empty());
+                assert!(d.candidate("lease").unwrap().is_none());
+            }
         }
     }
     #[test]fn pause_during_execution_preserves_charge_and_no_candidate(){
