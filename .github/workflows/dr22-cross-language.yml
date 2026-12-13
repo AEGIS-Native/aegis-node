@@ -1,0 +1,86 @@
+name: DR22 exact Rust-C05 receipt cross-language fixture
+on:
+  push:
+    branches:
+      - aki/ops015-dr22-cross-language-95e5f1ae
+permissions:
+  contents: read
+jobs:
+  cross:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 8981ad04eb74924720d192e2c1a53caf445c202c
+          persist-credentials: false
+      - name: Exact source and C05 validator
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = 8981ad04eb74924720d192e2c1a53caf445c202c
+          test -z "$(git status --porcelain)"
+          test "$(id -u)" != 0
+          d="$(mktemp -d "$RUNNER_TEMP/dr22-fixture.XXXXXXXX")"
+          chmod 700 "$d"
+          cat > "$d/c05-receipt.mjs" <<'AEGIS_EXACT_C05_EOF'
+          // DR22 receipt contract shared with the existing Node/Connect return boundary.
+           // A matching shape is NOT authentication. Only a trusted internal adapter may
+           // supply the independently verified receipt and current device/lease authority.
+          const keysOf=o=>o&&typeof o==="object"&&!Array.isArray(o)?Object.keys(o).sort().join(","):"";
+          const id=x=>typeof x==="string"&&x.length>0&&x.length<=256&&!/[\u0000-\u001f\u007f]/.test(x);
+          const positive=x=>Number.isSafeInteger(x)&&x>0;
+          const sha=x=>typeof x==="string"&&/^[a-f0-9]{40}$/.test(x);
+          const digest=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
+          export function repositoryReceiptBinding(value){
+            const fields="agent_id,issue_id,lease_id,node_epoch,node_id,policy_revision";
+            if(keysOf(value)!==fields||![value.agent_id,value.issue_id,value.lease_id,value.node_id].every(id)||
+               !positive(value.node_epoch)||!positive(value.policy_revision))return null;
+            return Object.freeze({issue_id:value.issue_id,agent_id:value.agent_id,lease_id:value.lease_id,
+              policy_revision:value.policy_revision,node_id:value.node_id,node_epoch:value.node_epoch});
+          }
+          export function exactTestedRepositoryReceipt(receipt,bound){
+            const binding=repositoryReceiptBinding(bound?.execution_binding);
+            if(!binding||!positive(bound.repository_id)||!sha(bound.base_sha)||!sha(bound.tree_sha)||
+               !digest(bound.plan_digest)||!digest(bound.test_receipt_sha256)||
+               !id(bound.work_branch)||!id(bound.target_branch))return false;
+            if(keysOf(receipt)!=="base_sha,execution_binding,plan_digest,repository_id,schema_version,target_branch,test_exit,test_receipt_sha256,test_status,tree_sha,work_branch"||
+               receipt.schema_version!==1||receipt.test_status!=="PASS"||receipt.test_exit!==0)return false;
+            const tested=repositoryReceiptBinding(receipt.execution_binding);
+            return tested!==null&&Object.entries(binding).every(([k,v])=>tested[k]===v)&&
+              ["repository_id","base_sha","tree_sha","plan_digest","test_receipt_sha256","work_branch","target_branch"].every(k=>receipt[k]===bound[k]);
+          }
+          // Wire contract: compact UTF-8 JSON with the fixed schema's ASCII keys in
+          // lexical order, including the nested binding. Matches serde_json's default
+          // sorted object representation; independent of JS insertion order.
+          // This is an exact byte boundary, NOT proof that a device ran any test.
+          export function canonicalTestedRepositoryReceipt(receipt,bound=receipt){
+            if(!exactTestedRepositoryReceipt(receipt,bound))return null;
+            const b=receipt.execution_binding;
+            return JSON.stringify({
+              base_sha:receipt.base_sha,
+              execution_binding:{agent_id:b.agent_id,issue_id:b.issue_id,lease_id:b.lease_id,node_epoch:b.node_epoch,node_id:b.node_id,policy_revision:b.policy_revision},
+              plan_digest:receipt.plan_digest,repository_id:receipt.repository_id,schema_version:1,
+              target_branch:receipt.target_branch,test_exit:0,test_receipt_sha256:receipt.test_receipt_sha256,
+              test_status:"PASS",tree_sha:receipt.tree_sha,work_branch:receipt.work_branch
+            });
+          }
+          export function exactTestedRepositoryReceiptBytes(raw,bound){
+            if(typeof raw!=="string"||raw.length>8192)return null;
+            let parsed;
+            try{parsed=JSON.parse(raw);}catch{return null;}
+            const canonical=canonicalTestedRepositoryReceipt(parsed,bound);
+            // Reject duplicate members, alternate escaping/order and trailing bytes.
+            return canonical!==null&&raw===canonical?parsed:null;
+          }
+          AEGIS_EXACT_C05_EOF
+          printf '%s  %s\n' 08a4d173e1640efe0d4d7b306f16b424eed9c3daa74d58eb466a5c61f3a02fa5 "$d/c05-receipt.mjs" | sha256sum -c -
+          printf 'C05_RECEIPT_MODULE=%s\n' "$d/c05-receipt.mjs" >> "$GITHUB_ENV"
+          node --version
+      - name: Only new real crypto and exact C05 cross-check
+        working-directory: connect_adapter
+        shell: bash
+        run: |
+          set -eu
+          cargo test --locked repository_receipt::tests::real_repository_receipt_cross_language -- --exact --ignored
+          test -z "$(git status --porcelain --untracked-files=no)"
