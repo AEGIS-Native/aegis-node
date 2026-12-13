@@ -333,6 +333,43 @@ impl<T:SessionTransport> ConnectSession<T>{
         // current authority reads, same one-shot Connect submission fence.
         self.dispatch_cpu_time(store,c,origin,key,text,uses,local)
     }
+    /// Prepare a current repository proof only for the original persisted
+    /// measured candidate and enrolled device. This is an internal candidate
+    /// for the coordinated Hub verifier, NOT an enabled submission route.
+    /// The real signed transport must preserve the existing journal fence.
+    pub(crate) fn prepare_current_repository_proof<A:LocalAuthority,C:crate::node_pop::DeviceCrypto>(
+        &self,store:&CpuTimeDevice,c:&Candidate,key:&str,
+        plan:&crate::repository_receipt::RepositoryPlan<'_>,
+        measured:&crate::repository_receipt::MeasuredRepositoryTest<'_>,
+        receipt:&serde_json::Value,crypto:&mut C,
+        enrolled:&crate::node_enrollment::EnrollmentBinding,status:&crate::node_enrollment::StatusEvidence,
+        status_age_ms:u64,local:&mut A,
+    )->Result<(Vec<u8>,serde_json::Value),BridgeError>{
+        let scope=&c.attempt.scope;
+        let identity=&enrolled.identity;
+        if !self.transport.receipt_origin_matches(&identity.origin)||!store.unresolved().is_empty()||
+            store.node_id()!=scope.node||identity.node!=scope.node||
+            identity.agent.as_deref()!=Some(scope.agent.as_str())||
+            store.recovery_path(c)?.is_some(){return Err(BridgeError::Envelope);}
+        let (saved,used)=store.candidate(&scope.lease)?.ok_or(BridgeError::Envelope)?;
+        if &saved!=c||used==0||used>c.attempt.reservation.compute_units{return Err(BridgeError::Envelope);}
+        let revision=c.policy_revision.ok_or(BridgeError::Envelope)?;
+        let (bytes,digest)=crate::repository_receipt::canonical_measured_repository_receipt(c,plan,measured,receipt,crypto)
+            .ok_or(BridgeError::Envelope)?;
+        let (remote,grant,now)=self.refresh_cpu_time(&c.attempt,revision,local).ok_or(BridgeError::Envelope)?;
+        remote.prepare_return(c,&grant,digest,now,self.max_age_ms).map_err(|_|BridgeError::Envelope)?;
+        crate::device_authority::verified_status_deadline(enrolled,status,status_age_ms,now).ok_or(BridgeError::Envelope)?;
+        let hex=digest.iter().map(|v|format!("{v:02x}")).collect::<String>();
+        let proof=crate::node_pop::current_repository_receipt_proof(crypto,enrolled,&hex,key,now)
+            .map_err(|_|BridgeError::Envelope)?;
+        // Signing may block; a refreshed grant and original status must
+        // still be valid. Never release a signature on revoked authority.
+        let (latest,current,after)=self.refresh_cpu_time(&c.attempt,revision,local).ok_or(BridgeError::Envelope)?;
+        if !receipt_dispatch_current(now,after,enrolled.expires_at_ms){return Err(BridgeError::Envelope);}
+        crate::device_authority::verified_status_deadline(enrolled,status,status_age_ms,after).ok_or(BridgeError::Envelope)?;
+        latest.prepare_return(c,&current,digest,after,self.max_age_ms).map_err(|_|BridgeError::Envelope)?;
+        Ok((bytes,proof))
+    }
     /// Read-only recovery from the original profiled immutable spool.
     /// Never retries the mutation or derives a new key from current state.
     pub fn recover_cpu_time_persisted(&self,store:&CpuTimeDevice,c:&Candidate)->Result<ReturnState,BridgeError>{
@@ -740,6 +777,7 @@ mod tests{
         fs::DirBuilder::new().mode(0o700).create(&t.0).unwrap();
         let origin="https://hub.example";
         let mut a=attempt();a.scope.expires_at_ms=1000;a.reservation=Budget{compute_units:20,ai_tokens:0};
+        a.scope.agent=format!("agt_{}","2".repeat(16));a.scope.node=format!("nod_{}","3".repeat(16));
         let owner=Budget{compute_units:100,ai_tokens:0};
         let p=|budget|ProfiledBudget{profile:CPU_TIME_US_V1,budget};
         let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:Resources{
@@ -760,11 +798,11 @@ mod tests{
             "test_receipt_sha256":"07".repeat(32),"test_status":"PASS","test_exit":0});
         let mut measured=MeasuredRepositoryTest{repository_id:2,base_sha:&base,work_branch:"work",target_branch:"main",
             plan_digest:&pd,tested_tree:&tree,final_tree:&tree,exit:0,passed:1,failed:0,receipt_bytes:b"measured test output"};
-        struct Crypto;
+        struct Crypto{signs:u32}
         impl DeviceCrypto for Crypto{
-            fn public_key(&mut self)->Result<[u8;32],()>{Err(())}
-            fn sha256(&mut self,b:&[u8])->Result<[u8;32],()>{Ok(if b==b"measured test output"{[7;32]}else{[8;32]})}
-            fn sign_ed25519(&mut self,_:&[u8])->Result<[u8;64],()>{panic!("historical signing is not current repository authority")}
+            fn public_key(&mut self)->Result<[u8;32],()>{Ok([1;32])}
+            fn sha256(&mut self,b:&[u8])->Result<[u8;32],()>{Ok(if b==b"measured test output"{[7;32]}else if b==[1;32]{[3;32]}else{[8;32]})}
+            fn sign_ed25519(&mut self,_:&[u8])->Result<[u8;64],()>{self.signs+=1;Ok([2;64])}
         }
         struct Local{grant:AdmissionGrant,reads:u32,deny_at:u32}
         impl LocalAuthority for Local{
@@ -799,10 +837,26 @@ mod tests{
             expected:receipt.clone()};
         let s=ConnectSession::with_transport(&transport,"agent".into(),30_000).unwrap();
         let mut local=Local{grant,reads:0,deny_at:2};
-        let mut crypto=Crypto;
+        let mut crypto=Crypto{signs:0};
         assert!(s.dispatch_tested_repository_cpu_time(&store,&c,origin,"original_return",&plan,&measured,&receipt,&mut crypto,&[],&mut local).is_err());
         assert_eq!((transport.reads.get(),transport.sends.get()),(0,0));
         measured.repository_id=1;
+        let enrolled=crate::node_enrollment::EnrollmentBinding{
+            identity:crate::device_authority::DeviceIdentity{origin:origin.into(),owner:format!("own_{}","1".repeat(16)),
+                agent:Some(a.scope.agent.clone()),node:a.scope.node.clone(),key_generation:1,public_key_fingerprint:[3;32]},
+            platform:crate::node_enrollment::Platform::Linux,credential_id:format!("nodcred_{}","5".repeat(16)),
+            public_key_b64:crate::node_pop::base64(&[1;32]),expires_at_ms:1000};
+        let status=crate::node_enrollment::StatusEvidence{checked_at_ms:100,expires_at_ms:300};
+        assert!(s.prepare_current_repository_proof(&store,&c,"original_return",&plan,&measured,&receipt,
+            &mut crypto,&enrolled,&status,100,&mut local).is_err());
+        assert_eq!((crypto.signs,transport.reads.get(),transport.sends.get()),(1,2,0));
+        local.reads=0;local.deny_at=0;transport.reads.set(0);
+        let (signed_bytes,proof)=s.prepare_current_repository_proof(&store,&c,"original_return",&plan,&measured,&receipt,
+            &mut crypto,&enrolled,&status,100,&mut local).unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&signed_bytes).unwrap(),receipt);
+        assert_eq!(proof["node_id"],a.scope.node);
+        assert_eq!((crypto.signs,transport.reads.get(),transport.sends.get()),(2,2,0));
+        local.reads=0;local.deny_at=2;transport.reads.set(0);
         assert!(s.dispatch_tested_repository_cpu_time(&store,&c,"https://wrong.example","original_return",&plan,&measured,&receipt,&mut crypto,&[],&mut local).is_err());
         assert_eq!((transport.reads.get(),transport.sends.get()),(0,0));
         assert!(s.dispatch_tested_repository_cpu_time(&store,&c,origin,"original_return",&plan,&measured,&receipt,&mut crypto,&[],&mut local).is_err());
@@ -812,6 +866,9 @@ mod tests{
         assert_eq!((transport.reads.get(),transport.sends.get()),(4,1));
         assert!(s.dispatch_tested_repository_cpu_time(&store,&c,origin,"original_return",&plan,&measured,&receipt,&mut crypto,&[],&mut local).is_err());
         assert_eq!(transport.sends.get(),1);
+        assert!(s.prepare_current_repository_proof(&store,&c,"original_return",&plan,&measured,&receipt,
+            &mut crypto,&enrolled,&status,100,&mut local).is_err());
+        assert_eq!(crypto.signs,2);
     }
     #[test]fn durable_receipt_recovery_never_signs_unknown_or_mismatched_scope(){
         use aegis_node_core::admission::{Availability,Observation,MissionOffer,ProfiledBudget,ProfiledResources,CPU_TIME_US_V1};
