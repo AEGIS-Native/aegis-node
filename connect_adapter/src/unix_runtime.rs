@@ -312,6 +312,27 @@ impl<T:SessionTransport> ConnectSession<T>{
             self.max_age_ms,uses,|persisted|self.refresh_cpu_time(&persisted.attempt,revision,local),|path|self.transport.submit(path))??;
         receipt_for_profile(reply,&self.handle,c,uses,Some(aegis_node_core::admission::CPU_TIME_US_V1))
     }
+    /// Internal DR22 handoff from an owner-trusted measurement provider.
+    /// This does not install such a provider, enroll a key, or grant repository
+    /// publication. Hub still denies repository plans until its authorized
+    /// current receipt route is enabled by the owners.
+    pub(crate) fn dispatch_tested_repository_cpu_time<A:LocalAuthority,C:crate::node_pop::DeviceCrypto>(
+        &self,store:&CpuTimeDevice,c:&Candidate,origin:&str,key:&str,
+        plan:&crate::repository_receipt::RepositoryPlan<'_>,
+        measured:&crate::repository_receipt::MeasuredRepositoryTest<'_>,
+        receipt:&serde_json::Value,crypto:&mut C,uses:&[ArtifactUse],local:&mut A,
+    )->Result<ReturnState,BridgeError>{
+        if !self.transport.receipt_origin_matches(origin)||!store.unresolved().is_empty()||
+            store.node_id()!=c.attempt.scope.node{return Err(BridgeError::Envelope);}
+        let (saved,used)=store.candidate(&c.attempt.scope.lease)?.ok_or(BridgeError::Envelope)?;
+        if &saved!=c||used==0||used>c.attempt.reservation.compute_units{return Err(BridgeError::Envelope);}
+        let (canonical,_)=crate::repository_receipt::canonical_measured_repository_receipt(c,plan,measured,receipt,crypto)
+            .ok_or(BridgeError::Envelope)?;
+        let text=std::str::from_utf8(&canonical).map_err(|_|BridgeError::Envelope)?;
+        // One existing spool, same persisted digest and retry key, both
+        // current authority reads, same one-shot Connect submission fence.
+        self.dispatch_cpu_time(store,c,origin,key,text,uses,local)
+    }
     /// Read-only recovery from the original profiled immutable spool.
     /// Never retries the mutation or derives a new key from current state.
     pub fn recover_cpu_time_persisted(&self,store:&CpuTimeDevice,c:&Candidate)->Result<ReturnState,BridgeError>{
