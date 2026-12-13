@@ -136,6 +136,36 @@ pub(crate) fn receipt_proof<C:DeviceCrypto>(c:&mut C,b:&EnrollmentBinding,receip
         "issued_at_ms":t,"signature_b64":proof.signature_b64}))
 }
 
+/// DR22 current repository receipt proof candidate. Distinct from historical
+/// recovery. The caller must have independently measured the exact artifact
+/// and verified a current grant; this key association is not publication
+/// authority or independent proof of test execution. No live wire route.
+#[cfg(unix)]
+pub(crate) fn current_repository_receipt_proof<C:DeviceCrypto>(
+    c:&mut C,b:&EnrollmentBinding,receipt_digest:&str,retry_key:&str,t:u64
+)->Result<serde_json::Value,ProofError>{
+    let x=&b.identity;
+    let agent=x.agent.as_deref().ok_or(ProofError::InvalidInput)?;
+    if !x.valid()||!origin_ok(&x.origin)||!id(&x.owner,"own_")||!id(&x.node,"nod_")||
+        !id(agent,"agt_")||!id(&b.credential_id,"nodcred_")||x.key_generation>JSON_SAFE_MAX||
+        !time_ok(t)||t>=b.expires_at_ms||receipt_digest.len()!=64||!receipt_digest.bytes().all(lower_hex)||
+        !(8..=80).contains(&retry_key.len())||
+        !retry_key.bytes().all(|v|v.is_ascii_alphanumeric()||v==b'_'||v==b'-'){
+        return Err(ProofError::InvalidInput);
+    }
+    let (fp,pk)=key(c)?;
+    if fp!=x.public_key_fingerprint||pk!=b.public_key_b64{return Err(ProofError::InvalidInput);}
+    let msg=serde_json::to_vec(&serde_json::json!(["aegis-node-repository-receipt/v1",
+        x.origin,x.owner,agent,x.node,b.credential_id,x.key_generation,receipt_digest,retry_key,t]))
+        .map_err(|_|ProofError::InvalidInput)?;
+    let proof=finish(c,fp,pk,t,std::str::from_utf8(&msg).map_err(|_|ProofError::InvalidInput)?)?;
+    // Reuse the enrolled key and refuse a concurrent replacement.
+    if base64(&c.public_key().map_err(|_|ProofError::Crypto)?)!=b.public_key_b64{return Err(ProofError::InvalidInput);}
+    Ok(serde_json::json!({"node_id":x.node,"key_generation":x.key_generation,
+        "issued_at_ms":t,"signature_b64":proof.signature_b64}))
+}
+
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -190,6 +220,27 @@ mod tests{
         assert!(receipt_proof(&mut c,&b,&d,1000).is_err());
         b.public_key_b64=base64(&[1;32]);b.identity.agent=None;
         assert!(receipt_proof(&mut c,&b,&d,1000).is_err());
+        assert!(c.signed.is_empty());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn current_repository_receipt_proof_is_domain_and_retry_bound(){
+        let mut c=Crypto::default();let mut b=old();
+        b.identity.agent=Some(format!("agt_{}","2".repeat(16)));
+        b.identity.public_key_fingerprint=[3;32];b.public_key_b64=base64(&[1;32]);
+        let digest="ab".repeat(32);
+        let p=current_repository_receipt_proof(&mut c,&b,&digest,"original_return",1000).unwrap();
+        assert_eq!(p["node_id"],b.identity.node);
+        assert_eq!(c.signed,serde_json::to_vec(&serde_json::json!(["aegis-node-repository-receipt/v1",
+            b.identity.origin,b.identity.owner,b.identity.agent.as_deref().unwrap(),b.identity.node,
+            b.credential_id,1,digest,"original_return",1000])).unwrap());
+        let current=c.signed.clone();
+        receipt_proof(&mut c,&b,&digest,1000).unwrap();assert_ne!(current,c.signed);
+        c.signed.clear();
+        assert!(current_repository_receipt_proof(&mut c,&b,&digest,"bad",1000).is_err());
+        assert!(current_repository_receipt_proof(&mut c,&b,&digest,"original_return",2000).is_err());
+        b.identity.public_key_fingerprint=[9;32];
+        assert!(current_repository_receipt_proof(&mut c,&b,&digest,"original_return",1000).is_err());
         assert!(c.signed.is_empty());
     }
     #[test]
