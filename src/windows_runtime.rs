@@ -359,7 +359,12 @@ impl InstallationGuard{
 pub struct RecoveryInspection{
     pub pending_claim:bool,
     pub active_attempts:usize,
+    /// All retained results, including historically verified returns.
     pub candidates:usize,
+    /// Only results still requiring authenticated receipt reconciliation.
+    pub pending_returns:usize,
+    /// Proven stopped, but original lease still fences new work.
+    pub stopped_leases_pending:usize,
 }
 impl InstallationGuard{
     /// Run one read-only historical lookup against the original hold under
@@ -438,7 +443,7 @@ impl InstallationGuard{
         if now==0||now>=authority_deadline||expires<=now{return false;}
         device.renew_reconciled_allocation(node,agent,now,expires,cpu_us,new_slots,now).is_ok()
     }
-    pub fn inspect_original_recovery(&self,node:&str,agent:&str)->Option<RecoveryInspection>{
+    pub fn inspect_original_recovery(&self,node:&str,agent:&str,now:u64)->Option<RecoveryInspection>{
         if node.is_empty()||agent.is_empty(){return None;}
         let files=super::windows_snapshot::SnapshotFiles::acquire_private_installer_directory(&self.ledger,false).ok()?;
         let (window,usage)=files.inspect_recovery(true).ok()?;
@@ -446,10 +451,18 @@ impl InstallationGuard{
             window.leases.values().any(|c|c.scope.agent!=agent||c.scope.node!=node){
             return None;
         }
+        if now==0||now<window.last_now_ms||now<window.starts_at_ms{return None;}
         let candidates=super::snapshot::cpu_recovery_candidates(&window,&usage).ok()?;
+        let mut pending_returns=0;
+        for c in &candidates{
+            if !files.has_verified_return(c).ok()?{pending_returns+=1;}
+        }
+        let stopped_leases_pending=window.leases.values().filter(|c|
+            c.phase==super::Phase::Ready&&c.last_id>0&&c.active.is_none()&&
+            c.candidate.is_none()&&c.scope.expires_at_ms>now).count();
         Some(RecoveryInspection{pending_claim:window.claim_hold.is_some(),
             active_attempts:window.leases.values().filter(|c|c.active.is_some()).count(),
-            candidates:candidates.len()})
+            candidates:candidates.len(),pending_returns,stopped_leases_pending})
     }
 }
 #[derive(Debug,PartialEq,Eq)]

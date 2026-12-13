@@ -565,7 +565,7 @@ impl WindowsHost{
         // Read recovery metadata only when the normal open is fenced or a
         // durable candidate awaits reconciliation. No new claim or launch.
         let recovery=if matches!(worker,WorkerInspection::RecoveryRequired|WorkerInspection::CandidatePending){
-            self._guard.inspect_original_recovery(&r.binding.identity.node,&i.agent)
+            self._guard.inspect_original_recovery(&r.binding.identity.node,&i.agent,now)
         }else{None};
         // Local inspection can block. Recheck original status evidence
         // against the current clock before returning even diagnostics.

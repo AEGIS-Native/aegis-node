@@ -35,6 +35,12 @@ impl WindowsCpuDevice{
         if self.window.node_id()!=expected_node{return WrongNode;}
         if now==0||now<self.window.starts_at_ms||now<self.window.last_now_ms||
             now>=self.window.expires_at_ms{return ClosedWindow;}
+        // A stopped lease is not a pending result. Preserve the same
+        // all_terminal admission fence, but identify its actual cause.
+        if self.window.leases.values().any(|c|c.candidate.is_none()&&
+            (c.phase!=Phase::Ready||c.last_id==0||c.scope.expires_at_ms>now)){
+            return RecoveryRequired;
+        }
         match self.all_terminal(now){
             Ok(true)=>{},
             Ok(false)=>return CandidatePending,
@@ -580,6 +586,22 @@ mod tests{
             assert!(d.finish_after_reap(&a,[1;32],7,105).is_err());
             assert_eq!(d.window.remaining().compute_units,expected);
         }
+    }
+    #[test]fn stopped_lease_is_recovery_not_candidate_until_original_expiry(){
+        use super::super::windows_runtime::WorkerInspection::*;
+        let t=Temp::new();let(mut d,a)=charged(&t.0);
+        assert_eq!(d.settle_after_job(&a,CpuWorkerResult::ProvenStopped,102,700,103).unwrap(),CpuProgress::Interrupted);
+        drop(d);let d=WindowsCpuDevice::open(&t.0).unwrap();
+        for now in [103,799]{
+            assert_eq!(d.inspect_existing("node",now),RecoveryRequired);
+            assert!(d.local_allocation("node",now).is_err());
+            assert!(!d.all_terminal(now).unwrap());
+        }
+        assert!(d.all_terminal(800).unwrap());
+        assert_eq!(d.inspect_existing("node",800),InspectedDisabled{remaining_cpu_us:80,expires_at_ms:1000});
+        assert_eq!(d.local_allocation("node",800).unwrap(),(80,1000));
+        assert!(d.usage.is_empty());
+        assert_eq!(d.window.remaining().compute_units,80);
     }
     #[test]fn invalid_measured_completion_does_not_refund(){
         let t=Temp::new();let(mut d,a)=charged(&t.0);
