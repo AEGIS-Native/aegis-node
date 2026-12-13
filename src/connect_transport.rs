@@ -281,6 +281,20 @@ mod tests{
         fs::set_permissions(&credential,fs::Permissions::from_mode(0o600)).unwrap();
         ConnectTransport::new(fs::canonicalize("/bin/sh").unwrap(),script,credential,"fixture-agent".into(),timeout).unwrap()
     }
+    #[test]fn repository_plan_read_is_pinned_and_fixed(){
+        let t=Temp::new();
+        let c=fixture(&t,r#"[ "$#" -eq 9 ] &&
+[ "$1" = execution-binding ] && [ "$2" = issue-1 ] &&
+[ "$3" = --repository-plan ] && [ "$4" = --expected-origin ] &&
+[ "$5" = https://hub.example ] && [ "$6" = --as ] &&
+[ "$7" = fixture-agent ] && [ "$8" = --credential-file ] &&
+[ -f "$9" ] && printf '{}'"#,Duration::from_secs(2));
+        assert!(matches!(c.repository_plan("issue-1",Duration::from_secs(1)),Err(TransportError::Configuration)));
+        let c=c.with_expected_origin("https://hub.example".into()).unwrap();
+        assert_eq!(c.repository_plan("issue-1",Duration::from_secs(1)).unwrap().exit,0);
+        assert!(matches!(c.repository_plan("--as",Duration::from_secs(1)),Err(TransportError::Configuration)));
+        assert!(matches!(c.repository_plan("issue-1",Duration::ZERO),Err(TransportError::Configuration)));
+    }
     #[test]fn exact_cpu_brief_is_read_only_and_bound(){
         let t=Temp::new();
         let c=fixture(&t,r#"[ "$1" = issue ] && [ "$2" = private-1 ] &&

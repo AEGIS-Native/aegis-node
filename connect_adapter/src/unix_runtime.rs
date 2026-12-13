@@ -816,6 +816,56 @@ mod tests{
     fn attempt()->Attempt{Attempt{scope:Scope{mission:"issue-1".into(),agent:"agt_a".into(),node:"node".into(),
         lease:"lease_a".into(),epoch:1,expires_at_ms:200},id:1,reservation:Budget{compute_units:30,ai_tokens:10}}}
     fn reply(command:&str,data:&str)->ConnectReply{ConnectReply{exit:0,envelope:format!(r#"{{"ok":true,"contract":1,"command":"{command}","as":"agent","data":{data}}}"#)}}
+    #[test]fn repository_plan_exact_local_grant_and_no_fallback(){
+        use std::cell::Cell;
+        let mut a=attempt();a.reservation.ai_tokens=0;
+        let grant=AdmissionGrant{scope:a.scope.clone(),policy_revision:1,required:a.reservation,
+            owner_limit:a.reservation,allowed:true,expires_at_ms:190};
+        struct Local{grant:AdmissionGrant,reads:u32,deny_at:u32}
+        impl LocalAuthority for Local{
+            fn now_ms(&mut self)->u64{110}
+            fn current(&mut self,_:&Attempt)->Option<AdmissionGrant>{None}
+            fn current_cpu_time(&mut self,_:&Attempt)->Option<AdmissionGrant>{
+                self.reads+=1;if self.reads==self.deny_at{None}else{Some(self.grant.clone())}
+            }
+        }
+        struct Transport{data:serde_json::Value,reads:Cell<u32>}
+        impl SessionTransport for Transport{
+            fn repository_plan(&self,issue:&str,remaining:std::time::Duration)->Result<ConnectReply,TransportError>{
+                assert_eq!(issue,"issue-1");assert!(remaining.as_millis()<=80);
+                self.reads.set(self.reads.get()+1);Ok(reply("execution-binding",&self.data.to_string()))
+            }
+            fn binding(&self,_:&str)->Result<ConnectReply,TransportError>{panic!("no ordinary binding fallback")}
+        }
+        let wire=serde_json::json!({"state":"LEASE_BOUND_REPOSITORY_PLAN","issue_id":"issue-1","agent_id":"agt_a","lease_id":"lease_a",
+            "policy_revision":1,"required":{"compute_units":30,"ai_tokens":0,"profile":"cpu_time_us_v1"},
+            "checked_at":100,"expires_at":200,"repository":"owner/repo","repository_id":99,
+            "base_sha":"a".repeat(40),"target_branch":"main","work_branch":"aegis/work/fixture",
+            "plan_digest":"c".repeat(64),"node_execution_authorized":false,"publication_authorized":false});
+        for (field,value) in [("issue_id",serde_json::json!("other")),("agent_id",serde_json::json!("other")),
+            ("lease_id",serde_json::json!("other")),("policy_revision",serde_json::json!(2)),
+            ("repository_id",serde_json::json!(0)),("base_sha",serde_json::json!("bad")),
+            ("work_branch",serde_json::json!("main")),("checked_at",serde_json::json!(111)),
+            ("node_execution_authorized",serde_json::json!(true)),("publication_authorized",serde_json::json!(true)),
+            ("extra",serde_json::json!(true))]{
+            let mut data=wire.clone();data[field]=value;
+            let s=ConnectSession::with_transport(Transport{data,reads:Cell::new(0)},"agent".into(),100).unwrap();
+            let mut local=Local{grant:grant.clone(),reads:0,deny_at:0};
+            assert!(s.read_repository_plan(&a,1,&mut local).is_err(),"{field}");
+        }
+        let s=ConnectSession::with_transport(Transport{data:wire,reads:Cell::new(0)},"agent".into(),100).unwrap();
+        let mut local=Local{grant:grant.clone(),reads:0,deny_at:1};
+        assert!(matches!(s.read_repository_plan(&a,1,&mut local),Err(CpuBindingFailure::Authority)));
+        assert_eq!(s.transport.reads.get(),0);
+        local.reads=0;local.deny_at=2;
+        assert!(matches!(s.read_repository_plan(&a,1,&mut local),Err(CpuBindingFailure::Authority)));
+        assert_eq!(s.transport.reads.get(),1);
+        local.reads=0;local.deny_at=0;
+        let plan=s.read_repository_plan(&a,1,&mut local).unwrap();
+        assert_eq!(plan.repository_id(),99);assert_eq!(plan.repository(),"owner/repo");
+        assert_eq!(plan.work_branch(),"aegis/work/fixture");
+        assert_eq!(s.transport.reads.get(),2);
+    }
     #[test]fn exact_cpu_read_preserves_private_visibility_and_typed_needs(){
         let raw=r#"{"ok":true,"contract":1,"command":"issue","as":"agent","notice":"untrusted","data":{"issue_id":"private-1","untrusted":{"brief":{"issue_id":"private-1","project_id":"p","policy_revision":1,"mode":"ARTIFACT_NATIVE","state":"OPEN","visibility":"private","needs":{"resources":{"compute_units":2000000,"ai_tokens":0,"profile":"cpu_time_us_v1"}}}}}}"#;
         let read=|s:&str|parse_exact_cpu_brief(ConnectReply{exit:0,envelope:s.into()},"agent","private-1");
