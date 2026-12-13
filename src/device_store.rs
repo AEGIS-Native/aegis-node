@@ -900,6 +900,49 @@ mod tests{
         let legacy=Temp::new();drop(DurableDevice::create(&legacy.0,w()).unwrap());
         assert!(CpuTimeDevice::open(&legacy.0).is_err());
     }
+    #[test] fn cpu_supervisor_rechecks_deadline_after_durable_reservation(){
+        use crate::cpu_supervisor::{execute_held_accounted,CpuProgress,CpuWorkerResult};
+        // Simulated time passage across the REAL locked snapshot commit.
+        // No worker process, network, fabricated remote receipt or refund.
+        for measured in [false,true] {
+            for (launch,finish,should_launch,should_complete) in [
+                (0,None,false,false),(101,None,false,false),
+                (110,None,false,false),(111,None,false,false),
+                (103,Some(102),true,false),(103,Some(110),true,false),
+                (103,Some(104),true,true),(109,Some(109),true,true),
+            ] {
+                let t=Temp::new();let(mut a,_o,mut g,mut r)=fixture();
+                a.reservation=b(20,0);g.required=a.reservation;
+                g.owner_limit=b(100,0);r.ai=None;
+                let p=|budget|ProfiledBudget{profile:CPU_TIME_US_V1,budget};
+                let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:r};
+                let binding=crate::hub_binding::HubBinding{issue_id:"m".into(),agent_id:"a".into(),
+                    lease_id:"l".into(),policy_revision:1,required:a.reservation,
+                    checked_at_ms:101,expires_at_ms:a.scope.expires_at_ms};
+                let mut s=CpuTimeDevice::create(&t.0,"node".into(),p(b(100,0)),100,1000,10).unwrap();
+                s.hold_claim(ClaimHold{key:"task-1".into(),mission:"m".into(),agent:"a".into(),
+                    policy_revision:1,required:a.reservation},p(a.reservation),p(g.owner_limit),sample,sample,101).unwrap();
+                let mut times=std::iter::once(102).chain(std::iter::once(launch)).chain(finish);
+                let mut calls=0;
+                let result=execute_held_accounted(&mut s,"task-1",a.clone(),&binding,&g,
+                    sample,sample,110,100,measured,||times.next().expect("unexpected clock read"),
+                    |actual,at,deadline|{
+                        calls+=1;
+                        assert_eq!(actual,&a);assert_eq!(at,launch);assert_eq!(deadline,110);
+                        CpuWorkerResult::Completed{digest:[1;32],used_cpu_us:7}
+                    }).unwrap();
+                assert_eq!(calls,usize::from(should_launch));
+                assert!(times.next().is_none());
+                assert_eq!(matches!(result,CpuProgress::Candidate(_)),should_complete);
+                if !should_complete{assert_eq!(result,CpuProgress::Interrupted);}
+                drop(s);
+                let s=CpuTimeDevice::open(&t.0).unwrap();
+                assert!(s.pending_claim().is_none());assert!(s.unresolved().is_empty());
+                assert_eq!(s.candidate("l").unwrap().is_some(),should_complete);
+                assert_eq!(s.remaining_cpu_us(),if measured&&should_complete{93}else{80});
+            }
+        }
+    }
     #[test] fn profiled_running_crash_keeps_charge_and_requires_exact_reap(){
         let t=Temp::new();let(mut a,mut o,mut g,mut r)=fixture();
         a.reservation=b(20,0);o.required=a.reservation;g.required=a.reservation;g.owner_limit=b(100,0);r.ai=None;
