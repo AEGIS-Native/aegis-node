@@ -326,6 +326,25 @@ impl<T:SessionTransport> ConnectSession<T>{
         plan.validated_attempt=Some(a.clone());
         Ok(plan)
     }
+    /// Reuse the exact authenticated plan for admission; never substitute
+    /// a fresh generic lease response for a stale or unbound repository plan.
+    /// Independent local consent is re-read; this performs no network call.
+    pub fn repository_cpu_time_binding<A:LocalAuthority>(&self,a:&Attempt,revision:u64,
+        plan:&LeasedRepositoryPlan,local:&mut A)
+        ->Result<(HubBinding,AdmissionGrant,u64),CpuBindingFailure>{
+        if plan.validated_attempt.as_ref()!=Some(a){return Err(CpuBindingFailure::Receipt);}
+        let b=plan.binding(a,revision).ok_or(CpuBindingFailure::Receipt)?;
+        let sampled=local.now_ms();
+        let g=local.current_cpu_time(a).ok_or(CpuBindingFailure::Authority)?;
+        let now=local.now_ms();
+        if g.scope!=a.scope||g.policy_revision!=revision||g.required!=a.reservation||
+            g.required.ai_tokens!=0||g.owner_limit.ai_tokens!=0||
+            !fresh_at(&g,sampled,now,local.observation_valid_until_ms()){
+            return Err(CpuBindingFailure::Authority);
+        }
+        b.admission(&g,now,self.max_age_ms.min(30_000)).map_err(|_|CpuBindingFailure::Admission)?;
+        Ok((b,g,now))
+    }
     /// Trusted host producer: use the very plan read by this adapter, not a
     /// reconstructed plan supplied by a model. The existing CPU executor
     /// still owns stop/reap, fresh consent, time and settlement; raw observed
@@ -916,6 +935,13 @@ mod tests{
         assert!(plan.receipt_binding(&a,2).is_none());
         let unbound:LeasedRepositoryPlan=serde_json::from_value(s.transport.data.clone()).unwrap();
         assert!(unbound.receipt_binding(&a,1).is_none());
+        assert!(s.repository_cpu_time_binding(&a,1,&plan,&mut local).is_ok());
+        assert!(s.repository_cpu_time_binding(&a,1,&unbound,&mut local).is_err());
+        assert!(s.repository_cpu_time_binding(&a,2,&plan,&mut local).is_err());
+        local.deny_at=local.reads+1;
+        assert!(s.repository_cpu_time_binding(&a,1,&plan,&mut local).is_err());
+        local.deny_at=0;
+        // Same trusted plan; ordinary binding must never be fetched.
         assert_eq!(s.transport.reads.get(),2);
         local.grant.scope.epoch+=1;
         assert!(matches!(s.read_repository_plan(&a,1,&mut local),Err(CpuBindingFailure::Authority)));
