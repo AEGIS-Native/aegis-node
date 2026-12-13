@@ -44,12 +44,20 @@ pub fn execute_held_accounted(
     if now==0||deadline<=now{return Err(RunError::Binding(crate::hub_binding::BindingDeny::Stale));}
     let p=|budget|ProfiledBudget{profile:CPU_TIME_US_V1,budget};
     device.begin_held_claim(key,a.clone(),&offer,&grant,p(a.reservation),p(grant.owner_limit),observed,enforced,now)?;
-    match execute(&a,now,deadline){
+    // The durable reservation includes fsync and rename, which can block.
+    // Recheck the original deadline AFTER that commit, before invoking any
+    // worker. An exact never-started attempt is terminal, not refundable.
+    let launch_at=clock();
+    if launch_at<now||launch_at>=deadline{
+        device.confirm_stopped(&a)?;
+        return Ok(CpuProgress::Interrupted);
+    }
+    match execute(&a,launch_at,deadline){
         CpuWorkerResult::Uncertain=>Ok(CpuProgress::Uncertain),
         CpuWorkerResult::ProvenStopped=>{device.confirm_stopped(&a)?;Ok(CpuProgress::Interrupted)}
         CpuWorkerResult::Completed{digest,used_cpu_us}=>{
             let finished=clock();
-            if finished<now||finished>=deadline||used_cpu_us==0||
+            if finished<launch_at||finished>=deadline||used_cpu_us==0||
                 used_cpu_us>a.reservation.compute_units||digest==[0;32]{
                 device.confirm_stopped(&a)?;return Ok(CpuProgress::Interrupted);
             }
