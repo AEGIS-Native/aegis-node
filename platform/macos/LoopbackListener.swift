@@ -71,25 +71,41 @@ final class LoopbackListener {
 
     private func handle(_ connection: NWConnection) {
         connection.start(queue: queue)
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, _ in
-            let head = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            let lines = head.components(separatedBy: "\r\n")
-            let first = lines.first?.split(separator: " ", omittingEmptySubsequences: true).map(String.init) ?? []
-            let host = lines.dropFirst().first { $0.lowercased().hasPrefix("host:") }.map { $0.dropFirst(5).trimmingCharacters(in: .whitespaces) } ?? ""
-            let hostOk = host == "127.0.0.1:" + String(self.port)
-            let target = first.count == 3 && first[0] == "GET" ? first[1] : ""
-            let path = target.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
-            let states = (URLComponents(string: "http://127.0.0.1" + target)?.queryItems ?? []).filter { $0.name == "state" }.map { $0.value ?? "" }
-            let stateOk = self.armedState != nil && states.count == 1 && PairingCore.sameText(states[0], self.armedState!)
-            let accept = hostOk && path == PairingCore.returnPath && stateOk && !self.finished && self.delivered == nil
-            let body = accept ? "Return received. Go back to the Aegis node app; it shows the result." : "Not found."
-            let reply = "HTTP/1.1 " + (accept ? "200 OK" : "404 Not Found") + "\r\ncontent-type: text/plain; charset=utf-8\r\ncache-control: no-store\r\nreferrer-policy: no-referrer\r\nconnection: close\r\ncontent-length: " + String(body.utf8.count) + "\r\n\r\n" + body
-            connection.send(content: Data(reply.utf8), completion: .contentProcessed { _ in connection.cancel() })
-            if accept {
-                self.delivered = target
-                if let waiting = self.waiter { self.waiter = nil; waiting.resume(returning: target) }
-                self.shutdown()
+        // Bound the whole header read, not each TCP fragment. No retry or
+        // permission change. A slow/invalid request cannot consume the return.
+        let deadline = DispatchTime.now() + 5
+        queue.asyncAfter(deadline: deadline) { connection.cancel() }
+        receiveHead(connection, head: LoopbackRequestHead(), deadline: deadline)
+    }
+
+    private func receiveHead(_ connection: NWConnection, head: LoopbackRequestHead, deadline: DispatchTime) {
+        guard !finished, DispatchTime.now() < deadline, head.remaining > 0 else { connection.cancel(); return }
+        connection.receive(minimumIncompleteLength: 1, maximumLength: head.remaining) { data, _, complete, error in
+            guard !self.finished, DispatchTime.now() < deadline, error == nil,
+                  let data, !data.isEmpty else { connection.cancel(); return }
+            var next = head
+            switch next.append(data, port: self.port) {
+            case .pending:
+                if complete { self.answer(connection, target: "") }
+                else { self.receiveHead(connection, head: next, deadline: deadline) }
+            case .rejected: self.answer(connection, target: "")
+            case .target(let target): self.answer(connection, target: target)
             }
+        }
+    }
+
+    private func answer(_ connection: NWConnection, target: String) {
+        let path = target.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
+        let states = (URLComponents(string: "http://127.0.0.1" + target)?.queryItems ?? []).filter { $0.name == "state" }.map { $0.value ?? "" }
+        let stateOk = armedState != nil && states.count == 1 && PairingCore.sameText(states[0], armedState!)
+        let accept = path == PairingCore.returnPath && stateOk && !finished && delivered == nil
+        let body = accept ? "Return received. Go back to the Aegis node app; it shows the result." : "Not found."
+        let reply = "HTTP/1.1 " + (accept ? "200 OK" : "404 Not Found") + "\r\ncontent-type: text/plain; charset=utf-8\r\ncache-control: no-store\r\nreferrer-policy: no-referrer\r\nconnection: close\r\ncontent-length: " + String(body.utf8.count) + "\r\n\r\n" + body
+        connection.send(content: Data(reply.utf8), completion: .contentProcessed { _ in connection.cancel() })
+        if accept {
+            delivered = target
+            if let waiting = waiter { waiter = nil; waiting.resume(returning: target) }
+            shutdown()
         }
     }
 }
