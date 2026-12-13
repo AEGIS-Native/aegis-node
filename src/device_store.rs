@@ -630,6 +630,27 @@ impl CpuTimeDevice{
         if now<w.last_now_ms||now<w.starts_at_ms{return Err(StoreError::Device(DeviceDeny::ClockRegression));}
         Ok(w.leases.values().any(|c|Self::proven_stopped(c)&&c.scope.expires_at_ms>now))
     }
+    /// Preserve the exact original committed allocation under the same lock.
+    /// Both unused and reconciled rollover must keep prior policy evidence.
+    /// This never mutates the active state or replaces an existing archive.
+    fn archive_current_allocation(&self)->Result<()>{
+        self.0.ready()?;
+        let w=&self.0.window;
+        let deny=||StoreError::RecoveryRequired;
+        let archive=self.0.dir.join(format!("cpu-window-{}-{}.state",w.starts_at_ms,w.expires_at_ms));
+        let original=encode(w,true,&self.0.cpu_usage)?;
+        let state=self.0.dir.join("device.state");
+        if !private_regular(&state)?{return Err(deny());}
+        let mut existing=Vec::new();File::open(&state)?.take((MAX_BYTES+1) as u64).read_to_end(&mut existing)?;
+        if original!=existing{return Err(StoreError::Corrupt);}
+        // Atomic hard link of the committed immutable inode under the same
+        // exclusive lock. If a crash left the link, only exact bytes may resume.
+        if !private_regular(&archive)?{fs::hard_link(&state,&archive)?;}
+        let mut archived=Vec::new();File::open(&archive)?.take((MAX_BYTES+1) as u64).read_to_end(&mut archived)?;
+        if archived!=original{return Err(StoreError::Corrupt);}
+        File::open(&archive)?.sync_all()?;File::open(&self.0.dir)?.sync_all()?;
+        Ok(())
+    }
     /// Same owner allocation, new nonoverlapping period, no historical work.
     /// The caller supplies fresh authorized policy and trusted time. A used
     /// window requires receipt-aware reconciliation, never this shortcut.
@@ -651,6 +672,7 @@ impl CpuTimeDevice{
         }
         let mut next=DeviceWindow::new(node.to_owned(),Budget{compute_units:daily,ai_tokens:0},start,end,w.max_leases).map_err(StoreError::Device)?;
         next.last_now_ms=now;
+        self.archive_current_allocation()?;
         self.0.window=next;
         self.0.persist()
     }
@@ -680,18 +702,7 @@ impl CpuTimeDevice{
         for c in &current{if self.recovery_path(c)?.is_none(){return Err(deny());}}
         let retired=w.leases.values().filter(|c|c.scope.expires_at_ms>w.starts_at_ms).count();
         let slots=w.max_leases.checked_add(retired).ok_or_else(deny)?;
-        let archive=self.0.dir.join(format!("cpu-window-{}-{}.state",w.starts_at_ms,w.expires_at_ms));
-        let original=encode(w,true,&self.0.cpu_usage)?;
-        let state=self.0.dir.join("device.state");
-        if !private_regular(&state)?{return Err(deny());}
-        let mut existing=Vec::new();File::open(&state)?.take((MAX_BYTES+1) as u64).read_to_end(&mut existing)?;
-        if original!=existing{return Err(StoreError::Corrupt);}
-        // Atomic hard link of the committed immutable inode under the same
-        // exclusive lock. If a crash left the link, only exact bytes may resume.
-        if !private_regular(&archive)?{fs::hard_link(&state,&archive)?;}
-        let mut archived=Vec::new();File::open(&archive)?.take((MAX_BYTES+1) as u64).read_to_end(&mut archived)?;
-        if archived!=original{return Err(StoreError::Corrupt);}
-        File::open(&archive)?.sync_all()?;File::open(&self.0.dir)?.sync_all()?;
+        self.archive_current_allocation()?;
         let w=&mut self.0.window;
         w.starts_at_ms=start;w.expires_at_ms=end;w.last_now_ms=now;
         w.remaining=Budget{compute_units:daily,ai_tokens:0};w.compute_sample=Sample::default();w.max_leases=slots;
@@ -900,6 +911,49 @@ mod tests{
         let legacy=Temp::new();drop(DurableDevice::create(&legacy.0,w()).unwrap());
         assert!(CpuTimeDevice::open(&legacy.0).is_err());
     }
+    #[test] fn cpu_supervisor_rechecks_deadline_after_durable_reservation(){
+        use crate::cpu_supervisor::{execute_held_accounted,CpuProgress,CpuWorkerResult};
+        // Simulated time passage across the REAL locked snapshot commit.
+        // No worker process, network, fabricated remote receipt or refund.
+        for measured in [false,true] {
+            for (launch,finish,should_launch,should_complete) in [
+                (0,None,false,false),(101,None,false,false),
+                (110,None,false,false),(111,None,false,false),
+                (103,Some(102),true,false),(103,Some(110),true,false),
+                (103,Some(104),true,true),(109,Some(109),true,true),
+            ] {
+                let t=Temp::new();let(mut a,_o,mut g,mut r)=fixture();
+                a.reservation=b(20,0);g.required=a.reservation;
+                g.owner_limit=b(100,0);r.ai=None;
+                let p=|budget|ProfiledBudget{profile:CPU_TIME_US_V1,budget};
+                let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:r};
+                let binding=crate::hub_binding::HubBinding{issue_id:"m".into(),agent_id:"a".into(),
+                    lease_id:"l".into(),policy_revision:1,required:a.reservation,
+                    checked_at_ms:101,expires_at_ms:a.scope.expires_at_ms};
+                let mut s=CpuTimeDevice::create(&t.0,"node".into(),p(b(100,0)),100,1000,10).unwrap();
+                s.hold_claim(ClaimHold{key:"task-1".into(),mission:"m".into(),agent:"a".into(),
+                    policy_revision:1,required:a.reservation},p(a.reservation),p(g.owner_limit),sample,sample,101).unwrap();
+                let mut times=std::iter::once(102).chain(std::iter::once(launch)).chain(finish);
+                let mut calls=0;
+                let result=execute_held_accounted(&mut s,"task-1",a.clone(),&binding,&g,
+                    sample,sample,110,100,measured,||times.next().expect("unexpected clock read"),
+                    |actual,at,deadline|{
+                        calls+=1;
+                        assert_eq!(actual,&a);assert_eq!(at,launch);assert_eq!(deadline,110);
+                        CpuWorkerResult::Completed{digest:[1;32],used_cpu_us:7}
+                    }).unwrap();
+                assert_eq!(calls,usize::from(should_launch));
+                assert!(times.next().is_none());
+                assert_eq!(matches!(result,CpuProgress::Candidate(_)),should_complete);
+                if !should_complete{assert_eq!(result,CpuProgress::Interrupted);}
+                drop(s);
+                let s=CpuTimeDevice::open(&t.0).unwrap();
+                assert!(s.pending_claim().is_none());assert!(s.unresolved().is_empty());
+                assert_eq!(s.candidate("l").unwrap().is_some(),should_complete);
+                assert_eq!(s.remaining_cpu_us(),if measured&&should_complete{93}else{80});
+            }
+        }
+    }
     #[test] fn profiled_running_crash_keeps_charge_and_requires_exact_reap(){
         let t=Temp::new();let(mut a,mut o,mut g,mut r)=fixture();
         a.reservation=b(20,0);o.required=a.reservation;g.required=a.reservation;g.owner_limit=b(100,0);r.ai=None;
@@ -1052,7 +1106,9 @@ mod tests{
             assert!(s.renew_unused_allocation(node,start,end,cap,now).is_err());
         }
         assert!(s.matches_allocated_day(100,200,100));
+        let old=fs::read(t.0.join("device.state")).unwrap();
         s.renew_unused_allocation("node",200,300,100,210).unwrap();
+        assert_eq!(fs::read(t.0.join("cpu-window-100-200.state")).unwrap(),old);
         drop(s);
         let s=CpuTimeDevice::open(&t.0).unwrap();
         assert!(s.matches_allocated_day(200,300,100));
@@ -1091,9 +1147,48 @@ mod tests{
         let mut s=CpuTimeDevice::create(&t.0,"node".into(),p,100,200,8).unwrap();
         assert!(s.renew_unused_allocation_policy("node",100,200,200,150,true).is_err());
         assert!(s.renew_unused_allocation_policy("node",200,300,200,200,false).is_err());
+        let original=fs::read(t.0.join("device.state")).unwrap();
         s.renew_unused_allocation_policy("node",200,300,200,200,true).unwrap();
-        drop(s);let s=CpuTimeDevice::open(&t.0).unwrap();
+        let second=fs::read(t.0.join("device.state")).unwrap();
+        assert_ne!(original,second);
+        assert_eq!(fs::read(t.0.join("cpu-window-100-200.state")).unwrap(),original);
+        drop(s);let mut s=CpuTimeDevice::open(&t.0).unwrap();
         assert!(s.matches_allocated_day(200,300,200));
+        s.renew_unused_allocation_policy("node",300,400,50,300,true).unwrap();
+        drop(s);let s=CpuTimeDevice::open(&t.0).unwrap();
+        assert!(s.matches_allocated_day(300,400,50));
+        assert_eq!(fs::read(t.0.join("cpu-window-100-200.state")).unwrap(),original);
+        assert_eq!(fs::read(t.0.join("cpu-window-200-300.state")).unwrap(),second);
+    }
+    #[test] fn unused_rollover_resumes_exact_archive_but_never_overwrites_conflict(){
+        let p=ProfiledBudget{profile:CPU_TIME_US_V1,budget:b(100,0)};
+        for exact in [false,true]{
+            let t=Temp::new();
+            let mut s=CpuTimeDevice::create(&t.0,"node".into(),p,100,200,8).unwrap();
+            let state=t.0.join("device.state");
+            let archive=t.0.join("cpu-window-100-200.state");
+            let original=fs::read(&state).unwrap();
+            if exact{
+                // Simulate crash after the original archive link is published.
+                fs::hard_link(&state,&archive).unwrap();
+            }else{
+                let mut f=OpenOptions::new().write(true).create_new(true).mode(0o600).open(&archive).unwrap();
+                f.write_all(b"conflicting archive").unwrap();f.sync_all().unwrap();
+            }
+            let before=fs::read(&archive).unwrap();
+            drop(s);s=CpuTimeDevice::open(&t.0).unwrap();
+            let result=s.renew_unused_allocation_policy("node",200,300,200,200,true);
+            assert_eq!(result.is_ok(),exact);
+            assert_eq!(fs::read(&archive).unwrap(),before);
+            if !exact{
+                assert!(matches!(result,Err(StoreError::Corrupt)));
+                assert_eq!(fs::read(&state).unwrap(),original);
+                assert!(s.matches_allocated_day(100,200,100));
+            }
+            drop(s);let s=CpuTimeDevice::open(&t.0).unwrap();
+            if exact{assert!(s.matches_allocated_day(200,300,200));}
+            else{assert!(s.matches_allocated_day(100,200,100));}
+        }
     }
     #[test] fn previously_held_window_cannot_renew_even_after_proven_unstarted_release(){
         let t=Temp::new();
