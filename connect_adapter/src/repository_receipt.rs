@@ -128,6 +128,73 @@ mod tests{
         }
         fn sign_ed25519(&mut self,_:&[u8])->Result<[u8;64],()>{Err(())}
     }
+    // Explicit cross-language gate, not another production signer or
+    // worker. RFC8032 public test vector only; no installed key or network.
+    // Run once with the existing trusted Linux CI node executable and exact
+    // C05 canonical module supplied by the CI owner. No live lease implied.
+    #[cfg(target_os="linux")]
+    #[test]
+    #[ignore = "requires exact C05 module and Node.js in the cross-language CI fixture"]
+    fn real_repository_receipt_cross_language(){
+        use std::{io::Write,process::{Command,Stdio}};
+        use crate::node_enrollment::{EnrollmentBinding,Platform};
+        use crate::device_authority::DeviceIdentity;
+        fn node(script:&str,input:&[u8])->Vec<u8>{
+            let mut p=Command::new("node").args(["--input-type=module","-e",script])
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
+            p.stdin.take().unwrap().write_all(input).unwrap();
+            let out=p.wait_with_output().unwrap();assert!(out.status.success());out.stdout
+        }
+        const HASH:&str=r#"import {readFileSync} from 'node:fs';import {createHash} from 'node:crypto';process.stdout.write(createHash('sha256').update(readFileSync(0)).digest());"#;
+        const SIGN:&str=r#"import {readFileSync} from 'node:fs';import {createPrivateKey,sign} from 'node:crypto';const key=createPrivateKey({key:Buffer.from('302e020100300506032b6570042204209d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60','hex'),format:'der',type:'pkcs8'});process.stdout.write(sign(null,readFileSync(0),key));"#;
+        struct RealCrypto;
+        impl DeviceCrypto for RealCrypto{
+            fn public_key(&mut self)->Result<[u8;32],()>{let s="d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+                let mut b=[0;32];for i in 0..32{b[i]=u8::from_str_radix(&s[2*i..2*i+2],16).unwrap();}Ok(b)}
+            fn sha256(&mut self,b:&[u8])->Result<[u8;32],()>{node(HASH,b).try_into().map_err(|_|())}
+            fn sign_ed25519(&mut self,b:&[u8])->Result<[u8;64],()>{node(SIGN,b).try_into().map_err(|_|())}
+        }
+        let mut crypto=RealCrypto;
+        let scope=Scope{mission:"issue-fixture".into(),agent:format!("agt_{}","2".repeat(16)),
+            node:format!("nod_{}","3".repeat(16)),lease:"lease-fixture".into(),epoch:1,expires_at_ms:2000};
+        let a=Attempt{scope:scope.clone(),id:1,reservation:Budget{compute_units:100,ai_tokens:0}};
+        let binding=json!({"issue_id":scope.mission,"agent_id":scope.agent,"lease_id":scope.lease,
+            "policy_revision":2,"node_id":scope.node,"node_epoch":1});
+        let base="a".repeat(40);let tree="b".repeat(40);let pd="c".repeat(64);
+        let plan=RepositoryPlan{binding:&binding,repository_id:1,base_sha:&base,work_branch:"work",target_branch:"main",plan_digest:&pd};
+        let measured=MeasuredRepositoryTest{repository_id:1,base_sha:&base,work_branch:"work",target_branch:"main",plan_digest:&pd,
+            tested_tree:&tree,final_tree:&tree,exit:0,passed:1,failed:0,receipt_bytes:b"measured test output"};
+        let (bytes,result)=measured_repository_worker_result(&a,2,&plan,&measured,7,&mut crypto).unwrap();
+        let aegis_node_core::worker_contract::CpuWorkerResult::Completed{digest,..}=result else{panic!("not completed")};
+        let c=Candidate{attempt:a,policy_revision:Some(2),artifact_sha256:digest};
+        let receipt:Value=serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(receipt["test_receipt_sha256"],"fd7e8395a220812f71a8bb8d6839b052babbe6f095b3b369425133406726957e");
+        assert_eq!(canonical_measured_repository_receipt(&c,&plan,&measured,&receipt,&mut crypto).unwrap().0,bytes);
+        let public=crypto.public_key().unwrap();let fingerprint=crypto.sha256(&public).unwrap();
+        let enrolled=EnrollmentBinding{identity:DeviceIdentity{origin:"https://hub.example".into(),
+            owner:format!("own_{}","1".repeat(16)),agent:Some(scope.agent.clone()),node:scope.node.clone(),
+            key_generation:1,public_key_fingerprint:fingerprint},platform:Platform::Linux,
+            credential_id:format!("nodcred_{}","5".repeat(16)),public_key_b64:crate::node_pop::base64(&public),expires_at_ms:2000};
+        let signed=crate::node_pop::current_repository_receipt_proof(&mut crypto,&enrolled,&digest_hex(&digest),"original_return",1000).unwrap();
+        let wire=json!({"text":String::from_utf8(bytes).unwrap(),"sha256":digest_hex(&digest),
+            "public_key_b64":enrolled.public_key_b64,"proof":signed,"origin":enrolled.identity.origin,
+            "owner":enrolled.identity.owner,"agent":scope.agent,"node":scope.node,"credential_id":enrolled.credential_id,
+            "retry_key":"original_return"});
+        // Import the exact existing C05 byte validator, not a second copy of
+        // the schema. Use WebCrypto (same primitive as G2) to verify the
+        // actual Rust-built domain bytes and reject changed key/digest/retry.
+        const VERIFY:&str=r#"import {readFileSync} from 'node:fs';import {pathToFileURL} from 'node:url';
+import {createHash,webcrypto} from 'node:crypto';import assert from 'node:assert/strict';
+const v=JSON.parse(readFileSync(0,'utf8'));const {exactTestedRepositoryReceiptBytes}=await import(pathToFileURL(process.env.C05_RECEIPT_MODULE).href);
+const p=JSON.parse(v.text);assert.ok(exactTestedRepositoryReceiptBytes(v.text,p));assert.equal(createHash('sha256').update(v.text).digest('hex'),v.sha256);
+assert.equal(exactTestedRepositoryReceiptBytes(v.text+' ',p),null);
+const key=await webcrypto.subtle.importKey('raw',Buffer.from(v.public_key_b64,'base64'),{name:'Ed25519'},false,['verify']);
+const a=['aegis-node-repository-receipt/v1',v.origin,v.owner,v.agent,v.node,v.credential_id,v.proof.key_generation,v.sha256,v.retry_key,v.proof.issued_at_ms];
+const sig=Buffer.from(v.proof.signature_b64,'base64');const verify=msg=>webcrypto.subtle.verify('Ed25519',key,sig,new TextEncoder().encode(JSON.stringify(msg)));
+assert.equal(await verify(a),true);for(const [i,b] of [[0,'aegis-node-receipt/v1'],[7,'0'.repeat(64)],[8,'changed_return']]){const x=[...a];x[i]=b;assert.equal(await verify(x),false);}
+process.stdout.write('DR22_REAL_CROSS_LANGUAGE_PASS');"#;
+        assert_eq!(node(VERIFY,&serde_json::to_vec(&wire).unwrap()),b"DR22_REAL_CROSS_LANGUAGE_PASS");
+    }
     #[test]
     fn exact_current_receipt_only(){
         let budget=Budget{compute_units:100,ai_tokens:0};
