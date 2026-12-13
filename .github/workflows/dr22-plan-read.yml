@@ -1,0 +1,30 @@
+name: DR22 exact approved plan read fixture
+on:
+  push:
+    branches:
+      - aki/ops015-plan-read-299f561b
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d1989ded42c9b0b982d10618e27570ed57982be8
+          persist-credentials: false
+      - name: Exact source
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = d1989ded42c9b0b982d10618e27570ed57982be8
+          test -z "$(git status --porcelain)"
+          test "$(id -u)" != 0
+      - name: New pinned command fixture
+        run: cargo test --locked connect_transport::tests::repository_plan_read_is_pinned_and_fixed -- --exact
+      - name: New exact local grant fixture
+        working-directory: connect_adapter
+        run: cargo test --locked unix_runtime::tests::repository_plan_exact_local_grant_and_no_fallback -- --exact
+      - name: Verify source unchanged
+        run: test -z "$(git status --porcelain --untracked-files=no)"
