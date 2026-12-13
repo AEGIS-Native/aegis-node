@@ -63,6 +63,13 @@ where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64{
     let v:serde_json::Value=serde_json::from_slice(&raw).map_err(|_|EnrollError::Uncertain)?;
     if v["credential_record"]["key_prefix"].as_str()!=Some(prefix){return Err(EnrollError::Uncertain);}
     if crypto.public_key().map_err(|_|EnrollError::Uncertain)?!=public{return Err(EnrollError::Uncertain);}
+    // The final protected-key lookup may block. Never return an expired
+    // status receipt or move its original freshness timestamp forward.
+    let finished=clock();
+    if finished<received||
+        crate::device_authority::verified_status_deadline(&binding,&evidence,20_000,finished).is_none(){
+        return Err(EnrollError::Uncertain);
+    }
     Ok((binding,evidence))
 }
 #[cfg(test)]
@@ -103,6 +110,30 @@ mod tests{
                 Ok(serde_json::to_vec(&s).unwrap())
             }).unwrap();
         assert_eq!(b.identity.node,selection().node_id);assert_eq!(e.checked_at_ms,110);
+    }
+    #[test]fn recovery_checks_status_after_final_key_read_without_renewing_it(){
+        for platform in [Platform::Android,Platform::Macos]{
+            let(mut r,mut s)=fixture();
+            let label=match platform{Platform::Android=>"android",Platform::Macos=>"macos",_=>unreachable!()};
+            r["platform"]=json!(label);s["node"]["platform"]=json!(label);
+            for (expires,finished,accepted) in [
+                (200,112,true),(200,199,true),(200,200,false),
+                (200,201,false),(200,110,false),(200,0,false),
+                (30_000,20_109,true),(30_000,20_110,false),
+            ]{
+                r["expires_at_ms"]=json!(expires);
+                s["credential_record"]["expires_at"]=json!(expires);
+                let mut times=[109,110,111,finished].into_iter();
+                let result=recover_personal(&serde_json::to_vec(&r).unwrap(),platform,&selection(),
+                    &mut Crypto{changed:false},||times.next().expect("unexpected clock read"),
+                    |_,_|Ok(serde_json::to_vec(&s).unwrap()));
+                assert_eq!(result.is_ok(),accepted);
+                if let Ok((_,e))=result{
+                    assert_eq!(e.checked_at_ms,110);assert_eq!(e.expires_at_ms,expires);
+                }
+                assert!(times.next().is_none());
+            }
+        }
     }
     #[test]fn wrong_key_or_local_record_never_uses_bearer(){
         let(r,_)=fixture();
