@@ -39,6 +39,8 @@ impl SessionTransport for ConnectTransport{
     fn binding(&self,i:&str)->Reply{ConnectTransport::binding(self,i)}
     fn binding_within(&self,i:&str,t:Duration)->Reply{ConnectTransport::binding_within(self,i,t)}
     fn submit(&self,p:&Path)->Reply{ConnectTransport::submit(self,p)}
+    fn repository_proof_supported(&self)->bool{ConnectTransport::repository_proof_supported(self)}
+    fn submit_repository_attested(&self,p:&Path,proof:&[u8])->Reply{ConnectTransport::submit_repository_attested(self,p,proof)}
     fn recover(&self,p:&Path)->Reply{ConnectTransport::recover(self,p)}
     fn recover_attested(&self,p:&Path,proof:&[u8])->Reply{ConnectTransport::recover_attested(self,p,proof)}
     fn receipt_origin_matches(&self,origin:&str)->bool{ConnectTransport::receipt_origin_matches(self,origin)}
