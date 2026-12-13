@@ -146,14 +146,20 @@ internal object AndroidBackground {
         }
     }
     fun serviceFinished(c: Context, expected: BackgroundPolicy, reason: String?) = synchronized(lock) {
+        val p=prefs(c)
+        val completion=NodeLiveStatus.serviceCompletion(expected.generation,p.getLong("generation",0),
+            reason,p.getString("ui_state",null)==NodeUiState.BLOCKED.name,p.getString("blocked_reason",null))
+            ?: return@synchronized
         serviceActive = false
         foregroundConfirmed=false
-        if (read(c) == expected && reason != null) {
-            val p=prefs(c)
-            val detail=if(p.getString("ui_state",null)==NodeUiState.BLOCKED.name) p.getString("blocked_reason",null) else null
+        // read(c) is deliberately null after Pause. Preserve a subsequent
+        // uncertain/refused turn for this SAME generation, never overwrite
+        // a newer runner or silently show a successful pause after failure.
+        if (completion.blockedReason != null) {
             p.edit().putBoolean("enabled",false)
-                .putString("ui_state",NodeUiState.BLOCKED.name).putString("blocked_reason",detail ?: reason)
-                .remove("active_mission").remove("active_started_ms").commit()
+                .putString("ui_state",NodeUiState.BLOCKED.name).putString("blocked_reason",completion.blockedReason)
+                .remove("active_mission").remove("active_started_ms")
+                .remove("active_cpu_used_us").remove("active_cpu_reserved_us").commit()
         }
     }
     fun updateTurnState(

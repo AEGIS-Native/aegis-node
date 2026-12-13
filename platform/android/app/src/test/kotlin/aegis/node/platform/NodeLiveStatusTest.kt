@@ -65,6 +65,21 @@ class NodeLiveStatusTest {
         )
     }
 
+    @Test fun serviceCompletionPreservesFailureAcrossPauseAndRejectsOldRunner() {
+        val reason = "Turn refused or uncertain; reconcile before restart"
+        // Pause has already disabled the policy, but retains its generation.
+        assertEquals(reason, NodeLiveStatus.serviceCompletion(7,7,reason,false,null)?.blockedReason)
+        assertEquals(reason, NodeLiveStatus.serviceCompletion(7,7,reason,false,"old waiting reason")?.blockedReason)
+        assertEquals("Exact native refusal", NodeLiveStatus.serviceCompletion(7,7,reason,true,"Exact native refusal")?.blockedReason)
+        assertEquals(reason, NodeLiveStatus.serviceCompletion(7,7,reason,true," ")?.blockedReason)
+        val clean=NodeLiveStatus.serviceCompletion(7,7,null,false,null)
+        assertNotNull(clean);assertNull(clean?.blockedReason)
+        assertNull(NodeLiveStatus.serviceCompletion(6,7,reason,true,"old failure"))
+        assertNull(NodeLiveStatus.serviceCompletion(6,7,null,false,null))
+        assertNull(NodeLiveStatus.serviceCompletion(0,0,reason,false,null))
+        assertNull(NodeLiveStatus.serviceCompletion(-1,-1,reason,false,null))
+    }
+
     @Test fun blockedBadgeIncludesReason() {
         assertEquals("Blocked: low battery", NodeLiveStatus.badgeText(NodeUiState.BLOCKED, "low battery"))
         assertEquals("Waiting for work", NodeLiveStatus.badgeText(NodeUiState.WAITING, null))
