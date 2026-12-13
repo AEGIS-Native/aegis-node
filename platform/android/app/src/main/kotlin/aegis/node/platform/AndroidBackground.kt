@@ -425,19 +425,23 @@ internal object AndroidNativeTurn {
             // the policy generation. Bound OS sampling to avoid a 10ms Binder loop.
             var lastSample = sample
             var lastSampleAt = android.os.SystemClock.elapsedRealtime()
-            fun permitted(): Boolean {
-                return if (stop.get() || AndroidBackground.current(c) != policy) false
-                else {
+            fun permitted(): Boolean = activeTurnSafety(stop,
+                policyCurrent = { AndroidBackground.current(c) == policy },
+                refresh = {
                     val tick = android.os.SystemClock.elapsedRealtime()
-                    if (tick < lastSampleAt || tick - lastSampleAt >= 250) {
-                        val fresh = AndroidResources.read(c)
-                        lastSampleAt = tick
-                        if (fresh != null) lastSample = fresh
-                        else lastSample = lastSample.copy(thermalSafe = false, thermalMode = ThermalMode.UNAVAILABLE, thermalDuty = 0)
+                    if (tick < lastSampleAt) false
+                    else {
+                        if (tick - lastSampleAt >= 250) {
+                            val fresh = AndroidResources.read(c)
+                            lastSampleAt = tick
+                            if (fresh != null) lastSample = fresh
+                            else lastSample = lastSample.copy(thermalSafe = false, thermalMode = ThermalMode.UNAVAILABLE, thermalDuty = 0)
+                        }
+                        android.os.SystemClock.elapsedRealtime() >= tick
                     }
-                    policy.permits(lastSample, System.currentTimeMillis())
-                }
-            }
+                },
+                sampleSafe = { policy.permits(lastSample, System.currentTimeMillis()) }
+            )
             val host = AndroidEnrollmentHost(vault, transport, thermalDuty = {
                 if (!permitted()) 0 else {
                     // Called only by native probe/worker path, not idle discovery.
