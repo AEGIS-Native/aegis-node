@@ -18,7 +18,7 @@ pub struct DeviceIdentity {
     pub public_key_fingerprint:[u8;32],
 }
 impl DeviceIdentity {
-    fn valid(&self)->bool{
+    pub(crate) fn valid(&self)->bool{
         [&self.origin,&self.owner,&self.node].iter()
             .all(|s|!s.trim().is_empty()&&s.len()<=256)
             &&self.agent.as_ref().map_or(true,|s|!s.trim().is_empty()&&s.len()<=256)
