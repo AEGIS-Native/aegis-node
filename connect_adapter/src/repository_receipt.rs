@@ -15,7 +15,7 @@ pub(crate) struct RepositoryPlan<'a>{
 }
 /// Only the trusted test runner may provide these independently observed
 /// values; arbitrary artifact text or a claimed PR is not a measurement.
-pub(crate) struct MeasuredRepositoryTest<'a>{
+pub struct MeasuredRepositoryTest<'a>{
     // Observed by the trusted checkout/test boundary, not copied from the
     // requested plan or the submitted result. The target is resolved from
     // the authenticated plan, not inferred from the worktree branch.

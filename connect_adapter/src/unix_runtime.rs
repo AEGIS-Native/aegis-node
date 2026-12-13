@@ -57,6 +57,9 @@ pub struct LeasedRepositoryPlan {
     required:RepositoryBudget,checked_at:u64,expires_at:u64,
     repository:String,repository_id:u64,base_sha:String,target_branch:String,work_branch:String,
     plan_digest:String,node_execution_authorized:bool,publication_authorized:bool,
+    // Only the authenticated session read sets this; deserialization alone
+    // cannot bind a plan to a local node, epoch, reservation or attempt.
+    #[serde(skip)] validated_attempt:Option<Attempt>,
 }
 #[derive(Deserialize,Debug)]
 #[serde(deny_unknown_fields)]
@@ -69,6 +72,17 @@ impl LeasedRepositoryPlan{
     pub fn work_branch(&self)->&str{&self.work_branch}
     pub fn plan_digest(&self)->&str{&self.plan_digest}
     pub fn expires_at_ms(&self)->u64{self.expires_at}
+    fn receipt_binding(&self,a:&Attempt,revision:u64)->Option<serde_json::Value>{
+        if self.validated_attempt.as_ref()!=Some(a){return None;}
+        self.binding(a,revision)?;
+        let s=&a.scope;
+        Some(serde_json::json!({"issue_id":s.mission,"agent_id":s.agent,"lease_id":s.lease,
+            "policy_revision":revision,"node_id":s.node,"node_epoch":s.epoch}))
+    }
+    fn receipt_plan<'a>(&'a self,binding:&'a serde_json::Value)->crate::repository_receipt::RepositoryPlan<'a>{
+        crate::repository_receipt::RepositoryPlan{binding,repository_id:self.repository_id,base_sha:&self.base_sha,
+            work_branch:&self.work_branch,target_branch:&self.target_branch,plan_digest:&self.plan_digest}
+    }
     fn binding(&self,a:&Attempt,revision:u64)->Option<HubBinding>{
         let hex=|s:&str,n:usize|s.len()==n&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b));
         let name=|s:&str|!s.is_empty()&&s!="."&&s!=".."&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'));
@@ -298,7 +312,7 @@ impl<T:SessionTransport> ConnectSession<T>{
         if before>=deadline{return Err(CpuBindingFailure::Authority)}
         let reply=self.transport.repository_plan(&a.scope.mission,std::time::Duration::from_millis(deadline-before))
             .map_err(|_|CpuBindingFailure::Transport)?;
-        let plan:LeasedRepositoryPlan=decode(reply,"execution-binding",&self.handle).map_err(|_|CpuBindingFailure::Receipt)?;
+        let mut plan:LeasedRepositoryPlan=decode(reply,"execution-binding",&self.handle).map_err(|_|CpuBindingFailure::Receipt)?;
         let b=plan.binding(a,revision).ok_or(CpuBindingFailure::Receipt)?;
         let sample=local.now_ms();
         let current=local.current_cpu_time(a).ok_or(CpuBindingFailure::Authority)?;
@@ -309,7 +323,20 @@ impl<T:SessionTransport> ConnectSession<T>{
             return Err(CpuBindingFailure::Authority)
         }
         b.admission(&current,now,self.max_age_ms.min(30_000)).map_err(|_|CpuBindingFailure::Admission)?;
+        plan.validated_attempt=Some(a.clone());
         Ok(plan)
+    }
+    /// Trusted host producer: use the very plan read by this adapter, not a
+    /// reconstructed plan supplied by a model. The existing CPU executor
+    /// still owns stop/reap, fresh consent, time and settlement; raw observed
+    /// bytes must be retained by the independent measurement source.
+    pub fn prepare_repository_worker_result<C:crate::node_pop::DeviceCrypto>(
+        &self,a:&Attempt,revision:u64,plan:&LeasedRepositoryPlan,
+        measured:&crate::MeasuredRepositoryTest<'_>,used_cpu_us:u64,crypto:&mut C,
+    )->Option<(Vec<u8>,aegis_node_core::worker_contract::CpuWorkerResult)>{
+        if !self.transport.repository_proof_supported(){return None;}
+        let binding=plan.receipt_binding(a,revision)?;
+        crate::repository_receipt::measured_repository_worker_result(a,revision,&plan.receipt_plan(&binding),measured,used_cpu_us,crypto)
     }
     /// One existing OS trigger/tick, not a scheduling loop. Only a transient
     /// read failure can hold an existing exact worker until its original
@@ -386,6 +413,19 @@ impl<T:SessionTransport> ConnectSession<T>{
         let reply=store.dispatch_return_with_uses(&c.attempt.scope.lease,origin,&self.handle,key,content,c.artifact_sha256,
             self.max_age_ms,uses,|persisted|self.refresh_cpu_time(&persisted.attempt,revision,local),|path|self.transport.submit(path))??;
         receipt_for_profile(reply,&self.handle,c,uses,Some(aegis_node_core::admission::CPU_TIME_US_V1))
+    }
+    /// Trusted host consumer of the same authenticated plan and retained
+    /// measurement, after the existing CPU device settled the exact attempt.
+    /// No alternative submission, additional grant or unsigned fallback.
+    pub fn dispatch_leased_repository_cpu_time<A:LocalAuthority,C:crate::node_pop::DeviceCrypto>(
+        &self,store:&CpuTimeDevice,c:&Candidate,key:&str,plan:&LeasedRepositoryPlan,
+        measured:&crate::MeasuredRepositoryTest<'_>,receipt:&serde_json::Value,crypto:&mut C,uses:&[ArtifactUse],
+        enrolled:&crate::node_enrollment::EnrollmentBinding,status:&crate::node_enrollment::StatusEvidence,
+        status_age_ms:u64,local:&mut A,
+    )->Result<ReturnState,BridgeError>{
+        let revision=c.policy_revision.ok_or(BridgeError::Envelope)?;
+        let binding=plan.receipt_binding(&c.attempt,revision).ok_or(BridgeError::Envelope)?;
+        self.dispatch_tested_repository_cpu_time(store,c,key,&plan.receipt_plan(&binding),measured,receipt,crypto,uses,enrolled,status,status_age_ms,local)
     }
     /// DR22 uses the same persisted candidate and one-shot spool. A trusted
     /// transport must explicitly support the current proof contract; never
@@ -867,6 +907,15 @@ mod tests{
         let plan=s.read_repository_plan(&a,1,&mut local).unwrap();
         assert_eq!(plan.repository_id(),99);assert_eq!(plan.repository(),"owner/repo");
         assert_eq!(plan.work_branch(),"aegis/work/fixture");
+        let bound=plan.receipt_binding(&a,1).unwrap();
+        assert_eq!(bound["node_id"],a.scope.node);assert_eq!(bound["node_epoch"],a.scope.epoch);
+        let mut other=a.clone();other.scope.epoch+=1;
+        assert!(plan.receipt_binding(&other,1).is_none());
+        other=a.clone();other.id+=1;
+        assert!(plan.receipt_binding(&other,1).is_none());
+        assert!(plan.receipt_binding(&a,2).is_none());
+        let unbound:LeasedRepositoryPlan=serde_json::from_value(s.transport.data.clone()).unwrap();
+        assert!(unbound.receipt_binding(&a,1).is_none());
         assert_eq!(s.transport.reads.get(),2);
         local.grant.scope.epoch+=1;
         assert!(matches!(s.read_repository_plan(&a,1,&mut local),Err(CpuBindingFailure::Authority)));
