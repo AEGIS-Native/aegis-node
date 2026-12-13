@@ -17,6 +17,7 @@ pub trait SessionTransport {
     fn claim_cpu_time_bound(&self,_issue:&str,_key:&str,_agent:&str,_origin:&str)->Reply{Err(TransportError::Configuration)}
     fn claim_cpu_time_receipt_bound(&self,_issue:&str,_key:&str,_agent:&str,_origin:&str)->Reply{Err(TransportError::Configuration)}
     fn binding(&self,_issue:&str)->Reply{Err(TransportError::Configuration)}
+    fn repository_plan(&self,_issue:&str,_remaining:Duration)->Reply{Err(TransportError::Configuration)}
     fn binding_within(&self,_issue:&str,_remaining:Duration)->Reply{Err(TransportError::Configuration)}
     fn submit(&self,_candidate:&Path)->Reply{Err(TransportError::Configuration)}
     // Current repository proof is distinct from historical recovery. No
@@ -37,6 +38,7 @@ impl SessionTransport for ConnectTransport{
     fn claim_cpu_time_bound(&self,i:&str,k:&str,a:&str,o:&str)->Reply{ConnectTransport::claim_cpu_time_bound(self,i,k,a,o)}
     fn claim_cpu_time_receipt_bound(&self,i:&str,k:&str,a:&str,o:&str)->Reply{ConnectTransport::claim_cpu_time_receipt_bound(self,i,k,a,o)}
     fn binding(&self,i:&str)->Reply{ConnectTransport::binding(self,i)}
+    fn repository_plan(&self,i:&str,t:Duration)->Reply{ConnectTransport::repository_plan(self,i,t)}
     fn binding_within(&self,i:&str,t:Duration)->Reply{ConnectTransport::binding_within(self,i,t)}
     fn submit(&self,p:&Path)->Reply{ConnectTransport::submit(self,p)}
     fn repository_proof_supported(&self)->bool{ConnectTransport::repository_proof_supported(self)}

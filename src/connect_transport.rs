@@ -123,6 +123,15 @@ impl ConnectTransport{
         if !identifier(issue_id){return Err(TransportError::Configuration)}
         self.run("execution-binding",Some(issue_id),None,false)
     }
+    /// Read the exact approved repository plan via the existing pinned CLI.
+    /// This is a read, not a grant or a fallback to ordinary execution-binding.
+    pub fn repository_plan(&self,issue_id:&str,remaining:Duration)->Result<ConnectReply,TransportError>{
+        if !identifier(issue_id)||remaining.is_zero()||
+            !self.expected_origin.as_deref().is_some_and(|o|o.starts_with("https://")){
+            return Err(TransportError::Configuration);
+        }
+        self.run_words_within(&["execution-binding",issue_id,"--repository-plan"],None,remaining.min(self.timeout))
+    }
     /// Cap a read-only poll by the caller's original active-worker deadline.
     pub fn binding_within(&self,issue_id:&str,remaining:Duration)->Result<ConnectReply,TransportError>{
         if !identifier(issue_id)||remaining.is_zero(){return Err(TransportError::Configuration)}

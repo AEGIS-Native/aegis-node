@@ -49,6 +49,50 @@ impl WireBudget{
 #[serde(deny_unknown_fields)]
 struct WireBinding{issue_id:String,agent_id:String,lease_id:String,policy_revision:u64,
     required:WireBudget,checked_at:u64,expires_at:u64}
+/// Closed authenticated plan projection. No local grant or publication authority.
+#[derive(Deserialize,Debug)]
+#[serde(deny_unknown_fields)]
+pub struct LeasedRepositoryPlan {
+    state:String,issue_id:String,agent_id:String,lease_id:String,policy_revision:u64,
+    required:RepositoryBudget,checked_at:u64,expires_at:u64,
+    repository:String,repository_id:u64,base_sha:String,target_branch:String,work_branch:String,
+    plan_digest:String,node_execution_authorized:bool,publication_authorized:bool,
+}
+#[derive(Deserialize,Debug)]
+#[serde(deny_unknown_fields)]
+struct RepositoryBudget{compute_units:u64,ai_tokens:u64,profile:String}
+impl LeasedRepositoryPlan{
+    pub fn repository(&self)->&str{&self.repository}
+    pub fn repository_id(&self)->u64{self.repository_id}
+    pub fn base_sha(&self)->&str{&self.base_sha}
+    pub fn target_branch(&self)->&str{&self.target_branch}
+    pub fn work_branch(&self)->&str{&self.work_branch}
+    pub fn plan_digest(&self)->&str{&self.plan_digest}
+    pub fn expires_at_ms(&self)->u64{self.expires_at}
+    fn binding(&self,a:&Attempt,revision:u64)->Option<HubBinding>{
+        let hex=|s:&str,n:usize|s.len()==n&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b));
+        let name=|s:&str|!s.is_empty()&&s!="."&&s!=".."&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'));
+        let (owner,repo)=self.repository.split_once('/')?;
+        if self.state!="LEASE_BOUND_REPOSITORY_PLAN"||!name(owner)||!name(repo)||
+            self.node_execution_authorized||self.publication_authorized||
+            self.issue_id!=a.scope.mission||self.agent_id!=a.scope.agent||self.lease_id!=a.scope.lease||
+            !safe_id(&self.issue_id)||!safe_id(&self.agent_id)||!safe_id(&self.lease_id)||
+            revision==0||revision>JSON_SAFE_MAX||self.policy_revision!=revision||
+            self.repository_id==0||self.repository_id>JSON_SAFE_MAX||
+            !hex(&self.base_sha,40)||!hex(&self.plan_digest,64)||
+            !self.work_branch.starts_with("aegis/work/")||self.work_branch=="aegis/work/"||
+            self.target_branch==self.work_branch||
+            [&self.target_branch,&self.work_branch].iter().any(|s|s.is_empty()||s.len()>256||s.bytes().any(|b|b.is_ascii_control()||b.is_ascii_whitespace()))||
+            self.required.profile!=aegis_node_core::admission::CPU_TIME_US_V1||
+            self.required.ai_tokens!=0||a.reservation.ai_tokens!=0||
+            self.required.compute_units==0||self.required.compute_units>JSON_SAFE_MAX||
+            self.required.compute_units!=a.reservation.compute_units||
+            self.checked_at==0||self.checked_at>JSON_SAFE_MAX||self.expires_at>JSON_SAFE_MAX||
+            self.expires_at<=self.checked_at{return None;}
+        Some(HubBinding{issue_id:self.issue_id.clone(),agent_id:self.agent_id.clone(),lease_id:self.lease_id.clone(),
+            policy_revision:revision,required:a.reservation,checked_at_ms:self.checked_at,expires_at_ms:self.expires_at})
+    }
+}
 #[derive(Deserialize)]
 #[serde(tag="status",deny_unknown_fields)]
 enum WireReceipt{
@@ -235,6 +279,34 @@ impl<T:SessionTransport> ConnectSession<T>{
     /// No legacy LocalAuthority fallback or work admission here.
     pub fn cpu_time_binding<A:LocalAuthority>(&self,a:&Attempt,revision:u64,local:&mut A)->Option<(HubBinding,AdmissionGrant,u64)>{
         self.refresh_cpu_time(a,revision,local)
+    }
+    /// Read-only repository plan composition. Current CPU consent is
+    /// independently re-read after the network call. No worker starts here,
+    /// no grant is issued, and ordinary binding is never a fallback.
+    pub fn read_repository_plan<A:LocalAuthority>(&self,a:&Attempt,revision:u64,local:&mut A)
+        ->Result<LeasedRepositoryPlan,CpuBindingFailure>{
+        let sampled=local.now_ms();
+        let first=local.current_cpu_time(a).ok_or(CpuBindingFailure::Authority)?;
+        let before=local.now_ms();
+        if first.required.ai_tokens!=0||first.owner_limit.ai_tokens!=0||
+            !fresh_at(&first,sampled,before,local.observation_valid_until_ms()){
+            return Err(CpuBindingFailure::Authority);
+        }
+        let deadline=read_deadline(local,&first,a.scope.expires_at_ms);
+        if before>=deadline{return Err(CpuBindingFailure::Authority)}
+        let reply=self.transport.repository_plan(&a.scope.mission,std::time::Duration::from_millis(deadline-before))
+            .map_err(|_|CpuBindingFailure::Transport)?;
+        let plan:LeasedRepositoryPlan=decode(reply,"execution-binding",&self.handle).map_err(|_|CpuBindingFailure::Receipt)?;
+        let b=plan.binding(a,revision).ok_or(CpuBindingFailure::Receipt)?;
+        let sample=local.now_ms();
+        let current=local.current_cpu_time(a).ok_or(CpuBindingFailure::Authority)?;
+        let now=local.now_ms();
+        if now>=deadline||current.required.ai_tokens!=0||current.owner_limit.ai_tokens!=0||
+            !fresh_at(&current,sample,now,local.observation_valid_until_ms()){
+            return Err(CpuBindingFailure::Authority)
+        }
+        b.admission(&current,now,self.max_age_ms.min(30_000)).map_err(|_|CpuBindingFailure::Admission)?;
+        Ok(plan)
     }
     /// One existing OS trigger/tick, not a scheduling loop. Only a transient
     /// read failure can hold an existing exact worker until its original
