@@ -75,6 +75,34 @@ class BackgroundPolicyTest {
         assertFalse(noExtra.copy(minimumBattery=40).permits(safe,1001))
         assertFalse(noExtra.copy(requireCharging=true).permits(safe,1001))
     }
+    @Test fun incompleteResourceReadRequalifiesThermalAndBattery() {
+        val recovery = ResourceRecovery()
+        fun read(t:Long, percent:Int=30) = recovery.observe { thermal, battery ->
+            Pair(thermal.update(0,410,false,t),battery.update(percent,false))
+        }
+        for (t in 0L..59000L step 1000) assertEquals(ThermalMode.STOP,read(t)?.first)
+        assertEquals(Pair(ThermalMode.NORMAL,true),read(60000))
+        assertEquals(Pair(ThermalMode.NORMAL,true),read(61000,25))
+        // A failure after BOTH latches were updated still invalidates both.
+        assertNull(recovery.observe<Unit> { thermal,battery ->
+            thermal.update(0,410,false,62000); battery.update(90,false); null
+        })
+        assertEquals(Pair(ThermalMode.STOP,false),read(63000,25))
+        // AC in the existing battery rule does not erase the low latch.
+        assertEquals(Pair(ThermalMode.STOP,true),read(64000,30))
+        for(t in 65000L..122000L step 1000) assertEquals(ThermalMode.STOP,read(t)?.first)
+        assertEquals(Pair(ThermalMode.NORMAL,true),read(123000))
+        try {
+            recovery.observe<Unit> { _,_ -> throw IllegalStateException("fixture") }
+            fail("fixture exception expected")
+        } catch (_: IllegalStateException) { }
+        assertEquals(Pair(ThermalMode.STOP,false),read(124000,29))
+        // An incomplete read partway through cooling resets the whole interval.
+        for(t in 125000L..150000L step 1000) assertEquals(ThermalMode.STOP,read(t)?.first)
+        assertNull(recovery.observe<Unit> { _,_ -> null })
+        for(t in 151000L..210000L step 1000) assertEquals(ThermalMode.STOP,read(t)?.first)
+        assertEquals(Pair(ThermalMode.NORMAL,true),read(211000))
+    }
     @Test fun missingStaleAndClockRegressionFailClosed() {
         assertEquals(BackgroundObservation.UNAVAILABLE,observeBackground(p,null,1001))
         assertEquals(BackgroundObservation.UNAVAILABLE,observeBackground(p,sample,6000))
