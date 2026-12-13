@@ -31,6 +31,7 @@ internal class ThermalRecovery(private val limits: ThermalLimits = ThermalLimits
     private var stopped = true
     private var coolSince: Long? = null
     private var last: Long? = null
+    fun invalidate() { stopped = true; coolSince = null; last = null }
     fun update(os: Int?, temp: Int?, overheat: Boolean, elapsedMs: Long): ThermalMode {
         val raw = thermalMode(os, temp, overheat, limits)
         val previous = last
@@ -59,6 +60,26 @@ internal class BatteryRecovery {
         if (percent <= 20) low = true
         else if (percent >= 30) low = false
         return charging || !low
+    }
+}
+/** Commit recovery state only for a complete resource observation.
+ * A failed/aborted read must not carry earlier safe state into the next read.
+ * Reuse the existing thermal and battery latches; no new timer or authority. */
+internal class ResourceRecovery {
+    private val thermal = ThermalRecovery()
+    private val battery = BatteryRecovery()
+    fun <T: Any> observe(read: (ThermalRecovery, BatteryRecovery) -> T?): T? {
+        var complete = false
+        try {
+            val result = read(thermal, battery) ?: return null
+            complete = true
+            return result
+        } finally {
+            if (!complete) {
+                thermal.invalidate()
+                battery.update(null, false)
+            }
+        }
     }
 }
 internal const val NO_OWNER_BATTERY_LIMIT = -1
@@ -95,17 +116,17 @@ data class AndroidResourceSample(
 }
 
 object AndroidResources {
-    private val recovery = ThermalRecovery()
-    private val batteryRecovery = BatteryRecovery()
-    @Synchronized fun read(context: Context): AndroidResourceSample? {
-        return try {
+    private val recovery = ResourceRecovery()
+    @Synchronized fun read(context: Context): AndroidResourceSample? =
+        recovery.observe { thermalRecovery, batteryRecovery ->
+        try {
             val now = System.currentTimeMillis()
-            if (now !in 1..9007199254740991L) return null
-            val power = context.getSystemService(PowerManager::class.java) ?: return null
-            val battery = context.getSystemService(BatteryManager::class.java) ?: return null
-            val activity = context.getSystemService(ActivityManager::class.java) ?: return null
+            if (now !in 1..9007199254740991L) return@observe null
+            val power = context.getSystemService(PowerManager::class.java) ?: return@observe null
+            val battery = context.getSystemService(BatteryManager::class.java) ?: return@observe null
+            val activity = context.getSystemService(ActivityManager::class.java) ?: return@observe null
             val percent = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-            if (percent !in 0..100) { batteryRecovery.update(null,false); return null }
+            if (percent !in 0..100) return@observe null
             val charging = battery.isCharging
             val batterySafe = batteryRecovery.update(percent,charging)
             val osStatus = if (Build.VERSION.SDK_INT >= 29) runCatching { power.currentThermalStatus }.getOrNull() else null
@@ -113,7 +134,7 @@ object AndroidResources {
             val batteryTenths = batteryIntent?.takeIf { it.hasExtra(BatteryManager.EXTRA_TEMPERATURE) }
                 ?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
             val overheat = batteryIntent?.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN) == BatteryManager.BATTERY_HEALTH_OVERHEAT
-            val mode = recovery.update(osStatus, batteryTenths, overheat, android.os.SystemClock.elapsedRealtime())
+            val mode = thermalRecovery.update(osStatus, batteryTenths, overheat, android.os.SystemClock.elapsedRealtime())
             val duty = when (mode) {
                 ThermalMode.NORMAL -> 100
                 ThermalMode.REDUCED -> if (batteryTenths != null && batteryTenths in 430..449) 25 else 50
@@ -122,9 +143,14 @@ object AndroidResources {
             val thermal = duty > 0
             val mem = ActivityManager.MemoryInfo()
             activity.getMemoryInfo(mem)
-            if (mem.availMem < 0 || mem.totalMem <= 0 || mem.availMem > mem.totalMem) return null
+            if (mem.availMem < 0 || mem.totalMem <= 0 || mem.availMem > mem.totalMem) return@observe null
+            val saver = power.isPowerSaveMode
+            val finished = System.currentTimeMillis()
+            // Same existing 5s observation bound: a partial/late read may
+            // not retain recovery evidence or supply a fresh positive sample.
+            if (finished < now || finished - now >= 5000 || finished > 9007199254740991L) return@observe null
             AndroidResourceSample(now, percent, charging, thermal,
-                power.isPowerSaveMode, mem.availMem, mem.lowMemory, mode, duty, batterySafe)
+                saver, mem.availMem, mem.lowMemory, mode, duty, batterySafe)
         } catch (_: Exception) { null }
     }
 }
