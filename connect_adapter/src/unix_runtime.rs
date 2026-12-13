@@ -444,14 +444,14 @@ impl<T:SessionTransport> ConnectSession<T>{
     )->Result<ReturnState,BridgeError>{
         let revision=c.policy_revision.ok_or(BridgeError::Envelope)?;
         let binding=plan.receipt_binding(&c.attempt,revision).ok_or(BridgeError::Envelope)?;
-        self.dispatch_tested_repository_cpu_time(store,c,key,&plan.receipt_plan(&binding),measured,receipt,crypto,uses,enrolled,status,status_age_ms,local)
+        self.dispatch_tested_repository_cpu_time(store,c,key,&plan.receipt_plan(&binding),plan.expires_at_ms(),measured,receipt,crypto,uses,enrolled,status,status_age_ms,local)
     }
     /// DR22 uses the same persisted candidate and one-shot spool. A trusted
     /// transport must explicitly support the current proof contract; never
     /// fall back to unsigned submit or historical recovery. Default OFF.
     pub(crate) fn dispatch_tested_repository_cpu_time<A:LocalAuthority,C:crate::node_pop::DeviceCrypto>(
         &self,store:&CpuTimeDevice,c:&Candidate,key:&str,
-        plan:&crate::repository_receipt::RepositoryPlan<'_>,
+        plan:&crate::repository_receipt::RepositoryPlan<'_>,plan_expires_at_ms:u64,
         measured:&crate::repository_receipt::MeasuredRepositoryTest<'_>,
         receipt:&serde_json::Value,crypto:&mut C,uses:&[ArtifactUse],
         enrolled:&crate::node_enrollment::EnrollmentBinding,status:&crate::node_enrollment::StatusEvidence,
@@ -465,6 +465,10 @@ impl<T:SessionTransport> ConnectSession<T>{
             identity.agent.as_deref()!=Some(scope.agent.as_str())||store.recovery_path(c)?.is_some(){
             return Err(BridgeError::Envelope);
         }
+        // The immutable admitted plan cannot be extended by a later generic lease refresh.
+        let deadline=plan_expires_at_ms.min(enrolled.expires_at_ms).min(scope.expires_at_ms);
+        let start=local.now_ms();
+        if start==0||deadline>JSON_SAFE_MAX||start>=deadline{return Err(BridgeError::Envelope);}
         let (saved,used)=store.candidate(&scope.lease)?.ok_or(BridgeError::Envelope)?;
         if &saved!=c||used==0||used>c.attempt.reservation.compute_units{return Err(BridgeError::Envelope);}
         let revision=c.policy_revision.ok_or(BridgeError::Envelope)?;
@@ -482,12 +486,13 @@ impl<T:SessionTransport> ConnectSession<T>{
             self.max_age_ms,uses,|persisted|{
                 if persisted!=c{return None;}
                 let (remote,grant,now)=self.refresh_cpu_time(&c.attempt,revision,local)?;
+                if !receipt_dispatch_current(start,now,deadline){return None;}
                 remote.prepare_return(c,&grant,digest,now,self.max_age_ms).ok()?;
                 crate::device_authority::verified_status_deadline(enrolled,status,status_age_ms,now)?;
                 if pre_fsync{pre_fsync=false;return Some((remote,grant,now));}
                 let signed=crate::node_pop::current_repository_receipt_proof(crypto,enrolled,&hex,key,now).ok()?;
                 let (latest,current,after)=self.refresh_cpu_time(&c.attempt,revision,local)?;
-                if !receipt_dispatch_current(now,after,enrolled.expires_at_ms){return None;}
+                if !receipt_dispatch_current(now,after,deadline){return None;}
                 crate::device_authority::verified_status_deadline(enrolled,status,status_age_ms,after)?;
                 latest.prepare_return(c,&current,digest,after,self.max_age_ms).ok()?;
                 let wire=serde_json::to_vec(&signed).ok()?;
@@ -1051,7 +1056,12 @@ mod tests{
         let status=crate::node_enrollment::StatusEvidence{checked_at_ms:100,expires_at_ms:300};
         let dispatch=|m:&MeasuredRepositoryTest<'_>,e:&crate::node_enrollment::EnrollmentBinding,
             crypto:&mut Crypto,local:&mut Local|s.dispatch_tested_repository_cpu_time(&store,&c,"original_return",
-                &plan,m,&receipt,crypto,&[],e,&status,100,local);
+                &plan,300,m,&receipt,crypto,&[],e,&status,100,local);
+        // Expiry of the original plan must deny before network, sign or send,
+        // even when the current lease and device enrollment are still valid.
+        assert!(s.dispatch_tested_repository_cpu_time(&store,&c,"original_return",
+            &plan,110,&measured,&receipt,&mut crypto,&[],&enrolled,&status,100,&mut local).is_err());
+        assert_eq!((transport.reads.get(),transport.sends.get(),crypto.signs),(0,0,0));
         assert!(dispatch(&measured,&enrolled,&mut crypto,&mut local).is_err());
         assert_eq!((transport.reads.get(),transport.sends.get(),crypto.signs),(0,0,0));
         measured.repository_id=1;
