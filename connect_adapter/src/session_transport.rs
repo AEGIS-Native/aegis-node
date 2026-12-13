@@ -19,6 +19,10 @@ pub trait SessionTransport {
     fn binding(&self,_issue:&str)->Reply{Err(TransportError::Configuration)}
     fn binding_within(&self,_issue:&str,_remaining:Duration)->Reply{Err(TransportError::Configuration)}
     fn submit(&self,_candidate:&Path)->Reply{Err(TransportError::Configuration)}
+    // Current repository proof is distinct from historical recovery. No
+    // installed transport advertises it until the Hub contract is agreed.
+    fn repository_proof_supported(&self)->bool{false}
+    fn submit_repository_attested(&self,_candidate:&Path,_proof:&[u8])->Reply{Err(TransportError::Configuration)}
     fn recover(&self,_candidate:&Path)->Reply{Err(TransportError::Configuration)}
     fn recover_attested(&self,_candidate:&Path,_proof:&[u8])->Reply{Err(TransportError::Configuration)}
     fn receipt_origin_matches(&self,_origin:&str)->bool{false}
@@ -47,6 +51,8 @@ mod tests{
     #[test]fn unimplemented_native_transport_denies_every_operation(){
         let t=Unavailable;
         let p=Path::new("unused");
+        assert!(!t.repository_proof_supported());
+        assert!(matches!(t.submit_repository_attested(p,b"{}"),Err(TransportError::Configuration)));
         for r in [t.resources(1,None),t.cpu_time_brief_bound("m","a","o"),
             t.claim("m","k"),t.claim_receipt("m","k"),t.claim_bound("m","k","a","o"),
             t.claim_receipt_bound("m","k","a","o"),t.claim_cpu_time_bound("m","k","a","o"),
