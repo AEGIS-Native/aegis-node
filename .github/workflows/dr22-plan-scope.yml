@@ -1,0 +1,28 @@
+name: DR22 exact local plan scope delta
+on:
+  push:
+    branches:
+      - aki/ops015-plan-scope-3f92b5af
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9d0d7d608bb94cb3bf6873e1e8876404d2aa1755
+          persist-credentials: false
+      - name: Exact source
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = 9d0d7d608bb94cb3bf6873e1e8876404d2aa1755
+          test -z "$(git status --porcelain)"
+          test "$(id -u)" != 0
+      - name: Changed exact local grant fixture only
+        working-directory: connect_adapter
+        run: cargo test --locked unix_runtime::tests::repository_plan_exact_local_grant_and_no_fallback -- --exact
+      - name: Verify source unchanged
+        run: test -z "$(git status --porcelain --untracked-files=no)"
