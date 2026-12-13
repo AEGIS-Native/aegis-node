@@ -1,0 +1,61 @@
+name: Hosted candidate (Node exact Linux)
+# Existing REX hosted candidate lane, Founder 2942. Linux only, no Mac or packaging.
+on:
+  push:
+    branches: ['aki/ops015-node-linux-ci-f8ff8e04']
+permissions:
+  contents: read
+concurrency:
+  group: node-ops015-f8ff8e04
+  cancel-in-progress: false
+jobs:
+  rust:
+    if: github.event.deleted == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c1eaf866f842e82f330f5f1323b4e6eff10a1c84
+          persist-credentials: false
+      - name: Exact source and protected fixture environment
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = c1eaf866f842e82f330f5f1323b4e6eff10a1c84
+          test "$(id -u)" != 0
+          test -z "$(git status --porcelain)"
+          umask 077
+          p="$(mktemp -d "$HOME/aegis-ops015.XXXXXXXX")"
+          mkdir -m 700 "$p/home" "$p/tmp"
+          printf 'RUSTUP_HOME=%s\nCARGO_HOME=%s\nHOME=%s\nTMPDIR=%s\n' "${RUSTUP_HOME:-$HOME/.rustup}" "${CARGO_HOME:-$HOME/.cargo}" "$p/home" "$p/tmp" >> "$GITHUB_ENV"
+          git rev-parse HEAD
+          rustc --version
+          cargo --version
+      - name: Measure exact source before tests
+        shell: bash
+        run: |
+          set -eu
+          git rev-parse 'HEAD^{tree}' > "$HOME/tested-tree"
+          printf 'REPO_TEST_BEGIN repository_id=%s commit=%s tree=%s\n' "$GITHUB_REPOSITORY_ID" "$(git rev-parse HEAD)" "$(cat "$HOME/tested-tree")"
+      - name: Node core tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked 2>&1 | tee "$HOME/node-core-test.log"
+      - name: Node adapter tests
+        working-directory: connect_adapter
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked 2>&1 | tee "$HOME/node-adapter-test.log"
+      - name: Verify measured source and test log digests
+        shell: bash
+        run: |
+          set -eu
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          test "$tree" = "$(cat "$HOME/tested-tree")"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          printf 'REPO_TEST_END repository_id=%s commit=%s tree=%s\n' "$GITHUB_REPOSITORY_ID" "$(git rev-parse HEAD)" "$tree"
+          sha256sum "$HOME/node-core-test.log" "$HOME/node-adapter-test.log"
+          grep 'test result:' "$HOME/node-core-test.log" "$HOME/node-adapter-test.log"
