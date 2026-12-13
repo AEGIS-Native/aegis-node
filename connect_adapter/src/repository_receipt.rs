@@ -1,7 +1,7 @@
 //! DR22 candidate receipt binding. Internal, default-off; no transport, launch,
 //! credential, publication, or new authority. Call only from the trusted
 //! owner runtime after independent repository measurement, never model text.
-use aegis_node_core::{Candidate,admission::JSON_SAFE_MAX};
+use aegis_node_core::{Attempt,Candidate,admission::JSON_SAFE_MAX};
 #[cfg(test)]
 use aegis_node_core::{admission::AdmissionGrant,hub_binding::HubBinding};
 use crate::node_pop::DeviceCrypto;
@@ -29,16 +29,14 @@ fn id(s:&str)->bool{!s.is_empty()&&s.encode_utf16().count()<=256&&
 fn hex(s:&str,n:usize)->bool{s.len()==n&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
 fn digest_hex(b:&[u8;32])->String{b.iter().map(|v|format!("{v:02x}")).collect()}
 
-/// Validate the C05 v1 schema against the exact persisted candidate, approved
-/// plan and independent test evidence. Return canonical bytes only; this
-/// never grants permission to publish. The existing durable dispatch still
-/// owns post-fsync authority refresh, single send and recovery.
-pub(crate) fn canonical_measured_repository_receipt<C:DeviceCrypto>(
-    candidate:&Candidate,plan:&RepositoryPlan<'_>,measured:&MeasuredRepositoryTest<'_>,
-    receipt:&Value,crypto:&mut C,
+/// Producer side of the exact C05 receipt: the trusted existing worker
+/// measures after its test process is reaped, before candidate settlement.
+/// No caller-supplied result, new execution permission or signature here.
+fn prepare_measured_repository_receipt<C:DeviceCrypto>(
+    attempt:&Attempt,revision:u64,plan:&RepositoryPlan<'_>,measured:&MeasuredRepositoryTest<'_>,
+    crypto:&mut C,
 )->Option<(Vec<u8>,[u8;32])>{
-    let scope=&candidate.attempt.scope;
-    let revision=candidate.policy_revision?;
+    let scope=&attempt.scope;
     if ![&scope.mission,&scope.agent,&scope.lease,&scope.node].iter().all(|s|id(s))||
         revision==0||revision>JSON_SAFE_MAX||scope.epoch==0||scope.epoch>JSON_SAFE_MAX||
         plan.repository_id==0||plan.repository_id>JSON_SAFE_MAX||
@@ -55,12 +53,6 @@ pub(crate) fn canonical_measured_repository_receipt<C:DeviceCrypto>(
     if plan.binding!=&exact_binding{return None;}
     let test_digest=crypto.sha256(measured.receipt_bytes).ok()?;
     if test_digest==[0;32]{return None;}
-    let expected=json!({"schema_version":1,"execution_binding":exact_binding,
-        "repository_id":plan.repository_id,"base_sha":plan.base_sha,"tree_sha":measured.tested_tree,
-        "work_branch":plan.work_branch,"target_branch":plan.target_branch,"plan_digest":plan.plan_digest,
-        "test_receipt_sha256":digest_hex(&test_digest),"test_status":"PASS","test_exit":0});
-    // Equality rejects unknown fields, altered scope and forged success.
-    if receipt!=&expected{return None;}
     // Explicit lexical field order, including nested binding, matches Hub
     // canonicalTestedRepositoryReceipt even if serde_json map features change.
     #[derive(serde::Serialize)]
@@ -78,8 +70,34 @@ pub(crate) fn canonical_measured_repository_receipt<C:DeviceCrypto>(
         target_branch:measured.target_branch,test_exit:0,test_receipt_sha256:&log_digest,
         test_status:"PASS",tree_sha:measured.tested_tree,work_branch:measured.work_branch}).ok()?;
     let artifact_digest=crypto.sha256(&canonical).ok()?;
-    if artifact_digest==[0;32]||artifact_digest!=candidate.artifact_sha256{return None;}
+    if artifact_digest==[0;32]{return None;}
     Some((canonical,artifact_digest))
+}
+
+/// Internal producer seam for the existing CPU supervisor. Only a trusted
+/// provider with exact stop/reap and CPU accounting can supply these inputs.
+/// The caller must retain the measured receipt bytes for the return boundary.
+/// Invalid evidence is NOT proof of a stopped worker; the existing provider
+/// remains responsible for deciding ProvenStopped versus Uncertain.
+pub(crate) fn measured_repository_worker_result<C:DeviceCrypto>(
+    attempt:&Attempt,revision:u64,plan:&RepositoryPlan<'_>,measured:&MeasuredRepositoryTest<'_>,
+    used_cpu_us:u64,crypto:&mut C,
+)->Option<(Vec<u8>,aegis_node_core::worker_contract::CpuWorkerResult)>{
+    if attempt.reservation.ai_tokens!=0||used_cpu_us==0||used_cpu_us>attempt.reservation.compute_units{return None;}
+    let (bytes,digest)=prepare_measured_repository_receipt(attempt,revision,plan,measured,crypto)?;
+    Some((bytes,aegis_node_core::worker_contract::CpuWorkerResult::Completed{digest,used_cpu_us}))
+}
+
+/// Consumer re-derives identical bytes from the retained trusted measurement
+/// and verifies the already settled candidate; never accepts model text as
+/// measurement or treats an earlier proof as a current grant.
+pub(crate) fn canonical_measured_repository_receipt<C:DeviceCrypto>(
+    candidate:&Candidate,plan:&RepositoryPlan<'_>,measured:&MeasuredRepositoryTest<'_>,
+    receipt:&Value,crypto:&mut C,
+)->Option<(Vec<u8>,[u8;32])>{
+    let (bytes,digest)=prepare_measured_repository_receipt(&candidate.attempt,candidate.policy_revision?,plan,measured,crypto)?;
+    if digest!=candidate.artifact_sha256||serde_json::from_slice::<Value>(&bytes).ok()?.ne(receipt){return None;}
+    Some((bytes,digest))
 }
 
 // Existing validation fixture and non-dispatch callers use the exact same
@@ -143,6 +161,13 @@ mod tests{
             let got=bind_tested_repository_receipt(&candidate,&plan,&m,&r,&mut Crypto,||Some((hub,grant,now)),30);
             assert_eq!(got.is_some(),case==0,"case {case}");
             if case==0{
+                let (produced,result)=measured_repository_worker_result(&candidate.attempt,2,&plan,&m,7,&mut Crypto).unwrap();
+                assert!(matches!(result,aegis_node_core::worker_contract::CpuWorkerResult::Completed{digest,used_cpu_us:7} if digest==candidate.artifact_sha256));
+                assert_eq!(got.as_ref(),Some(&produced));
+                for usage in [0,101]{assert!(measured_repository_worker_result(&candidate.attempt,2,&plan,&m,usage,&mut Crypto).is_none());}
+                let mut other=plan.binding.clone();other["node_epoch"]=json!(2);
+                let wrong=RepositoryPlan{binding:&other,..plan};
+                assert!(measured_repository_worker_result(&candidate.attempt,2,&wrong,&m,7,&mut Crypto).is_none());
                 let golden=format!(r#"{{"base_sha":"{}","execution_binding":{{"agent_id":"a","issue_id":"m","lease_id":"l","node_epoch":1,"node_id":"n","policy_revision":2}},"plan_digest":"{}","repository_id":1,"schema_version":1,"target_branch":"main","test_exit":0,"test_receipt_sha256":"{}","test_status":"PASS","tree_sha":"{}","work_branch":"work"}}"#,base,plan_digest,"07".repeat(32),tree);
                 assert_eq!(got.unwrap(),golden.into_bytes());
             }
