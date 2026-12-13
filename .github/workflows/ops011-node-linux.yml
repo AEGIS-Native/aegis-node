@@ -1,0 +1,39 @@
+name: Hosted candidate (Node exact Linux)
+# Existing REX hosted candidate lane, Founder 2942. Linux only, no Mac or packaging.
+on:
+  push:
+    branches: ['aki/ops015-node-linux-ci-629c029a']
+permissions:
+  contents: read
+concurrency:
+  group: node-ops015-629c029a
+  cancel-in-progress: false
+jobs:
+  rust:
+    if: github.event.deleted == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cf43e45784b6c4d88e8e488ec18aea45e42c666c
+          persist-credentials: false
+      - name: Exact source and protected fixture environment
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = cf43e45784b6c4d88e8e488ec18aea45e42c666c
+          test "$(id -u)" != 0
+          test -z "$(git status --porcelain)"
+          umask 077
+          p="$(mktemp -d "$HOME/aegis-ops015.XXXXXXXX")"
+          mkdir -m 700 "$p/home" "$p/tmp"
+          printf 'RUSTUP_HOME=%s\nCARGO_HOME=%s\nHOME=%s\nTMPDIR=%s\n' "${RUSTUP_HOME:-$HOME/.rustup}" "${CARGO_HOME:-$HOME/.cargo}" "$p/home" "$p/tmp" >> "$GITHUB_ENV"
+          git rev-parse HEAD
+          rustc --version
+          cargo --version
+      - name: Node core tests
+        run: cargo test --locked
+      - name: Node adapter tests
+        working-directory: connect_adapter
+        run: cargo test --locked
