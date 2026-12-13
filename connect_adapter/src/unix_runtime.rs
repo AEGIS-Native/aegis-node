@@ -288,7 +288,9 @@ impl<T:SessionTransport> ConnectSession<T>{
         let sampled=local.now_ms();
         let first=local.current_cpu_time(a).ok_or(CpuBindingFailure::Authority)?;
         let before=local.now_ms();
-        if first.required.ai_tokens!=0||first.owner_limit.ai_tokens!=0||
+        if !first.allowed||first.scope!=a.scope||first.policy_revision!=revision||first.required!=a.reservation||
+            first.owner_limit.compute_units<first.required.compute_units||
+            first.required.ai_tokens!=0||first.owner_limit.ai_tokens!=0||
             !fresh_at(&first,sampled,before,local.observation_valid_until_ms()){
             return Err(CpuBindingFailure::Authority);
         }
@@ -301,7 +303,8 @@ impl<T:SessionTransport> ConnectSession<T>{
         let sample=local.now_ms();
         let current=local.current_cpu_time(a).ok_or(CpuBindingFailure::Authority)?;
         let now=local.now_ms();
-        if now>=deadline||current.required.ai_tokens!=0||current.owner_limit.ai_tokens!=0||
+        if now>=deadline||current.scope!=a.scope||current.policy_revision!=revision||current.required!=a.reservation||
+            current.required.ai_tokens!=0||current.owner_limit.ai_tokens!=0||
             !fresh_at(&current,sample,now,local.observation_valid_until_ms()){
             return Err(CpuBindingFailure::Authority)
         }
@@ -864,6 +867,11 @@ mod tests{
         let plan=s.read_repository_plan(&a,1,&mut local).unwrap();
         assert_eq!(plan.repository_id(),99);assert_eq!(plan.repository(),"owner/repo");
         assert_eq!(plan.work_branch(),"aegis/work/fixture");
+        assert_eq!(s.transport.reads.get(),2);
+        local.grant.scope.epoch+=1;
+        assert!(matches!(s.read_repository_plan(&a,1,&mut local),Err(CpuBindingFailure::Authority)));
+        local.grant=grant.clone();local.grant.allowed=false;
+        assert!(matches!(s.read_repository_plan(&a,1,&mut local),Err(CpuBindingFailure::Authority)));
         assert_eq!(s.transport.reads.get(),2);
     }
     #[test]fn exact_cpu_read_preserves_private_visibility_and_typed_needs(){
