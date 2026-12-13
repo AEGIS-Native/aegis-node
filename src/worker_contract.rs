@@ -90,6 +90,18 @@ impl CpuExecutionWindow {
         safety_clear&&self.checked_at_ms<=now&&now<self.run_before_ms&&
             now<current_authority_before
     }
+    /// A slow local authority/safety read must not authorize the worker
+    /// at the earlier timestamp. A denied observation cannot revive a turn.
+    pub(crate) fn permits_safety_interval(self,starting:bool,last:u64,before:u64,after:u64,
+        current_authority_before:u64,safety_clear:bool)->bool{
+        if !safety_clear||before<last||after<before{return false;}
+        if starting{
+            self.permits_start(before)&&self.permits_start(after)&&after<current_authority_before
+        }else{
+            self.permits_running(before,current_authority_before,true)&&
+                self.permits_running(after,current_authority_before,true)
+        }
+    }
     pub(crate) fn run_before_ms(self)->u64{self.run_before_ms}
 }
 
@@ -111,6 +123,25 @@ mod cpu_execution_window_tests{
         assert!(!w.permits_running(2001,8000,false));
         assert!(!w.permits_running(1000,8000,true));
         assert!(!w.permits_running(7000,9000,true)); // refresh cannot extend original deadline
+    }
+    #[test]fn slow_safety_read_never_extends_launch_or_running_window(){
+        let w=CpuExecutionWindow::plan(20,sample(100),sample(50),8000,7000,1001).unwrap();
+        for (starting,last,before,after,authority,clear,want) in [
+            (true,1001,1001,1999,8000,true,true),
+            (true,1001,1999,2000,8000,true,false),
+            (true,1001,2000,2001,8000,true,false),
+            (true,1001,1002,1003,1003,true,false),
+            (true,1002,1001,1003,8000,true,false),
+            (true,1001,1003,1002,8000,true,false),
+            (true,1001,1002,1003,8000,false,false),
+            (false,1999,2000,2001,8000,true,true),
+            (false,2000,6998,6999,8000,true,true),
+            (false,2000,6999,7000,8000,true,false),
+            (false,2000,5500,5501,5501,true,false),
+            (false,2001,2000,2001,8000,true,false),
+            (false,2000,2002,2001,8000,true,false),
+            (false,2000,2001,2002,8000,false,false),
+        ]{assert_eq!(w.permits_safety_interval(starting,last,before,after,authority,clear),want);}
     }
     #[test]fn stale_unknown_underqualified_or_expired_authority_denied(){
         assert!(CpuExecutionWindow::plan(20,sample(100),sample(50),8000,7000,2000).is_none());

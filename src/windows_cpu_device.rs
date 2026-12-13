@@ -186,26 +186,38 @@ impl WindowsCpuDevice{
         // Recheck the deadline after persistence, before creating any process.
         let start=clock();
         let mut last=start;
-        let result=if !execution.permits_start(start)||!safe(){
-            CpuWorkerResult::ProvenStopped
-        }else{
-            crate::windows_job::native::run_fixed_candidate(image,a.reservation.compute_units,
-                deadline.saturating_sub(start).min(60_000),memory,qualification,start,|starting|{
-                    let at=clock();
-                    if at<last{return false;}
-                    last=at;
-                    let clear=safe();
-                    if starting{clear&&execution.permits_start(at)}
-                    else{execution.permits_running(at,authority_deadline,clear)}
-                })
+        let mut allowed=true;
+        let result={
+            let mut check=|starting:bool|{
+                if !allowed{return false;}
+                let before=clock();
+                // Check time before AND after the potentially blocking read.
+                if !execution.permits_safety_interval(starting,last,before,before,authority_deadline,true){
+                    allowed=false;return false;
+                }
+                let clear=safe();
+                let after=clock();
+                allowed=execution.permits_safety_interval(starting,last,before,after,authority_deadline,clear);
+                last=last.max(before).max(after);
+                allowed
+            };
+            let result=if !execution.permits_start(start)||!check(true){
+                CpuWorkerResult::ProvenStopped
+            }else{
+                crate::windows_job::native::run_fixed_candidate(image,a.reservation.compute_units,
+                    deadline.saturating_sub(start).min(60_000),memory,qualification,start,&mut check)
+            };
+            // Recheck after exact reap, before positive settlement. A stopped
+            // or expired invocation must not refund its unused reservation.
+            if matches!(result,CpuWorkerResult::Completed{..})&&!check(false){
+                CpuWorkerResult::ProvenStopped
+            }else{result}
         };
         let finished=clock();
-        // A regressed clock cannot produce a positive candidate, even
-        // after confirmed process exit. Preserve the original debit.
-        let result=if finished<last&&matches!(result,CpuWorkerResult::Completed{..}){
+        let result=if (!allowed||finished<last)&&matches!(result,CpuWorkerResult::Completed{..}){
             CpuWorkerResult::ProvenStopped
         }else{result};
-        self.settle_after_job(&a,result,now,deadline,finished)
+        self.settle_after_job(&a,result,start,deadline,finished)
     }
     // Exact external reconciliation only. No implicit release at expiry.
     pub(super) fn release_proven_unstarted_claim(&mut self,key:&str,now:u64)->Result<()>{

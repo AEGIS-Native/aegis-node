@@ -335,7 +335,9 @@ mod native{
         if identity.agent.as_deref()!=Some(selection.agent)||identity.owner!=selection.owner{return Err(EnrollError::Invalid);}
         let required=Budget{compute_units:selected.required_cpu_us,ai_tokens:0};
         let consent=source.current_cpu_time(selection.agent).ok_or(EnrollError::Invalid)?;
-        let window=check_consent(identity,selection.agent,&consent,now,20_000).ok_or(EnrollError::Invalid)?;
+        let checked=clock();
+        if checked<now||checked>=deadline||!stop_clear(){return Err(EnrollError::Invalid);}
+        let window=check_consent(identity,selection.agent,&consent,checked,20_000).ok_or(EnrollError::Invalid)?;
         if !window.allows(required){return Err(EnrollError::Invalid);}
         let limits=aegis_node_core::device::windows_runtime::FixedTurnLimits{
             owner_cpu_us:limits.owner_cpu_us.min(window.limit.compute_units),
@@ -357,10 +359,15 @@ mod native{
             origin:ORIGIN,handle,epoch:identity.key_generation,authority_deadline:deadline},
             &limits,hold,return_key,&mut wire,clock,||{
                 let at=clock();
-                wire_fence.clear()&&stop_clear()&&at<deadline&&at<limits.consent_expires_at_ms&&
-                source.current_cpu_time(selection.agent).and_then(|c|
-                    check_consent(identity,selection.agent,&c,at,20_000)).is_some_and(|c|c.allows(required))&&
-                power.check(power_policy,aegis_node_core::windows_power::observe()).is_ok()
+                if !wire_fence.clear()||!stop_clear()||at>=deadline||at>=limits.consent_expires_at_ms{return false;}
+                let Some(consent)=source.current_cpu_time(selection.agent)else{return false;};
+                if power.check(power_policy,aegis_node_core::windows_power::observe()).is_err(){return false;}
+                // A fresh source stamps its own read time. Compare against
+                // the end of the read, never the earlier caller timestamp.
+                let finished=clock();
+                finished>=at&&finished<deadline&&finished<limits.consent_expires_at_ms&&
+                check_consent(identity,selection.agent,&consent,finished,20_000).is_some_and(|c|c.allows(required))&&
+                wire_fence.clear()&&stop_clear()
             });
         Ok(result)
     }
