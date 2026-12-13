@@ -1,7 +1,9 @@
 //! DR22 candidate receipt binding. Internal, default-off; no transport, launch,
 //! credential, publication, or new authority. Call only from the trusted
 //! owner runtime after independent repository measurement, never model text.
-use aegis_node_core::{Candidate,admission::{AdmissionGrant,JSON_SAFE_MAX},hub_binding::HubBinding};
+use aegis_node_core::{Candidate,admission::JSON_SAFE_MAX};
+#[cfg(test)]
+use aegis_node_core::{admission::AdmissionGrant,hub_binding::HubBinding};
 use crate::node_pop::DeviceCrypto;
 use serde_json::{Value,json};
 
@@ -31,11 +33,10 @@ fn digest_hex(b:&[u8;32])->String{b.iter().map(|v|format!("{v:02x}")).collect()}
 /// plan and independent test evidence. Return canonical bytes only; this
 /// never grants permission to publish. The existing durable dispatch still
 /// owns post-fsync authority refresh, single send and recovery.
-pub(crate) fn bind_tested_repository_receipt<C:DeviceCrypto>(
+pub(crate) fn canonical_measured_repository_receipt<C:DeviceCrypto>(
     candidate:&Candidate,plan:&RepositoryPlan<'_>,measured:&MeasuredRepositoryTest<'_>,
     receipt:&Value,crypto:&mut C,
-    refresh:impl FnOnce()->Option<(HubBinding,AdmissionGrant,u64)>,max_age_ms:u64,
-)->Option<Vec<u8>>{
+)->Option<(Vec<u8>,[u8;32])>{
     let scope=&candidate.attempt.scope;
     let revision=candidate.policy_revision?;
     if ![&scope.mission,&scope.agent,&scope.lease,&scope.node].iter().all(|s|id(s))||
@@ -77,10 +78,22 @@ pub(crate) fn bind_tested_repository_receipt<C:DeviceCrypto>(
         target_branch:measured.target_branch,test_exit:0,test_receipt_sha256:&log_digest,
         test_status:"PASS",tree_sha:measured.tested_tree,work_branch:measured.work_branch}).ok()?;
     let artifact_digest=crypto.sha256(&canonical).ok()?;
-    // Sample both current grants only after hashing, and check the same
-    // candidate using the existing return gate; no historical proof suffices.
+    if artifact_digest==[0;32]||artifact_digest!=candidate.artifact_sha256{return None;}
+    Some((canonical,artifact_digest))
+}
+
+// Existing validation fixture and non-dispatch callers use the exact same
+// byte preparation and fresh return gate. The durable dispatcher itself
+// refreshes authority before and after fsync; do not add a third Hub read.
+#[cfg(test)]
+pub(crate) fn bind_tested_repository_receipt<C:DeviceCrypto>(
+    candidate:&Candidate,plan:&RepositoryPlan<'_>,measured:&MeasuredRepositoryTest<'_>,
+    receipt:&Value,crypto:&mut C,
+    refresh:impl FnOnce()->Option<(HubBinding,AdmissionGrant,u64)>,max_age_ms:u64,
+)->Option<Vec<u8>>{
+    let (canonical,digest)=canonical_measured_repository_receipt(candidate,plan,measured,receipt,crypto)?;
     let (binding,grant,now)=refresh()?;
-    binding.prepare_return(candidate,&grant,artifact_digest,now,max_age_ms).ok()?;
+    binding.prepare_return(candidate,&grant,digest,now,max_age_ms).ok()?;
     Some(canonical)
 }
 
