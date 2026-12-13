@@ -312,63 +312,59 @@ impl<T:SessionTransport> ConnectSession<T>{
             self.max_age_ms,uses,|persisted|self.refresh_cpu_time(&persisted.attempt,revision,local),|path|self.transport.submit(path))??;
         receipt_for_profile(reply,&self.handle,c,uses,Some(aegis_node_core::admission::CPU_TIME_US_V1))
     }
-    /// Internal DR22 handoff from an owner-trusted measurement provider.
-    /// This does not install such a provider, enroll a key, or grant repository
-    /// publication. Hub still denies repository plans until its authorized
-    /// current receipt route is enabled by the owners.
+    /// DR22 uses the same persisted candidate and one-shot spool. A trusted
+    /// transport must explicitly support the current proof contract; never
+    /// fall back to unsigned submit or historical recovery. Default OFF.
     pub(crate) fn dispatch_tested_repository_cpu_time<A:LocalAuthority,C:crate::node_pop::DeviceCrypto>(
-        &self,store:&CpuTimeDevice,c:&Candidate,origin:&str,key:&str,
-        plan:&crate::repository_receipt::RepositoryPlan<'_>,
-        measured:&crate::repository_receipt::MeasuredRepositoryTest<'_>,
-        receipt:&serde_json::Value,crypto:&mut C,uses:&[ArtifactUse],local:&mut A,
-    )->Result<ReturnState,BridgeError>{
-        if !self.transport.receipt_origin_matches(origin)||!store.unresolved().is_empty()||
-            store.node_id()!=c.attempt.scope.node{return Err(BridgeError::Envelope);}
-        let (saved,used)=store.candidate(&c.attempt.scope.lease)?.ok_or(BridgeError::Envelope)?;
-        if &saved!=c||used==0||used>c.attempt.reservation.compute_units{return Err(BridgeError::Envelope);}
-        let (canonical,_)=crate::repository_receipt::canonical_measured_repository_receipt(c,plan,measured,receipt,crypto)
-            .ok_or(BridgeError::Envelope)?;
-        let text=std::str::from_utf8(&canonical).map_err(|_|BridgeError::Envelope)?;
-        // One existing spool, same persisted digest and retry key, both
-        // current authority reads, same one-shot Connect submission fence.
-        self.dispatch_cpu_time(store,c,origin,key,text,uses,local)
-    }
-    /// Prepare a current repository proof only for the original persisted
-    /// measured candidate and enrolled device. This is an internal candidate
-    /// for the coordinated Hub verifier, NOT an enabled submission route.
-    /// The real signed transport must preserve the existing journal fence.
-    pub(crate) fn prepare_current_repository_proof<A:LocalAuthority,C:crate::node_pop::DeviceCrypto>(
         &self,store:&CpuTimeDevice,c:&Candidate,key:&str,
         plan:&crate::repository_receipt::RepositoryPlan<'_>,
         measured:&crate::repository_receipt::MeasuredRepositoryTest<'_>,
-        receipt:&serde_json::Value,crypto:&mut C,
+        receipt:&serde_json::Value,crypto:&mut C,uses:&[ArtifactUse],
         enrolled:&crate::node_enrollment::EnrollmentBinding,status:&crate::node_enrollment::StatusEvidence,
         status_age_ms:u64,local:&mut A,
-    )->Result<(Vec<u8>,serde_json::Value),BridgeError>{
+    )->Result<ReturnState,BridgeError>{
         let scope=&c.attempt.scope;
         let identity=&enrolled.identity;
-        if !self.transport.receipt_origin_matches(&identity.origin)||!store.unresolved().is_empty()||
-            store.node_id()!=scope.node||identity.node!=scope.node||
-            identity.agent.as_deref()!=Some(scope.agent.as_str())||
-            store.recovery_path(c)?.is_some(){return Err(BridgeError::Envelope);}
+        let origin=&identity.origin;
+        if !self.transport.repository_proof_supported()||!self.transport.receipt_origin_matches(origin)||
+            !store.unresolved().is_empty()||store.node_id()!=scope.node||identity.node!=scope.node||
+            identity.agent.as_deref()!=Some(scope.agent.as_str())||store.recovery_path(c)?.is_some(){
+            return Err(BridgeError::Envelope);
+        }
         let (saved,used)=store.candidate(&scope.lease)?.ok_or(BridgeError::Envelope)?;
         if &saved!=c||used==0||used>c.attempt.reservation.compute_units{return Err(BridgeError::Envelope);}
         let revision=c.policy_revision.ok_or(BridgeError::Envelope)?;
         let (bytes,digest)=crate::repository_receipt::canonical_measured_repository_receipt(c,plan,measured,receipt,crypto)
             .ok_or(BridgeError::Envelope)?;
-        let (remote,grant,now)=self.refresh_cpu_time(&c.attempt,revision,local).ok_or(BridgeError::Envelope)?;
-        remote.prepare_return(c,&grant,digest,now,self.max_age_ms).map_err(|_|BridgeError::Envelope)?;
-        crate::device_authority::verified_status_deadline(enrolled,status,status_age_ms,now).ok_or(BridgeError::Envelope)?;
+        let text=std::str::from_utf8(&bytes).map_err(|_|BridgeError::Envelope)?;
         let hex=digest.iter().map(|v|format!("{v:02x}")).collect::<String>();
-        let proof=crate::node_pop::current_repository_receipt_proof(crypto,enrolled,&hex,key,now)
-            .map_err(|_|BridgeError::Envelope)?;
-        // Signing may block; a refreshed grant and original status must
-        // still be valid. Never release a signature on revoked authority.
-        let (latest,current,after)=self.refresh_cpu_time(&c.attempt,revision,local).ok_or(BridgeError::Envelope)?;
-        if !receipt_dispatch_current(now,after,enrolled.expires_at_ms){return Err(BridgeError::Envelope);}
-        crate::device_authority::verified_status_deadline(enrolled,status,status_age_ms,after).ok_or(BridgeError::Envelope)?;
-        latest.prepare_return(c,&current,digest,after,self.max_age_ms).map_err(|_|BridgeError::Envelope)?;
-        Ok((bytes,proof))
+        let mut pre_fsync=true;
+        let proof=std::cell::RefCell::new(None::<Vec<u8>>);
+        // The existing store calls refresh before and after fsync. Sign only
+        // on the second call, then recheck current authority after signing.
+        // The store retains the sole intent/receipt fence and invokes send
+        // at most once. No signed bytes are released if any check fails.
+        let reply=store.dispatch_return_with_uses(&scope.lease,origin,&self.handle,key,text,digest,
+            self.max_age_ms,uses,|persisted|{
+                if persisted!=c{return None;}
+                let (remote,grant,now)=self.refresh_cpu_time(&c.attempt,revision,local)?;
+                remote.prepare_return(c,&grant,digest,now,self.max_age_ms).ok()?;
+                crate::device_authority::verified_status_deadline(enrolled,status,status_age_ms,now)?;
+                if pre_fsync{pre_fsync=false;return Some((remote,grant,now));}
+                let signed=crate::node_pop::current_repository_receipt_proof(crypto,enrolled,&hex,key,now).ok()?;
+                let (latest,current,after)=self.refresh_cpu_time(&c.attempt,revision,local)?;
+                if !receipt_dispatch_current(now,after,enrolled.expires_at_ms){return None;}
+                crate::device_authority::verified_status_deadline(enrolled,status,status_age_ms,after)?;
+                latest.prepare_return(c,&current,digest,after,self.max_age_ms).ok()?;
+                let wire=serde_json::to_vec(&signed).ok()?;
+                if wire.is_empty()||wire.len()>512{return None;}
+                *proof.borrow_mut()=Some(wire);
+                Some((latest,current,after))
+            },|path|{
+                let wire=proof.borrow_mut().take().ok_or(TransportError::Configuration)?;
+                self.transport.submit_repository_attested(path,&wire)
+            })??;
+        receipt_for_profile(reply,&self.handle,c,uses,Some(aegis_node_core::admission::CPU_TIME_US_V1))
     }
     /// Read-only recovery from the original profiled immutable spool.
     /// Never retries the mutation or derives a new key from current state.
@@ -814,11 +810,15 @@ mod tests{
         }
         struct Transport{reads:Cell<u32>,sends:Cell<u32>,binding:serde_json::Value,receipt:serde_json::Value,expected:serde_json::Value}
         impl SessionTransport for &Transport{
+            fn repository_proof_supported(&self)->bool{true}
             fn receipt_origin_matches(&self,origin:&str)->bool{origin=="https://hub.example"}
             fn binding(&self,_:&str)->Result<ConnectReply,TransportError>{
                 self.reads.set(self.reads.get()+1);Ok(reply("execution-binding",&self.binding.to_string()))
             }
-            fn submit(&self,path:&Path)->Result<ConnectReply,TransportError>{
+            fn submit_repository_attested(&self,path:&Path,proof:&[u8])->Result<ConnectReply,TransportError>{
+                let proof:serde_json::Value=serde_json::from_slice(proof).unwrap();
+                assert_eq!(proof["node_id"],self.expected["execution_binding"]["node_id"]);
+                assert_eq!(proof["signature_b64"],crate::node_pop::base64(&[2;64]));
                 self.sends.set(self.sends.get()+1);
                 let v:serde_json::Value=serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
                 let raw=v["candidate"]["content"].as_str().unwrap();
@@ -836,39 +836,30 @@ mod tests{
                 "lease_id":a.scope.lease,"artifact_sha256":"08".repeat(32),"criteria_revision":1,"resource_profile":CPU_TIME_US_V1}),
             expected:receipt.clone()};
         let s=ConnectSession::with_transport(&transport,"agent".into(),30_000).unwrap();
-        let mut local=Local{grant,reads:0,deny_at:2};
+        let mut local=Local{grant,reads:0,deny_at:3};
         let mut crypto=Crypto{signs:0};
-        assert!(s.dispatch_tested_repository_cpu_time(&store,&c,origin,"original_return",&plan,&measured,&receipt,&mut crypto,&[],&mut local).is_err());
-        assert_eq!((transport.reads.get(),transport.sends.get()),(0,0));
-        measured.repository_id=1;
         let enrolled=crate::node_enrollment::EnrollmentBinding{
             identity:crate::device_authority::DeviceIdentity{origin:origin.into(),owner:format!("own_{}","1".repeat(16)),
                 agent:Some(a.scope.agent.clone()),node:a.scope.node.clone(),key_generation:1,public_key_fingerprint:[3;32]},
             platform:crate::node_enrollment::Platform::Linux,credential_id:format!("nodcred_{}","5".repeat(16)),
             public_key_b64:crate::node_pop::base64(&[1;32]),expires_at_ms:1000};
         let status=crate::node_enrollment::StatusEvidence{checked_at_ms:100,expires_at_ms:300};
-        assert!(s.prepare_current_repository_proof(&store,&c,"original_return",&plan,&measured,&receipt,
-            &mut crypto,&enrolled,&status,100,&mut local).is_err());
-        assert_eq!((crypto.signs,transport.reads.get(),transport.sends.get()),(1,2,0));
-        local.reads=0;local.deny_at=0;transport.reads.set(0);
-        let (signed_bytes,proof)=s.prepare_current_repository_proof(&store,&c,"original_return",&plan,&measured,&receipt,
-            &mut crypto,&enrolled,&status,100,&mut local).unwrap();
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&signed_bytes).unwrap(),receipt);
-        assert_eq!(proof["node_id"],a.scope.node);
-        assert_eq!((crypto.signs,transport.reads.get(),transport.sends.get()),(2,2,0));
-        local.reads=0;local.deny_at=2;transport.reads.set(0);
-        assert!(s.dispatch_tested_repository_cpu_time(&store,&c,"https://wrong.example","original_return",&plan,&measured,&receipt,&mut crypto,&[],&mut local).is_err());
-        assert_eq!((transport.reads.get(),transport.sends.get()),(0,0));
-        assert!(s.dispatch_tested_repository_cpu_time(&store,&c,origin,"original_return",&plan,&measured,&receipt,&mut crypto,&[],&mut local).is_err());
-        assert_eq!((transport.reads.get(),transport.sends.get()),(2,0));
+        let dispatch=|m:&MeasuredRepositoryTest<'_>,e:&crate::node_enrollment::EnrollmentBinding,
+            crypto:&mut Crypto,local:&mut Local|s.dispatch_tested_repository_cpu_time(&store,&c,"original_return",
+                &plan,m,&receipt,crypto,&[],e,&status,100,local);
+        assert!(dispatch(&measured,&enrolled,&mut crypto,&mut local).is_err());
+        assert_eq!((transport.reads.get(),transport.sends.get(),crypto.signs),(0,0,0));
+        measured.repository_id=1;
+        let mut wrong=enrolled.clone();wrong.identity.origin="https://wrong.example".into();
+        assert!(dispatch(&measured,&wrong,&mut crypto,&mut local).is_err());
+        assert_eq!((transport.reads.get(),transport.sends.get(),crypto.signs),(0,0,0));
+        assert!(dispatch(&measured,&enrolled,&mut crypto,&mut local).is_err());
+        assert_eq!((transport.reads.get(),transport.sends.get(),crypto.signs),(3,0,1));
         local.deny_at=0;
-        assert_eq!(s.dispatch_tested_repository_cpu_time(&store,&c,origin,"original_return",&plan,&measured,&receipt,&mut crypto,&[],&mut local).unwrap(),ReturnState::SubmittedForReview);
-        assert_eq!((transport.reads.get(),transport.sends.get()),(4,1));
-        assert!(s.dispatch_tested_repository_cpu_time(&store,&c,origin,"original_return",&plan,&measured,&receipt,&mut crypto,&[],&mut local).is_err());
-        assert_eq!(transport.sends.get(),1);
-        assert!(s.prepare_current_repository_proof(&store,&c,"original_return",&plan,&measured,&receipt,
-            &mut crypto,&enrolled,&status,100,&mut local).is_err());
-        assert_eq!(crypto.signs,2);
+        assert_eq!(dispatch(&measured,&enrolled,&mut crypto,&mut local).unwrap(),ReturnState::SubmittedForReview);
+        assert_eq!((transport.reads.get(),transport.sends.get(),crypto.signs),(6,1,2));
+        assert!(dispatch(&measured,&enrolled,&mut crypto,&mut local).is_err());
+        assert_eq!((transport.reads.get(),transport.sends.get(),crypto.signs),(6,1,2));
     }
     #[test]fn durable_receipt_recovery_never_signs_unknown_or_mismatched_scope(){
         use aegis_node_core::admission::{Availability,Observation,MissionOffer,ProfiledBudget,ProfiledResources,CPU_TIME_US_V1};
