@@ -51,6 +51,9 @@ pub struct Core {
     active: Option<Attempt>,
     active_revision: Option<u64>,
     candidate: Option<Candidate>,
+    // Trusted runtime's post-reap completion observation, not award proof.
+    // Legacy persisted candidates have no such observation.
+    candidate_completed_at_ms: Option<u64>,
     phase: Phase,
 }
 impl Core {
@@ -60,7 +63,7 @@ impl Core {
             || scope.epoch == 0 || scope.expires_at_ms == 0 {
             return Err(Deny::InvalidScope);
         }
-        Ok(Self { scope, remaining: budget, last_id: 0, active: None, active_revision: None, candidate: None, phase: Phase::Ready })
+        Ok(Self { scope, remaining: budget, last_id: 0, active: None, active_revision: None, candidate: None, candidate_completed_at_ms: None, phase: Phase::Ready })
     }
     pub fn phase(&self) -> Phase { self.phase }
     pub fn remaining(&self) -> Budget { self.remaining }
@@ -99,6 +102,7 @@ impl Core {
         self.phase = Phase::Candidate;
         let candidate=Candidate { attempt: attempt.clone(), policy_revision:self.active_revision.take(), artifact_sha256 };
         self.candidate=Some(candidate.clone());
+        self.candidate_completed_at_ms=(now_ms>0).then_some(now_ms);
         Ok(candidate)
     }
     /// A reviewer asked for a REVISE: the author fixes its own submission on the SAME held lease. Only the exact candidate this lease
@@ -110,6 +114,7 @@ impl Core {
         if now_ms >= self.scope.expires_at_ms { return Err(Deny::Expired); }
         if self.phase != Phase::Candidate || self.candidate.as_ref() != Some(returned) { return Err(Deny::Stale); }
         self.candidate = None;
+        self.candidate_completed_at_ms = None;
         self.active = None;
         self.active_revision = None;
         self.phase = Phase::Ready;
@@ -137,6 +142,7 @@ impl Core {
         self.active = None;
         self.active_revision = None;
         self.candidate = None;
+        self.candidate_completed_at_ms = None;
         self.phase = Phase::Revoked;
     }
 }

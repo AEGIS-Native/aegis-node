@@ -802,6 +802,16 @@ impl CpuTimeDevice{
             Some(c)=>Ok(Some((c,*self.0.cpu_usage.get(lease).ok_or(StoreError::Corrupt)?))),
         }
     }
+    /// Read only the exact persisted CPU candidate's post-reap observation.
+    /// This is not independent clock, installer-consent or award evidence.
+    /// Missing legacy dates remain unknown; never use the allocation clock.
+    pub fn candidate_completion_observed_at_ms(&self,expected:&Candidate)->Result<Option<u64>>{
+        self.0.ready()?;
+        let lease=&expected.attempt.scope.lease;
+        let Some((actual,_))=self.candidate(lease)? else{return Ok(None)};
+        if &actual!=expected{return Ok(None);}
+        Ok(self.0.window.leases.get(lease).and_then(|c|c.candidate_completed_at_ms))
+    }
     /// Enumerate exact durable candidates for receipt reconciliation only.
     /// Active/unreconciled workers are not candidates. This does not imply
     /// submission, authority, or a positive historical receipt.

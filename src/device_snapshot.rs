@@ -5,6 +5,8 @@ use crate::admission::CPU_TIME_US_V1;
 pub(super) const MAGIC:&[u8]=b"AEGISNODE3";
 pub(super) const HOLD_MAGIC:&[u8]=b"AEGISNODE4";
 pub(super) const CPU_MAGIC:&[u8]=b"AEGISNODE5";
+// V6 extends the existing CPU snapshot only. V5 undated rows stay unknown.
+const CPU_DATED_MAGIC:&[u8]=b"AEGISNODE6";
 pub(super) const MAX_BYTES:usize=16*1024*1024;
 #[derive(Debug)]
 pub enum StoreError { Io(std::io::Error), Corrupt, Locked, Exists, Missing,
@@ -48,6 +50,9 @@ fn cpu_snapshot_valid(w:&DeviceWindow,usage:&BTreeMap<String,u64>)->bool{
     for (id,c) in &w.leases{
         if c.remaining.ai_tokens!=0||c.active.as_ref().is_some_and(|a|
             a.reservation.compute_units==0||a.reservation.ai_tokens!=0){return false;}
+        if let Some(at)=c.candidate_completed_at_ms{
+            if c.candidate.is_none()||at==0||at>JSON_SAFE_MAX||at>w.last_now_ms||at>=c.scope.expires_at_ms{return false;}
+        }
         if let Some(result)=&c.candidate{
             candidates+=1;
             let b=result.attempt.reservation;
@@ -60,7 +65,8 @@ pub(super) fn encode(w:&DeviceWindow,cpu:bool,usage:&BTreeMap<String,u64>)->Resu
     // Preserve exact legacy bytes. Old binaries reject CPU_MAGIC instead
     // of stripping the profile or reopening it as a legacy allocation.
     if (cpu&&!cpu_snapshot_valid(w,usage))||(!cpu&&!usage.is_empty()){return corrupt();}
-    let mut out=if cpu{CPU_MAGIC}else if w.claim_hold.is_some(){HOLD_MAGIC}else{MAGIC}.to_vec();
+    let dated=cpu&&w.leases.values().any(|c|c.candidate_completed_at_ms.is_some());
+    let mut out=if dated{CPU_DATED_MAGIC}else if cpu{CPU_MAGIC}else if w.claim_hold.is_some(){HOLD_MAGIC}else{MAGIC}.to_vec();
     if cpu{string(&mut out,CPU_TIME_US_V1);out.push(u8::from(w.claim_hold.is_some()));}
     string(&mut out,&w.node);
     num(&mut out,w.starts_at_ms);num(&mut out,w.expires_at_ms);num(&mut out,w.last_now_ms);
@@ -75,6 +81,7 @@ pub(super) fn encode(w:&DeviceWindow,cpu:bool,usage:&BTreeMap<String,u64>)->Resu
             num(&mut out,candidate.attempt.id);budget(&mut out,candidate.attempt.reservation);
             num(&mut out,candidate.policy_revision.ok_or(StoreError::Corrupt)?);
             out.extend(candidate.artifact_sha256);
+            if dated{num(&mut out,c.candidate_completed_at_ms.unwrap_or(0));}
         }
         if out.len()>MAX_BYTES-8{return corrupt()}
     }
@@ -131,7 +138,8 @@ pub(super) fn decode(bytes:&[u8])->Result<(DeviceWindow,bool,BTreeMap<String,u64
     let (body,sum)=bytes.split_at(bytes.len()-8);
     if check(body)!=u64::from_le_bytes(sum.try_into().map_err(|_|StoreError::Corrupt)?){return corrupt()}
     let mut r=Reader{b:body,p:0};let magic=r.take(MAGIC.len())?;
-    let cpu=magic==CPU_MAGIC;
+    let dated=magic==CPU_DATED_MAGIC;
+    let cpu=magic==CPU_MAGIC||dated;
     let has_hold=if cpu{
         if r.string()?!=CPU_TIME_US_V1{return corrupt();}
         match r.byte()?{0=>false,1=>true,_=>return corrupt()}
@@ -164,6 +172,7 @@ pub(super) fn decode(bytes:&[u8])->Result<(DeviceWindow,bool,BTreeMap<String,u64
             let artifact_sha256:[u8;32]=r.take(32)?.try_into().map_err(|_|StoreError::Corrupt)?;
             if id==0||id!=last_id||artifact_sha256==[0;32]||(reservation.compute_units==0&&reservation.ai_tokens==0){return corrupt()}
             c.candidate=Some(Candidate{attempt:Attempt{scope:c.scope.clone(),id,reservation},policy_revision:Some(revision),artifact_sha256});
+            if dated{let at=r.num()?;c.candidate_completed_at_ms=(at!=0).then_some(at);}
         }
         if leases.insert(id,c).is_some(){return corrupt()}
     }
@@ -182,6 +191,9 @@ pub(super) fn decode(bytes:&[u8])->Result<(DeviceWindow,bool,BTreeMap<String,u64
     if r.p!=body.len(){return corrupt()}
     let w=DeviceWindow{node,starts_at_ms,expires_at_ms,last_now_ms,remaining,max_leases,leases,compute_sample,ai_sample,claim_hold};
     if cpu&&!cpu_snapshot_valid(&w,&usage){return corrupt();}
+    // Reject noncanonical V6 with no dated candidate. Never infer a date from
+    // last_now_ms, file mtime, current allocation, or an old V5 row.
+    if dated&&!w.leases.values().any(|c|c.candidate_completed_at_ms.is_some()){return corrupt();}
     Ok((w,cpu,usage))
 }
 
@@ -196,6 +208,41 @@ mod tests {
         let (restored,cpu,usage)=decode(&bytes).unwrap();
         assert!(!cpu); assert!(usage.is_empty());
         assert_eq!(encode(&restored,cpu,&usage).unwrap(),bytes);
+    }
+    #[test] fn dated_cpu_candidate_roundtrip_without_backfill(){
+        let mut w=DeviceWindow::new("node".into(),Budget{compute_units:100,ai_tokens:0},100,1000,10).unwrap();
+        let scope=Scope{mission:"mission".into(),agent:"agent".into(),node:"node".into(),lease:"lease".into(),epoch:1,expires_at_ms:900};
+        let mut c=Core::new(scope.clone(),Budget{compute_units:20,ai_tokens:0}).unwrap();
+        let a=Attempt{scope,id:1,reservation:Budget{compute_units:20,ai_tokens:0}};
+        c.begin(a.clone(),101).unwrap();c.active_revision=Some(1);
+        let candidate=c.finish(&a,[7;32],103).unwrap();
+        w.last_now_ms=110;
+        w.leases.insert("lease".into(),c);
+        let mut usage=BTreeMap::new();usage.insert("lease".into(),7);
+        let bytes=encode(&w,true,&usage).unwrap();
+        assert!(bytes.starts_with(CPU_DATED_MAGIC));
+        let (mut restored,cpu,stored)=decode(&bytes).unwrap();
+        assert!(cpu);assert_eq!(stored,usage);
+        assert_eq!(restored.leases["lease"].candidate.as_ref(),Some(&candidate));
+        assert_eq!(restored.leases["lease"].candidate_completed_at_ms,Some(103));
+        assert_eq!(encode(&restored,true,&stored).unwrap(),bytes);
+        // Old CPU format remains exactly encodable and unknown, not inferred.
+        restored.leases.get_mut("lease").unwrap().candidate_completed_at_ms=None;
+        let old=encode(&restored,true,&stored).unwrap();
+        assert!(old.starts_with(CPU_MAGIC));
+        let (mut old_window,_,old_usage)=decode(&old).unwrap();
+        assert_eq!(old_window.leases["lease"].candidate_completed_at_ms,None);
+        assert_eq!(encode(&old_window,true,&old_usage).unwrap(),old);
+        for at in [111,900,JSON_SAFE_MAX+1]{
+            old_window.leases.get_mut("lease").unwrap().candidate_completed_at_ms=Some(at);
+            assert!(matches!(encode(&old_window,true,&old_usage),Err(StoreError::Corrupt)));
+        }
+        // Retired candidates survive existing allocation rollover with their
+        // original timestamp, even when older than the new allocation start.
+        restored.leases.get_mut("lease").unwrap().candidate_completed_at_ms=Some(103);
+        restored.starts_at_ms=1000;restored.expires_at_ms=2000;restored.last_now_ms=1000;
+        let (roll,_,_)=decode(&encode(&restored,true,&stored).unwrap()).unwrap();
+        assert_eq!(roll.leases["lease"].candidate_completed_at_ms,Some(103));
     }
     #[test] fn cpu_snapshot_and_corruption_fail_closed() {
         let w=DeviceWindow::new("node".into(),Budget{compute_units:100,ai_tokens:0},100,1000,10).unwrap();
