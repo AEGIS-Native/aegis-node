@@ -226,7 +226,7 @@ where T:SessionTransport,A:LocalAuthority,S:DeviceConsentSource,P:PlatformSafety
     let revision=candidate.policy_revision.ok_or_else(deny)?;
     let source=PlatformConsent::new(platform,consent,safety).ok_or_else(deny)?;
     let mut auth=DeviceAuthority::new_enrolled(local,source,binding.clone(),consent_age_ms,status_age_ms).ok_or_else(deny)?;
-    if !auth.update_verified_status(&binding,status){return Err(deny());}
+    if !auth.update_verified_status(&binding,status.clone()){return Err(deny());}
     // Reject disabled/stale/foreign state before even reading Hub. The
     // existing dispatcher repeats local and remote checks around fsync.
     let grant=auth.current_cpu_time(a).ok_or_else(deny)?;
