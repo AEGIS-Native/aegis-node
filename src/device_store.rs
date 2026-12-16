@@ -691,7 +691,7 @@ impl CpuTimeDevice{
             _=>return Err(deny()),
         };
         if (!owner_reconsented&&daily!=old_cap)||w.remaining.compute_units>old_cap{return Err(deny());}
-        let current:Vec<_>=self.recovery_candidates()?.into_iter().filter(|c|c.attempt.scope.expires_at_ms>w.starts_at_ms).collect();
+        let current=self.recovery_candidates_since(Some(w.starts_at_ms))?;
         if !exact_renewal_candidates(&current,verified){return Err(deny());}
         for c in &current{if self.recovery_path(c)?.is_none(){return Err(deny());}}
         let retired=w.leases.values().filter(|c|c.scope.expires_at_ms>w.starts_at_ms).count();
@@ -812,13 +812,21 @@ impl CpuTimeDevice{
     /// Active/unreconciled workers are not candidates. This does not imply
     /// submission, authority, or a positive historical receipt.
     pub fn recovery_candidates(&self)->Result<Vec<Candidate>>{
+        self.recovery_candidates_since(None)
+    }
+    // Validate every retained candidate, even outside the requested window.
+    // Only materialize the selected candidates; do not clone historical
+    // tombstones or look up a lease again while already walking its entry.
+    fn recovery_candidates_since(&self,after:Option<u64>)->Result<Vec<Candidate>>{
         self.0.ready()?;
         let mut out=Vec::new();
         for (lease,c) in &self.0.window.leases{
-            if c.candidate.is_none(){continue;}
-            let (candidate,used)=self.candidate(lease)?.ok_or(StoreError::Corrupt)?;
+            let Some(candidate)=c.candidate.as_ref() else{continue;};
+            let used=*self.0.cpu_usage.get(lease).ok_or(StoreError::Corrupt)?;
             if used==0||used>candidate.attempt.reservation.compute_units{return Err(StoreError::Corrupt);}
-            out.push(candidate);
+            if after.is_none_or(|start|candidate.attempt.scope.expires_at_ms>start){
+                out.push(candidate.clone());
+            }
         }
         Ok(out)
     }
@@ -896,15 +904,20 @@ mod tests{
         let mut s=CpuTimeDevice::open(&t.0).unwrap();assert_eq!(s.candidate("l").unwrap(),Some((c.clone(),7)));
         let snapshot=fs::read(t.0.join("device.state")).unwrap();
         assert_eq!(s.recovery_candidates().unwrap(),vec![c.clone()]);
+        assert_eq!(s.recovery_candidates_since(Some(999)).unwrap(),vec![c.clone()]);
+        assert!(s.recovery_candidates_since(Some(1000)).unwrap().is_empty());
         assert_eq!(s.recovery_path(&c).unwrap(),None,"unpublished candidate remains visible, not a receipt");
         assert_eq!(fs::read(t.0.join("device.state")).unwrap(),snapshot);
         // A missing, zero or excessive usage record must never be mistaken
         // for an empty recovery queue or a valid candidate.
         s.0.cpu_usage.remove("l");
         assert!(matches!(s.recovery_candidates(),Err(StoreError::Corrupt)));
+        assert!(matches!(s.recovery_candidates_since(Some(1000)),Err(StoreError::Corrupt)));
+        assert!(matches!(s.recovery_candidates_since(Some(999)),Err(StoreError::Corrupt)));
         for invalid in [0,21]{
             s.0.cpu_usage.insert("l".into(),invalid);
             assert!(matches!(s.recovery_candidates(),Err(StoreError::Corrupt)));
+            assert!(matches!(s.recovery_candidates_since(Some(1000)),Err(StoreError::Corrupt)));
         }
         s.0.cpu_usage.insert("l".into(),7);
         assert_eq!(s.recovery_candidates().unwrap(),vec![c.clone()]);
@@ -1085,6 +1098,8 @@ mod tests{
         s.renew_reconciled_allocation("node",1000,2000,100,1000,&[c.clone()]).unwrap();
         drop(s);let s=CpuTimeDevice::open(&t.0).unwrap();
         assert!(s.matches_allocated_day(1000,2000,100));assert_eq!(s.remaining_cpu_us(),100);
+        assert_eq!(s.recovery_candidates().unwrap(),vec![c.clone()]);
+        assert!(s.recovery_candidates_since(Some(s.starts_at_ms())).unwrap().is_empty());
         assert_eq!(s.candidate("l").unwrap(),Some((c,7)));assert_eq!(s.new_lease_slots(1000).unwrap(),8);
         assert_eq!(fs::read(t.0.join("cpu-window-100-1000.state")).unwrap(),old);
     }
