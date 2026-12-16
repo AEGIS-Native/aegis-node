@@ -299,9 +299,8 @@ mod tests{
     }
     #[test]fn unresolved_predicate_matches_durable_list_before_during_and_after_recovery(){
         let t=Temp::new();let(a,o,g,r)=fixture();
-        let w=DeviceWindow::new("node".into(),b(100,100),100,1000,10).unwrap();
-        let store=DurableDevice::create(&t.0,w).unwrap();
-        let mut s=Supervisor::new(store,fake());
+        // The local-only start path requires an already registered lease.
+        let mut s=Supervisor::new(store(&t,&a),fake());
         assert!(!s.store.has_unresolved());
         s.start(a.clone(),&o,&g,r,101).unwrap();
         assert!(s.store.has_unresolved());
