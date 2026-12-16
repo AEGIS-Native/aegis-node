@@ -5,7 +5,7 @@ use aegis_node_core::{Attempt,Budget,Candidate};
 use aegis_node_core::admission::{AdmissionGrant,Resources,JSON_SAFE_MAX};
 use aegis_node_core::hub_binding::HubBinding;
 use aegis_node_core::supervisor::{Supervisor,WorkerProvider,Progress,RunError};
-use aegis_node_core::device::store::{DurableDevice,CpuTimeDevice,StoreError,ArtifactUse,NodeExecutionProof,valid_artifact_uses};
+use aegis_node_core::device::store::{DurableDevice,CpuTimeDevice,StoreError,ArtifactUse,NodeExecutionProof,CpuUsageClaim,valid_artifact_uses};
 use aegis_node_core::connect_transport::{ConnectTransport,ConnectReply,TransportError};
 use serde::Deserialize;
 use std::path::Path;
@@ -62,7 +62,14 @@ enum WireReceipt{
     #[serde(rename="SUBMITTED_FOR_REVIEW")] Submitted{issue_id:String,agent_id:String,lease_id:String,
         artifact_sha256:String,criteria_revision:u64,#[serde(default,deserialize_with="present_uses")] uses:Option<Vec<WireUse>>,
         #[serde(default,deserialize_with="present_profile")] resource_profile:Option<String>,
-        #[serde(default)] verified_node:Option<VerifiedNode>}
+        #[serde(default)] verified_node:Option<VerifiedNode>,
+        #[serde(default,deserialize_with="present_cpu_usage")] cpu_usage:Option<WireCpuUsage>}
+}
+#[derive(Deserialize,Debug,PartialEq,Eq)]
+#[serde(deny_unknown_fields)]
+struct WireCpuUsage{attempt_id:u64,reserved_cpu_us:u64,used_cpu_us:u64}
+fn present_cpu_usage<'de,D:serde::Deserializer<'de>>(d:D)->Result<Option<WireCpuUsage>,D::Error>{
+    Ok(Some(WireCpuUsage::deserialize(d)?))
 }
 #[derive(Deserialize,Debug,PartialEq,Eq)]
 #[serde(deny_unknown_fields)]
@@ -142,13 +149,18 @@ fn receipt_for_profile(reply:ConnectReply,handle:&str,c:&Candidate,expected:&[Ar
 fn receipt_with_node(reply:ConnectReply,handle:&str,c:&Candidate,expected:&[ArtifactUse],profile:Option<&str>,proof:Option<&NodeExecutionProof>)->Result<ReturnState,BridgeError>{
     match decode::<WireReceipt>(reply,"execution-return",handle)?{
         WireReceipt::Unknown{}=>Ok(ReturnState::Unknown),
-        WireReceipt::Submitted{issue_id,agent_id,lease_id,artifact_sha256,criteria_revision,uses,resource_profile,verified_node}=>{
+        WireReceipt::Submitted{issue_id,agent_id,lease_id,artifact_sha256,criteria_revision,uses,resource_profile,verified_node,cpu_usage}=>{
             let digest=c.artifact_sha256.iter().map(|b|format!("{b:02x}")).collect::<String>();
             if issue_id!=c.attempt.scope.mission||agent_id!=c.attempt.scope.agent||lease_id!=c.attempt.scope.lease||
                 c.policy_revision!=Some(criteria_revision)||artifact_sha256!=digest||resource_profile.as_deref()!=profile{return Err(BridgeError::Envelope)}
             match (proof,verified_node){
                 (None,None)=>{},
                 (Some(p),Some(v)) if v.node_id==p.node_id&&v.key_generation==p.key_generation&&v.verified_at>=p.issued_at_ms&&v.verified_at<=JSON_SAFE_MAX=>{},
+                _=>return Err(BridgeError::Envelope),
+            }
+            match (proof.and_then(|p|p.cpu_usage.as_ref()),cpu_usage){
+                (None,None)=>{},
+                (Some(p),Some(u)) if p.attempt_id==u.attempt_id&&p.reserved_cpu_us==u.reserved_cpu_us&&p.used_cpu_us==u.used_cpu_us=>{},
                 _=>return Err(BridgeError::Envelope),
             }
             let actual=match uses{
@@ -313,15 +325,16 @@ impl<T:SessionTransport> ConnectSession<T>{
         status:&crate::node_enrollment::StatusEvidence,key:&str,content:&str,uses:&[ArtifactUse],local:&mut A,crypto:&mut C
     )->Result<ReturnState,BridgeError>{
         let revision=c.policy_revision.ok_or(BridgeError::Envelope)?;
-        let(exact,_)=store.candidate(&c.attempt.scope.lease)?.ok_or(BridgeError::Envelope)?;
-        if &exact!=c{return Err(BridgeError::Envelope);}
+        let evidence=store.usage_evidence(c)?;
         let refs=uses.iter().map(|u|(u.artifact_id.as_str(),u.sha256.as_str())).collect::<Vec<_>>();
         let(reply,proof)=store.dispatch_return_verified(&c.attempt.scope.lease,&enrolled.identity.origin,&self.handle,key,content,c.artifact_sha256,
             self.max_age_ms,uses,|persisted|self.cpu_time_binding_verified(&persisted.attempt,revision,local),
             |b,g,persisted,now|{
-                let p=crate::node_pop::execution_result(crypto,enrolled,status,b,persisted,g,
-                    Some(aegis_node_core::admission::CPU_TIME_US_V1),key,&refs,now,self.max_age_ms).ok()?;
-                Some(NodeExecutionProof{node_id:p.node_id,key_generation:p.key_generation,issued_at_ms:p.issued_at_ms,signature_b64:p.signature_b64})
+                if evidence.candidate()!=persisted{return None;}
+                let p=crate::node_pop::execution_result_with_usage(crypto,enrolled,status,b,&evidence,g,
+                    key,&refs,now,self.max_age_ms).ok()?;
+                Some(NodeExecutionProof{node_id:p.node_id,key_generation:p.key_generation,issued_at_ms:p.issued_at_ms,signature_b64:p.signature_b64,
+                    cpu_usage:Some(CpuUsageClaim{attempt_id:persisted.attempt.id,reserved_cpu_us:persisted.attempt.reservation.compute_units,used_cpu_us:evidence.used_cpu_us()})})
             },|path|self.transport.submit(path))?;
         receipt_with_node(reply?,&self.handle,c,uses,Some(aegis_node_core::admission::CPU_TIME_US_V1),Some(&proof))
     }
@@ -355,6 +368,9 @@ impl<T:SessionTransport> ConnectSession<T>{
             b.compute_units!=c.attempt.reservation.compute_units||b.ai_tokens!=c.attempt.reservation.ai_tokens{return Err(BridgeError::Envelope);}
         let uses=spooled_uses(&raw)?;
         let proof=spooled_node_proof(&raw,c)?;
+        if let Some(u)=proof.as_ref().and_then(|p|p.cpu_usage.as_ref()){
+            if store.usage_evidence(c)?.used_cpu_us()!=u.used_cpu_us{return Err(BridgeError::Envelope);}
+        }
         receipt_with_node(self.transport.recover(&path)?,&self.handle,c,&uses,Some(aegis_node_core::admission::CPU_TIME_US_V1),proof.as_ref())
     }
     /// Read-only recovery can proceed after local grant or lease expiry.
@@ -377,14 +393,16 @@ impl<T:SessionTransport> ConnectSession<T>{
         if raw.len()>262144{return Err(BridgeError::Envelope)}
         let uses=spooled_uses(&raw)?;
         let proof=spooled_node_proof(&raw,c)?;
+        if proof.as_ref().is_some_and(|p|p.cpu_usage.is_some()){return Err(BridgeError::Envelope);}
         receipt_with_node(self.transport.recover(&path)?,&self.handle,c,&uses,None,proof.as_ref())
     }
 }
 fn spooled_node_proof(raw:&[u8],c:&Candidate)->Result<Option<NodeExecutionProof>,BridgeError>{
     let v:serde_json::Value=serde_json::from_slice(raw).map_err(|_|BridgeError::Envelope)?;
     let p=v.get("candidate").and_then(|c|c.get("node_proof"));
+    let usage=v.get("candidate").and_then(|c|c.get("cpu_usage"));
     match (v.get("version").and_then(|v|v.as_u64()),p){
-        (Some(1),None)=>Ok(None),
+        (Some(1),None) if usage.is_none()=>Ok(None),
         (Some(2),Some(p))=>{
             let o=p.as_object().ok_or(BridgeError::Envelope)?;
             if o.len()!=4{return Err(BridgeError::Envelope);}
@@ -395,7 +413,16 @@ fn spooled_node_proof(raw:&[u8],c:&Candidate)->Result<Option<NodeExecutionProof>
             if node_id!=c.attempt.scope.node||key_generation==0||key_generation>JSON_SAFE_MAX||issued_at_ms==0||issued_at_ms>JSON_SAFE_MAX||
                 signature_b64.len()!=88||!signature_b64.ends_with("==")||
                 !signature_b64.as_bytes()[..86].iter().all(|b|b.is_ascii_alphanumeric()||*b==b'+'||*b==b'/'){return Err(BridgeError::Envelope);}
-            Ok(Some(NodeExecutionProof{node_id:node_id.into(),key_generation,issued_at_ms,signature_b64:signature_b64.into()}))
+            let cpu_usage=match usage{
+                None=>None, // historical V2 proof recovery only
+                Some(u)=>{
+                    let u:WireCpuUsage=serde_json::from_value(u.clone()).map_err(|_|BridgeError::Envelope)?;
+                    if u.attempt_id!=c.attempt.id||u.reserved_cpu_us!=c.attempt.reservation.compute_units||
+                        u.used_cpu_us==0||u.used_cpu_us>u.reserved_cpu_us||u.reserved_cpu_us>JSON_SAFE_MAX||u.attempt_id>JSON_SAFE_MAX{return Err(BridgeError::Envelope);}
+                    Some(CpuUsageClaim{attempt_id:u.attempt_id,reserved_cpu_us:u.reserved_cpu_us,used_cpu_us:u.used_cpu_us})
+                }
+            };
+            Ok(Some(NodeExecutionProof{node_id:node_id.into(),key_generation,issued_at_ms,signature_b64:signature_b64.into(),cpu_usage}))
         },
         _=>Err(BridgeError::Envelope),
     }

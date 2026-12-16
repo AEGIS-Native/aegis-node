@@ -132,8 +132,11 @@ impl CpuUsageEvidence {
     pub fn used_cpu_us(&self)->u64{self.used_cpu_us}
 }
 /// Exact public result proof from the trusted enrolled runtime. No key material.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct CpuUsageClaim{pub attempt_id:u64,pub reserved_cpu_us:u64,pub used_cpu_us:u64}
 pub struct NodeExecutionProof{
     pub node_id:String,pub key_generation:u64,pub issued_at_ms:u64,pub signature_b64:String,
+    pub cpu_usage:Option<CpuUsageClaim>,
 }
 impl NodeExecutionProof{
     fn valid_for(&self,c:&Candidate,now:u64)->bool{
@@ -360,7 +363,15 @@ impl DurableDevice {
         let c=self.candidate(&binding.lease_id)?.ok_or(StoreError::Missing)?;
         binding.prepare_return(&c,grant,verified_digest,now,max_age_ms)
             .map_err(|_|StoreError::ReturnDenied)?;
-        if proof.is_some_and(|p|!p.valid_for(&c,now)){return Err(StoreError::ReturnDenied);}
+        if let Some(p)=proof{
+            if !p.valid_for(&c,now){return Err(StoreError::ReturnDenied);}
+            match (&p.cpu_usage,self.cpu){
+                (Some(u),true) if u.attempt_id==c.attempt.id&&u.reserved_cpu_us==c.attempt.reservation.compute_units&&
+                    u.used_cpu_us>0&&u.used_cpu_us<=u.reserved_cpu_us&&self.cpu_usage.get(&c.attempt.scope.lease)==Some(&u.used_cpu_us)=>{},
+                (None,false)=>{},
+                _=>return Err(StoreError::ReturnDenied),
+            }
+        }
         let safe=|s:&str,min:usize,max:usize|s.len()>=min&&s.len()<=max&&
             s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-');
         if !safe(&binding.lease_id,1,128)||!safe(retry_key,8,80)||
@@ -391,6 +402,7 @@ impl DurableDevice {
         // A profiled window must carry its immutable unit in the existing
         // Connect candidate; legacy bytes stay exactly unchanged.
         let profile_field=if self.cpu{",\"profile\":\"cpu_time_us_v1\""}else{""};
+        let usage_field=proof.and_then(|p|p.cpu_usage.as_ref()).map(|u|format!(",\"cpu_usage\":{{\"attempt_id\":{},\"reserved_cpu_us\":{},\"used_cpu_us\":{}}}",u.attempt_id,u.reserved_cpu_us,u.used_cpu_us)).unwrap_or_default();
         let proof_field=proof.map(|p|format!(",\"node_proof\":{{\"node_id\":{},\"key_generation\":{},\"issued_at_ms\":{},\"signature_b64\":{}}}",
             quote(&p.node_id),p.key_generation,p.issued_at_ms,quote(&p.signature_b64))).unwrap_or_default();
         let version=if proof.is_some(){2}else{1};
@@ -398,10 +410,10 @@ impl DurableDevice {
             "{{\"version\":{},\"hub_origin\":{},\"agent_handle\":{},\"candidate\":{{",
             "\"issue_id\":{},\"agent_id\":{},\"lease_id\":{},\"policy_revision\":{},",
             "\"required\":{{\"compute_units\":{},\"ai_tokens\":{}{}}},",
-            "\"content\":{},\"artifact_sha256\":\"{}\",\"retry_key\":{},\"local_allowed\":true{}{}}}}}\n"),
+            "\"content\":{},\"artifact_sha256\":\"{}\",\"retry_key\":{},\"local_allowed\":true{}{}{}}}}}\n"),
             version,quote(origin),quote(handle),quote(&binding.issue_id),quote(&binding.agent_id),
             quote(&binding.lease_id),binding.policy_revision,binding.required.compute_units,
-            binding.required.ai_tokens,profile_field,quote(content),digest,quote(retry_key),use_field,proof_field);
+            binding.required.ai_tokens,profile_field,quote(content),digest,quote(retry_key),use_field,proof_field,usage_field);
         let path=self.return_path(&c)?;
         let next=path.with_extension("next");
         // Same-UID owner runtime is trusted, not a hostile-code sandbox.
@@ -1025,9 +1037,10 @@ mod tests{
         assert!(matches!(missing,Err(StoreError::ReturnDenied)));
         let (bytes,_proof)=s.dispatch_return_verified("l","https://hub.example","a","retry-key-1","fixture",[1;32],30_000,&[],
             |_|Some((binding.clone(),g.clone(),105)),|_,_,c,at|Some(NodeExecutionProof{node_id:c.attempt.scope.node.clone(),
-                key_generation:1,issued_at_ms:at,signature_b64:format!("{}==","A".repeat(86))}),|p|fs::read_to_string(p).unwrap()).unwrap();
+                key_generation:1,issued_at_ms:at,signature_b64:format!("{}==","A".repeat(86)),cpu_usage:Some(CpuUsageClaim{attempt_id:c.attempt.id,reserved_cpu_us:20,used_cpu_us:7})}),|p|fs::read_to_string(p).unwrap()).unwrap();
         assert!(bytes.starts_with("{\"version\":2,"));
         assert!(bytes.contains("\"node_proof\":{"));
+        assert!(bytes.contains("\"used_cpu_us\":7"));
         assert!(s.dispatch_return_with_uses("l","https://hub.example","a","retry-key-1","fixture",[1;32],30_000,&[],
             |_|Some((binding.clone(),g.clone(),105)),|_|panic!("V2 downgrade")).is_err());
         assert!(bytes.contains("\"required\":{\"compute_units\":20,\"ai_tokens\":0,\"profile\":\"cpu_time_us_v1\"}"));
