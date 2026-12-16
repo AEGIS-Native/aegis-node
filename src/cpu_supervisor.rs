@@ -28,7 +28,7 @@ pub fn execute_held_accounted(
     authority_deadline:u64,max_age_ms:u64,measured_settlement:bool,mut clock:impl FnMut()->u64,
     execute:impl FnOnce(&Attempt,u64,u64)->CpuWorkerResult,
 )->Result<CpuProgress,RunError>{
-    if !device.unresolved().is_empty(){return Err(RunError::RecoveryRequired);}
+    if device.has_unresolved(){return Err(RunError::RecoveryRequired);}
     let hold=device.pending_claim().ok_or(RunError::RecoveryRequired)?;
     if hold.key!=key||hold.mission!=a.scope.mission||hold.agent!=a.scope.agent||
         hold.required!=a.reservation||hold.policy_revision!=local.policy_revision||

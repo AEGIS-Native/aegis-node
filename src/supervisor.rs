@@ -21,7 +21,7 @@ pub struct Supervisor<P:WorkerProvider>{
 }
 impl<P:WorkerProvider> Supervisor<P>{
     pub fn new(store:DurableDevice,provider:P)->Self{
-        let blocked=!store.unresolved().is_empty();
+        let blocked=store.has_unresolved();
         Self{store,provider,active:None,blocked}
     }
     pub fn store(&self)->&DurableDevice{&self.store}
@@ -211,7 +211,7 @@ impl<P:WorkerProvider> Supervisor<P>{
             self.active=Some(a);self.blocked=true;return Err(RunError::Uncertain)
         }
         let r=self.stopped(&a.attempt)?;
-        self.blocked=!self.store.unresolved().is_empty();Ok(r)
+        self.blocked=self.store.has_unresolved();Ok(r)
     }
     /// A reviewer asked for a REVISE of the candidate this lease returned: reopen the same lease for the author's next attempt (id last+1, charged as any
     /// attempt, no refund). Only with no live worker (Busy otherwise) and no unresolved attempt; the exact candidate, scope and recovery rules are the store's.
@@ -225,7 +225,7 @@ impl<P:WorkerProvider> Supervisor<P>{
     pub fn confirm_recovered_stop(&mut self,a:&Attempt)->Result<(),RunError>{
         if self.active.is_some(){return Err(RunError::Busy)}
         self.store.confirm_stopped(a)?;
-        self.blocked=!self.store.unresolved().is_empty();Ok(())
+        self.blocked=self.store.has_unresolved();Ok(())
     }
 }
 
@@ -296,6 +296,24 @@ mod tests{
             if h.0.try_wait().ok().flatten().is_some(){return true}
             h.0.kill().is_ok()&&h.0.wait().is_ok()
         }
+    }
+    #[test]fn unresolved_predicate_matches_durable_list_before_during_and_after_recovery(){
+        let t=Temp::new();let(a,o,g,r)=fixture();
+        let w=DeviceWindow::new("node".into(),b(100,100),100,1000,10).unwrap();
+        let store=DurableDevice::create(&t.0,w).unwrap();
+        let mut s=Supervisor::new(store,fake());
+        assert!(!s.store.has_unresolved());
+        s.start(a.clone(),&o,&g,r,101).unwrap();
+        assert!(s.store.has_unresolved());
+        assert_eq!(s.store.unresolved(),vec![a.clone()]);
+        drop(s);
+        let mut s=Supervisor::new(DurableDevice::open(&t.0).unwrap(),fake());
+        assert!(s.store.has_unresolved());
+        assert!(matches!(s.with_idle_claim_store(|_|panic!("unresolved must not select")),Err(RunError::RecoveryRequired)));
+        s.confirm_recovered_stop(&a).unwrap();
+        assert!(!s.store.has_unresolved());
+        assert!(s.store.unresolved().is_empty());
+        assert_eq!(s.store.remaining(),b(80,70));
     }
     #[test]fn held_release_is_exact_idle_and_never_refunds_worker(){
         use crate::device::ClaimHold;

@@ -456,6 +456,11 @@ impl DurableDevice {
         Ok(send(&path))
     }
 
+    /// Boolean safety fence: inspect the same active attempts without
+    /// allocating a vector or cloning attempt identities. Stop at the first.
+    pub fn has_unresolved(&self)->bool{
+        self.window.leases.values().any(|c|c.active.is_some())
+    }
     pub fn unresolved(&self)->Vec<Attempt>{
         self.window.leases.values().filter_map(|c|c.active.clone()).collect()
     }
@@ -733,6 +738,7 @@ impl CpuTimeDevice{
         Ok(self.0.preview_budget(r,now)?.compute_units)
     }
     pub fn pending_claim(&self)->Option<&ClaimHold>{self.0.pending_claim()}
+    pub fn has_unresolved(&self)->bool{self.0.has_unresolved()}
     pub fn unresolved(&self)->Vec<Attempt>{self.0.unresolved()}
     // Exact same-unit observed and enforced inputs, never a cap-derived
     // sample. Keep oldest observation/earliest expiry, then use the
