@@ -189,6 +189,27 @@ pub fn dispatch_personal_candidate<T,A,S,P>(
     local:A,consent:S,safety:P,consent_age_ms:u64,status_age_ms:u64,
 )->Result<ReturnState,BridgeError>
 where T:SessionTransport,A:LocalAuthority,S:DeviceConsentSource,P:PlatformSafetySource{
+    dispatch_personal_candidate_inner(session,device,candidate,key,content,uses,binding,status,local,consent,safety,consent_age_ms,status_age_ms,
+        |session,device,candidate,key,content,uses,binding,_,auth|session.dispatch_cpu_time(device,candidate,&binding.identity.origin,key,content,uses,auth))
+}
+/// Same personal-device authority path with the enrolled native signer.
+/// No public Activity, caller-provided proof or legacy dispatch fallback.
+pub fn dispatch_personal_candidate_verified<T,A,S,P,C>(
+    session:&ConnectSession<T>,device:&CpuTimeDevice,candidate:&Candidate,key:&str,
+    content:&str,uses:&[ArtifactUse],binding:EnrollmentBinding,status:StatusEvidence,
+    local:A,consent:S,safety:P,consent_age_ms:u64,status_age_ms:u64,crypto:&mut C,
+)->Result<ReturnState,BridgeError>
+where T:SessionTransport,A:LocalAuthority,S:DeviceConsentSource,P:PlatformSafetySource,C:crate::node_pop::DeviceCrypto{
+    dispatch_personal_candidate_inner(session,device,candidate,key,content,uses,binding,status,local,consent,safety,consent_age_ms,status_age_ms,
+        |session,device,candidate,key,content,uses,binding,status,auth|session.dispatch_cpu_time_verified(device,candidate,binding,status,key,content,uses,auth,crypto))
+}
+fn dispatch_personal_candidate_inner<T,A,S,P,F>(
+    session:&ConnectSession<T>,device:&CpuTimeDevice,candidate:&Candidate,key:&str,
+    content:&str,uses:&[ArtifactUse],binding:EnrollmentBinding,status:StatusEvidence,
+    local:A,consent:S,safety:P,consent_age_ms:u64,status_age_ms:u64,dispatch:F,
+)->Result<ReturnState,BridgeError>
+where T:SessionTransport,A:LocalAuthority,S:DeviceConsentSource,P:PlatformSafetySource,
+ F:FnOnce(&ConnectSession<T>,&CpuTimeDevice,&Candidate,&str,&str,&[ArtifactUse],&EnrollmentBinding,&StatusEvidence,&mut DeviceAuthority<A,PlatformConsent<S,P>>)->Result<ReturnState,BridgeError>{
     let deny=||BridgeError::Envelope;
     let a=&candidate.attempt;
     let platform=binding.platform;
@@ -210,7 +231,7 @@ where T:SessionTransport,A:LocalAuthority,S:DeviceConsentSource,P:PlatformSafety
     // existing dispatcher repeats local and remote checks around fsync.
     let grant=auth.current_cpu_time(a).ok_or_else(deny)?;
     if grant.policy_revision!=revision{return Err(deny());}
-    session.dispatch_cpu_time(device,candidate,&binding.identity.origin,key,content,uses,&mut auth)
+    dispatch(session,device,candidate,key,content,uses,&binding,&status,&mut auth)
 }
 
 #[cfg(test)]

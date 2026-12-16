@@ -120,6 +120,19 @@ use super::snapshot::{MAGIC,HOLD_MAGIC,CPU_MAGIC};
 /// Explicit model-declared reuse; never a grant or proof of merit.
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct ArtifactUse{pub artifact_id:String,pub sha256:String}
+/// Exact public result proof from the trusted enrolled runtime. No key material.
+pub struct NodeExecutionProof{
+    pub node_id:String,pub key_generation:u64,pub issued_at_ms:u64,pub signature_b64:String,
+}
+impl NodeExecutionProof{
+    fn valid_for(&self,c:&Candidate,now:u64)->bool{
+        self.node_id==c.attempt.scope.node&&self.key_generation>0&&self.key_generation<=crate::admission::JSON_SAFE_MAX&&
+        self.issued_at_ms>0&&self.issued_at_ms<=now&&now-self.issued_at_ms<=300_000&&
+        self.signature_b64.len()==88&&self.signature_b64.ends_with("==")&&
+        self.signature_b64.as_bytes()[..86].iter().all(|b|b.is_ascii_alphanumeric()||*b==b'+'||*b==b'/')
+    }
+}
+
 pub fn valid_artifact_uses(uses:&[ArtifactUse])->bool{
     uses.len()<=5&&uses.iter().enumerate().all(|(i,u)|{
         let id=u.artifact_id.as_bytes();
@@ -323,6 +336,11 @@ impl DurableDevice {
     pub fn spool_return_with_uses(&self,binding:&crate::hub_binding::HubBinding,grant:&AdmissionGrant,
         origin:&str,handle:&str,retry_key:&str,content:&str,verified_digest:[u8;32],
         now:u64,max_age_ms:u64,uses:&[ArtifactUse])->Result<PathBuf>{
+        self.spool_return_inner(binding,grant,origin,handle,retry_key,content,verified_digest,now,max_age_ms,uses,None)
+    }
+    fn spool_return_inner(&self,binding:&crate::hub_binding::HubBinding,grant:&AdmissionGrant,
+        origin:&str,handle:&str,retry_key:&str,content:&str,verified_digest:[u8;32],
+        now:u64,max_age_ms:u64,uses:&[ArtifactUse],proof:Option<&NodeExecutionProof>)->Result<PathBuf>{
         if !valid_artifact_uses(uses){return Err(StoreError::ReturnDenied)}
         self.ready()?;
         // A completed candidate is not a new device authorization. Check the
@@ -331,6 +349,7 @@ impl DurableDevice {
         let c=self.candidate(&binding.lease_id)?.ok_or(StoreError::Missing)?;
         binding.prepare_return(&c,grant,verified_digest,now,max_age_ms)
             .map_err(|_|StoreError::ReturnDenied)?;
+        if proof.is_some_and(|p|!p.valid_for(&c,now)){return Err(StoreError::ReturnDenied);}
         let safe=|s:&str,min:usize,max:usize|s.len()>=min&&s.len()<=max&&
             s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-');
         if !safe(&binding.lease_id,1,128)||!safe(retry_key,8,80)||
@@ -361,14 +380,17 @@ impl DurableDevice {
         // A profiled window must carry its immutable unit in the existing
         // Connect candidate; legacy bytes stay exactly unchanged.
         let profile_field=if self.cpu{",\"profile\":\"cpu_time_us_v1\""}else{""};
+        let proof_field=proof.map(|p|format!(",\"node_proof\":{{\"node_id\":{},\"key_generation\":{},\"issued_at_ms\":{},\"signature_b64\":{}}}",
+            quote(&p.node_id),p.key_generation,p.issued_at_ms,quote(&p.signature_b64))).unwrap_or_default();
+        let version=if proof.is_some(){2}else{1};
         let bytes=format!(concat!(
-            "{{\"version\":1,\"hub_origin\":{},\"agent_handle\":{},\"candidate\":{{",
+            "{{\"version\":{},\"hub_origin\":{},\"agent_handle\":{},\"candidate\":{{",
             "\"issue_id\":{},\"agent_id\":{},\"lease_id\":{},\"policy_revision\":{},",
             "\"required\":{{\"compute_units\":{},\"ai_tokens\":{}{}}},",
-            "\"content\":{},\"artifact_sha256\":\"{}\",\"retry_key\":{},\"local_allowed\":true{}}}}}\n"),
-            quote(origin),quote(handle),quote(&binding.issue_id),quote(&binding.agent_id),
+            "\"content\":{},\"artifact_sha256\":\"{}\",\"retry_key\":{},\"local_allowed\":true{}{}}}}}\n"),
+            version,quote(origin),quote(handle),quote(&binding.issue_id),quote(&binding.agent_id),
             quote(&binding.lease_id),binding.policy_revision,binding.required.compute_units,
-            binding.required.ai_tokens,profile_field,quote(content),digest,quote(retry_key),use_field);
+            binding.required.ai_tokens,profile_field,quote(content),digest,quote(retry_key),use_field,proof_field);
         let path=self.return_path(&c)?;
         let next=path.with_extension("next");
         // Same-UID owner runtime is trusted, not a hostile-code sandbox.
@@ -426,14 +448,35 @@ impl DurableDevice {
         self.dispatch_return_with_uses(lease_id,origin,handle,retry_key,content,verified_digest,max_age_ms,&[],refresh,send)
     }
     pub fn dispatch_return_with_uses<T,F,S>(&self,lease_id:&str,origin:&str,handle:&str,retry_key:&str,
-        content:&str,verified_digest:[u8;32],max_age_ms:u64,uses:&[ArtifactUse],mut refresh:F,send:S)->Result<T>
+        content:&str,verified_digest:[u8;32],max_age_ms:u64,uses:&[ArtifactUse],refresh:F,send:S)->Result<T>
         where F:FnMut(&Candidate)->Option<(crate::hub_binding::HubBinding,AdmissionGrant,u64)>,
+              S:FnOnce(&Path)->T {
+        self.dispatch_return_inner(lease_id,origin,handle,retry_key,content,verified_digest,max_age_ms,uses,refresh,
+            |_,_,_,_|Ok(None),send).map(|(reply,_)|reply)
+    }
+    /// R4 V2: sign only after the first fresh authority check, under the
+    /// existing device lock. No absent-proof fallback or new retry path.
+    pub fn dispatch_return_verified<T,F,P,S>(&self,lease_id:&str,origin:&str,handle:&str,retry_key:&str,
+        content:&str,verified_digest:[u8;32],max_age_ms:u64,uses:&[ArtifactUse],refresh:F,sign:P,send:S)->Result<(T,NodeExecutionProof)>
+        where F:FnMut(&Candidate)->Option<(crate::hub_binding::HubBinding,AdmissionGrant,u64)>,
+              P:FnOnce(&crate::hub_binding::HubBinding,&AdmissionGrant,&Candidate,u64)->Option<NodeExecutionProof>,
+              S:FnOnce(&Path)->T {
+        let (reply,proof)=self.dispatch_return_inner(lease_id,origin,handle,retry_key,content,verified_digest,max_age_ms,uses,refresh,
+            |b,g,c,at|sign(b,g,c,at).map(Some).ok_or(StoreError::ReturnDenied),send)?;
+        Ok((reply,proof.ok_or(StoreError::ReturnDenied)?))
+    }
+    fn dispatch_return_inner<T,F,P,S>(&self,lease_id:&str,origin:&str,handle:&str,retry_key:&str,
+        content:&str,verified_digest:[u8;32],max_age_ms:u64,uses:&[ArtifactUse],mut refresh:F,sign:P,send:S)->Result<(T,Option<NodeExecutionProof>)>
+        where F:FnMut(&Candidate)->Option<(crate::hub_binding::HubBinding,AdmissionGrant,u64)>,
+              P:FnOnce(&crate::hub_binding::HubBinding,&AdmissionGrant,&Candidate,u64)->Result<Option<NodeExecutionProof>>,
               S:FnOnce(&Path)->T {
         self.ready()?;
         let candidate=self.candidate(lease_id)?.ok_or(StoreError::Missing)?;
         let (binding,grant,now)=refresh(&candidate).ok_or(StoreError::ReturnDenied)?;
         if binding.lease_id!=lease_id{return Err(StoreError::ReturnDenied)}
-        let path=self.spool_return_with_uses(&binding,&grant,origin,handle,retry_key,content,verified_digest,now,max_age_ms,uses)?;
+        binding.prepare_return(&candidate,&grant,verified_digest,now,max_age_ms).map_err(|_|StoreError::ReturnDenied)?;
+        let proof=sign(&binding,&grant,&candidate,now)?;
+        let path=self.spool_return_inner(&binding,&grant,origin,handle,retry_key,content,verified_digest,now,max_age_ms,uses,proof.as_ref())?;
         // Storage may have blocked. Re-read both authorizations after fsync;
         // never let the persisted local_allowed flag stand in for consent.
         let (latest,current,at)=refresh(&candidate).ok_or(StoreError::ReturnDenied)?;
@@ -442,6 +485,7 @@ impl DurableDevice {
         }
         latest.prepare_return(&candidate,&current,verified_digest,at,max_age_ms)
             .map_err(|_|StoreError::ReturnDenied)?;
+        if proof.as_ref().is_some_and(|p|!p.valid_for(&candidate,at)){return Err(StoreError::ReturnDenied);}
         for suffix in [".intent",".receipt"]{
             let mut marker=path.as_os_str().to_os_string();marker.push(suffix);
             match fs::symlink_metadata(PathBuf::from(marker)){
@@ -453,7 +497,7 @@ impl DurableDevice {
         // This callback is the trusted, bounded Connect transport. It may
         // return uncertainty; never automatically call it again. Connect's
         // exclusive journal remains the final concurrent-send fence.
-        Ok(send(&path))
+        Ok((send(&path),proof))
     }
 
     /// Boolean safety fence: inspect the same active attempts without
@@ -848,6 +892,21 @@ impl CpuTimeDevice{
                 Some((b,g,now))
             },send)
     }
+    pub fn dispatch_return_verified<T,F,P,S>(&self,lease_id:&str,origin:&str,handle:&str,retry_key:&str,
+        content:&str,verified_digest:[u8;32],max_age_ms:u64,uses:&[ArtifactUse],mut refresh:F,sign:P,send:S)->Result<(T,NodeExecutionProof)>
+        where F:FnMut(&Candidate)->Option<(crate::hub_binding::HubBinding,AdmissionGrant,u64)>,
+              P:FnOnce(&crate::hub_binding::HubBinding,&AdmissionGrant,&Candidate,u64)->Option<NodeExecutionProof>,
+              S:FnOnce(&Path)->T{
+        let(c,used)=self.candidate(lease_id)?.ok_or(StoreError::Missing)?;
+        if used==0||used>c.attempt.reservation.compute_units{return Err(StoreError::ReturnDenied);}
+        self.0.dispatch_return_verified(lease_id,origin,handle,retry_key,content,verified_digest,max_age_ms,uses,
+            |persisted|{
+                if persisted!=&c{return None;}
+                let(b,g,now)=refresh(persisted)?;
+                if b.required.ai_tokens!=0||g.required.ai_tokens!=0||g.owner_limit.ai_tokens!=0{return None;}
+                Some((b,g,now))
+            },sign,send)
+    }
     pub fn recovery_path(&self,c:&Candidate)->Result<Option<PathBuf>>{
         if self.candidate(&c.attempt.scope.lease)?.as_ref().map(|(one,_)|one)!=Some(c){return Err(StoreError::ReturnDenied);}
         self.0.recovery_path(c)
@@ -924,8 +983,16 @@ mod tests{
         assert_eq!(s.remaining_cpu_us(),80);assert!(s.pending_claim().is_none());
         let binding=crate::hub_binding::HubBinding{issue_id:"m".into(),agent_id:"a".into(),lease_id:"l".into(),
             policy_revision:1,required:a.reservation,checked_at_ms:104,expires_at_ms:a.scope.expires_at_ms};
-        let bytes=s.dispatch_return_with_uses("l","https://hub.example","a","retry-key-1","fixture",[1;32],30_000,&[],
-            |_|Some((binding.clone(),g.clone(),105)),|p|fs::read_to_string(p).unwrap()).unwrap();
+        let missing=s.dispatch_return_verified("l","https://hub.example","a","retry-key-1","fixture",[1;32],30_000,&[],
+            |_|Some((binding.clone(),g.clone(),105)),|_,_,_,_|None,|_|panic!("unsigned send"));
+        assert!(matches!(missing,Err(StoreError::ReturnDenied)));
+        let (bytes,_proof)=s.dispatch_return_verified("l","https://hub.example","a","retry-key-1","fixture",[1;32],30_000,&[],
+            |_|Some((binding.clone(),g.clone(),105)),|_,_,c,at|Some(NodeExecutionProof{node_id:c.attempt.scope.node.clone(),
+                key_generation:1,issued_at_ms:at,signature_b64:format!("{}==","A".repeat(86))}),|p|fs::read_to_string(p).unwrap()).unwrap();
+        assert!(bytes.starts_with("{\"version\":2,"));
+        assert!(bytes.contains("\"node_proof\":{"));
+        assert!(s.dispatch_return_with_uses("l","https://hub.example","a","retry-key-1","fixture",[1;32],30_000,&[],
+            |_|Some((binding.clone(),g.clone(),105)),|_|panic!("V2 downgrade")).is_err());
         assert!(bytes.contains("\"required\":{\"compute_units\":20,\"ai_tokens\":0,\"profile\":\"cpu_time_us_v1\"}"));
         let legacy=Temp::new();drop(DurableDevice::create(&legacy.0,w()).unwrap());
         assert!(CpuTimeDevice::open(&legacy.0).is_err());

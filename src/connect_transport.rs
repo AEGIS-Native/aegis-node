@@ -93,21 +93,29 @@ impl ConnectTransport{
     /// Same Connect invocation checks origin and attested principal before action.
     /// The origin is an equality guard, not a destination override.
     pub fn claim_bound(&self,issue_id:&str,key:&str,agent:&str,origin:&str)->Result<ConnectReply,TransportError>{
-        self.claim_guarded("join",issue_id,key,agent,origin,None)
+        self.claim_guarded("join",issue_id,key,agent,origin,None,false)
     }
     pub fn claim_receipt_bound(&self,issue_id:&str,key:&str,agent:&str,origin:&str)->Result<ConnectReply,TransportError>{
-        self.claim_guarded("claim-receipt",issue_id,key,agent,origin,None)
+        self.claim_guarded("claim-receipt",issue_id,key,agent,origin,None,false)
     }
     /// Explicit typed CPU-time claim/receipt transport only. As with the
     /// existing claim methods, caller must persist the exact profile,
     /// selection and retry key before mutation. Never auto-retry.
     pub fn claim_cpu_time_bound(&self,issue_id:&str,key:&str,agent:&str,origin:&str)->Result<ConnectReply,TransportError>{
-        self.claim_guarded("join",issue_id,key,agent,origin,Some(crate::admission::CPU_TIME_US_V1))
+        self.claim_guarded("join",issue_id,key,agent,origin,Some(crate::admission::CPU_TIME_US_V1),false)
     }
     pub fn claim_cpu_time_receipt_bound(&self,issue_id:&str,key:&str,agent:&str,origin:&str)->Result<ConnectReply,TransportError>{
-        self.claim_guarded("claim-receipt",issue_id,key,agent,origin,Some(crate::admission::CPU_TIME_US_V1))
+        self.claim_guarded("claim-receipt",issue_id,key,agent,origin,Some(crate::admission::CPU_TIME_US_V1),false)
     }
-    fn claim_guarded(&self,verb:&str,issue_id:&str,key:&str,agent:&str,origin:&str,profile:Option<&str>)->Result<ConnectReply,TransportError>{
+    /// Explicit R4 route; the original mode must be persisted by the caller
+    /// with its claim key. No automatic retry or downgrade.
+    pub fn claim_cpu_time_verified_bound(&self,issue_id:&str,key:&str,agent:&str,origin:&str)->Result<ConnectReply,TransportError>{
+        self.claim_guarded("join",issue_id,key,agent,origin,Some(crate::admission::CPU_TIME_US_V1),true)
+    }
+    pub fn claim_cpu_time_verified_receipt_bound(&self,issue_id:&str,key:&str,agent:&str,origin:&str)->Result<ConnectReply,TransportError>{
+        self.claim_guarded("claim-receipt",issue_id,key,agent,origin,Some(crate::admission::CPU_TIME_US_V1),true)
+    }
+    fn claim_guarded(&self,verb:&str,issue_id:&str,key:&str,agent:&str,origin:&str,profile:Option<&str>,verified:bool)->Result<ConnectReply,TransportError>{
         if !identifier(issue_id)||!identifier(agent)||!(8..=80).contains(&key.len())||!key.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-')||
             origin.is_empty()||origin.len()>2048||origin.bytes().any(|b|b.is_ascii_control()||b.is_ascii_whitespace()){
             return Err(TransportError::Configuration)
@@ -115,6 +123,7 @@ impl ConnectTransport{
         if self.expected_origin.as_deref().is_some_and(|p|p!=origin){return Err(TransportError::Configuration)}
         let mut words=vec![verb,issue_id,"--key",key,"--expected-agent",agent,"--expected-origin",origin];
         if let Some(p)=profile{words.extend(["--resource-profile",p]);}
+        if verified{words.extend(["--execution-mode","NODE_VERIFIED_V2"]);}
         self.run_words(&words,None)
     }
     pub fn binding(&self,issue_id:&str)->Result<ConnectReply,TransportError>{

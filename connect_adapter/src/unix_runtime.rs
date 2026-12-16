@@ -5,7 +5,7 @@ use aegis_node_core::{Attempt,Budget,Candidate};
 use aegis_node_core::admission::{AdmissionGrant,Resources,JSON_SAFE_MAX};
 use aegis_node_core::hub_binding::HubBinding;
 use aegis_node_core::supervisor::{Supervisor,WorkerProvider,Progress,RunError};
-use aegis_node_core::device::store::{DurableDevice,CpuTimeDevice,StoreError,ArtifactUse,valid_artifact_uses};
+use aegis_node_core::device::store::{DurableDevice,CpuTimeDevice,StoreError,ArtifactUse,NodeExecutionProof,valid_artifact_uses};
 use aegis_node_core::connect_transport::{ConnectTransport,ConnectReply,TransportError};
 use serde::Deserialize;
 use std::path::Path;
@@ -48,7 +48,11 @@ impl WireBudget{
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WireBinding{issue_id:String,agent_id:String,lease_id:String,policy_revision:u64,
-    required:WireBudget,checked_at:u64,expires_at:u64}
+    required:WireBudget,checked_at:u64,expires_at:u64,
+    #[serde(default,deserialize_with="present_mode")] execution_mode:Option<String>}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VerifiedNode{node_id:String,key_generation:u64,verified_at:u64}
 #[derive(Deserialize)]
 #[serde(tag="status",deny_unknown_fields)]
 enum WireReceipt{
@@ -57,7 +61,8 @@ enum WireReceipt{
     #[serde(rename="UNKNOWN")] Unknown{},
     #[serde(rename="SUBMITTED_FOR_REVIEW")] Submitted{issue_id:String,agent_id:String,lease_id:String,
         artifact_sha256:String,criteria_revision:u64,#[serde(default,deserialize_with="present_uses")] uses:Option<Vec<WireUse>>,
-        #[serde(default,deserialize_with="present_profile")] resource_profile:Option<String>}
+        #[serde(default,deserialize_with="present_profile")] resource_profile:Option<String>,
+        #[serde(default)] verified_node:Option<VerifiedNode>}
 }
 #[derive(Deserialize,Debug,PartialEq,Eq)]
 #[serde(deny_unknown_fields)]
@@ -97,12 +102,22 @@ fn transient_binding(reply:&Result<ConnectReply,TransportError>,handle:&str)->bo
         _=>false,
     }
 }
+const R4_MODE:&str="NODE_VERIFIED_V2";
+fn present_mode<'de,D:serde::Deserializer<'de>>(d:D)->Result<Option<String>,D::Error>{
+    let s=String::deserialize(d)?;
+    if s!=R4_MODE{return Err(serde::de::Error::custom("unknown execution mode"));}
+    Ok(Some(s))
+}
 fn safe_id(s:&str)->bool{!s.is_empty()&&s.len()<=256&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'|b':'))}
 fn binding(reply:ConnectReply,handle:&str,a:&Attempt,revision:u64)->Result<HubBinding,BridgeError>{
     binding_for_profile(reply,handle,a,revision,None)
 }
 fn binding_for_profile(reply:ConnectReply,handle:&str,a:&Attempt,revision:u64,profile:Option<&str>)->Result<HubBinding,BridgeError>{
+    binding_for_mode(reply,handle,a,revision,profile,None)
+}
+fn binding_for_mode(reply:ConnectReply,handle:&str,a:&Attempt,revision:u64,profile:Option<&str>,mode:Option<&str>)->Result<HubBinding,BridgeError>{
     let b:WireBinding=decode(reply,"execution-binding",handle)?;
+    if b.execution_mode.as_deref()!=mode{return Err(BridgeError::Envelope);}
     let required=Budget{compute_units:b.required.compute_units,ai_tokens:b.required.ai_tokens};
     if !safe_id(&b.issue_id)||!safe_id(&b.agent_id)||!safe_id(&b.lease_id)||
         b.issue_id!=a.scope.mission||b.agent_id!=a.scope.agent||b.lease_id!=a.scope.lease||
@@ -122,12 +137,20 @@ fn receipt_with_uses(reply:ConnectReply,handle:&str,c:&Candidate,expected:&[Arti
     receipt_for_profile(reply,handle,c,expected,None)
 }
 fn receipt_for_profile(reply:ConnectReply,handle:&str,c:&Candidate,expected:&[ArtifactUse],profile:Option<&str>)->Result<ReturnState,BridgeError>{
+    receipt_with_node(reply,handle,c,expected,profile,None)
+}
+fn receipt_with_node(reply:ConnectReply,handle:&str,c:&Candidate,expected:&[ArtifactUse],profile:Option<&str>,proof:Option<&NodeExecutionProof>)->Result<ReturnState,BridgeError>{
     match decode::<WireReceipt>(reply,"execution-return",handle)?{
         WireReceipt::Unknown{}=>Ok(ReturnState::Unknown),
-        WireReceipt::Submitted{issue_id,agent_id,lease_id,artifact_sha256,criteria_revision,uses,resource_profile}=>{
+        WireReceipt::Submitted{issue_id,agent_id,lease_id,artifact_sha256,criteria_revision,uses,resource_profile,verified_node}=>{
             let digest=c.artifact_sha256.iter().map(|b|format!("{b:02x}")).collect::<String>();
             if issue_id!=c.attempt.scope.mission||agent_id!=c.attempt.scope.agent||lease_id!=c.attempt.scope.lease||
                 c.policy_revision!=Some(criteria_revision)||artifact_sha256!=digest||resource_profile.as_deref()!=profile{return Err(BridgeError::Envelope)}
+            match (proof,verified_node){
+                (None,None)=>{},
+                (Some(p),Some(v)) if v.node_id==p.node_id&&v.key_generation==p.key_generation&&v.verified_at>=p.issued_at_ms&&v.verified_at<=JSON_SAFE_MAX=>{},
+                _=>return Err(BridgeError::Envelope),
+            }
             let actual=match uses{
                 None if expected.is_empty()=>vec![],
                 Some(raw) if !expected.is_empty()=>declared_uses(raw)?,
@@ -182,8 +205,12 @@ impl<T:SessionTransport> ConnectSession<T>{
     /// categories for the local installer. No second read or fallback.
     pub fn cpu_time_binding_diagnosed<A:LocalAuthority>(&self,a:&Attempt,revision:u64,local:&mut A)
         ->Result<(HubBinding,AdmissionGrant,u64),CpuBindingFailure>{
+        self.cpu_time_binding_mode(a,revision,local,None)
+    }
+    fn cpu_time_binding_mode<A:LocalAuthority>(&self,a:&Attempt,revision:u64,local:&mut A,mode:Option<&str>)
+        ->Result<(HubBinding,AdmissionGrant,u64),CpuBindingFailure>{
         let reply=self.transport.binding(&a.scope.mission).map_err(|_|CpuBindingFailure::Transport)?;
-        let b=binding_for_profile(reply,&self.handle,a,revision,Some(aegis_node_core::admission::CPU_TIME_US_V1))
+        let b=binding_for_mode(reply,&self.handle,a,revision,Some(aegis_node_core::admission::CPU_TIME_US_V1),mode)
             .map_err(|_|CpuBindingFailure::Receipt)?;
         let sampled=local.now_ms();
         let g=local.current_cpu_time(a).ok_or(CpuBindingFailure::Authority)?;
@@ -197,6 +224,11 @@ impl<T:SessionTransport> ConnectSession<T>{
     /// No legacy LocalAuthority fallback or work admission here.
     pub fn cpu_time_binding<A:LocalAuthority>(&self,a:&Attempt,revision:u64,local:&mut A)->Option<(HubBinding,AdmissionGrant,u64)>{
         self.refresh_cpu_time(a,revision,local)
+    }
+    /// Exact R4 mode is verified on the Hub binding, not inferred from
+    /// the local config or presence of a signer.
+    pub fn cpu_time_binding_verified<A:LocalAuthority>(&self,a:&Attempt,revision:u64,local:&mut A)->Option<(HubBinding,AdmissionGrant,u64)>{
+        self.cpu_time_binding_mode(a,revision,local,Some(R4_MODE)).ok()
     }
     /// One existing OS trigger/tick, not a scheduling loop. Only a transient
     /// read failure can hold an existing exact worker until its original
@@ -274,6 +306,25 @@ impl<T:SessionTransport> ConnectSession<T>{
             self.max_age_ms,uses,|persisted|self.refresh_cpu_time(&persisted.attempt,revision,local),|path|self.transport.submit(path))??;
         receipt_for_profile(reply,&self.handle,c,uses,Some(aegis_node_core::admission::CPU_TIME_US_V1))
     }
+    /// R4 explicit verified return, using the existing enrolled DeviceCrypto.
+    /// Existing local and Hub authority checks bracket the immutable V2 spool.
+    pub fn dispatch_cpu_time_verified<A:LocalAuthority,C:crate::node_pop::DeviceCrypto>(
+        &self,store:&CpuTimeDevice,c:&Candidate,enrolled:&crate::node_enrollment::EnrollmentBinding,
+        status:&crate::node_enrollment::StatusEvidence,key:&str,content:&str,uses:&[ArtifactUse],local:&mut A,crypto:&mut C
+    )->Result<ReturnState,BridgeError>{
+        let revision=c.policy_revision.ok_or(BridgeError::Envelope)?;
+        let(exact,_)=store.candidate(&c.attempt.scope.lease)?.ok_or(BridgeError::Envelope)?;
+        if &exact!=c{return Err(BridgeError::Envelope);}
+        let refs=uses.iter().map(|u|(u.artifact_id.as_str(),u.sha256.as_str())).collect::<Vec<_>>();
+        let(reply,proof)=store.dispatch_return_verified(&c.attempt.scope.lease,&enrolled.identity.origin,&self.handle,key,content,c.artifact_sha256,
+            self.max_age_ms,uses,|persisted|self.cpu_time_binding_verified(&persisted.attempt,revision,local),
+            |b,g,persisted,now|{
+                let p=crate::node_pop::execution_result(crypto,enrolled,status,b,persisted,g,
+                    Some(aegis_node_core::admission::CPU_TIME_US_V1),key,&refs,now,self.max_age_ms).ok()?;
+                Some(NodeExecutionProof{node_id:p.node_id,key_generation:p.key_generation,issued_at_ms:p.issued_at_ms,signature_b64:p.signature_b64})
+            },|path|self.transport.submit(path))?;
+        receipt_with_node(reply?,&self.handle,c,uses,Some(aegis_node_core::admission::CPU_TIME_US_V1),Some(&proof))
+    }
     /// Read-only recovery from the original profiled immutable spool.
     /// Never retries the mutation or derives a new key from current state.
     pub fn recover_cpu_time_persisted(&self,store:&CpuTimeDevice,c:&Candidate)->Result<ReturnState,BridgeError>{
@@ -303,7 +354,8 @@ impl<T:SessionTransport> ConnectSession<T>{
         if b.profile.as_deref()!=Some(aegis_node_core::admission::CPU_TIME_US_V1)||!b.valid_profile()||
             b.compute_units!=c.attempt.reservation.compute_units||b.ai_tokens!=c.attempt.reservation.ai_tokens{return Err(BridgeError::Envelope);}
         let uses=spooled_uses(&raw)?;
-        receipt_for_profile(self.transport.recover(&path)?,&self.handle,c,&uses,Some(aegis_node_core::admission::CPU_TIME_US_V1))
+        let proof=spooled_node_proof(&raw,c)?;
+        receipt_with_node(self.transport.recover(&path)?,&self.handle,c,&uses,Some(aegis_node_core::admission::CPU_TIME_US_V1),proof.as_ref())
     }
     /// Read-only recovery can proceed after local grant or lease expiry.
     /// Only exact persisted candidate identity and artifact are returned.
@@ -324,7 +376,28 @@ impl<T:SessionTransport> ConnectSession<T>{
             .read_to_end(&mut raw).map_err(StoreError::Io)?;
         if raw.len()>262144{return Err(BridgeError::Envelope)}
         let uses=spooled_uses(&raw)?;
-        receipt_with_uses(self.transport.recover(&path)?,&self.handle,c,&uses)
+        let proof=spooled_node_proof(&raw,c)?;
+        receipt_with_node(self.transport.recover(&path)?,&self.handle,c,&uses,None,proof.as_ref())
+    }
+}
+fn spooled_node_proof(raw:&[u8],c:&Candidate)->Result<Option<NodeExecutionProof>,BridgeError>{
+    let v:serde_json::Value=serde_json::from_slice(raw).map_err(|_|BridgeError::Envelope)?;
+    let p=v.get("candidate").and_then(|c|c.get("node_proof"));
+    match (v.get("version").and_then(|v|v.as_u64()),p){
+        (Some(1),None)=>Ok(None),
+        (Some(2),Some(p))=>{
+            let o=p.as_object().ok_or(BridgeError::Envelope)?;
+            if o.len()!=4{return Err(BridgeError::Envelope);}
+            let node_id=o.get("node_id").and_then(|v|v.as_str()).ok_or(BridgeError::Envelope)?;
+            let key_generation=o.get("key_generation").and_then(|v|v.as_u64()).ok_or(BridgeError::Envelope)?;
+            let issued_at_ms=o.get("issued_at_ms").and_then(|v|v.as_u64()).ok_or(BridgeError::Envelope)?;
+            let signature_b64=o.get("signature_b64").and_then(|v|v.as_str()).ok_or(BridgeError::Envelope)?;
+            if node_id!=c.attempt.scope.node||key_generation==0||key_generation>JSON_SAFE_MAX||issued_at_ms==0||issued_at_ms>JSON_SAFE_MAX||
+                signature_b64.len()!=88||!signature_b64.ends_with("==")||
+                !signature_b64.as_bytes()[..86].iter().all(|b|b.is_ascii_alphanumeric()||*b==b'+'||*b==b'/'){return Err(BridgeError::Envelope);}
+            Ok(Some(NodeExecutionProof{node_id:node_id.into(),key_generation,issued_at_ms,signature_b64:signature_b64.into()}))
+        },
+        _=>Err(BridgeError::Envelope),
     }
 }
 fn spooled_uses(raw:&[u8])->Result<Vec<ArtifactUse>,BridgeError>{
@@ -364,7 +437,8 @@ pub struct ClaimedLease{pub issue_id:String,pub agent_id:String,pub lease_id:Str
 #[derive(Deserialize)]
 struct ClaimData{issue_id:String,holder:String,holder_handle:String,lease_id:String,expires_at:u64,
     #[serde(default)] mission_id:Option<String>,#[serde(default)] candidate:Option<bool>,
-    #[serde(default,deserialize_with="present_profile")] resource_profile:Option<String>}
+    #[serde(default,deserialize_with="present_profile")] resource_profile:Option<String>,
+    #[serde(default,deserialize_with="present_mode")] execution_mode:Option<String>}
 /// NI13 s7: a PARALLEL mission answers a claim with the agent's own ATTEMPT: the issue id "<mission>:<16 lowercase hex>", the mission id and candidate:true,
 /// all three together or none. A legacy answer must name exactly the selected id and carry neither field.
 fn answers_selected(selected:&str,issue_id:&str,mission_id:Option<&str>,candidate:Option<bool>)->bool{
@@ -385,16 +459,20 @@ enum WireClaimReceipt{
     #[serde(rename="UNKNOWN")] Unknown,
     #[serde(rename="CLAIMED")] Claimed{issue_id:String,agent_id:String,lease_id:String,expires_at:u64,
         #[serde(default)] mission_id:Option<String>,#[serde(default)] candidate:Option<bool>,
-        #[serde(default,deserialize_with="present_profile")] resource_profile:Option<String>},
+        #[serde(default,deserialize_with="present_profile")] resource_profile:Option<String>,
+        #[serde(default,deserialize_with="present_mode")] execution_mode:Option<String>},
 }
 fn parse_claim_receipt(reply:ConnectReply,handle:&str,selected:&Opportunity,agent:&str)->Result<ClaimReceipt,BridgeError>{
     parse_claim_receipt_for_profile(reply,handle,selected,agent,None)
 }
 fn parse_claim_receipt_for_profile(reply:ConnectReply,handle:&str,selected:&Opportunity,agent:&str,profile:Option<&str>)->Result<ClaimReceipt,BridgeError>{
+    parse_claim_receipt_for_mode(reply,handle,selected,agent,profile,None)
+}
+fn parse_claim_receipt_for_mode(reply:ConnectReply,handle:&str,selected:&Opportunity,agent:&str,profile:Option<&str>,mode:Option<&str>)->Result<ClaimReceipt,BridgeError>{
     match decode::<WireClaimReceipt>(reply,"claim-receipt",handle)?{
         WireClaimReceipt::Unknown=>Ok(ClaimReceipt::Unknown),
-        WireClaimReceipt::Claimed{issue_id,agent_id,lease_id,expires_at,mission_id,candidate,resource_profile}=>{
-            if resource_profile.as_deref()!=profile||!answers_selected(&selected.issue_id,&issue_id,mission_id.as_deref(),candidate)||agent_id!=agent||!safe_id(&agent_id)||!safe_id(&lease_id)||expires_at==0||expires_at>JSON_SAFE_MAX{
+        WireClaimReceipt::Claimed{issue_id,agent_id,lease_id,expires_at,mission_id,candidate,resource_profile,execution_mode}=>{
+            if execution_mode.as_deref()!=mode||resource_profile.as_deref()!=profile||!answers_selected(&selected.issue_id,&issue_id,mission_id.as_deref(),candidate)||agent_id!=agent||!safe_id(&agent_id)||!safe_id(&lease_id)||expires_at==0||expires_at>JSON_SAFE_MAX{
                 return Err(BridgeError::Envelope)
             }
             Ok(ClaimReceipt::Claimed(ClaimedLease{issue_id,agent_id,lease_id,expires_at_ms:expires_at}))
@@ -439,10 +517,13 @@ fn parse_claim(reply:ConnectReply,handle:&str,selected:&Opportunity,agent:&str)-
     parse_claim_for_profile(reply,handle,selected,agent,None)
 }
 fn parse_claim_for_profile(reply:ConnectReply,handle:&str,selected:&Opportunity,agent:&str,profile:Option<&str>)->Result<ClaimedLease,BridgeError>{
+    parse_claim_for_mode(reply,handle,selected,agent,profile,None)
+}
+fn parse_claim_for_mode(reply:ConnectReply,handle:&str,selected:&Opportunity,agent:&str,profile:Option<&str>,mode:Option<&str>)->Result<ClaimedLease,BridgeError>{
     if reply.exit!=0{return Err(BridgeError::Envelope)}
     let e:ClaimEnvelope=serde_json::from_str(&reply.envelope).map_err(|_|BridgeError::Envelope)?;
     let d=e.data;
-    if !e.ok||e.contract!=1||e.command!="join"||e.handle!=handle||d.holder_handle!=handle||d.resource_profile.as_deref()!=profile||
+    if !e.ok||e.contract!=1||e.command!="join"||e.handle!=handle||d.holder_handle!=handle||d.resource_profile.as_deref()!=profile||d.execution_mode.as_deref()!=mode||
         d.holder!=agent||!safe_id(&d.holder)||!answers_selected(&selected.issue_id,&d.issue_id,d.mission_id.as_deref(),d.candidate)||!safe_id(&d.lease_id)||
         d.expires_at==0||d.expires_at>JSON_SAFE_MAX{return Err(BridgeError::Envelope)}
     Ok(ClaimedLease{issue_id:d.issue_id,agent_id:d.holder,lease_id:d.lease_id,expires_at_ms:d.expires_at})
@@ -547,6 +628,24 @@ impl<T:SessionTransport> ConnectSession<T>{
             ClaimReceipt::Claimed(l)=>Ok(CpuTimeClaimReceipt::Claimed(CpuTimeClaimedLease(l))),
         }
     }
+    /// Caller must persist V2 mode with the exact selection and key BEFORE
+    /// mutation. Older transports deny these verbs rather than fall back.
+    pub fn claim_cpu_time_verified_selected_bound<F>(&self,selected:&CpuTimeOpportunity,agent:&str,origin:&str,key:&str,authorize:F)
+        ->Result<CpuTimeClaimedLease,BridgeError> where F:FnOnce(&CpuTimeOpportunity)->bool{
+        Self::authorize_selected(&selected.0,agent,|_|authorize(selected))?;
+        Ok(CpuTimeClaimedLease(parse_claim_for_mode(
+            self.transport.claim_cpu_time_verified_bound(selected.issue_id(),key,agent,origin)?,
+            &self.handle,&selected.0,agent,Some(aegis_node_core::admission::CPU_TIME_US_V1),Some(R4_MODE))?))
+    }
+    pub fn recover_cpu_time_verified_claim_bound(&self,selected:&CpuTimeOpportunity,agent:&str,origin:&str,key:&str)
+        ->Result<CpuTimeClaimReceipt,BridgeError>{
+        match parse_claim_receipt_for_mode(
+            self.transport.claim_cpu_time_verified_receipt_bound(selected.issue_id(),key,agent,origin)?,
+            &self.handle,&selected.0,agent,Some(aegis_node_core::admission::CPU_TIME_US_V1),Some(R4_MODE))?{
+            ClaimReceipt::Unknown=>Ok(CpuTimeClaimReceipt::Unknown),
+            ClaimReceipt::Claimed(l)=>Ok(CpuTimeClaimReceipt::Claimed(CpuTimeClaimedLease(l))),
+        }
+    }
     pub fn discover(&self,limit:u8,cursor:Option<&str>)->Result<ResourcePage,BridgeError>{
         parse_page(self.transport.resources(limit,cursor)?,&self.handle,limit,cursor)
     }
@@ -598,6 +697,28 @@ mod tests{
     fn attempt()->Attempt{Attempt{scope:Scope{mission:"issue-1".into(),agent:"agt_a".into(),node:"node".into(),
         lease:"lease_a".into(),epoch:1,expires_at_ms:200},id:1,reservation:Budget{compute_units:30,ai_tokens:10}}}
     fn reply(command:&str,data:&str)->ConnectReply{ConnectReply{exit:0,envelope:format!(r#"{{"ok":true,"contract":1,"command":"{command}","as":"agent","data":{data}}}"#)}}
+    #[test]fn r4_mode_never_downgrades_binding_claim_or_receipt(){
+        let mut a=attempt();a.reservation.ai_tokens=0;
+        let profile=Some(aegis_node_core::admission::CPU_TIME_US_V1);
+        let raw=r#"{"issue_id":"issue-1","agent_id":"agt_a","lease_id":"lease_a","policy_revision":1,"required":{"compute_units":30,"ai_tokens":0,"profile":"cpu_time_us_v1"},"checked_at":100,"expires_at":200}"#;
+        let marked=raw.trim_end_matches('}').to_owned()+r#","execution_mode":"NODE_VERIFIED_V2"}"#;
+        assert!(binding_for_profile(reply("execution-binding",raw),"agent",&a,1,profile).is_ok());
+        assert!(binding_for_profile(reply("execution-binding",&marked),"agent",&a,1,profile).is_err());
+        assert!(binding_for_mode(reply("execution-binding",raw),"agent",&a,1,profile,Some(R4_MODE)).is_err());
+        assert!(binding_for_mode(reply("execution-binding",&marked),"agent",&a,1,profile,Some(R4_MODE)).is_ok());
+        assert!(binding_for_mode(reply("execution-binding",&marked.replace("NODE_VERIFIED_V2","OTHER")),"agent",&a,1,profile,Some(R4_MODE)).is_err());
+        let o=Opportunity{issue_id:"issue-1".into(),project_id:"p".into(),policy_revision:1,required:a.reservation,parallel:false};
+        let join=r#"{"issue_id":"issue-1","holder":"agt_a","holder_handle":"agent","lease_id":"lease_a","expires_at":200,"resource_profile":"cpu_time_us_v1"}"#;
+        let j=join.trim_end_matches('}').to_owned()+r#","execution_mode":"NODE_VERIFIED_V2"}"#;
+        assert!(parse_claim_for_profile(reply("join",&j),"agent",&o,"agt_a",profile).is_err());
+        assert!(parse_claim_for_mode(reply("join",join),"agent",&o,"agt_a",profile,Some(R4_MODE)).is_err());
+        assert!(parse_claim_for_mode(reply("join",&j),"agent",&o,"agt_a",profile,Some(R4_MODE)).is_ok());
+        let rec=r#"{"status":"CLAIMED","issue_id":"issue-1","agent_id":"agt_a","lease_id":"lease_a","expires_at":200,"resource_profile":"cpu_time_us_v1"}"#;
+        let r=rec.trim_end_matches('}').to_owned()+r#","execution_mode":"NODE_VERIFIED_V2"}"#;
+        assert!(parse_claim_receipt_for_profile(reply("claim-receipt",&r),"agent",&o,"agt_a",profile).is_err());
+        assert!(parse_claim_receipt_for_mode(reply("claim-receipt",rec),"agent",&o,"agt_a",profile,Some(R4_MODE)).is_err());
+        assert!(matches!(parse_claim_receipt_for_mode(reply("claim-receipt",&r),"agent",&o,"agt_a",profile,Some(R4_MODE)).unwrap(),ClaimReceipt::Claimed(_)));
+    }
     #[test]fn exact_cpu_read_preserves_private_visibility_and_typed_needs(){
         let raw=r#"{"ok":true,"contract":1,"command":"issue","as":"agent","notice":"untrusted","data":{"issue_id":"private-1","untrusted":{"brief":{"issue_id":"private-1","project_id":"p","policy_revision":1,"mode":"ARTIFACT_NATIVE","state":"OPEN","visibility":"private","needs":{"resources":{"compute_units":2000000,"ai_tokens":0,"profile":"cpu_time_us_v1"}}}}}}"#;
         let read=|s:&str|parse_exact_cpu_brief(ConnectReply{exit:0,envelope:s.into()},"agent","private-1");

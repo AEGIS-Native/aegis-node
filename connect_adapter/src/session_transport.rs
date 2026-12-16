@@ -16,6 +16,8 @@ pub trait SessionTransport {
     fn claim_receipt_bound(&self,_issue:&str,_key:&str,_agent:&str,_origin:&str)->Reply{Err(TransportError::Configuration)}
     fn claim_cpu_time_bound(&self,_issue:&str,_key:&str,_agent:&str,_origin:&str)->Reply{Err(TransportError::Configuration)}
     fn claim_cpu_time_receipt_bound(&self,_issue:&str,_key:&str,_agent:&str,_origin:&str)->Reply{Err(TransportError::Configuration)}
+    fn claim_cpu_time_verified_bound(&self,_issue:&str,_key:&str,_agent:&str,_origin:&str)->Reply{Err(TransportError::Configuration)}
+    fn claim_cpu_time_verified_receipt_bound(&self,_issue:&str,_key:&str,_agent:&str,_origin:&str)->Reply{Err(TransportError::Configuration)}
     fn binding(&self,_issue:&str)->Reply{Err(TransportError::Configuration)}
     fn binding_within(&self,_issue:&str,_remaining:Duration)->Reply{Err(TransportError::Configuration)}
     fn submit(&self,_candidate:&Path)->Reply{Err(TransportError::Configuration)}
@@ -30,6 +32,8 @@ impl SessionTransport for ConnectTransport{
     fn claim_receipt_bound(&self,i:&str,k:&str,a:&str,o:&str)->Reply{ConnectTransport::claim_receipt_bound(self,i,k,a,o)}
     fn claim_cpu_time_bound(&self,i:&str,k:&str,a:&str,o:&str)->Reply{ConnectTransport::claim_cpu_time_bound(self,i,k,a,o)}
     fn claim_cpu_time_receipt_bound(&self,i:&str,k:&str,a:&str,o:&str)->Reply{ConnectTransport::claim_cpu_time_receipt_bound(self,i,k,a,o)}
+    fn claim_cpu_time_verified_bound(&self,i:&str,k:&str,a:&str,o:&str)->Reply{ConnectTransport::claim_cpu_time_verified_bound(self,i,k,a,o)}
+    fn claim_cpu_time_verified_receipt_bound(&self,i:&str,k:&str,a:&str,o:&str)->Reply{ConnectTransport::claim_cpu_time_verified_receipt_bound(self,i,k,a,o)}
     fn binding(&self,i:&str)->Reply{ConnectTransport::binding(self,i)}
     fn binding_within(&self,i:&str,t:Duration)->Reply{ConnectTransport::binding_within(self,i,t)}
     fn submit(&self,p:&Path)->Reply{ConnectTransport::submit(self,p)}
@@ -46,7 +50,8 @@ mod tests{
         for r in [t.resources(1,None),t.cpu_time_brief_bound("m","a","o"),
             t.claim("m","k"),t.claim_receipt("m","k"),t.claim_bound("m","k","a","o"),
             t.claim_receipt_bound("m","k","a","o"),t.claim_cpu_time_bound("m","k","a","o"),
-            t.claim_cpu_time_receipt_bound("m","k","a","o"),t.binding("m"),
+            t.claim_cpu_time_receipt_bound("m","k","a","o"),t.claim_cpu_time_verified_bound("m","k","a","o"),
+            t.claim_cpu_time_verified_receipt_bound("m","k","a","o"),t.binding("m"),
             t.binding_within("m",Duration::from_secs(1)),t.submit(p),t.recover(p)]{
             assert!(matches!(r,Err(TransportError::Configuration)));
         }
