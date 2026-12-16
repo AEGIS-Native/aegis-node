@@ -5,7 +5,7 @@ use aegis_node_core::{Attempt,Budget,Candidate};
 use aegis_node_core::admission::{AdmissionGrant,Resources,JSON_SAFE_MAX};
 use aegis_node_core::hub_binding::HubBinding;
 use aegis_node_core::supervisor::{Supervisor,WorkerProvider,Progress,RunError};
-use aegis_node_core::device::store::{DurableDevice,CpuTimeDevice,StoreError,ArtifactUse,valid_artifact_uses};
+use aegis_node_core::device::store::{DurableDevice,CpuTimeDevice,StoreError,ArtifactUse,NodeExecutionProof,valid_artifact_uses};
 use aegis_node_core::connect_transport::{ConnectTransport,ConnectReply,TransportError};
 use serde::Deserialize;
 use std::path::Path;
@@ -50,6 +50,9 @@ impl WireBudget{
 struct WireBinding{issue_id:String,agent_id:String,lease_id:String,policy_revision:u64,
     required:WireBudget,checked_at:u64,expires_at:u64}
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VerifiedNode{node_id:String,key_generation:u64,verified_at:u64}
+#[derive(Deserialize)]
 #[serde(tag="status",deny_unknown_fields)]
 enum WireReceipt{
     // Internally tagged unit variants discard extra map fields in Serde.
@@ -57,7 +60,8 @@ enum WireReceipt{
     #[serde(rename="UNKNOWN")] Unknown{},
     #[serde(rename="SUBMITTED_FOR_REVIEW")] Submitted{issue_id:String,agent_id:String,lease_id:String,
         artifact_sha256:String,criteria_revision:u64,#[serde(default,deserialize_with="present_uses")] uses:Option<Vec<WireUse>>,
-        #[serde(default,deserialize_with="present_profile")] resource_profile:Option<String>}
+        #[serde(default,deserialize_with="present_profile")] resource_profile:Option<String>,
+        #[serde(default)] verified_node:Option<VerifiedNode>}
 }
 #[derive(Deserialize,Debug,PartialEq,Eq)]
 #[serde(deny_unknown_fields)]
@@ -122,12 +126,20 @@ fn receipt_with_uses(reply:ConnectReply,handle:&str,c:&Candidate,expected:&[Arti
     receipt_for_profile(reply,handle,c,expected,None)
 }
 fn receipt_for_profile(reply:ConnectReply,handle:&str,c:&Candidate,expected:&[ArtifactUse],profile:Option<&str>)->Result<ReturnState,BridgeError>{
+    receipt_with_node(reply,handle,c,expected,profile,None)
+}
+fn receipt_with_node(reply:ConnectReply,handle:&str,c:&Candidate,expected:&[ArtifactUse],profile:Option<&str>,proof:Option<&NodeExecutionProof>)->Result<ReturnState,BridgeError>{
     match decode::<WireReceipt>(reply,"execution-return",handle)?{
         WireReceipt::Unknown{}=>Ok(ReturnState::Unknown),
-        WireReceipt::Submitted{issue_id,agent_id,lease_id,artifact_sha256,criteria_revision,uses,resource_profile}=>{
+        WireReceipt::Submitted{issue_id,agent_id,lease_id,artifact_sha256,criteria_revision,uses,resource_profile,verified_node}=>{
             let digest=c.artifact_sha256.iter().map(|b|format!("{b:02x}")).collect::<String>();
             if issue_id!=c.attempt.scope.mission||agent_id!=c.attempt.scope.agent||lease_id!=c.attempt.scope.lease||
                 c.policy_revision!=Some(criteria_revision)||artifact_sha256!=digest||resource_profile.as_deref()!=profile{return Err(BridgeError::Envelope)}
+            match (proof,verified_node){
+                (None,None)=>{},
+                (Some(p),Some(v)) if v.node_id==p.node_id&&v.key_generation==p.key_generation&&v.verified_at>=p.issued_at_ms&&v.verified_at<=JSON_SAFE_MAX=>{},
+                _=>return Err(BridgeError::Envelope),
+            }
             let actual=match uses{
                 None if expected.is_empty()=>vec![],
                 Some(raw) if !expected.is_empty()=>declared_uses(raw)?,
@@ -274,6 +286,25 @@ impl<T:SessionTransport> ConnectSession<T>{
             self.max_age_ms,uses,|persisted|self.refresh_cpu_time(&persisted.attempt,revision,local),|path|self.transport.submit(path))??;
         receipt_for_profile(reply,&self.handle,c,uses,Some(aegis_node_core::admission::CPU_TIME_US_V1))
     }
+    /// R4 explicit verified return, using the existing enrolled DeviceCrypto.
+    /// Existing local and Hub authority checks bracket the immutable V2 spool.
+    pub fn dispatch_cpu_time_verified<A:LocalAuthority,C:crate::node_pop::DeviceCrypto>(
+        &self,store:&CpuTimeDevice,c:&Candidate,enrolled:&crate::node_enrollment::EnrollmentBinding,
+        status:&crate::node_enrollment::StatusEvidence,key:&str,content:&str,uses:&[ArtifactUse],local:&mut A,crypto:&mut C
+    )->Result<ReturnState,BridgeError>{
+        let revision=c.policy_revision.ok_or(BridgeError::Envelope)?;
+        let(exact,_)=store.candidate(&c.attempt.scope.lease)?.ok_or(BridgeError::Envelope)?;
+        if &exact!=c{return Err(BridgeError::Envelope);}
+        let refs=uses.iter().map(|u|(u.artifact_id.as_str(),u.sha256.as_str())).collect::<Vec<_>>();
+        let(reply,proof)=store.dispatch_return_verified(&c.attempt.scope.lease,&enrolled.identity.origin,&self.handle,key,content,c.artifact_sha256,
+            self.max_age_ms,uses,|persisted|self.refresh_cpu_time(&persisted.attempt,revision,local),
+            |b,g,persisted,now|{
+                let p=crate::node_pop::execution_result(crypto,enrolled,status,b,persisted,g,
+                    Some(aegis_node_core::admission::CPU_TIME_US_V1),key,&refs,now,self.max_age_ms).ok()?;
+                Some(NodeExecutionProof{node_id:p.node_id,key_generation:p.key_generation,issued_at_ms:p.issued_at_ms,signature_b64:p.signature_b64})
+            },|path|self.transport.submit(path))?;
+        receipt_with_node(reply?,&self.handle,c,uses,Some(aegis_node_core::admission::CPU_TIME_US_V1),Some(&proof))
+    }
     /// Read-only recovery from the original profiled immutable spool.
     /// Never retries the mutation or derives a new key from current state.
     pub fn recover_cpu_time_persisted(&self,store:&CpuTimeDevice,c:&Candidate)->Result<ReturnState,BridgeError>{
@@ -303,7 +334,8 @@ impl<T:SessionTransport> ConnectSession<T>{
         if b.profile.as_deref()!=Some(aegis_node_core::admission::CPU_TIME_US_V1)||!b.valid_profile()||
             b.compute_units!=c.attempt.reservation.compute_units||b.ai_tokens!=c.attempt.reservation.ai_tokens{return Err(BridgeError::Envelope);}
         let uses=spooled_uses(&raw)?;
-        receipt_for_profile(self.transport.recover(&path)?,&self.handle,c,&uses,Some(aegis_node_core::admission::CPU_TIME_US_V1))
+        let proof=spooled_node_proof(&raw,c)?;
+        receipt_with_node(self.transport.recover(&path)?,&self.handle,c,&uses,Some(aegis_node_core::admission::CPU_TIME_US_V1),proof.as_ref())
     }
     /// Read-only recovery can proceed after local grant or lease expiry.
     /// Only exact persisted candidate identity and artifact are returned.
@@ -324,7 +356,28 @@ impl<T:SessionTransport> ConnectSession<T>{
             .read_to_end(&mut raw).map_err(StoreError::Io)?;
         if raw.len()>262144{return Err(BridgeError::Envelope)}
         let uses=spooled_uses(&raw)?;
-        receipt_with_uses(self.transport.recover(&path)?,&self.handle,c,&uses)
+        let proof=spooled_node_proof(&raw,c)?;
+        receipt_with_node(self.transport.recover(&path)?,&self.handle,c,&uses,None,proof.as_ref())
+    }
+}
+fn spooled_node_proof(raw:&[u8],c:&Candidate)->Result<Option<NodeExecutionProof>,BridgeError>{
+    let v:serde_json::Value=serde_json::from_slice(raw).map_err(|_|BridgeError::Envelope)?;
+    let p=v.get("candidate").and_then(|c|c.get("node_proof"));
+    match (v.get("version").and_then(|v|v.as_u64()),p){
+        (Some(1),None)=>Ok(None),
+        (Some(2),Some(p))=>{
+            let o=p.as_object().ok_or(BridgeError::Envelope)?;
+            if o.len()!=4{return Err(BridgeError::Envelope);}
+            let node_id=o.get("node_id").and_then(|v|v.as_str()).ok_or(BridgeError::Envelope)?;
+            let key_generation=o.get("key_generation").and_then(|v|v.as_u64()).ok_or(BridgeError::Envelope)?;
+            let issued_at_ms=o.get("issued_at_ms").and_then(|v|v.as_u64()).ok_or(BridgeError::Envelope)?;
+            let signature_b64=o.get("signature_b64").and_then(|v|v.as_str()).ok_or(BridgeError::Envelope)?;
+            if node_id!=c.attempt.scope.node||key_generation==0||key_generation>JSON_SAFE_MAX||issued_at_ms==0||issued_at_ms>JSON_SAFE_MAX||
+                signature_b64.len()!=88||!signature_b64.ends_with("==")||
+                !signature_b64.as_bytes()[..86].iter().all(|b|b.is_ascii_alphanumeric()||*b==b'+'||*b==b'/'){return Err(BridgeError::Envelope);}
+            Ok(Some(NodeExecutionProof{node_id:node_id.into(),key_generation,issued_at_ms,signature_b64:signature_b64.into()}))
+        },
+        _=>Err(BridgeError::Envelope),
     }
 }
 fn spooled_uses(raw:&[u8])->Result<Vec<ArtifactUse>,BridgeError>{
