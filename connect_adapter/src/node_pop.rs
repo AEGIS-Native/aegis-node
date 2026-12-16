@@ -114,6 +114,51 @@ pub fn rotation<C:DeviceCrypto>(c:&mut C,old:&EnrollmentBinding,t:u64)->Result<P
     finish(c,fp,p,t,&msg)
 }
 
+/// R4 result proof uses the already enrolled key, never an initialization
+/// or rotation. The caller must supply the exact persisted candidate and
+/// independently refreshed status, binding and local grant from the host.
+#[derive(serde::Serialize)]
+pub struct ExecutionNodeProof{
+    pub node_id:String,pub key_generation:u64,pub issued_at_ms:u64,pub signature_b64:String,
+}
+pub fn execution_result<C:DeviceCrypto>(
+    crypto:&mut C,enrolled:&EnrollmentBinding,status:&super::node_enrollment::StatusEvidence,
+    binding:&aegis_node_core::hub_binding::HubBinding,candidate:&aegis_node_core::Candidate,
+    grant:&aegis_node_core::admission::AdmissionGrant,profile:Option<&str>,
+    retry_key:&str,uses:&[(&str,&str)],now:u64,max_age_ms:u64,
+)->Result<ExecutionNodeProof,ProofError>{
+    let x=&enrolled.identity;
+    let valid_id=|s:&str|!s.is_empty()&&s.len()<=256&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b"._:-".contains(&b));
+    if !origin_ok(&x.origin)||!id(&x.node,"nod_")||!id(&x.owner,"own_")||
+        x.agent.as_deref()!=Some(binding.agent_id.as_str())||candidate.attempt.scope.node!=x.node||
+        !valid_id(&binding.agent_id)||!valid_id(&binding.issue_id)||!valid_id(&binding.lease_id)||
+        !time_ok(x.key_generation)||!time_ok(now)||!matches!(profile,None|Some("cpu_time_us_v1"))||
+        !(8..=80).contains(&retry_key.len())||!retry_key.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-')||
+        uses.len()>5||uses.iter().any(|(a,h)|!valid_id(a)||h.len()!=64||!h.bytes().all(lower_hex))||
+        super::device_authority::verified_status_deadline(enrolled,status,max_age_ms,now).is_none(){
+        return Err(ProofError::InvalidInput);
+    }
+    binding.prepare_return(candidate,grant,candidate.artifact_sha256,now,max_age_ms)
+        .map_err(|_|ProofError::InvalidInput)?;
+    let (fp,pk)=key(crypto)?;
+    if fp!=x.public_key_fingerprint||pk!=enrolled.public_key_b64{return Err(ProofError::InvalidInput);}
+    let refs=if uses.is_empty(){serde_json::Value::Null}else{
+        serde_json::Value::Array(uses.iter().map(|(a,h)|serde_json::json!({"artifact_id":a,"sha256":h})).collect())
+    };
+    let msg=serde_json::to_string(&serde_json::json!([
+        "aegis-node-execution-result/v1",x.origin,x.owner,binding.agent_id,binding.issue_id,binding.lease_id,
+        binding.policy_revision,hex(&candidate.artifact_sha256),profile,retry_key,refs,x.node,x.key_generation,now
+    ])).map_err(|_|ProofError::InvalidInput)?;
+    // Existing pinned Linux signer pipe cap. Oversized inputs fail closed,
+    // never silently omit declared uses or substitute a shorter signature.
+    if msg.len()>1024{return Err(ProofError::InvalidInput);}
+    let sig=crypto.sign_ed25519(msg.as_bytes()).map_err(|_|ProofError::Crypto)?;
+    if sig==[0;64]||base64(&crypto.public_key().map_err(|_|ProofError::Crypto)?)!=pk{
+        return Err(ProofError::Crypto);
+    }
+    Ok(ExecutionNodeProof{node_id:x.node.clone(),key_generation:x.key_generation,issued_at_ms:now,signature_b64:base64(&sig)})
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -137,6 +182,29 @@ mod tests{
         platform:Platform::Macos,credential_id:format!("nodcred_{}","5".repeat(16)),
         public_key_b64:"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=".into(),expires_at_ms:2000,
     }}
+    #[test]
+    fn execution_result_uses_existing_enrolled_key_and_exact_domain(){
+        use aegis_node_core::{Attempt,Budget,Candidate,Scope,admission::AdmissionGrant,hub_binding::HubBinding};
+        let mut c=Crypto::default();let mut e=old();
+        e.identity.agent=Some("agt_fixture".into());e.identity.public_key_fingerprint=[3;32];
+        e.public_key_b64=base64(&[1;32]);
+        let budget=Budget{compute_units:1,ai_tokens:0};
+        let scope=Scope{mission:"issue".into(),agent:"agt_fixture".into(),node:e.identity.node.clone(),lease:"lease".into(),epoch:1,expires_at_ms:1500};
+        let candidate=Candidate{attempt:Attempt{scope:scope.clone(),id:1,reservation:budget},policy_revision:Some(1),artifact_sha256:[7;32]};
+        let mut grant=AdmissionGrant{scope,policy_revision:1,required:budget,owner_limit:budget,allowed:true,expires_at_ms:1400};
+        let binding=HubBinding{issue_id:"issue".into(),agent_id:"agt_fixture".into(),lease_id:"lease".into(),policy_revision:1,required:budget,checked_at_ms:990,expires_at_ms:1500};
+        let status=super::super::node_enrollment::StatusEvidence{checked_at_ms:990,expires_at_ms:2000};
+        let proof=execution_result(&mut c,&e,&status,&binding,&candidate,&grant,None,"retry_key",&[],1000,30).unwrap();
+        let expected=format!(r#"["aegis-node-execution-result/v1","https://hub.example","{}","agt_fixture","issue","lease",1,"{}",null,"retry_key",null,"{}",1,1000]"#,e.identity.owner,"07".repeat(32),e.identity.node);
+        assert_eq!(c.signed,expected.as_bytes());assert_eq!(proof.signature_b64,base64(&[2;64]));
+        c.signed.clear();grant.allowed=false;
+        assert!(execution_result(&mut c,&e,&status,&binding,&candidate,&grant,None,"retry_key",&[],1000,30).is_err());
+        assert!(c.signed.is_empty());grant.allowed=true;
+        assert!(execution_result(&mut c,&e,&status,&binding,&candidate,&grant,None,"retry_key",&[],1020,30).is_err());
+        e.identity.public_key_fingerprint=[9;32];
+        assert!(execution_result(&mut c,&e,&status,&binding,&candidate,&grant,None,"retry_key",&[],1000,30).is_err());
+        assert!(c.signed.is_empty());
+    }
     #[test]
     fn enrollment_signs_exact_canonical_bytes(){
         let mut c=Crypto::default();let b=old();
