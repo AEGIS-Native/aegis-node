@@ -127,6 +127,26 @@ pub fn execution_result<C:DeviceCrypto>(
     grant:&aegis_node_core::admission::AdmissionGrant,profile:Option<&str>,
     retry_key:&str,uses:&[(&str,&str)],now:u64,max_age_ms:u64,
 )->Result<ExecutionNodeProof,ProofError>{
+    execution_result_inner(crypto,enrolled,status,binding,candidate,grant,profile,retry_key,uses,now,max_age_ms,None)
+}
+/// R4-C v2 signing uses the actual candidate and measured usage from the
+/// existing locked CPU ledger. No caller-supplied measurement.
+pub fn execution_result_with_usage<C:DeviceCrypto>(
+    crypto:&mut C,enrolled:&EnrollmentBinding,status:&super::node_enrollment::StatusEvidence,
+    binding:&aegis_node_core::hub_binding::HubBinding,
+    evidence:&aegis_node_core::device::store::CpuUsageEvidence,
+    grant:&aegis_node_core::admission::AdmissionGrant,
+    retry_key:&str,uses:&[(&str,&str)],now:u64,max_age_ms:u64,
+)->Result<ExecutionNodeProof,ProofError>{
+    execution_result_inner(crypto,enrolled,status,binding,evidence.candidate(),grant,Some("cpu_time_us_v1"),
+        retry_key,uses,now,max_age_ms,Some(evidence.used_cpu_us()))
+}
+fn execution_result_inner<C:DeviceCrypto>(
+    crypto:&mut C,enrolled:&EnrollmentBinding,status:&super::node_enrollment::StatusEvidence,
+    binding:&aegis_node_core::hub_binding::HubBinding,candidate:&aegis_node_core::Candidate,
+    grant:&aegis_node_core::admission::AdmissionGrant,profile:Option<&str>,
+    retry_key:&str,uses:&[(&str,&str)],now:u64,max_age_ms:u64,measured:Option<u64>,
+)->Result<ExecutionNodeProof,ProofError>{
     let x=&enrolled.identity;
     let valid_id=|s:&str|!s.is_empty()&&s.len()<=256&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b"._:-".contains(&b));
     if !origin_ok(&x.origin)||!id(&x.node,"nod_")||!id(&x.owner,"own_")||
@@ -145,10 +165,21 @@ pub fn execution_result<C:DeviceCrypto>(
     let refs=if uses.is_empty(){serde_json::Value::Null}else{
         serde_json::Value::Array(uses.iter().map(|(a,h)|serde_json::json!({"artifact_id":a,"sha256":h})).collect())
     };
-    let msg=serde_json::to_string(&serde_json::json!([
-        "aegis-node-execution-result/v1",x.origin,x.owner,binding.agent_id,binding.issue_id,binding.lease_id,
+    let domain=if measured.is_some(){"aegis-node-execution-result/v2"}else{"aegis-node-execution-result/v1"};
+    let mut fields=serde_json::json!([
+        domain,x.origin,x.owner,binding.agent_id,binding.issue_id,binding.lease_id,
         binding.policy_revision,hex(&candidate.artifact_sha256),profile,retry_key,refs,x.node,x.key_generation,now
-    ])).map_err(|_|ProofError::InvalidInput)?;
+    ]);
+    if let Some(used)=measured{
+        let reserved=candidate.attempt.reservation.compute_units;
+        let attempt=candidate.attempt.id;
+        if profile!=Some("cpu_time_us_v1")||candidate.attempt.reservation.ai_tokens!=0||
+            !time_ok(attempt)||!time_ok(reserved)||!time_ok(used)||used>reserved{
+            return Err(ProofError::InvalidInput);
+        }
+        fields.as_array_mut().ok_or(ProofError::InvalidInput)?.push(serde_json::json!([attempt,reserved,used]));
+    }
+    let msg=serde_json::to_string(&fields).map_err(|_|ProofError::InvalidInput)?;
     // Existing pinned Linux signer pipe cap. Oversized inputs fail closed,
     // never silently omit declared uses or substitute a shorter signature.
     if msg.len()>1024{return Err(ProofError::InvalidInput);}
@@ -197,7 +228,19 @@ mod tests{
         let proof=execution_result(&mut c,&e,&status,&binding,&candidate,&grant,None,"retry_key",&[],1000,30).unwrap();
         let expected=format!(r#"["aegis-node-execution-result/v1","https://hub.example","{}","agt_fixture","issue","lease",1,"{}",null,"retry_key",null,"{}",1,1000]"#,e.identity.owner,"07".repeat(32),e.identity.node);
         assert_eq!(c.signed,expected.as_bytes());assert_eq!(proof.signature_b64,base64(&[2;64]));
-        c.signed.clear();grant.allowed=false;
+        let v2=execution_result_inner(&mut c,&e,&status,&binding,&candidate,&grant,Some("cpu_time_us_v1"),
+            "retry_key",&[],1000,30,Some(1)).unwrap();
+        let expected_v2=format!(r#"["aegis-node-execution-result/v2","https://hub.example","{}","agt_fixture","issue","lease",1,"{}","cpu_time_us_v1","retry_key",null,"{}",1,1000,[1,1,1]]"#,
+            e.identity.owner,"07".repeat(32),e.identity.node);
+        assert_eq!(c.signed,expected_v2.as_bytes());assert_eq!(v2.signature_b64,base64(&[2;64]));
+        c.signed.clear();
+        for used in [0,2]{
+            assert!(execution_result_inner(&mut c,&e,&status,&binding,&candidate,&grant,Some("cpu_time_us_v1"),"retry_key",&[],1000,30,Some(used)).is_err());
+            assert!(c.signed.is_empty());
+        }
+        assert!(execution_result_inner(&mut c,&e,&status,&binding,&candidate,&grant,None,"retry_key",&[],1000,30,Some(1)).is_err());
+        assert!(c.signed.is_empty());
+        grant.allowed=false;
         assert!(execution_result(&mut c,&e,&status,&binding,&candidate,&grant,None,"retry_key",&[],1000,30).is_err());
         assert!(c.signed.is_empty());grant.allowed=true;
         assert!(execution_result(&mut c,&e,&status,&binding,&candidate,&grant,None,"retry_key",&[],1020,30).is_err());

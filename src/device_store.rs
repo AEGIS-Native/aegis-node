@@ -120,6 +120,17 @@ use super::snapshot::{MAGIC,HOLD_MAGIC,CPU_MAGIC};
 /// Explicit model-declared reuse; never a grant or proof of merit.
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct ArtifactUse{pub artifact_id:String,pub sha256:String}
+/// R4-C immutable projection of the existing measured CPU ledger.
+/// Private construction: only an exact committed candidate can supply
+/// the measurement. Reading it never settles, reserves or refunds budget.
+pub struct CpuUsageEvidence {
+    candidate:Candidate,
+    used_cpu_us:u64,
+}
+impl CpuUsageEvidence {
+    pub fn candidate(&self)->&Candidate{&self.candidate}
+    pub fn used_cpu_us(&self)->u64{self.used_cpu_us}
+}
 /// Exact public result proof from the trusted enrolled runtime. No key material.
 pub struct NodeExecutionProof{
     pub node_id:String,pub key_generation:u64,pub issued_at_ms:u64,pub signature_b64:String,
@@ -852,6 +863,19 @@ impl CpuTimeDevice{
             Some(c)=>Ok(Some((c,*self.0.cpu_usage.get(lease).ok_or(StoreError::Corrupt)?))),
         }
     }
+    /// Exact evidence for signing; no extra ledger, writes or new debit.
+    pub fn usage_evidence(&self,expected:&Candidate)->Result<CpuUsageEvidence>{
+        let(c,used)=self.candidate(&expected.attempt.scope.lease)?.ok_or(StoreError::Missing)?;
+        let reserved=c.attempt.reservation.compute_units;
+        let max=crate::admission::JSON_SAFE_MAX;
+        if &c!=expected||c.attempt.scope.node!=self.node_id()||
+            c.attempt.id==0||c.attempt.id>max||c.attempt.reservation.ai_tokens!=0||
+            reserved==0||reserved>max||used==0||used>reserved||
+            !c.policy_revision.is_some_and(|r|r>0&&r<=max){
+            return Err(StoreError::ReturnDenied);
+        }
+        Ok(CpuUsageEvidence{candidate:c,used_cpu_us:used})
+    }
     /// Enumerate exact durable candidates for receipt reconciliation only.
     /// Active/unreconciled workers are not candidates. This does not imply
     /// submission, authority, or a positive historical receipt.
@@ -980,6 +1004,19 @@ mod tests{
         }
         s.0.cpu_usage.insert("l".into(),7);
         assert_eq!(s.recovery_candidates().unwrap(),vec![c.clone()]);
+        let before=fs::read(t.0.join("device.state")).unwrap();
+        let evidence=s.usage_evidence(&c).unwrap();
+        assert_eq!(evidence.candidate(),&c);
+        assert_eq!(evidence.used_cpu_us(),7);
+        let mut other=c.clone();other.artifact_sha256=[2;32];
+        assert!(s.usage_evidence(&other).is_err());
+        for invalid in [0,21]{
+            s.0.cpu_usage.insert("l".into(),invalid);
+            assert!(s.usage_evidence(&c).is_err());
+        }
+        s.0.cpu_usage.remove("l");assert!(s.usage_evidence(&c).is_err());
+        s.0.cpu_usage.insert("l".into(),7);
+        assert_eq!(fs::read(t.0.join("device.state")).unwrap(),before);
         assert_eq!(s.remaining_cpu_us(),80);assert!(s.pending_claim().is_none());
         let binding=crate::hub_binding::HubBinding{issue_id:"m".into(),agent_id:"a".into(),lease_id:"l".into(),
             policy_revision:1,required:a.reservation,checked_at_ms:104,expires_at_ms:a.scope.expires_at_ms};
@@ -1092,7 +1129,8 @@ mod tests{
         assert_eq!(s.remaining_cpu_us(),93);
         assert!(s.finish_after_reap_measured(&a,[1;32],7,105).is_err());
         drop(s);let mut s=CpuTimeDevice::open(&t.0).unwrap();
-        assert_eq!(s.remaining_cpu_us(),93);assert_eq!(s.candidate("l").unwrap(),Some((c,7)));
+        assert_eq!(s.remaining_cpu_us(),93);assert_eq!(s.candidate("l").unwrap(),Some((c.clone(),7)));
+        for _ in 0..2{let proof=s.usage_evidence(&c).unwrap();assert_eq!(proof.used_cpu_us(),7);assert_eq!(s.remaining_cpu_us(),93);}
         assert!(s.finish_after_reap_measured(&a,[1;32],7,106).is_err());
         assert_eq!(s.preview_cpu_us(p(b(100,0)),sample,sample,106).unwrap(),93);
     }
