@@ -6,6 +6,17 @@ use std::{fs::{self,File,OpenOptions},io::{Read,Write},path::{Path,PathBuf}};
 use std::os::unix::fs::{OpenOptionsExt,PermissionsExt};
 use crate::admission::{CPU_TIME_US_V1,ProfiledBudget,ProfiledResources};
 pub use super::snapshot::StoreError;
+/// Match exact authenticated candidates, without comparing every pair.
+/// Lease is only a lookup key: every field of the receipt must still match.
+/// Duplicate, missing, foreign or contradictory evidence fails closed.
+fn exact_renewal_candidates(current:&[Candidate],verified:&[Candidate])->bool{
+    if current.len()!=verified.len(){return false;}
+    let mut by_lease=std::collections::BTreeMap::new();
+    for v in verified{
+        if by_lease.insert(v.attempt.scope.lease.as_str(),v).is_some(){return false;}
+    }
+    current.iter().all(|c|by_lease.remove(c.attempt.scope.lease.as_str())==Some(c))&&by_lease.is_empty()
+}
 /// Bounded diagnostic: never expose raw paths, file contents or credentials.
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum LedgerOpenFailure{Busy,BusySelf,Missing,Decode,Profile,Unsafe,Io,IoPermission,IoUnsupported,IoInterrupted,IoInvalid,IoNoLocks,IoBadFd,Other}
@@ -676,7 +687,7 @@ impl CpuTimeDevice{
         };
         if (!owner_reconsented&&daily!=old_cap)||w.remaining.compute_units>old_cap{return Err(deny());}
         let current:Vec<_>=self.recovery_candidates()?.into_iter().filter(|c|c.attempt.scope.expires_at_ms>w.starts_at_ms).collect();
-        if verified.len()!=current.len()||current.iter().any(|c|verified.iter().filter(|v|*v==c).count()!=1){return Err(deny());}
+        if !exact_renewal_candidates(&current,verified){return Err(deny());}
         for c in &current{if self.recovery_path(c)?.is_none(){return Err(deny());}}
         let retired=w.leases.values().filter(|c|c.scope.expires_at_ms>w.starts_at_ms).count();
         let slots=w.max_leases.checked_add(retired).ok_or_else(deny)?;
@@ -1016,6 +1027,33 @@ mod tests{
         drop(s);let s=CpuTimeDevice::open(&t.0).unwrap();
         assert_eq!(s.remaining_cpu_us(),80);assert_eq!(s.new_lease_slots(104).unwrap(),1);
         assert_eq!(s.candidate("l").unwrap(),Some((c,7)));
+    }
+    #[test] fn renewal_receipt_match_is_exact_order_independent_and_rejects_duplicates(){
+        let (a,_,_,_)=fixture();
+        let first=Candidate{attempt:a,policy_revision:Some(1),artifact_sha256:[1;32]};
+        let mut second=first.clone();second.attempt.scope.lease="second".into();
+        let current=vec![first.clone(),second.clone()];
+        assert!(exact_renewal_candidates(&current,&[second.clone(),first.clone()]));
+        assert!(exact_renewal_candidates(&[],&[]));
+        assert!(!exact_renewal_candidates(&current,&[first.clone(),first.clone()]));
+        assert!(!exact_renewal_candidates(&[first.clone(),first.clone()],&current));
+        assert!(!exact_renewal_candidates(&current,&[first.clone()]));
+        let mut wrong=second.clone();wrong.artifact_sha256=[2;32];
+        assert!(!exact_renewal_candidates(&current,&[first.clone(),wrong]));
+        let mut wrong=second.clone();wrong.attempt.id+=1;
+        assert!(!exact_renewal_candidates(&current,&[first.clone(),wrong]));
+        let mut wrong=second.clone();wrong.policy_revision=Some(2);
+        assert!(!exact_renewal_candidates(&current,&[first.clone(),wrong]));
+        let mut wrong=second.clone();wrong.attempt.scope.lease="foreign".into();
+        assert!(!exact_renewal_candidates(&current,&[first.clone(),wrong]));
+        // Pure matching workload, not an allocation or an increase to device limits.
+        let many:Vec<_>=(0..10_000).map(|i|{
+            let mut c=first.clone();c.attempt.scope.lease=format!("lease-{}",i);c
+        }).collect();
+        let mut reversed=many.clone();reversed.reverse();
+        assert!(exact_renewal_candidates(&many,&reversed));
+        reversed[5000].artifact_sha256=[3;32];
+        assert!(!exact_renewal_candidates(&many,&reversed));
     }
     #[test] fn reconciled_rollover_keeps_original_debit_snapshot_and_lease_tombstone(){
         let t=Temp::new();let(mut a,mut o,mut g,mut r)=fixture();
