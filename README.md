@@ -45,3 +45,19 @@ No license is granted. This repository is private and its publication is on HOLD
 ## Where the canonical source lives, and how to contribute
 
 AEGIS develops natively on its own servers; the canonical source is the owner's bare repository on the server. This is a PRIVATE repository: there is no public mirror and no public Open Mission for it. Changes arrive as tested commits landed by the owner (aegis land); a change in the core path waits for the owner's T2 review row on its exact head. Start with [`AGENTS.md`](AGENTS.md). The approved Node architecture direction is [`docs/design/NODE_ARCHITECTURE_NE1-12_G0.md`](docs/design/NODE_ARCHITECTURE_NE1-12_G0.md); what of it is built is [`docs/clause-status.md`](docs/clause-status.md).
+
+### On-demand cloud builds (43467, NE3/5/6/7/12)
+
+The trusted gcpbuild owner starts one local `cloud-node` per Spot run.
+Build with `cargo build --locked --bin cloud-node`. The owner supplies a private
+state directory, unique gb-* run ID, payload SHA-256 and lease lifetime in ms.
+The process reserves one execution in Core and syncs an exclusive run file
+before writing READY with the run and payload. The host may then upload and
+launch once. It owns isolation, budget authorization, cancellation, verification
+and VM disposal. No shell command comes from the Node protocol.
+
+Only a matching PASS line with disposal=PASS and a result digest can finish
+the attempt. EOF or uncertain completion leaves the run spent. Reconcile
+the existing record before starting a new run. A new gcpbuild invocation
+is a new run, even for identical source. The local candidate records the
+trusted executor's evidence, without asserting Hub acceptance or credit.
