@@ -48,8 +48,8 @@ AEGIS develops natively on its own servers; the canonical source is the owner's 
 
 ### On-demand cloud builds (43467, NE3/5/6/7/12)
 
-The trusted gcpbuild owner starts one local `cloud-node` per Spot run.
-Build with `cargo build --locked --bin cloud-node`. The owner supplies a private
+The trusted gcpbuild owner starts one local Linux `cloud-node` per Spot run.
+Build with `cargo build --locked --bin cloud-node`. The owner supplies a private (0700, owner-only)
 state directory, unique gb-* run ID, payload SHA-256 and lease lifetime in ms.
 The process reserves one execution in Core and syncs an exclusive run file
 before writing READY with the run and payload. The host may then upload and

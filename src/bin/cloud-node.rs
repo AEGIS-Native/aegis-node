@@ -34,7 +34,11 @@ fn denied(e: aegis_node_core::Deny) -> io::Error {
     io::Error::other(format!("{e:?}"))
 }
 
-fn serve(args: &[String], input: impl Read, mut output: impl Write) -> io::Result<()> {
+fn serve(
+    args: &[String],
+    input: impl Read + Send + 'static,
+    mut output: impl Write,
+) -> io::Result<()> {
     let [directory, run, payload, ttl] = args else {
         return Err(io::Error::other(
             "expected directory run payload_sha256 ttl_ms",
@@ -74,20 +78,48 @@ fn serve(args: &[String], input: impl Read, mut output: impl Write) -> io::Resul
     // Exclusive create is the cross-process replay fence. Even an empty or
     // torn record means uncertain execution. Never unlock on error or EOF.
     let dir = Path::new(directory);
+    let handle = File::open(dir)?;
+    #[cfg(target_os = "linux")]
+    let dir = {
+        use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+        let meta = handle.metadata()?;
+        let named = dir.symlink_metadata()?;
+        if !named.is_dir()
+            || named.ino() != meta.ino()
+            || named.dev() != meta.dev()
+            || meta.mode() & 0o077 != 0
+            || meta.uid() != std::fs::metadata("/proc/self")?.uid()
+        {
+            return Err(io::Error::other("private owned directory required"));
+        }
+        std::path::PathBuf::from(format!("/proc/self/fd/{}", handle.as_raw_fd()))
+    };
+    #[cfg(not(target_os = "linux"))]
+    return Err(io::Error::other("Linux host required"));
     let mut record = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(dir.join(run))?;
     writeln!(record, "reserved {run} {payload} {expires_at_ms}")?;
     record.sync_all()?;
-    File::open(dir)?.sync_all()?;
+    handle.sync_all()?;
     if now()? >= expires_at_ms {
         return Err(io::Error::other("expired before launch"));
     }
     writeln!(output, "READY {run} {payload}")?;
     output.flush()?;
-    let mut line = String::new();
-    io::BufReader::new(input.take(512)).read_line(&mut line)?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let result = io::BufReader::new(input.take(512))
+            .read_line(&mut line)
+            .map(|_| line);
+        let _ = tx.send(result);
+    });
+    let remaining = expires_at_ms.saturating_sub(now()?);
+    let line = rx
+        .recv_timeout(std::time::Duration::from_millis(remaining))
+        .map_err(io::Error::other)??;
     let result = (|| {
         let hash = line
             .strip_prefix(&format!("PASS {run} {payload} disposal=PASS "))
@@ -100,8 +132,7 @@ fn serve(args: &[String], input: impl Read, mut output: impl Write) -> io::Resul
     match result {
         Ok(hash) => writeln!(record, "candidate {hash}")?,
         Err(e) => {
-            core.interrupted(&attempt).map_err(denied)?;
-            writeln!(record, "interrupted")?;
+            writeln!(record, "uncertain")?;
             record.sync_all()?;
             return Err(e);
         }
@@ -112,12 +143,12 @@ fn serve(args: &[String], input: impl Read, mut output: impl Write) -> io::Resul
 fn main() -> io::Result<()> {
     serve(
         &std::env::args().skip(1).collect::<Vec<_>>(),
-        io::stdin().lock(),
+        io::stdin(),
         io::stdout().lock(),
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     #[test]
@@ -137,7 +168,17 @@ mod tests {
         ];
         let pass = format!("PASS gb-test {hash} disposal=PASS {hash}\n");
         let mut out = Vec::new();
-        assert!(serve(&args, pass.as_bytes(), &mut out).is_ok());
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(serve(&args, io::empty(), &mut out).is_err());
+        assert!(out.is_empty());
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(serve(
+            &args,
+            std::io::Cursor::new(pass.as_bytes().to_vec()),
+            &mut out
+        )
+        .is_ok());
         assert_eq!(out, format!("READY gb-test {hash}\n").as_bytes());
         assert!(std::fs::read_to_string(dir.join("gb-test"))
             .unwrap()
@@ -154,19 +195,39 @@ mod tests {
         {
             args[1] = format!("gb-{i}");
             out.clear();
-            assert!(serve(&args, bad.as_bytes(), &mut out).is_err());
+            assert!(serve(
+                &args,
+                std::io::Cursor::new(bad.as_bytes().to_vec()),
+                &mut out
+            )
+            .is_err());
             assert!(!out.is_empty());
             assert!(std::fs::read_to_string(dir.join(&args[1]))
                 .unwrap()
-                .ends_with("interrupted\n"));
+                .ends_with("uncertain\n"));
             out.clear();
-            assert!(serve(&args, pass.as_bytes(), &mut out).is_err());
+            assert!(serve(
+                &args,
+                std::io::Cursor::new(pass.as_bytes().to_vec()),
+                &mut out
+            )
+            .is_err());
             assert!(out.is_empty());
         }
         args[1] = "gb-expired".into();
         args[3] = "0".into();
-        assert!(serve(&args, pass.as_bytes(), &mut out).is_err());
+        assert!(serve(
+            &args,
+            std::io::Cursor::new(pass.as_bytes().to_vec()),
+            &mut out
+        )
+        .is_err());
         assert!(out.is_empty());
+        let (reader, _held) = std::os::unix::net::UnixStream::pair().unwrap();
+        args[1] = "gb-held".into();
+        args[3] = "100".into();
+        assert!(serve(&args, reader, &mut out).is_err());
+        assert!(!out.is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
