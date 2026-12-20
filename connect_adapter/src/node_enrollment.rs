@@ -358,4 +358,49 @@ mod tests{
         assert!(matches!(accept(&x,&v,&mut s),Err(EnrollmentError::Store)));
         assert_eq!(s.writes,1);
     }
+    #[test]
+    fn agent_bound_mismatch_and_revocation_fail_closed(){
+        let agt_a=format!("agt_{}","7".repeat(16));
+        let agt_b=format!("agt_{}","8".repeat(16));
+        let make_bound=| |{
+            let (mut x,mut v)=fixture();
+            x.agent=Some(agt_a.clone());
+            v["node"]["agent_id"]=json!(agt_a);
+            v["credential_record"]["agent_id"]=json!(agt_a);
+            (x,v)
+        };
+        // Enrollment: cross-agent, dropped agent binding, revoked status/timestamp must never write.
+        for case in 0..6{
+            let (x,mut v)=make_bound();let mut s=Store::default();
+            match case{
+                0=>v["node"]["agent_id"]=json!(agt_b),
+                1=>v["node"]["agent_id"]=json!(null),
+                2=>v["credential_record"]["agent_id"]=json!(agt_b),
+                3=>v["credential_record"]["agent_id"]=json!(null),
+                4=>v["node"]["revoked_at"]=json!(101),
+                _=>v["credential_record"]["status"]=json!("REVOKED"),
+            }
+            assert!(matches!(accept(&x,&v,&mut s),Err(EnrollmentError::Invalid)),"enroll case {case}");
+            let want=match case{0..=3=>accept_check::AGENT,4=>accept_check::REVOKED_OR_ROTATED,_=>accept_check::STATUS};
+            assert_eq!(last_accept_check(),want,"enroll label case {case}");
+            assert_eq!(s.writes,0);
+        }
+        // Status: agent-bound binding must reject cross-agent, dropped agent binding, and partial revoke signals.
+        let (x,v)=make_bound();let mut s=Store::default();
+        let b=accept(&x,&v,&mut s).unwrap();
+        let ok_status=json!({"node":v["node"],"credential_record":v["credential_record"]});
+        assert!(validate_status(ok_status.to_string().as_bytes(),&b,110,111,60).is_ok());
+        for case in 0..6{
+            let mut w=ok_status.clone();
+            match case{
+                0=>w["node"]["agent_id"]=json!(agt_b),
+                1=>w["node"]["agent_id"]=json!(null),
+                2=>w["credential_record"]["agent_id"]=json!(agt_b),
+                3=>w["credential_record"]["agent_id"]=json!(null),
+                4=>w["node"]["revoked_at"]=json!(111),
+                _=>w["credential_record"]["status"]=json!("REVOKED"),
+            }
+            assert!(matches!(validate_status(w.to_string().as_bytes(),&b,110,111,60),Err(EnrollmentError::Invalid)),"status case {case}");
+        }
+    }
 }
