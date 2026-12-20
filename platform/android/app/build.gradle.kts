@@ -71,6 +71,11 @@ android {
             signingConfig = null
             isMinifyEnabled = false
         }
+        create("nondebug") {
+            isDebuggable = false
+            signingConfig = null
+            isMinifyEnabled = false
+        }
     }
     // The fixed executable must be extracted by the package manager, not copied to writable app data.
     packaging { jniLibs { useLegacyPackaging = true; keepDebugSymbols += "**/libaegis_node_cpu_worker.so" } }
@@ -85,6 +90,11 @@ android {
 }
 kotlin { jvmToolchain(17) }
 androidComponents.beforeVariants(androidComponents.selector().withBuildType("release")) {
+    it.enable = false
+}
+androidComponents.beforeVariants(
+    androidComponents.selector().withFlavor("channel" to "trial").withBuildType("nondebug")
+) {
     it.enable = false
 }
 tasks.named("preBuild") { dependsOn(nativeSources, nativeLibraries) }
@@ -102,6 +112,19 @@ listOf("trial", "beta").forEach { flavor ->
             require(apks.size == 1) { "Expected exactly 1 APK for $flavor debug, found ${apks.size}" }
             apks.single().copyTo(outDir.resolve(apks.single().name), overwrite = true)
         }
+    }
+}
+// Export the single unsigned non-debuggable beta APK (dec:46450) into app/build/outputs/apk/debug/ for vm_startup_android.sh.
+tasks.register("exportBetaNondebugApk") {
+    dependsOn("assembleBetaNondebug")
+    doLast {
+        val srcDir = layout.buildDirectory.dir("outputs/apk/beta/nondebug").get().asFile
+        val outDir = layout.buildDirectory.dir("outputs/apk/debug").get().asFile
+        if (outDir.exists()) outDir.listFiles()?.forEach { it.deleteRecursively() }
+        outDir.mkdirs()
+        val apks = srcDir.listFiles()?.filter { it.isFile && it.name.endsWith(".apk") }.orEmpty()
+        require(apks.size == 1) { "Expected exactly 1 APK for beta nondebug, found ${apks.size}" }
+        apks.single().copyTo(outDir.resolve(apks.single().name), overwrite = true)
     }
 }
 dependencies { testImplementation("junit:junit:4.13.2") }
