@@ -32,13 +32,32 @@ android {
     compileSdk = 35
     buildToolsVersion = "34.0.0"
     defaultConfig {
-        // Isolated test identity only; distribution identity/signing requires owner approval.
+        // Isolated test identity by default; external beta uses the separate `beta` flavor.
         applicationId = "aegis.node.platform.trial"
         minSdk = 29
         targetSdk = 35
         versionCode = 2
         versionName = "0.1.0-trial-$trialSourceLabel"
         ndk { abiFilters += selectedAbi }
+        manifestPlaceholders["appLabel"] = "AEGIS Node — Trial"
+        manifestPlaceholders["callbackHost"] = "ai-agent-world-staging.tradefabric-ops.workers.dev"
+    }
+    flavorDimensions += "channel"
+    productFlavors {
+        create("trial") {
+            dimension = "channel"
+            applicationId = "aegis.node.platform.trial"
+            versionName = "0.1.0-trial-$trialSourceLabel"
+            manifestPlaceholders["appLabel"] = "AEGIS Node — Trial"
+            manifestPlaceholders["callbackHost"] = "ai-agent-world-staging.tradefabric-ops.workers.dev"
+        }
+        create("beta") {
+            dimension = "channel"
+            applicationId = "org.aegishome.node.beta"
+            versionName = "0.1.0-beta-$trialSourceLabel"
+            manifestPlaceholders["appLabel"] = "AEGIS Node Beta"
+            manifestPlaceholders["callbackHost"] = "hub.aegishome.org"
+        }
     }
     buildTypes {
         debug {
