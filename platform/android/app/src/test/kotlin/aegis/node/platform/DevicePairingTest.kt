@@ -257,9 +257,14 @@ class DevicePairingTest {
         val pub = ByteArray(32) { (it + 1).toByte() }
         assertEquals("AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=", Base64.getEncoder().encodeToString(pub))
         assertEquals("937cb2f2d19f598a073f4d4eabd2f5aa2b44b803ae647b9ea2d5530fca8834de", DevicePairing.sha256Hex(code.toByteArray(Charsets.UTF_8)))
+        val expectedEnroll = if (BuildConfig.HUB_ORIGIN == "https://hub.aegishome.org") {
+            "aegis-node-enroll/v1|https://hub.aegishome.org|937cb2f2d19f598a073f4d4eabd2f5aa2b44b803ae647b9ea2d5530fca8834de||AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=|1796738000000"
+        } else {
+            "aegis-node-enroll/v1|https://ai-agent-world-staging.tradefabric-ops.workers.dev|937cb2f2d19f598a073f4d4eabd2f5aa2b44b803ae647b9ea2d5530fca8834de||AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=|1796738000000"
+        }
         assertEquals(
-            "aegis-node-enroll/v1|https://ai-agent-world-staging.tradefabric-ops.workers.dev|937cb2f2d19f598a073f4d4eabd2f5aa2b44b803ae647b9ea2d5530fca8834de||AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=|1796738000000",
-            String(DevicePairing.exchangeSigningMessage(ConnectCodeParser.STAGING_ORIGIN, code, pub, 1_796_738_000_000L), Charsets.UTF_8)
+            expectedEnroll,
+            String(DevicePairing.exchangeSigningMessage(ConnectCodeParser.HUB_ORIGIN, code, pub, 1_796_738_000_000L), Charsets.UTF_8)
         )
     }
 

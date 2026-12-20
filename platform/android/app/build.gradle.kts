@@ -88,4 +88,20 @@ androidComponents.beforeVariants(androidComponents.selector().withBuildType("rel
     it.enable = false
 }
 tasks.named("preBuild") { dependsOn(nativeSources, nativeLibraries) }
+// Export exactly one unsigned debug APK per chosen flavor into app/build/outputs/apk/debug/ for vm_startup_android.sh.
+listOf("trial", "beta").forEach { flavor ->
+    val cap = flavor.replaceFirstChar { it.uppercase() }
+    tasks.register("export${cap}DebugApk") {
+        dependsOn("assemble${cap}Debug")
+        doLast {
+            val srcDir = layout.buildDirectory.dir("outputs/apk/$flavor/debug").get().asFile
+            val outDir = layout.buildDirectory.dir("outputs/apk/debug").get().asFile
+            if (outDir.exists()) outDir.listFiles()?.forEach { it.deleteRecursively() }
+            outDir.mkdirs()
+            val apks = srcDir.listFiles()?.filter { it.isFile && it.name.endsWith(".apk") }.orEmpty()
+            require(apks.size == 1) { "Expected exactly 1 APK for $flavor debug, found ${apks.size}" }
+            apks.single().copyTo(outDir.resolve(apks.single().name), overwrite = true)
+        }
+    }
+}
 dependencies { testImplementation("junit:junit:4.13.2") }
