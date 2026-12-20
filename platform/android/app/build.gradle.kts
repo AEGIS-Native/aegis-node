@@ -42,12 +42,17 @@ android {
         manifestPlaceholders["appLabel"] = "AEGIS Node — Trial"
         manifestPlaceholders["callbackHost"] = "ai-agent-world-staging.tradefabric-ops.workers.dev"
     }
+    buildFeatures {
+        buildConfig = true
+    }
     flavorDimensions += "channel"
     productFlavors {
         create("trial") {
             dimension = "channel"
             applicationId = "aegis.node.platform.trial"
             versionName = "0.1.0-trial-$trialSourceLabel"
+            buildConfigField("String", "HUB_ORIGIN", "\"https://ai-agent-world-staging.tradefabric-ops.workers.dev\"")
+            buildConfigField("String", "HUB_LABEL", "\"Staging\"")
             manifestPlaceholders["appLabel"] = "AEGIS Node — Trial"
             manifestPlaceholders["callbackHost"] = "ai-agent-world-staging.tradefabric-ops.workers.dev"
         }
@@ -55,6 +60,8 @@ android {
             dimension = "channel"
             applicationId = "org.aegishome.node.beta"
             versionName = "0.1.0-beta-$trialSourceLabel"
+            buildConfigField("String", "HUB_ORIGIN", "\"https://hub.aegishome.org\"")
+            buildConfigField("String", "HUB_LABEL", "\"Hub\"")
             manifestPlaceholders["appLabel"] = "AEGIS Node Beta"
             manifestPlaceholders["callbackHost"] = "hub.aegishome.org"
         }

@@ -16,7 +16,7 @@ internal data class PkcePairingRequest(
     val verifier: String,
     val challenge: String,
     val createdAtMs: Long,
-    val origin: String = ConnectCodeParser.STAGING_ORIGIN,
+    val origin: String = ConnectCodeParser.HUB_ORIGIN,
     val devicePubB64: String = ""
 )
 
@@ -74,7 +74,7 @@ internal object DevicePairing {
 
     fun generatePkceRequest(
         nowMs: Long = System.currentTimeMillis(),
-        origin: String = ConnectCodeParser.STAGING_ORIGIN,
+        origin: String = ConnectCodeParser.HUB_ORIGIN,
         devicePub32: ByteArray? = null,
         rng: SecureRandom = SecureRandom()
     ): PkcePairingRequest {
@@ -138,7 +138,7 @@ internal object DevicePairing {
 
     fun parseReturnLink(
         uriString: String,
-        expectedOrigin: String = ConnectCodeParser.STAGING_ORIGIN,
+        expectedOrigin: String = ConnectCodeParser.HUB_ORIGIN,
         pending: PkcePairingRequest?,
         nowMs: Long = System.currentTimeMillis()
     ): ReturnLinkResult {

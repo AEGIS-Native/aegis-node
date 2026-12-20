@@ -356,7 +356,7 @@ class TrialActivity : Activity() {
         }
         enrollCard.addView(pairedStatusText)
         enrollCard.addView(TextView(this).apply {
-            text = "Staging: ${ConnectCodeParser.STAGING_ORIGIN}"
+            text = "${BuildConfig.HUB_LABEL}: ${ConnectCodeParser.HUB_ORIGIN}"
             textSize = 12f
             setTextColor(Color.parseColor("#556781"))
             setPadding(0, 0, 0, dp(8))
@@ -659,11 +659,11 @@ class TrialActivity : Activity() {
                     if (!enrollmentStage(EnrollmentStage.SLOT_ACCESS) { vault.hasExistingNode() }) {
                         vault.initializeNew()
                     }
-                    val transport = AndroidConnectEnrollment(ConnectCodeParser.STAGING_ORIGIN)
+                    val transport = AndroidConnectEnrollment(ConnectCodeParser.HUB_ORIGIN)
                     val host = enrollmentStage(EnrollmentStage.EXISTING_KEY) { AndroidEnrollmentHost(vault, transport) }
                     if (!enrollmentStage(EnrollmentStage.SLOT_ACCESS) { vault.hasExistingNode() }) {
                         val req = JSONObject()
-                            .put("origin", ConnectCodeParser.STAGING_ORIGIN)
+                            .put("origin", ConnectCodeParser.HUB_ORIGIN)
                             .put("owner_id", ownerId)
                             .put("agent_id", agentId)
                             .put("node_id", nodeId)
@@ -744,14 +744,14 @@ class TrialActivity : Activity() {
                     check(!enrollmentStage(EnrollmentStage.SLOT_ACCESS) { vault.hasExistingNode() || vault.hasAgentCredential() }) { "ALREADY_PAIRED" }
                     val pub = enrollmentStage(EnrollmentStage.EXISTING_KEY) { vault.ensureDevicePublicKey() }
                     val pkce = DevicePairing.generatePkceRequest(
-                        origin = ConnectCodeParser.STAGING_ORIGIN,
+                        origin = ConnectCodeParser.HUB_ORIGIN,
                         devicePub32 = pub
                     )
                     writePending(pkce)
                     val label = (Build.MODEL ?: "Android").trim().ifEmpty { "Android" }
                     Result.success(
                         DevicePairing.buildConnectUrl(
-                            ConnectCodeParser.STAGING_ORIGIN,
+                            ConnectCodeParser.HUB_ORIGIN,
                             pkce.state,
                             pkce.challenge,
                             pub,
@@ -784,7 +784,7 @@ class TrialActivity : Activity() {
                     val (pending, ret) = DevicePairing.takeReturn(uriString, ::readPending, { pendingFile.delete() })
                     val code = ret.code ?: throw DevicePairingException("DEVICE_CODE_INVALID")
                     val verifier = pending.verifier
-                    if (pending.origin != ConnectCodeParser.STAGING_ORIGIN) {
+                    if (pending.origin != ConnectCodeParser.HUB_ORIGIN) {
                         throw DevicePairingException("RETURN_URI_INVALID")
                     }
                     val slotNodeId = AndroidEnrollmentVault.loadOrCreateNodeId(this@TrialActivity)
@@ -818,7 +818,7 @@ class TrialActivity : Activity() {
                     val fpArray = JSONArray().apply { fingerprint.forEach { put(it.toInt() and 0xFF) } }
                     val nodeRecord = JSONObject()
                         .put("version", 1)
-                        .put("origin", ConnectCodeParser.STAGING_ORIGIN)
+                        .put("origin", ConnectCodeParser.HUB_ORIGIN)
                         .put("owner_id", paired.ownerId)
                         .put("agent_id", paired.agentId)
                         .put("node_id", paired.nodeId)
@@ -873,7 +873,7 @@ class TrialActivity : Activity() {
 
         refresh()
         intent?.dataString?.let { dataUri ->
-            if (dataUri.startsWith(ConnectCodeParser.STAGING_ORIGIN + DevicePairing.RETURN_PATH)) {
+            if (dataUri.startsWith(ConnectCodeParser.HUB_ORIGIN + DevicePairing.RETURN_PATH)) {
                 handleReturnUri?.invoke(dataUri)
             }
         }
@@ -883,7 +883,7 @@ class TrialActivity : Activity() {
         super.onNewIntent(intent)
         setIntent(intent)
         val dataUri = intent?.dataString ?: return
-        if (dataUri.startsWith(ConnectCodeParser.STAGING_ORIGIN + DevicePairing.RETURN_PATH)) {
+        if (dataUri.startsWith(ConnectCodeParser.HUB_ORIGIN + DevicePairing.RETURN_PATH)) {
             handleReturnUri?.invoke(dataUri)
         }
     }

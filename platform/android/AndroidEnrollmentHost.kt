@@ -24,7 +24,7 @@ internal data class AndroidCapacityFrame(
     val ownerLimit:Long,val remaining:Long,val observed:Long,val expires:Long
 ) {
     fun key()=copy(observed=0L,expires=0L)
-    fun valid()=origin==ConnectCodeParser.STAGING_ORIGIN &&
+    fun valid()=origin==ConnectCodeParser.HUB_ORIGIN &&
         owner.matches(Regex("own_[0-9a-f]{16}")) && agent.matches(Regex("agt_[0-9a-f]{16}")) &&
         node.matches(Regex("nod_[0-9a-f]{16}")) && credentialId.matches(Regex("nodcred_[0-9a-f]{16}")) &&
         keyGeneration>0 && policyGeneration>0 && dayStart>0 && dayEnd>dayStart &&
