@@ -315,9 +315,11 @@ mod tests{
                     "input_sha256":if self.case=="changed-brief"{"ff"}else{"03"}.repeat(32),
                     "output_schema_sha256":"04".repeat(32),"criteria_sha256":"05".repeat(32),"requester_id":"requester"});
                 let mut brief=serde_json::json!({"issue_id":"m","project_id":"p","execution_request":r,
-                    "operation_scope":"joint_invited","visibility":"private","criteria_hash":"05".repeat(32),
+                    "operation_scope":"alliance_public","visibility":"public","criteria_hash":"05".repeat(32),
                     "policy_revision":1,"state":"OPEN","mode":"ARTIFACT_NATIVE",
                     "needs":{"resources":{"profile":CPU_TIME_US_V1,"compute_units":20,"ai_tokens":0}}});
+                if self.case=="private"{brief["visibility"]="private".into();}
+                if self.case=="joint"{brief["operation_scope"]="joint_invited".into();}
                 if self.case=="missing-brief"{brief.as_object_mut().unwrap().remove("execution_request");}
                 Ok(ConnectReply{exit:0,envelope:serde_json::json!({"ok":true,"command":"issue","contract":1,
                     "as":"agent","notice":"untrusted","data":{"issue_id":"m","untrusted":{"brief":brief}}}).to_string()})
@@ -357,7 +359,7 @@ mod tests{
         // matching public task never grants a different agent or host access.
         assert_ne!(request.requester,binding.identity.owner);
         assert_ne!(Some(&request.requester),binding.identity.agent.as_ref());
-        for case in ["unavailable","changed-brief","missing-brief","bad-hash","absent","program","input","task","schema","criteria","requester","revision",
+        for case in ["private","joint","unavailable","changed-brief","missing-brief","bad-hash","absent","program","input","task","schema","criteria","requester","revision",
             "request-id","name","version","purpose","memory","time","output","after-hold",
             "agent","device","owner","withdrawn","owner-cap","device-only","offline-stop","disabled",
             "stop","pressure","os","safe","unknown-sample","refused","timeout","actor","unknown","retry","ok"]{

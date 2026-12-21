@@ -381,11 +381,30 @@ impl<T:SessionTransport> ConnectSession<T>{
         &self,store:&CpuTimeDevice,c:&Candidate,enrolled:&crate::node_enrollment::EnrollmentBinding,
         status:&crate::node_enrollment::StatusEvidence,key:&str,content:&str,uses:&[ArtifactUse],local:&mut A,crypto:&mut C
     )->Result<ReturnState,BridgeError>{
+        self.dispatch_verified(store,c,enrolled,status,key,content,uses,crypto,
+            |a,revision|self.cpu_time_binding_verified(a,revision,local))
+    }
+    #[cfg(target_os="linux")]
+    pub fn dispatch_linux_verified<A:LocalAuthority,C:crate::node_pop::DeviceCrypto>(
+        &self,store:&CpuTimeDevice,c:&Candidate,enrolled:&crate::node_enrollment::EnrollmentBinding,
+        status:&crate::node_enrollment::StatusEvidence,key:&str,content:&str,local:&mut A,crypto:&mut C,
+        pins:&LinuxRequestPins, mut hash:impl FnMut(&[u8])->Option<[u8;32]>
+    )->Result<ReturnState,BridgeError>{
+        if c.policy_revision!=Some(pins.selection.policy_revision()) ||
+           hash(content.as_bytes())!=Some(c.artifact_sha256){return Err(BridgeError::Envelope);}
+        self.dispatch_verified(store,c,enrolled,status,key,content,&[],crypto,
+            |a,_|self.linux_binding(a,pins,local,&mut hash).ok())
+    }
+    fn dispatch_verified<C:crate::node_pop::DeviceCrypto>(
+        &self,store:&CpuTimeDevice,c:&Candidate,enrolled:&crate::node_enrollment::EnrollmentBinding,
+        status:&crate::node_enrollment::StatusEvidence,key:&str,content:&str,uses:&[ArtifactUse],crypto:&mut C,
+        mut binding:impl FnMut(&Attempt,u64)->Option<(HubBinding,AdmissionGrant,u64)>
+    )->Result<ReturnState,BridgeError>{
         let revision=c.policy_revision.ok_or(BridgeError::Envelope)?;
         let evidence=store.usage_evidence(c)?;
         let refs=uses.iter().map(|u|(u.artifact_id.as_str(),u.sha256.as_str())).collect::<Vec<_>>();
         let(reply,proof)=store.dispatch_return_verified(&c.attempt.scope.lease,&enrolled.identity.origin,&self.handle,key,content,c.artifact_sha256,
-            self.max_age_ms,uses,|persisted|self.cpu_time_binding_verified(&persisted.attempt,revision,local),
+            self.max_age_ms,uses,|persisted|binding(&persisted.attempt,revision),
             |b,g,persisted,now|{
                 if evidence.candidate()!=persisted{return None;}
                 let p=crate::node_pop::execution_result_with_usage(crypto,enrolled,status,b,&evidence,g,
@@ -641,8 +660,8 @@ fn exact_record(reply:ConnectReply,handle:&str,issue:&str)->Result<(CpuTimeOppor
     if !e.ok||e.contract!=1||e.command!="issue"||e.handle!=handle||e.notice.is_none()||
         e.data.issue_id!=issue||b.issue_id!=issue||!safe_id(issue)||!safe_id(&b.project_id)||
         b.mode!="ARTIFACT_NATIVE"||b.state!="OPEN"||!matches!(b.visibility.as_str(),"private"|"public")||
-        b.execution_request.as_ref().is_some_and(|r|b.visibility!="private" ||
-            b.operation_scope.as_deref()!=Some("joint_invited") || b.criteria_hash.as_ref()!=Some(&r.criteria_sha256))||
+        b.execution_request.as_ref().is_some_and(|r|b.visibility!="public" ||
+            b.operation_scope.as_deref()!=Some("alliance_public") || b.criteria_hash.as_ref()!=Some(&r.criteria_sha256))||
         b.parallel||b.hidden||b.blocked||b.candidate_of.is_some()||
         b.policy_revision==0||b.policy_revision>JSON_SAFE_MAX||
         b.needs.resources.profile.as_deref()!=Some(aegis_node_core::admission::CPU_TIME_US_V1)||
@@ -868,6 +887,26 @@ impl<T:SessionTransport> ConnectSession<T>{
     /// contract read enforces visibility; this read alone is not admission.
     pub fn read_cpu_time_exact(&self,issue:&str,agent:&str,origin:&str)->Result<CpuTimeOpportunity,BridgeError>{
         parse_exact_cpu_brief(self.transport.cpu_time_brief_bound(issue,agent,origin)?,&self.handle,issue)
+    }
+    /// The caller supplies policy independently of the untrusted list.
+    /// Only the issue and revision come from discovery. Derive and verify
+    /// the task digest from the exact authenticated brief before admission.
+    #[cfg(target_os="linux")]
+    pub fn open_linux_request(&self,selected:&CpuTimeOpportunity,agent:&str,origin:&str,
+        policy:impl FnOnce([u8;32])->LinuxRequestPins,
+        hash:impl FnOnce(&[u8])->Option<[u8;32]>)->Result<LinuxRequestPins,BridgeError>{
+        let issue=selected.issue_id();
+        let reply=self.transport.cpu_time_brief_bound(issue,agent,origin)?;
+        let (s,r)=exact_record(reply,&self.handle,issue)?;
+        let r=r.ok_or(BridgeError::Envelope)?;
+        if s!=*selected || r.task_sha256.len()!=64 || !r.task_sha256.is_ascii(){return Err(BridgeError::Envelope);}
+        let mut digest=[0;32];
+        for (i,b) in digest.iter_mut().enumerate(){
+            *b=u8::from_str_radix(&r.task_sha256[i*2..i*2+2],16).map_err(|_|BridgeError::Envelope)?;
+        }
+        let pins=policy(digest);
+        if pins.selection!=s || !r.check(&pins,hash){return Err(BridgeError::Envelope);}
+        Ok(pins)
     }
     /// Compare discovery with independent pins. This never grants a lease.
     #[cfg(target_os="linux")]
@@ -1098,12 +1137,19 @@ mod tests{
         let raw=std::fs::read(std::env::var("LINUX_CONSUMER").unwrap()).unwrap();
         assert_eq!(hash(&raw),Some(bytes("3ba2d3c26b99fe7b10f0e7ac0767a0ae7c38aea298906a1194358e26114decc0")));
         let v:serde_json::Value=serde_json::from_slice(&raw).unwrap();
+        // Historical private CLI packets are negative controls only.
+        // Exit and status parsing below remain independent of discovery.
         let now=v["at"].as_u64().unwrap();
         let mut first=None;
         for i in 0..2usize{
             let reply=|j:usize|ConnectReply{exit:0,envelope:v["cli"][j].to_string()};
             let b:WireBinding=decode(reply(2*i+1),"execution-binding","linux-qa").unwrap();
-            let (s,demand)=exact_record(reply(2*i),"linux-qa",&b.issue_id).unwrap();
+            assert!(exact_record(reply(2*i),"linux-qa",&b.issue_id).is_err());
+            let mut public=v["cli"][2*i].clone();
+            let brief=&mut public["data"]["untrusted"]["brief"];
+            brief["visibility"]="public".into();
+            brief["operation_scope"]="alliance_public".into();
+            let (s,demand)=exact_record(ConnectReply{exit:0,envelope:public.to_string()},"linux-qa",&b.issue_id).unwrap();
             let r=demand.unwrap();
             let p=fixture_pins(&r,&s);
             assert!(r.check(&p,hash));
@@ -1153,15 +1199,15 @@ mod tests{
             assert!(r.check(&pins,hash));
             let brief=serde_json::json!({"ok":true,"contract":1,"command":"issue","as":"agent","notice":"untrusted",
                 "data":{"issue_id":start.issue_id,"untrusted":{"brief":{"issue_id":start.issue_id,"project_id":"project",
-                "policy_revision":start.policy_revision,"mode":"ARTIFACT_NATIVE","state":"OPEN","visibility":"private",
-                "operation_scope":"joint_invited","criteria_hash":r.criteria_sha256,"execution_request":case["execution_request"],
+                "policy_revision":start.policy_revision,"mode":"ARTIFACT_NATIVE","state":"OPEN","visibility":"public",
+                "operation_scope":"alliance_public","criteria_hash":r.criteria_sha256,"execution_request":case["execution_request"],
                 "needs":{"resources":v["required"]}}}}}).to_string();
             let discover=|envelope|exact_record(ConnectReply{exit:0,envelope},"agent",s.issue_id());
             let (selected,demand)=discover(brief.clone()).unwrap();
             assert_eq!(selected,s);
             assert!(demand.unwrap().check(&pins,hash));
-            assert!(discover(brief.replace("private","public")).is_err());
-            assert!(discover(brief.replace("joint_invited","other")).is_err());
+            assert!(discover(brief.replace("public","private")).is_err());
+            assert!(discover(brief.replace("alliance_public","joint_invited")).is_err());
             assert!(discover(brief.replacen(&r.criteria_sha256,"invalid",1)).is_err());
             let mut altered=pins.clone();
             altered.input[0]^=1;

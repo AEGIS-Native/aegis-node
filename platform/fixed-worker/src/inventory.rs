@@ -1,4 +1,4 @@
-//! 46683. Private fixed worker, no archive paths reach the filesystem.
+//! Linux inventory fixed worker, no archive paths reach the filesystem.
 use super::{child_limits, hex};
 use libc::{c_char, c_int, c_uint, c_ulong, c_void};
 use sha2::{Digest, Sha256};
@@ -13,15 +13,16 @@ const MAX_INPUT: usize = 6687;
 const MAX_OUTPUT: usize = 1024;
 const FILES: [&str; 4] = ["README.md", "SHA256SUMS", "node1.config.json", "node1.mjs"];
 
-// Exact request identities are part of this operation version. No fallback
-// to a caller-supplied path, digest or archive type.
+// Legacy offline A remains exact. Open requests use a bounded JSON-safe
+// label and only the approved diagnostic B. A label never selects a path.
 fn pin(id: &str) -> Option<(usize, &'static str)> {
     match id {
         "LNX-46683-A" => Some((
             6344,
             "0a32fad72a30005f467f6870f5fa510fda3629c7fa319149afc44ca66db63bde",
         )),
-        "LNX-46683-B" => Some((
+        label if !label.is_empty() && label.len() <= 96 && label.bytes().all(|b|
+            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':')) => Some((
             6687,
             "a4f14268da310651b8fb63dfc7c6f73697bc6740345de0601efe4034fc49d7aa",
         )),
@@ -531,6 +532,7 @@ pub struct LinuxInventory {
     program: std::fs::File,
     pins: LinuxRequestPins,
     input: Vec<u8>,
+    expected: String,
 }
 impl LinuxInventory {
     pub fn prepare(
@@ -538,6 +540,35 @@ impl LinuxInventory {
         approved: [u8; 32],
         pins: &LinuxRequestPins,
         input: &[u8],
+    ) -> Option<Self> {
+        if hex(&pins.criteria) != "a6379f571ea4ceb424ef4b298e9549e1c8854ea839cc25f7154752e8c3aca9c7" {
+            return None;
+        }
+        Self::prepare_checked(path, approved, pins, input, expected_output(&pins.request_id)?)
+    }
+    /// The new demand has an independent comparison digest in the local
+    /// installation policy. Neither the brief nor the child supplies it.
+    pub fn prepare_open(
+        path: &std::path::Path,
+        approved: [u8; 32],
+        pins: &LinuxRequestPins,
+        input: &[u8],
+        request: &str,
+        criteria: [u8; 32],
+        expected: [u8; 32],
+    ) -> Option<Self> {
+        if pins.request_id != request || pin(request)? != pin("LNX-46683-B")?
+            || criteria == [0; 32] || pins.criteria != criteria || expected == [0; 32] {
+            return None;
+        }
+        Self::prepare_checked(path, approved, pins, input, &hex(&expected))
+    }
+    fn prepare_checked(
+        path: &std::path::Path,
+        approved: [u8; 32],
+        pins: &LinuxRequestPins,
+        input: &[u8],
+        expected: &str,
     ) -> Option<Self> {
         use std::{
             io::Read,
@@ -558,8 +589,6 @@ impl LinuxInventory {
             || pins.memory_bytes != 67_108_864
             || pins.output_bytes != MAX_OUTPUT as u64
             || pins.wall_ms != 2000
-            || hex(&pins.criteria)
-                != "a6379f571ea4ceb424ef4b298e9549e1c8854ea839cc25f7154752e8c3aca9c7"
             || hex(&pins.schema)
                 != "fc36500cfab44bf312210631a6634f5d22485badca10372430b0dbebcc91c139"
         {
@@ -590,6 +619,7 @@ impl LinuxInventory {
             program,
             pins: pins.clone(),
             input: input.to_vec(),
+            expected: expected.to_owned(),
         })
     }
     pub fn pins(&self) -> &LinuxRequestPins {
@@ -614,7 +644,7 @@ impl LinuxInventory {
             &self.program,
             &p.request_id,
             &self.input,
-            expected_output(&p.request_id)?,
+            &self.expected,
             attempt.reservation.compute_units,
             p.memory_bytes,
             p.wall_ms,
