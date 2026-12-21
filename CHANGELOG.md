@@ -1,5 +1,9 @@
 # aegis-node change history
 
+## Private Linux offline check (46707)
+
+Expose opt-in A/B checks in the existing worker with the same supervisor and durable stop. Extend Connect request comparisons for 46706. No remote activation.
+
 ## Private Linux owner control (46682, 46706)
 
 Persist local stop, check pressure and preserve the original device lock and CPU ledger. Share child wait and reap with the isolated inventory exercise. Reject delayed exit from an earlier lease. See docs/core.md and platform/fixed-worker/README.md.

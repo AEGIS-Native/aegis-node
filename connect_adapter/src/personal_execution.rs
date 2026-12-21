@@ -334,12 +334,15 @@ mod tests{
         binding.platform=Platform::Linux;
         let selection=|rev|CpuTimeOpportunity::restore_cpu_time_intent("m".into(),"p".into(),rev,20,CPU_TIME_US_V1).unwrap();
         let request=crate::LinuxRequestPins{requester:"requester".into(),selection:selection(1),
+            request_id:"fixture".into(),program_name:"linux-inventory".into(),program_version:"1".into(),
+            purpose:"audit".into(),memory_bytes:67108864,wall_ms:2000,output_bytes:1024,
             task:[1;32],program:[2;32],input:[3;32],schema:[4;32],criteria:[5;32]};
         // The requester, provider and delegated agent are distinct. A
         // matching public task never grants a different agent or host access.
         assert_ne!(request.requester,binding.identity.owner);
         assert_ne!(Some(&request.requester),binding.identity.agent.as_ref());
         for case in ["absent","program","input","task","schema","criteria","requester","revision",
+            "request-id","name","version","purpose","memory","time","output","after-hold",
             "agent","device","owner","withdrawn","owner-cap","device-only","offline-stop","disabled",
             "stop","pressure","os","safe","unknown-sample","refused","timeout","actor","unknown","retry","ok"]{
             let dir=Temp::new();
@@ -360,6 +363,10 @@ mod tests{
                     else if case=="unknown-sample"{Availability::Unknown}else{Availability::Available(100)}};
                 let mut pins=request.clone();
                 match case{
+                    "request-id"=>pins.request_id="different".into(),"name"=>pins.program_name="other".into(),
+                    "version"=>pins.program_version="2".into(),"purpose"=>pins.purpose="other".into(),
+                    "memory"=>pins.memory_bytes+=1,"time"=>pins.wall_ms+=1,"output"=>pins.output_bytes+=1,
+                    "after-hold" if reads==2=>pins.program_version="2".into(),
                     "program"=>pins.program=[9;32],"input"=>pins.input=[9;32],"task"=>pins.task=[9;32],
                     "schema"=>pins.schema=[9;32],"criteria"=>pins.criteria=[9;32],
                     "requester"=>pins.requester="other".into(),"revision"=>pins.selection=selection(2),_=>{}

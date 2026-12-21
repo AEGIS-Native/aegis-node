@@ -577,6 +577,17 @@ pub struct LinuxOwnerControl {
 }
 #[cfg(target_os="linux")]
 impl LinuxOwnerControl {
+    /// Only the veto is available without the ledger lock. Address the
+    /// existing private device directory, never initialize a new one here.
+    pub fn stop_at(dir:&Path)->Result<()>{
+        use std::os::unix::fs::MetadataExt;
+        if !dir.is_absolute(){return Err(StoreError::UntrustedDirectory);}
+        let m=fs::symlink_metadata(dir.join("device.lock"))?;
+        if !m.is_file() || m.uid()!=native_flock::uid() || m.nlink()!=1 || m.mode()&0o077!=0 ||
+            !private_regular(&dir.join("device.state"))? {return Err(StoreError::UntrustedDirectory);}
+        let veto=Self{dir:dir.into(),lock_id:(m.dev(),m.ino()),node:String::new()};
+        veto.stop()
+    }
     fn permit(&self,write:bool)->Result<File>{
         use std::os::unix::fs::MetadataExt;
         let dir=fs::symlink_metadata(&self.dir)?;
@@ -610,6 +621,7 @@ impl LinuxOwnerControl {
     /// Inhibit admission now. Successful persistence is not proof of exit.
     pub fn stop(&self)->Result<()>{self.set(false)}
     pub fn enabled(&self)->bool{
+        if self.node.is_empty(){return false;}
         let Ok(mut f)=self.permit(false)else{return false;};
         if f.try_lock_shared().is_err(){return false;}
         let mut buf=[0u8;257];
@@ -630,6 +642,11 @@ impl CpuTimeDevice {
         self.0.ready()?;
         if self.has_unresolved() || self.pending_claim().is_some(){return Err(StoreError::RecoveryRequired);}
         self.linux_owner_control()?.set(true)
+    }
+    /// Only interrupted attempts with positive local confirmation count.
+    /// Never treat an empty, expired or unclaimed window as a worker exit.
+    pub fn linux_confirmed_interruptions(&self)->usize{
+        self.0.window.leases.values().filter(|c|Self::proven_stopped(c)).count()
     }
 }
 

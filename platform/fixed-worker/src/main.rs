@@ -1,6 +1,10 @@
 #[cfg(any(target_os="linux",target_os="android",target_os="macos"))]
 fn main(){
     let args:Vec<_>=std::env::args().collect();
+    #[cfg(all(target_os="linux",target_arch="x86_64"))]
+    if args.get(1).map(String::as_str)==Some("owner"){
+        std::process::exit(aegis_node_fixed_worker::owner_cli(&args[2..]));
+    }
     let rc=(||{
         #[cfg(all(target_os="linux",target_arch="x86_64"))]
         if args.len()==7 && args[5]==aegis_node_fixed_worker::INVENTORY {

@@ -643,6 +643,13 @@ impl CpuTimeClaimedLease{
 pub struct LinuxRequestPins{
     pub requester:String,
     pub selection:CpuTimeOpportunity,
+    pub request_id:String,
+    pub program_name:String,
+    pub program_version:String,
+    pub purpose:String,
+    pub memory_bytes:u64,
+    pub wall_ms:u64,
+    pub output_bytes:u64,
     pub task:[u8;32],
     pub program:[u8;32],
     pub input:[u8;32],
@@ -652,7 +659,10 @@ pub struct LinuxRequestPins{
 #[cfg(target_os="linux")]
 impl LinuxRequestPins{
     fn matches(&self,selected:&CpuTimeOpportunity,authenticated:Option<&Self>)->bool{
-        safe_id(&self.requester) && &self.selection==selected &&
+        [&self.requester,&self.request_id,&self.program_name,&self.program_version]
+            .iter().all(|v|safe_id(v)) && &self.selection==selected &&
+        !self.purpose.trim().is_empty() && !self.purpose.chars().any(char::is_control) &&
+        [self.memory_bytes,self.wall_ms,self.output_bytes].iter().all(|v|(1..=JSON_SAFE_MAX).contains(v)) &&
         [self.task,self.program,self.input,self.schema,self.criteria].iter().all(|d|*d!=[0;32]) &&
         authenticated==Some(self)
     }

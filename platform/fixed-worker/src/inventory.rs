@@ -376,12 +376,405 @@ mod tests {
     }
 }
 
+// Both the private controller and isolated lease exercise use the same
+// exact child, bounded pipes, safety checks and wait4 reaper.
+fn supervise_inventory(
+    program: &std::fs::File,
+    id: &str,
+    input: &[u8],
+    expected: &str,
+    cpu: u64,
+    memory: u64,
+    wall: u64,
+    output_limit: u64,
+    mut safe: impl FnMut() -> bool,
+    diag: &mut super::ProbeDiagnostic,
+    output: &mut Vec<u8>,
+) -> (super::CpuWorkerResult, bool) {
+    use super::CpuWorkerResult::*;
+    use std::{
+        io::{Read, Write},
+        os::fd::AsRawFd,
+        process::{Command, Stdio},
+    };
+    let Some((size, sha)) = pin(id) else {
+        return (ProvenStopped, false);
+    };
+    if input.len() != size
+        || digest(input) != sha
+        || cpu != 2_000_000
+        || memory != 64 * 1024 * 1024
+        || wall == 0
+        || wall > 2000
+        || output_limit != MAX_OUTPUT as u64
+        || !output.is_empty()
+    {
+        return (ProvenStopped, false);
+    }
+    let end = Instant::now() + Duration::from_millis(wall);
+    let Ok(mut child) = Command::new(format!("/proc/self/fd/{}", program.as_raw_fd()))
+        .args([
+            std::process::id().to_string(),
+            "1".into(),
+            memory.to_string(),
+            wall.to_string(),
+            INVENTORY.into(),
+            id.into(),
+        ])
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return (Uncertain, false);
+    };
+    let mut tx = child.stdin.take();
+    let rx = child.stdout.take();
+    let mut pos = 0;
+    super::wait_bounded(
+        child,
+        cpu,
+        end,
+        memory,
+        || {
+            if !safe() {
+                return false;
+            }
+            if let Some(pipe) = tx.as_mut() {
+                if !super::set_nonblocking(pipe.as_raw_fd()) {
+                    return false;
+                }
+                let end = (pos + 4096).min(input.len());
+                match pipe.write(&input[pos..end]) {
+                    Ok(0) => return false,
+                    Ok(n) => pos += n,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return true,
+                    Err(_) => return false,
+                }
+                if pos == input.len() {
+                    tx.take();
+                }
+            }
+            true
+        },
+        None::<fn() -> u8>,
+        diag,
+        || {
+            let rx = rx?;
+            if !super::set_nonblocking(rx.as_raw_fd()) {
+                return None;
+            }
+            let mut bytes = Vec::new();
+            rx.take(output_limit + 1).read_to_end(&mut bytes).ok()?;
+            if bytes.len() > MAX_OUTPUT || digest(&bytes) != expected {
+                return None;
+            }
+            let hash = Sha256::digest(&bytes).into();
+            *output = bytes;
+            Some(hash)
+        },
+    )
+}
+
+// Private local verification only (46707). No work discovery, claim, grant,
+// contribution or fallback. A fresh private directory holds an explicit
+// local allocation. Its label is never a Hub enrollment or remote actor.
+pub fn owner_cli(args: &[String]) -> i32 {
+    match owner_action(args) {
+        Ok(()) => 0,
+        Err(reason) => {
+            eprintln!("{{\"error\":\"{reason}\",\"remote_enabled\":false}}");
+            1
+        }
+    }
+}
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| d.as_millis().try_into().ok())
+        .unwrap_or(0)
+}
+fn room() -> bool {
+    use std::io::Read;
+    let mut raw = String::new();
+    let Ok(f) = std::fs::File::open("/proc/meminfo") else {
+        return false;
+    };
+    if f.take(4096).read_to_string(&mut raw).is_err() {
+        return false;
+    }
+    raw.lines()
+        .find_map(|s| s.strip_prefix("MemAvailable:"))
+        .and_then(|s| s.trim().strip_suffix(" kB"))
+        .and_then(|s| s.parse::<u64>().ok())
+        .is_some_and(|k| k >= 65536)
+}
+fn owner_action(args: &[String]) -> Result<(), &'static str> {
+    use aegis_node_core::{
+        admission::{ProfiledBudget, CPU_TIME_US_V1},
+        device::store::{CpuTimeDevice, LinuxOwnerControl},
+        Budget,
+    };
+    use std::{
+        fs::{self, File, OpenOptions},
+        io::{Read, Write},
+        os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+        path::Path,
+    };
+    const LOCAL: &str = "offline-inventory-only";
+    const CPU: u64 = 2_000_000;
+    const MEM: u64 = 67_108_864;
+    let [cmd, path, rest @ ..] = args else {
+        return Err("usage_owner_action_absolute_directory");
+    };
+    let dir = Path::new(path);
+    if !dir.is_absolute() || unsafe { libc::geteuid() } == 0 {
+        return Err("ordinary_owner_and_absolute_directory_required");
+    }
+    if cmd == "init-local" {
+        if rest != ["--cpu-us", "4000000"] {
+            return Err("explicit_two_check_budget_required");
+        }
+        let at = now();
+        if at == 0 {
+            return Err("clock_unavailable");
+        }
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(dir)
+            .map_err(|_| "fresh_directory_required")?;
+        let limit = ProfiledBudget {
+            profile: CPU_TIME_US_V1,
+            budget: Budget {
+                compute_units: 2 * CPU,
+                ai_tokens: 0,
+            },
+        };
+        let d = CpuTimeDevice::create(dir, LOCAL.into(), limit, at, at + 3600000, 2)
+            .map_err(|_| "local_setup_failed")?;
+        d.linux_owner_control()
+            .map_err(|_| "control_unavailable")?
+            .stop()
+            .map_err(|_| "stop_not_persisted")?;
+        drop(d);
+    } else if cmd != "check-local" && !rest.is_empty() {
+        return Err("unexpected_arguments");
+    }
+    let meta = fs::symlink_metadata(dir).map_err(|_| "setup_required")?;
+    if !meta.is_dir() || meta.mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() } {
+        return Err("private_directory_required");
+    }
+    if cmd == "stop" {
+        LinuxOwnerControl::stop_at(dir).map_err(|_| "stop_not_persisted")?;
+    }
+    let mut device = match CpuTimeDevice::open(dir) {
+        Ok(d) => d,
+        Err(_) if cmd == "stop" => {
+            println!(r#"{{"state":"stop_pending","exit_confirmed":false,"remote_enabled":false}}"#);
+            return Ok(());
+        }
+        Err(_) => return Err("device_busy_or_unavailable"),
+    };
+    let control = device
+        .linux_owner_control()
+        .map_err(|_| "control_unavailable")?;
+    let local = device.node_id() == LOCAL;
+    let uncertain = device.has_unresolved();
+    let pending = device.pending_claim().is_some();
+    let at = now();
+    let valid = at >= device.starts_at_ms() && at < device.expires_at_ms();
+    let read_receipt = |name: &str| -> Result<String, &'static str> {
+        let path = dir.join(name);
+        let mut raw = String::new();
+        let file = match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok("unused".into()),
+            _ => return Err("receipt_unavailable"),
+        };
+        let m = file.metadata().map_err(|_| "receipt_unavailable")?;
+        if !m.is_file() || m.nlink() != 1 || m.uid() != meta.uid() || m.mode() & 0o077 != 0 {
+            return Err("unsafe_receipt");
+        }
+        file.take(128)
+            .read_to_string(&mut raw)
+            .map_err(|_| "invalid_receipt")?;
+        if raw == "not_started\n" {
+            return Ok("not_started".into());
+        }
+        if raw == "interrupted\n" {
+            return Ok("interrupted".into());
+        }
+        if let Some(n) = raw
+            .strip_prefix("exit0 ")
+            .and_then(|s| s.strip_suffix('\n'))
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|n| *n > 0 && *n <= CPU)
+        {
+            return Ok(format!("exit0 {n}"));
+        }
+        Ok("unknown".into())
+    };
+    let a = read_receipt("LNX-46683-A")?;
+    let b = read_receipt("LNX-46683-B")?;
+    let blocked = uncertain || pending || a == "unknown" || b == "unknown";
+    match cmd.as_str() {
+        "resume" => {
+            if blocked || !valid || !local {
+                return Err("resume_unavailable");
+            }
+            device.linux_owner_resume().map_err(|_| "resume_denied")?;
+        }
+        "check-local" => {
+            let [id, pin_arg, program_sha] = rest else {
+                return Err("request_and_binary_sha256_required");
+            };
+            if !local || blocked || !valid || !control.enabled() {
+                return Err("local_consent_required");
+            }
+            if pin_arg != "--program-sha256" {
+                return Err("program_pin_required");
+            }
+            let expected = match id.as_str() {
+                "LNX-46683-A" if a == "unused" => {
+                    "3636cbcc08dd24911719f8e3970709110b1c0baf62a32bb04124d010495521fb"
+                }
+                "LNX-46683-B" if b == "unused" => {
+                    "8574719148487efde70c3886ae21398a0e3f2db1d755e641da3ccf2df3ed5d3e"
+                }
+                _ => return Err("unknown_or_already_attempted"),
+            };
+            let program = File::open("/proc/self/exe").map_err(|_| "program_unavailable")?;
+            let mut hasher = Sha256::new();
+            if std::io::copy(&mut (&program).take(32 * 1024 * 1024 + 1), &mut hasher)
+                .map_err(|_| "program_unavailable")?
+                > 32 * 1024 * 1024
+                || hex(&hasher.finalize()) != *program_sha
+            {
+                return Err("program_mismatch");
+            }
+            let (len, hash) = pin(id).ok_or("unknown_request")?;
+            let mut data = [0u8; MAX_INPUT + 1];
+            let mut stdin = std::io::stdin().lock();
+            // Only owner-redirected regular input. Do not change flags on
+            // a shared terminal or block local Stop on a slow producer.
+            if !fs::metadata("/proc/self/fd/0").is_ok_and(|m| m.is_file() && m.len() == len as u64)
+            {
+                return Err("expected_exact_regular_input");
+            }
+            stdin
+                .read_exact(&mut data[..len])
+                .map_err(|_| "incomplete_input")?;
+            if !matches!(stdin.read(&mut data[len..]), Ok(0)) || digest(&data[..len]) != hash {
+                return Err("input_mismatch");
+            }
+            let expires = device.expires_at_ms();
+            let permitted = || control.enabled() && now() >= at && now() < expires && room();
+            let idle = super::host_idle::observe_host_idle(now, permitted)
+                .ok_or("observation_unavailable")?;
+            let safe = || permitted() && now() < idle.valid_until_ms() && idle.idle_cpu_us() >= CPU;
+            if !safe() {
+                return Err("insufficient_spare_capacity");
+            }
+            // A crash leaves this exact request consumed, with unknown exit.
+            let mut receipt = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(dir.join(id))
+                .map_err(|_| "attempt_already_reserved")?;
+            receipt
+                .sync_all()
+                .and_then(|_| File::open(dir)?.sync_all())
+                .map_err(|_| "reservation_not_durable")?;
+            let mut diag = super::ProbeDiagnostic::new();
+            let mut output = Vec::new();
+            if !safe() {
+                receipt
+                    .write_all(b"not_started\n")
+                    .and_then(|_| receipt.sync_all())
+                    .map_err(|_| "withdrawal_not_durable")?;
+                return Err("withdrawn_before_start");
+            }
+            let (result, _) = supervise_inventory(
+                &program,
+                id,
+                &data[..len],
+                expected,
+                CPU,
+                MEM,
+                2000,
+                MAX_OUTPUT as u64,
+                safe,
+                &mut diag,
+                &mut output,
+            );
+            match result {
+                super::CpuWorkerResult::Completed { used_cpu_us, .. } => {
+                    writeln!(receipt, "exit0 {used_cpu_us}")
+                        .and_then(|_| receipt.sync_all())
+                        .map_err(|_| "exit_not_durable")?;
+                    std::io::stdout()
+                        .write_all(&output)
+                        .map_err(|_| "output_failed")?;
+                    eprintln!("local_only request={id} wait4_exit=0 used_cpu_us={used_cpu_us} sha256={expected}");
+                    return Ok(());
+                }
+                super::CpuWorkerResult::ProvenStopped
+                    if diag.wait != super::WorkerWaitStatus::None =>
+                {
+                    receipt
+                        .write_all(b"interrupted\n")
+                        .and_then(|_| receipt.sync_all())
+                        .map_err(|_| "exit_not_durable")?;
+                    return Err("interrupted_after_reap");
+                }
+                _ => return Err("exit_unknown"),
+            }
+        }
+        "status" | "init-local" | "stop" => {}
+        _ => return Err("unsupported_owner_operation"),
+    }
+    let enabled = control.enabled();
+    let state = if blocked {
+        "reconciliation_required"
+    } else if !valid {
+        "expired"
+    } else if !enabled {
+        "disabled"
+    } else if !local {
+        "authenticated_binding_required"
+    } else if a != "unused" && b != "unused" {
+        "checks_consumed"
+    } else {
+        "idle"
+    };
+    let next = match state {
+        "disabled" => "resume explicitly to allow local checks",
+        "idle" => "choose an unused local check",
+        "reconciliation_required" => "verify the previous attempt before resuming",
+        "checks_consumed" => "review the local results",
+        "expired" => "window expired",
+        _ => "authenticated Connect request unavailable",
+    };
+    println!(
+        r#"{{"state":"{state}","next":"{next}","local_opt_in":{enabled},"remote_enabled":false,"unresolved":{uncertain},"pending_claim":{pending},"local_A":"{a}","local_B":"{b}","confirmed_interruptions":{}}}"#,
+        device.linux_confirmed_interruptions()
+    );
+    Ok(())
+}
+
 // Local-only integration fixture. No Connect credentials, production driver,
 // remote lease or fallback to an unverified installed program.
 #[cfg(test)]
 mod supervision {
     use super::*;
-    use crate::{wait_bounded, CpuWorkerResult, ProbeDiagnostic, WorkerWaitStatus};
+    use crate::{CpuWorkerResult, ProbeDiagnostic, WorkerWaitStatus};
     use aegis_node_connect_adapter::{
         device_authority::{DeviceConsent, DeviceIdentity},
         CpuTimeOpportunity, LinuxCpuSample, LinuxRequestPins,
@@ -398,10 +791,10 @@ mod supervision {
     };
     use std::{
         fs::{self, File},
-        io::{Read, Write},
-        os::{fd::AsRawFd, unix::fs::DirBuilderExt},
+        io::Read,
+        os::unix::fs::DirBuilderExt,
         path::PathBuf,
-        process::{Command, Stdio},
+        process::Command,
     };
     const CPU: u64 = 2_000_000;
     const MEM: u64 = 64 * 1024 * 1024;
@@ -516,6 +909,13 @@ mod supervision {
             };
             let request = LinuxRequestPins {
                 requester: "requester".into(),
+                request_id: id.into(),
+                program_name: "linux-inventory".into(),
+                program_version: "1".into(),
+                purpose: "local inventory verification".into(),
+                memory_bytes: MEM,
+                wall_ms: 2000,
+                output_bytes: MAX_OUTPUT as u64,
                 selection: CpuTimeOpportunity::restore_cpu_time_intent(
                     id.into(),
                     "project".into(),
@@ -618,77 +1018,32 @@ mod supervision {
                         return CpuWorkerResult::Uncertain;
                     }
                     assert!(permitted(""));
-                    let wall = 2000.min(deadline - now);
-                    let end = Instant::now() + Duration::from_millis(wall);
-                    let mut child = Command::new(format!("/proc/self/fd/{}", program.as_raw_fd()))
-                        .args([
-                            std::process::id().to_string(),
-                            "1".into(),
-                            MEM.to_string(),
-                            wall.to_string(),
-                            INVENTORY.into(),
-                            id.into(),
-                        ])
-                        .env_clear()
-                        .stdin(Stdio::piped())
-                        .stdout(Stdio::piped())
-                        .stderr(Stdio::null())
-                        .spawn()
-                        .unwrap();
+                    let wall = request.wall_ms.min(deadline - now);
+                    let mut out = Vec::new();
                     starts += 1;
-                    let mut tx = child.stdin.take();
-                    let rx = child.stdout.take().unwrap();
-                    let mut pos = 0;
-                    let mut revalidated = false;
-                    let (result, killed) = wait_bounded(
-                        child,
+                    let (result, killed) = supervise_inventory(
+                        &program,
+                        &request.request_id,
+                        &input,
+                        expected,
                         attempt.reservation.compute_units,
-                        end,
-                        MEM,
+                        request.memory_bytes,
+                        wall,
+                        request.output_bytes,
                         || {
                             polls += 1;
                             if polls == 2 && case == "stop" {
                                 control.stop().unwrap();
                             }
-                            if !permitted(if polls >= 2 { case } else { "" }) {
-                                return false;
-                            }
-                            if let Some(pipe) = tx.as_mut() {
-                                // Send only a bounded chunk per turn to exercise
-                                // withdrawal while the genuine child is consuming.
-                                if !crate::set_nonblocking(pipe.as_raw_fd()) {
-                                    return false;
-                                }
-                                let limit = (pos + 4096).min(input.len());
-                                let Ok(n) = pipe.write(&input[pos..limit]) else {
-                                    return false;
-                                };
-                                pos += n;
-                                if pos == input.len() {
-                                    tx.take();
-                                }
-                            }
-                            true
+                            permitted(if polls >= 2 { case } else { "" })
                         },
-                        None::<fn() -> u8>,
                         &mut diag,
-                        || {
-                            if !crate::set_nonblocking(rx.as_raw_fd()) {
-                                return None;
-                            }
-                            let mut out = Vec::new();
-                            rx.take(MAX_OUTPUT as u64 + 1).read_to_end(&mut out).ok()?;
-                            if digest(&out) != expected {
-                                return None;
-                            }
-                            revalidated = true;
-                            Some(Sha256::digest(&out).into())
-                        },
+                        &mut out,
                     );
                     if matches!(case, "A" | "B") {
-                        assert!(revalidated && !killed);
+                        assert!(!out.is_empty() && !killed);
                     } else {
-                        assert!(killed && !revalidated && polls == 2 && pos == 4096);
+                        assert!(killed && out.is_empty() && polls == 2);
                     }
                     result
                 },

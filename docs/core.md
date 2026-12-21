@@ -41,3 +41,9 @@ A valid local exit does not authenticate a remote state transition. A delayed
 exit for a prior lease, even with the same numeric attempt ID, must not
 clear the later attempt. Check current device generation and start ordering
 in the shared Connect integration before relying on remote evidence.
+
+The fixed worker exposes the private offline owner check described in
+platform/fixed-worker/README.md. Only explicit local requests can enter it.
+Remote denial, uncertainty and missing authentication have no local fallback.
+Connect compares the request ID, program and version, purpose, input, criteria,
+schema and resource ceilings against the original request before admission.

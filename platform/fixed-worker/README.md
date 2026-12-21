@@ -65,3 +65,24 @@ after stop, uncertainty and successful completion. The fixture injects
 local pressure and synthetic grants, runs real supervised children and
 checks the outputs against the independently verified inventories. No
 remote claim, installed owner interface or signed exit receipt is exercised.
+
+### Private offline owner verification (46707)
+
+Run as an ordinary Linux user in a private directory. Use an absolute new
+state path and a trusted SHA-256 for the exact non-test executable.
+
+```sh
+./aegis-node-cpu-worker owner init-local "$state" --cpu-us 4000000
+./aegis-node-cpu-worker owner status "$state"
+./aegis-node-cpu-worker owner resume "$state"
+./aegis-node-cpu-worker owner check-local "$state" LNX-46683-A --program-sha256 "$digest" < "$archive_a"
+./aegis-node-cpu-worker owner check-local "$state" LNX-46683-B --program-sha256 "$digest" < "$archive_b"
+./aegis-node-cpu-worker owner stop "$state"
+./aegis-node-cpu-worker owner status "$state"
+```
+
+Initialization leaves checks off. Each pinned inventory consumes one local
+attempt in this state directory. Preserve the directory after interruption.
+Stop can run from a second terminal. Check status again for unresolved work.
+The supervisor measures child CPU and waits for exit before reporting success.
+These commands never enroll a device, claim a task or submit evidence.
