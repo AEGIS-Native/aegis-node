@@ -477,6 +477,177 @@ fn supervise_inventory(
     )
 }
 
+fn expected_output(id: &str) -> Option<&'static str> {
+    match id {
+        "LNX-46683-A" => Some("3636cbcc08dd24911719f8e3970709110b1c0baf62a32bb04124d010495521fb"),
+        "LNX-46683-B" => Some("8574719148487efde70c3886ae21398a0e3f2db1d755e641da3ccf2df3ed5d3e"),
+        _ => None,
+    }
+}
+
+use aegis_node_connect_adapter::{device_authority::DeviceIdentity, LinuxRequestPins, LinuxStart};
+use aegis_node_core::{device::store::LinuxOwnerControl, Attempt};
+
+/// The only constructor is the reaper below. No deserialization, manual
+/// success flag or caller-supplied measurement crosses into the signer.
+pub struct LinuxInventoryExit {
+    start: LinuxStart,
+    attempt: Attempt,
+    code: i16,
+    used: u64,
+    reason: &'static str,
+    output: Vec<u8>,
+}
+impl LinuxInventoryExit {
+    pub fn message(
+        &self,
+        current: &LinuxStart,
+        identity: &DeviceIdentity,
+        pins: &LinuxRequestPins,
+        issued: u64,
+    ) -> Option<String> {
+        self.start
+            .exit_message(
+                current,
+                identity,
+                &self.attempt,
+                pins,
+                self.code,
+                self.used,
+                self.reason,
+                issued,
+            )
+            .ok()
+    }
+    pub fn result(&self) -> Option<(&[u8], u64)> {
+        (self.reason == "NONE" && self.code == 0 && !self.output.is_empty())
+            .then_some((&self.output, self.used))
+    }
+}
+
+/// The installer selects the executable and its approved digest. The
+/// authenticated demand can only narrow those choices. Execute once.
+pub struct LinuxInventory {
+    program: std::fs::File,
+    pins: LinuxRequestPins,
+    input: Vec<u8>,
+}
+impl LinuxInventory {
+    pub fn prepare(
+        path: &std::path::Path,
+        approved: [u8; 32],
+        pins: &LinuxRequestPins,
+        input: &[u8],
+    ) -> Option<Self> {
+        use std::{
+            io::Read,
+            os::unix::fs::{MetadataExt, OpenOptionsExt},
+        };
+        let (size, sha) = pin(&pins.request_id)?;
+        let uid = unsafe { libc::geteuid() };
+        if uid == 0
+            || !path.is_absolute()
+            || path.canonicalize().ok()? != path
+            || approved != pins.program
+            || input.len() != size
+            || hex(&pins.input) != sha
+            || digest(input) != sha
+            || pins.program_name != "linux-inventory"
+            || pins.program_version != "1"
+            || pins.selection.required_cpu_us() != 2_000_000
+            || pins.memory_bytes != 67_108_864
+            || pins.output_bytes != MAX_OUTPUT as u64
+            || pins.wall_ms != 2000
+            || hex(&pins.criteria)
+                != "a6379f571ea4ceb424ef4b298e9549e1c8854ea839cc25f7154752e8c3aca9c7"
+            || hex(&pins.schema)
+                != "fc36500cfab44bf312210631a6634f5d22485badca10372430b0dbebcc91c139"
+        {
+            return None;
+        }
+        let program = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .ok()?;
+        let m = program.metadata().ok()?;
+        if !m.is_file()
+            || m.nlink() != 1
+            || (m.uid() != uid && m.uid() != 0)
+            || m.mode() & 0o6022 != 0
+            || m.mode() & 0o111 == 0
+            || m.len() > 32 * 1024 * 1024
+        {
+            return None;
+        }
+        let mut h = Sha256::new();
+        if std::io::copy(&mut (&program).take(m.len() + 1), &mut h).ok()? != m.len()
+            || <[u8; 32]>::from(h.finalize()) != approved
+        {
+            return None;
+        }
+        Some(Self {
+            program,
+            pins: pins.clone(),
+            input: input.to_vec(),
+        })
+    }
+    pub fn pins(&self) -> &LinuxRequestPins {
+        &self.pins
+    }
+    pub fn execute(
+        self,
+        start: &LinuxStart,
+        identity: &DeviceIdentity,
+        attempt: &Attempt,
+        control: &LinuxOwnerControl,
+        mut safe: impl FnMut() -> bool,
+    ) -> Option<LinuxInventoryExit> {
+        let p = &self.pins;
+        if !start.matches_attempt(identity, attempt, p) || !control.enabled() || !safe() {
+            return None;
+        }
+        let mut diag = super::ProbeDiagnostic::new();
+        let mut output = Vec::new();
+        let mut stopped = false;
+        let (result, _) = supervise_inventory(
+            &self.program,
+            &p.request_id,
+            &self.input,
+            expected_output(&p.request_id)?,
+            attempt.reservation.compute_units,
+            p.memory_bytes,
+            p.wall_ms,
+            p.output_bytes,
+            || {
+                stopped |= !control.enabled();
+                !stopped && safe()
+            },
+            &mut diag,
+            &mut output,
+        );
+        let (code, used) = diag.measured_exit()?;
+        if used > attempt.reservation.compute_units {
+            return None;
+        }
+        let reason = if stopped || !control.enabled() {
+            "OWNER_STOP"
+        } else if matches!(result, super::CpuWorkerResult::Completed { .. }) {
+            "NONE"
+        } else {
+            "NODE_ERROR"
+        };
+        Some(LinuxInventoryExit {
+            start: start.clone(),
+            attempt: attempt.clone(),
+            code,
+            used,
+            reason,
+            output,
+        })
+    }
+}
+
 // Private local verification only (46707). No work discovery, claim, grant,
 // contribution or fallback. A fresh private directory holds an explicit
 // local allocation. Its label is never a Hub enrollment or remote actor.
@@ -640,15 +811,13 @@ fn owner_action(args: &[String]) -> Result<(), &'static str> {
             if pin_arg != "--program-sha256" {
                 return Err("program_pin_required");
             }
-            let expected = match id.as_str() {
-                "LNX-46683-A" if a == "unused" => {
-                    "3636cbcc08dd24911719f8e3970709110b1c0baf62a32bb04124d010495521fb"
-                }
-                "LNX-46683-B" if b == "unused" => {
-                    "8574719148487efde70c3886ae21398a0e3f2db1d755e641da3ccf2df3ed5d3e"
-                }
-                _ => return Err("unknown_or_already_attempted"),
-            };
+            if !matches!(
+                (id.as_str(), a.as_str(), b.as_str()),
+                ("LNX-46683-A", "unused", _) | ("LNX-46683-B", _, "unused")
+            ) {
+                return Err("unknown_or_already_attempted");
+            }
+            let expected = expected_output(id).ok_or("unknown_request")?;
             let program = File::open("/proc/self/exe").map_err(|_| "program_unavailable")?;
             let mut hasher = Sha256::new();
             if std::io::copy(&mut (&program).take(32 * 1024 * 1024 + 1), &mut hasher)

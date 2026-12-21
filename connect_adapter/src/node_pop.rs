@@ -27,7 +27,7 @@ pub(super) fn hex(bytes:&[u8])->String{
 }
 // RFC4648 standard padded encoding, only used on fixed-size public proof
 // fields. No custom hash or signature implementation.
-pub(super) fn base64(bytes:&[u8])->String{
+pub fn base64(bytes:&[u8])->String{
     const A:&[u8;64]=b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out=String::with_capacity(((bytes.len()+2)/3)*4);
     for c in bytes.chunks(3){

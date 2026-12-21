@@ -721,26 +721,27 @@ impl LinuxRequestPins{
 /// Ordered identity from authenticated Node status. The caller must retain
 /// the first readback across recovery and supply a fresh one before use.
 #[cfg(target_os="linux")]
-#[derive(Deserialize,Clone,PartialEq,Eq)]
+#[derive(serde::Serialize,Deserialize,Clone,PartialEq,Eq)]
 pub struct LinuxStart {
     node_id:String,key_generation:u64,agent_id:String,issue_id:String,policy_revision:u64,
     task_sha256:String,lease_id:String,attempt_id:u64,start_seq:u64,
 }
 #[cfg(target_os="linux")]
 impl LinuxStart {
+    pub fn sequence(&self)->u64{self.start_seq}
     /// Canonical bytes only. No signing, transport or assertion of exit.
     /// The supervisor supplies the exact child's measured wait4 result.
     pub fn exit_message(&self,current:&Self,device:&crate::device_authority::DeviceIdentity,
         a:&Attempt,p:&LinuxRequestPins,code:i16,used:u64,reason:&str,issued:u64)->Result<String,BridgeError>{
         let cap=a.reservation.compute_units;
-        if self!=current || !self.bound(device,a,p) || !(1..=JSON_SAFE_MAX).contains(&issued) ||
+        if self!=current || !self.matches_attempt(device,a,p) || !(1..=JSON_SAFE_MAX).contains(&issued) ||
             issued>=a.scope.expires_at_ms || used>cap || !(-64..=255).contains(&code) ||
             !matches!(reason,"NONE"|"OWNER_STOP"|"NODE_ERROR"){return Err(BridgeError::Envelope);}
         Ok(serde_json::json!(["aegis-linux-exit/v1",device.origin,self.node_id,self.key_generation,
             self.agent_id,self.issue_id,self.policy_revision,self.task_sha256,self.lease_id,
             self.attempt_id,self.start_seq,code,cap,used,reason,issued]).to_string())
     }
-    fn bound(&self,device:&crate::device_authority::DeviceIdentity,a:&Attempt,p:&LinuxRequestPins)->bool{
+    pub fn matches_attempt(&self,device:&crate::device_authority::DeviceIdentity,a:&Attempt,p:&LinuxRequestPins)->bool{
         let cap=a.reservation.compute_units;
         use crate::node_enrollment::id;
         !(!crate::node_pop::origin_ok(&device.origin) ||
@@ -775,7 +776,7 @@ impl LinuxStart {
         let granted=f["granted_at_ms"].as_u64().ok_or_else(bad)?;
         let expires=f["expires_at_ms"].as_u64().ok_or_else(bad)?;
         if reply.node_id!=current.node_id || reply.agent_id!=current.agent_id ||
-            !current.bound(device,a,p) || saved.is_some_and(|s|s!=&current) ||
+            !current.matches_attempt(device,a,p) || saved.is_some_and(|s|s!=&current) ||
             granted==0 || granted>now || now>=expires || expires>a.scope.expires_at_ms ||
             expires>JSON_SAFE_MAX || original["cap_cpu_us"]!=a.reservation.compute_units ||
             f.get("stop_requested_at_ms").is_none(){return Err(bad());}
@@ -1221,7 +1222,7 @@ mod tests{
             invalid_start.node_id=invalid_device.node.clone();
             let mut invalid_attempt=a.clone();
             invalid_attempt.scope.node=invalid_device.node.clone();
-            assert!(!invalid_start.bound(&invalid_device,&invalid_attempt,&pins));
+            assert!(!invalid_start.matches_attempt(&invalid_device,&invalid_attempt,&pins));
             fence["stop_requested_at_ms"]=(now-120).into();
             assert!(read(&fence,&running,"start_001",Some(&accepted)).is_err());
             assert!(read(&fence,exit,"exit_0001",Some(&accepted)).is_err());

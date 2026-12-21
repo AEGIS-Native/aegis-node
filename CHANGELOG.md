@@ -1,5 +1,9 @@
 # aegis-node change history
 
+## Linux reaper evidence (46730)
+
+Share the existing worker with the opt-in host. Bind measured exit to the original attempt and ordered start. See platform/fixed-worker/README.md.
+
 ## Linux claim preflight (46682, 46706)
 
 Require exact private demand before reservation. Check NE9 identity formats against the updated Hub consumer fixture. No new transport or permission.

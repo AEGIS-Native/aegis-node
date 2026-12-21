@@ -116,7 +116,7 @@ fn child_inner(parent:u32,guard:u32,memory:u64,wall_ms:u64,controlled:bool)->i32
 #[cfg(all(target_os="linux",target_arch="x86_64"))]
 mod inventory;
 #[cfg(all(target_os="linux",target_arch="x86_64"))]
-pub use inventory::{inventory_child,owner_cli,INVENTORY};
+pub use inventory::{inventory_child,owner_cli,INVENTORY,LinuxInventory,LinuxInventoryExit};
 fn child_limits(parent:u32,guard:u32,memory:u64,wall_ms:u64)->i32{
     if parent<2||guard==0||memory==0||wall_ms==0||wall_ms>60_000||
         unsafe{libc::geteuid()}==0{return 21;}

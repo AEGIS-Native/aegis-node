@@ -86,3 +86,13 @@ attempt in this state directory. Preserve the directory after interruption.
 Stop can run from a second terminal. Check status again for unresolved work.
 The supervisor measures child CPU and waits for exit before reporting success.
 These commands never enroll a device, claim a task or submit evidence.
+
+### Private supervised inventory (46730 and 46732)
+
+LinuxInventory::prepare checks the reviewed executable, input, criteria,
+schema and limits. Pass the resulting single-use handle to the opt-in
+Linux host. Only its bounded worker wait can construct LinuxInventoryExit.
+The private signer consumes the measured outcome and the same ordered
+start. Failed measurements remain unresolved. The isolated test used
+synthetic agent claims with a real device pipe, child, key and wait4.
+It proves neither public participation nor post-expiry reconciliation.
