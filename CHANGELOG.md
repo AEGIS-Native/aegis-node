@@ -1,5 +1,9 @@
 # aegis-node change history
 
+## Private Linux owner control (46682, 46706)
+
+Persist local stop, check pressure and preserve the original device lock and CPU ledger. Share child wait and reap with the isolated inventory exercise. Reject delayed exit from an earlier lease. See docs/core.md and platform/fixed-worker/README.md.
+
 ## Private Linux inventory (46683–46684)
 
 Extend the existing fixed CPU worker with an in-memory operation for two pinned package inventories. Preserve the zero benchmark and require the existing Linux system zlib for this target. See platform/fixed-worker/README.md.

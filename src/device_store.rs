@@ -566,6 +566,73 @@ impl DurableDevice {
 /// migration, refund, alternate queue or second allocation ledger.
 pub struct CpuTimeDevice(DurableDevice);
 
+/// A local veto only. The owner can withdraw while the supervisor holds
+/// the device ledger. Only the exclusive device holder may explicitly resume.
+/// A missing, replaced, busy or malformed permit always inhibits work.
+#[cfg(target_os="linux")]
+pub struct LinuxOwnerControl {
+    dir:PathBuf,
+    lock_id:(u64,u64),
+    node:String,
+}
+#[cfg(target_os="linux")]
+impl LinuxOwnerControl {
+    fn permit(&self,write:bool)->Result<File>{
+        use std::os::unix::fs::MetadataExt;
+        let dir=fs::symlink_metadata(&self.dir)?;
+        let marker=fs::symlink_metadata(self.dir.join("device.lock"))?;
+        if !dir.is_dir() || dir.uid()!=native_flock::uid() || dir.mode()&0o077!=0 ||
+            !marker.is_file() || (marker.dev(),marker.ino())!=self.lock_id {
+            return Err(StoreError::UntrustedDirectory);
+        }
+        let path=self.dir.join("linux.owner");
+        let exists=private_regular(&path)?;
+        if !exists&&!write{return Err(StoreError::Missing);}
+        // Linux O_NOFOLLOW | O_NONBLOCK. Never truncate before inspecting
+        // the pinned descriptor, including on an owner stop.
+        let f=OpenOptions::new().read(true).write(write).create_new(!exists)
+            .mode(0o600).custom_flags(0o400000|0o4000).open(path)?;
+        let m=f.metadata()?;
+        if !m.is_file() || m.uid()!=native_flock::uid() || m.nlink()!=1 || m.mode()&0o077!=0{
+            return Err(StoreError::UntrustedDirectory);
+        }
+        Ok(f)
+    }
+    fn set(&self,enable:bool)->Result<()>{
+        let mut f=self.permit(true)?;
+        f.lock()?;
+        f.set_len(0)?;
+        if enable{f.write_all(self.node.as_bytes())?;}
+        f.sync_all()?;
+        File::open(&self.dir)?.sync_all()?;
+        Ok(())
+    }
+    /// Inhibit admission now. Successful persistence is not proof of exit.
+    pub fn stop(&self)->Result<()>{self.set(false)}
+    pub fn enabled(&self)->bool{
+        let Ok(mut f)=self.permit(false)else{return false;};
+        if f.try_lock_shared().is_err(){return false;}
+        let mut buf=[0u8;257];
+        f.read(&mut buf).is_ok_and(|n|&buf[..n]==self.node.as_bytes() &&
+            f.metadata().is_ok_and(|m|m.len()==n as u64))
+    }
+}
+#[cfg(target_os="linux")]
+impl CpuTimeDevice {
+    pub fn linux_owner_control(&self)->Result<LinuxOwnerControl>{
+        use std::os::unix::fs::MetadataExt;
+        let m=self.0._lock.0.metadata()?;
+        Ok(LinuxOwnerControl{dir:self.0.dir.clone(),lock_id:(m.dev(),m.ino()),node:self.node_id().to_owned()})
+    }
+    /// Authenticated local owner action only. Never invoke on open or reconnect.
+    /// No grant, new lease or budget reset follows from this operation.
+    pub fn linux_owner_resume(&mut self)->Result<()>{
+        self.0.ready()?;
+        if self.has_unresolved() || self.pending_claim().is_some(){return Err(StoreError::RecoveryRequired);}
+        self.linux_owner_control()?.set(true)
+    }
+}
+
 // Android TEST-ONLY stopped-owner recovery (ATLAS MAIL-D3D34567).
 // A bare marker can also result from data loss; the caller must have
 // independently confirmed this installation's failed-init history and
@@ -1046,6 +1113,66 @@ mod tests{
         assert!(bytes.contains("\"required\":{\"compute_units\":20,\"ai_tokens\":0,\"profile\":\"cpu_time_us_v1\"}"));
         let legacy=Temp::new();drop(DurableDevice::create(&legacy.0,w()).unwrap());
         assert!(CpuTimeDevice::open(&legacy.0).is_err());
+    }
+    #[cfg(target_os="linux")]
+    #[test]
+    fn linux_delayed_exit_cannot_clear_later_stop(){
+        let t=Temp::new();
+        let (mut first,mut offer,mut grant,mut resources)=fixture();
+        first.reservation=b(20,0);
+        first.scope.expires_at_ms=200;
+        offer.required=first.reservation;
+        grant.required=first.reservation;
+        grant.owner_limit=b(100,0);
+        resources.ai=None;
+        let required=ProfiledBudget{profile:CPU_TIME_US_V1,budget:first.reservation};
+        let owner=ProfiledBudget{profile:CPU_TIME_US_V1,budget:grant.owner_limit};
+        let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources};
+        let mut d=CpuTimeDevice::create(&t.0,"node".into(),owner,100,1000,10).unwrap();
+        let control=d.linux_owner_control().unwrap();
+        let begin=|d:&mut CpuTimeDevice,key:&str,a:&Attempt,now|{
+            assert!(control.enabled());
+            assert!(!d.has_unexpired_stopped_lease(now).unwrap());
+            let g=AdmissionGrant{scope:a.scope.clone(),expires_at_ms:a.scope.expires_at_ms-1,..grant.clone()};
+            d.hold_claim(ClaimHold{key:key.into(),mission:"m".into(),agent:"a".into(),
+                policy_revision:1,required:a.reservation},required,owner,sample,sample,now).unwrap();
+            d.begin_held_claim(key,a.clone(),&offer,&g,required,owner,sample,sample,now+1).unwrap();
+        };
+        assert!(!control.enabled());
+        d.linux_owner_resume().unwrap();
+        begin(&mut d,"request-1",&first,101);
+        control.stop().unwrap();
+        assert!(d.linux_owner_resume().is_err());
+        d.confirm_stopped(&first).unwrap();
+        assert!(!control.enabled());
+        d.linux_owner_resume().unwrap();
+        let mut second=first.clone();
+        second.scope.epoch+=1;
+        second.scope.expires_at_ms=800;
+        second.scope.lease="later".into(); // same numeric attempt ID on a different lease
+        begin(&mut d,"request-2",&second,210);
+        control.stop().unwrap();
+        drop(d);
+        let mut d=CpuTimeDevice::open(&t.0).unwrap();
+        let mut wrong_epoch=second.clone();
+        wrong_epoch.scope.epoch=first.scope.epoch;
+        for stale in [&first,&wrong_epoch]{
+            assert!(d.confirm_stopped(stale).is_err());
+            assert_eq!(d.unresolved(),vec![second.clone()]);
+            assert!(d.linux_owner_resume().is_err());
+            assert!(!control.enabled());
+        }
+        drop(d);
+        let mut d=CpuTimeDevice::open(&t.0).unwrap();
+        assert_eq!(d.unresolved(),vec![second.clone()]);
+        assert!(d.new_lease_slots(900).is_err()); // expiry is not exit
+        d.confirm_stopped(&second).unwrap();
+        assert!(d.unresolved().is_empty()&&!control.enabled());
+        assert_eq!(d.remaining_cpu_us(),60);
+        d.linux_owner_resume().unwrap();
+        assert!(control.enabled());
+        fs::write(t.0.join("linux.owner"),b"other-node").unwrap();
+        assert!(!control.enabled());
     }
     #[test] fn profiled_running_crash_keeps_charge_and_requires_exact_reap(){
         let t=Temp::new();let(mut a,mut o,mut g,mut r)=fixture();

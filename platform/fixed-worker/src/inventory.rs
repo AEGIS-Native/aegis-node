@@ -375,3 +375,395 @@ mod tests {
         assert!(expand(&[0; MAX_INPUT]).is_none());
     }
 }
+
+// Local-only integration fixture. No Connect credentials, production driver,
+// remote lease or fallback to an unverified installed program.
+#[cfg(test)]
+mod supervision {
+    use super::*;
+    use crate::{wait_bounded, CpuWorkerResult, ProbeDiagnostic, WorkerWaitStatus};
+    use aegis_node_connect_adapter::{
+        device_authority::{DeviceConsent, DeviceIdentity},
+        CpuTimeOpportunity, LinuxCpuSample, LinuxRequestPins,
+    };
+    use aegis_node_core::{
+        admission::{
+            AdmissionGrant, Availability, Observation, ProfiledBudget, ProfiledResources,
+            Resources, CPU_TIME_US_V1,
+        },
+        cpu_supervisor::{self, CpuProgress},
+        device::{store::CpuTimeDevice, ClaimHold},
+        hub_binding::HubBinding,
+        Attempt, Budget, Scope,
+    };
+    use std::{
+        fs::{self, File},
+        io::{Read, Write},
+        os::{fd::AsRawFd, unix::fs::DirBuilderExt},
+        path::PathBuf,
+        process::{Command, Stdio},
+    };
+    const CPU: u64 = 2_000_000;
+    const MEM: u64 = 64 * 1024 * 1024;
+    fn budget(cpu: u64) -> Budget {
+        Budget {
+            compute_units: cpu,
+            ai_tokens: 0,
+        }
+    }
+    fn profile(cpu: u64) -> ProfiledBudget<'static> {
+        ProfiledBudget {
+            profile: CPU_TIME_US_V1,
+            budget: budget(cpu),
+        }
+    }
+    fn obs(cpu: u64) -> Observation {
+        Observation {
+            availability: Availability::Available(cpu),
+            observed_at_ms: 100,
+            expires_at_ms: 5100,
+        }
+    }
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    #[ignore = "explicit offline 46684 pinned binary and input directory"]
+    fn supervised_linux_owner() {
+        // A separate process opens the same ledger without inheriting the
+        // original controller. No auto-resume, replacement window or launch.
+        if let Some(path) = std::env::var_os("AEGIS_REOPEN_FIXTURE") {
+            let mut d = CpuTimeDevice::open(std::path::Path::new(&path)).unwrap();
+            assert_eq!(d.node_id(), "provider-node");
+            assert_eq!(d.remaining_cpu_us(), 2 * CPU);
+            assert!(d.pending_claim().is_none());
+            match std::env::var("AEGIS_REOPEN_CASE").unwrap().as_str() {
+                "stop" => {
+                    assert!(!d.linux_owner_control().unwrap().enabled() && !d.has_unresolved())
+                }
+                "uncertain" => assert!(d.has_unresolved() && d.linux_owner_resume().is_err()),
+                "A" | "B" => {
+                    assert!(!d.has_unresolved() && d.candidate("lease").unwrap().is_some())
+                }
+                _ => panic!("unknown fixture"),
+            }
+            println!("reopened-without-launch");
+            return;
+        }
+        let base = PathBuf::from(std::env::var_os("AEGIS_INVENTORY_FIXTURE").unwrap());
+        let program = File::open(base.join("aegis-node-cpu-worker")).unwrap();
+        let mut bytes = Vec::new();
+        (&program)
+            .take(16 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert_eq!(
+            digest(&bytes),
+            "1503c00d2a2ba943f3973de0b4be167a71447170b17f870bac4b932aea0478bf"
+        );
+        let program_hash: [u8; 32] = Sha256::digest(&bytes).into();
+        for case in [
+            "stop",
+            "spare",
+            "os",
+            "safe",
+            "owner",
+            "uncertain",
+            "A",
+            "B",
+        ] {
+            let id = if case == "B" {
+                "LNX-46683-B"
+            } else {
+                "LNX-46683-A"
+            };
+            let input = fs::read(base.join(id)).unwrap();
+            let (len, hash) = pin(id).unwrap();
+            assert_eq!(input.len(), len);
+            assert_eq!(digest(&input), hash);
+            let expected = if case == "B" {
+                "8574719148487efde70c3886ae21398a0e3f2db1d755e641da3ccf2df3ed5d3e"
+            } else {
+                "3636cbcc08dd24911719f8e3970709110b1c0baf62a32bb04124d010495521fb"
+            };
+            let path =
+                std::env::temp_dir().join(format!("node-linux-{}-{case}", std::process::id()));
+            fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+            let temp = Temp(path);
+            let mut device = CpuTimeDevice::create(
+                &temp.0,
+                "provider-node".into(),
+                profile(CPU * 3),
+                100,
+                6000,
+                4,
+            )
+            .unwrap();
+            let control = device.linux_owner_control().unwrap();
+            assert!(!control.enabled());
+            device.linux_owner_resume().unwrap();
+            let identity = DeviceIdentity {
+                origin: "https://fixture.invalid".into(),
+                owner: "provider".into(),
+                agent: Some("delegated".into()),
+                node: "provider-node".into(),
+                key_generation: 1,
+                public_key_fingerprint: [1; 32],
+            };
+            let request = LinuxRequestPins {
+                requester: "requester".into(),
+                selection: CpuTimeOpportunity::restore_cpu_time_intent(
+                    id.into(),
+                    "project".into(),
+                    1,
+                    CPU,
+                    CPU_TIME_US_V1,
+                )
+                .unwrap(),
+                task: [1; 32],
+                program: program_hash,
+                input: Sha256::digest(&input).into(),
+                schema: [3; 32],
+                criteria: [4; 32],
+            };
+            let scope = Scope {
+                node: identity.node.clone(),
+                agent: "delegated".into(),
+                mission: id.into(),
+                lease: "lease".into(),
+                epoch: 1,
+                expires_at_ms: 5000,
+            };
+            let a = Attempt {
+                scope: scope.clone(),
+                reservation: budget(CPU),
+                id: 1,
+            };
+            let local = AdmissionGrant {
+                scope: scope.clone(),
+                required: a.reservation,
+                allowed: true,
+                policy_revision: 1,
+                owner_limit: budget(CPU * 3),
+                expires_at_ms: 4900,
+            };
+            let binding = HubBinding {
+                issue_id: id.into(),
+                agent_id: scope.agent.clone(),
+                lease_id: scope.lease.clone(),
+                checked_at_ms: 100,
+                expires_at_ms: 5000,
+                policy_revision: 1,
+                required: a.reservation,
+            };
+            let r = ProfiledResources {
+                profile: CPU_TIME_US_V1,
+                resources: Resources {
+                    compute: Some(obs(3 * CPU)),
+                    ai: None,
+                },
+            };
+            let hold = ClaimHold {
+                key: "fixture-key".into(),
+                mission: id.into(),
+                agent: scope.agent.clone(),
+                required: a.reservation,
+                policy_revision: 1,
+            };
+            let start = Instant::now();
+            let clock = || 110 + start.elapsed().as_millis() as u64;
+            let permitted = |event: &str| {
+                let limit = |k| if event == k { CPU - 1 } else { 3 * CPU };
+                let sample = LinuxCpuSample {
+                    authenticated_request: Some(request.clone()),
+                    consent: DeviceConsent {
+                        identity: identity.clone(),
+                        authorized_agent: scope.agent.clone(),
+                        enabled: true,
+                        checked_at_ms: 100,
+                        expires_at_ms: 4900,
+                        limit: budget(limit("owner")),
+                    },
+                    spare: obs(limit("spare")),
+                    safe: obs(limit("safe")),
+                    os_allowance: obs(limit("os")),
+                };
+                control.enabled() && sample.permits_running(&request, &identity, &a, clock(), 5000)
+            };
+            assert!(permitted(""));
+            device
+                .hold_claim(hold, profile(CPU), profile(3 * CPU), r, r, clock())
+                .unwrap();
+            assert!(device.linux_owner_resume().is_err());
+            let mut diag = ProbeDiagnostic::new();
+            let mut starts = 0;
+            let mut polls = 0;
+            let result = cpu_supervisor::execute_held(
+                &mut device,
+                "fixture-key",
+                a.clone(),
+                &binding,
+                &local,
+                r,
+                r,
+                4900,
+                5000,
+                clock,
+                |attempt, now, deadline| {
+                    if case == "uncertain" {
+                        return CpuWorkerResult::Uncertain;
+                    }
+                    assert!(permitted(""));
+                    let wall = 2000.min(deadline - now);
+                    let end = Instant::now() + Duration::from_millis(wall);
+                    let mut child = Command::new(format!("/proc/self/fd/{}", program.as_raw_fd()))
+                        .args([
+                            std::process::id().to_string(),
+                            "1".into(),
+                            MEM.to_string(),
+                            wall.to_string(),
+                            INVENTORY.into(),
+                            id.into(),
+                        ])
+                        .env_clear()
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::null())
+                        .spawn()
+                        .unwrap();
+                    starts += 1;
+                    let mut tx = child.stdin.take();
+                    let rx = child.stdout.take().unwrap();
+                    let mut pos = 0;
+                    let mut revalidated = false;
+                    let (result, killed) = wait_bounded(
+                        child,
+                        attempt.reservation.compute_units,
+                        end,
+                        MEM,
+                        || {
+                            polls += 1;
+                            if polls == 2 && case == "stop" {
+                                control.stop().unwrap();
+                            }
+                            if !permitted(if polls >= 2 { case } else { "" }) {
+                                return false;
+                            }
+                            if let Some(pipe) = tx.as_mut() {
+                                // Send only a bounded chunk per turn to exercise
+                                // withdrawal while the genuine child is consuming.
+                                if !crate::set_nonblocking(pipe.as_raw_fd()) {
+                                    return false;
+                                }
+                                let limit = (pos + 4096).min(input.len());
+                                let Ok(n) = pipe.write(&input[pos..limit]) else {
+                                    return false;
+                                };
+                                pos += n;
+                                if pos == input.len() {
+                                    tx.take();
+                                }
+                            }
+                            true
+                        },
+                        None::<fn() -> u8>,
+                        &mut diag,
+                        || {
+                            if !crate::set_nonblocking(rx.as_raw_fd()) {
+                                return None;
+                            }
+                            let mut out = Vec::new();
+                            rx.take(MAX_OUTPUT as u64 + 1).read_to_end(&mut out).ok()?;
+                            if digest(&out) != expected {
+                                return None;
+                            }
+                            revalidated = true;
+                            Some(Sha256::digest(&out).into())
+                        },
+                    );
+                    if matches!(case, "A" | "B") {
+                        assert!(revalidated && !killed);
+                    } else {
+                        assert!(killed && !revalidated && polls == 2 && pos == 4096);
+                    }
+                    result
+                },
+            )
+            .unwrap();
+            assert!(device.pending_claim().is_none());
+            assert_eq!(device.remaining_cpu_us(), 2 * CPU);
+            drop(device);
+            if matches!(case, "stop" | "uncertain" | "A" | "B") {
+                let check = Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--ignored",
+                        "--exact",
+                        "inventory::supervision::supervised_linux_owner",
+                        "--nocapture",
+                    ])
+                    .env_clear()
+                    .env("AEGIS_REOPEN_FIXTURE", &temp.0)
+                    .env("AEGIS_REOPEN_CASE", case)
+                    .output()
+                    .unwrap();
+                assert!(
+                    check.status.success()
+                        && String::from_utf8_lossy(&check.stdout)
+                            .contains("reopened-without-launch"),
+                    "restart failed for {case}: {:?}",
+                    check
+                );
+                println!("{case} fresh-process reopen verified");
+            }
+            let mut d = CpuTimeDevice::open(&temp.0).unwrap();
+            assert_eq!(d.remaining_cpu_us(), 2 * CPU);
+            let active = d.has_unresolved();
+            let candidate = d.candidate("lease");
+            if case == "uncertain" {
+                assert!(
+                    active && result == CpuProgress::Uncertain && d.linux_owner_resume().is_err()
+                );
+                assert!(d.new_lease_slots(clock()).is_err());
+                assert_eq!(starts, 0);
+            } else if matches!(case, "A" | "B") {
+                let (c, used) = candidate.unwrap().unwrap();
+                assert_eq!(result, CpuProgress::Candidate(c));
+                assert!(used > 0 && used <= CPU && !active);
+                assert_eq!(diag.wait, WorkerWaitStatus::Exit(0));
+                println!("{case} measured_cpu_us={used} output={expected}");
+            } else {
+                assert_eq!(diag.wait, WorkerWaitStatus::Signal(libc::SIGKILL as u8));
+                assert_eq!(result, CpuProgress::Interrupted);
+                assert!(
+                    candidate.unwrap().is_none()
+                        && !active
+                        && d.has_unexpired_stopped_lease(clock()).unwrap()
+                );
+                if case == "stop" {
+                    assert!(!d.linux_owner_control().unwrap().enabled() && !permitted(""));
+                    d.linux_owner_resume().unwrap();
+                    assert!(control.enabled() && d.has_unexpired_stopped_lease(clock()).unwrap());
+                }
+            }
+            assert!(cpu_supervisor::execute_held(
+                &mut d,
+                "fixture-key",
+                a.clone(),
+                &binding,
+                &local,
+                r,
+                r,
+                4900,
+                5000,
+                clock,
+                |_, _, _| panic!("replay")
+            )
+            .is_err());
+            println!("{case} starts={starts} checks={polls} wait={:?} pending={} unresolved={active} replay=denied",diag.wait,d.pending_claim().is_some());
+        }
+    }
+}

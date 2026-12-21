@@ -254,7 +254,7 @@ fn run_bounded_diagnosed(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
     let mut command=Command::new(path);
     command.args([std::process::id().to_string(),guard.to_string(),memory.to_string(),wall.to_string()]);
     if duty.is_some(){command.arg("duty-v1").stdin(Stdio::piped());}else{command.stdin(Stdio::null());}
-    let mut child=match command.env_clear().stdout(Stdio::null()).stderr(Stdio::null()).spawn(){
+    let child=match command.env_clear().stdout(Stdio::null()).stderr(Stdio::null()).spawn(){
         Ok(c)=>c,Err(e)=>{
             failure.reason=match e.raw_os_error(){Some(libc::EACCES)|Some(libc::EPERM)=>ProbeFailure::ExecDenied,
                 Some(libc::ENOENT)=>ProbeFailure::Missing,Some(libc::ENOEXEC)=>ProbeFailure::ExecFormat,
@@ -263,6 +263,18 @@ fn run_bounded_diagnosed(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
             return (Uncertain,false);
         }
     };
+    wait_bounded(child,reserved,end,memory,safe,duty,failure,
+        #[cfg(target_os="android")] page,
+        ||Some(Sha256::digest(artifact().as_bytes()).into()))
+}
+
+// One wait owner for both fixed operations. The output verifier runs only
+// after successful wait4 on this exact child and measured budget checks.
+fn wait_bounded(mut child:std::process::Child,reserved:u64,end:Instant,memory:u64,
+    mut safe:impl FnMut()->bool,mut duty:Option<impl FnMut()->u8>,failure:&mut ProbeDiagnostic,
+    #[cfg(target_os="android")] page:u64,
+    verify:impl FnOnce()->Option<[u8;32]>)->(CpuWorkerResult,bool){
+    use CpuWorkerResult::*;
     let pid=child.id() as libc::pid_t;
     let mut last_duty=0;
     let mut pipe=child.stdin.take();
@@ -297,7 +309,11 @@ fn run_bounded_diagnosed(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
             drop(child);
             if !killed&&Instant::now()<end&&safe()&&libc::WIFEXITED(status)&&libc::WEXITSTATUS(status)==0&&
                 used.is_some_and(|u|u>0&&u<=reserved)&&rss.is_some_and(|v|v>0&&v<=memory){
-                return (Completed{digest:Sha256::digest(artifact().as_bytes()).into(),used_cpu_us:used.unwrap()},false);
+                if let Some(digest)=verify(){
+                    return (Completed{digest,used_cpu_us:used.unwrap()},false);
+                }
+                failure.reason=ProbeFailure::ChildExit;
+                return (ProvenStopped,false);
             }
             let stop_reaped=kill_sent&&libc::WIFSIGNALED(status)&&libc::WTERMSIG(status)==libc::SIGKILL;
             failure.reason=if killed{if stop_reaped{memory_failure.unwrap_or(ProbeFailure::StopProof)}else{ProbeFailure::Uncertain}}

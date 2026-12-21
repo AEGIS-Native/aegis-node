@@ -669,6 +669,22 @@ pub struct LinuxCpuSample{
 }
 #[cfg(target_os="linux")]
 impl LinuxCpuSample{
+    /// Recheck the authorized selection and all live CPU ceilings during
+    /// execution. A pressure drop below the reservation requests a stop.
+    /// The caller also checks owner stop, lease and enrollment freshness.
+    pub fn permits_running(&self,request:&LinuxRequestPins,identity:&crate::device_authority::DeviceIdentity,
+        attempt:&Attempt,now:u64,max_age_ms:u64)->bool{
+        use aegis_node_core::admission::{CPU_TIME_US_V1,ProfiledBudget};
+        let agent=attempt.scope.agent.as_str();
+        if identity.agent.as_deref()!=Some(agent) || request.selection.parallel() ||
+            identity.node!=attempt.scope.node || attempt.scope.mission!=request.selection.issue_id() ||
+            attempt.reservation!=request.selection.0.required || now>=attempt.scope.expires_at_ms ||
+            !request.matches(&request.selection,self.authenticated_request.as_ref()){return false;}
+        let Some(c)=crate::device_authority::check_consent(identity,agent,&self.consent,now,max_age_ms)
+            else{return false;};
+        let profile=|budget|ProfiledBudget{profile:CPU_TIME_US_V1,budget};
+        self.inputs(profile(request.selection.0.required),profile(c.limit),now).is_some()
+    }
     fn inputs(&self,required:aegis_node_core::admission::ProfiledBudget<'_>,
         owner:aegis_node_core::admission::ProfiledBudget<'_>,now:u64)
         ->Option<(aegis_node_core::admission::ProfiledResources<'static>,aegis_node_core::admission::ProfiledResources<'static>)>{
@@ -761,8 +777,10 @@ impl<T:SessionTransport> ConnectSession<T>{
         }
         Self::authorize_selected(&selected.0,agent,|_|true)?;
         let required=ProfiledBudget{profile:CPU_TIME_US_V1,budget:selected.0.required};
+        let control=device.linux_owner_control()?;
         let mut gate=||{
             let s=sample(selected)?;
+            if !control.enabled(){return None;}
             if !request.matches(selected,s.authenticated_request.as_ref()){return None;}
             let now=clock();
             let grant=check_consent(identity,agent,&s.consent,now,self.max_age_ms)?;

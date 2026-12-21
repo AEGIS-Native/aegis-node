@@ -52,3 +52,16 @@ independent verification. Any other outcome is unusable.
 This is an isolated development operation. The installed Connect contract
 and authorization still need to bind the request before actual participation.
 No public distribution, reward, launch or independent acceptance is implied.
+
+### Isolated owner supervision check
+
+The Linux x86_64 test inventory::supervision::supervised_linux_owner needs
+AEGIS_INVENTORY_FIXTURE pointing to a private fixture directory with the
+approved 46684 aegis-node-cpu-worker and inputs LNX-46683-A and LNX-46683-B.
+It checks the fixed binary and data hashes. Run the existing fixed-worker
+suite with cargo test --offline --locked --lib supervised_linux_owner --
+--ignored --nocapture (one command). A fresh test process reopens the store
+after stop, uncertainty and successful completion. The fixture injects
+local pressure and synthetic grants, runs real supervised children and
+checks the outputs against the independently verified inventories. No
+remote claim, installed owner interface or signed exit receipt is exercised.

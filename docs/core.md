@@ -21,3 +21,23 @@ The typed HubBinding is supplied only by an authenticated Connect adapter after 
 The Linux adapter uses ConnectSession's bound NODE_VERIFIED_V2 join and original-key receipt with CpuTimeDevice. A host must retain the exact approved selection, requester pins, enrollment, origin, mode and key across restart. It must recheck the same trusted record before recovery. Never infer them from a pending hold. The hold only records the reservation. An authenticated current contract must establish the task, program, input, output schema and completion criteria before claim. LinuxRequestPins is a local comparison, with no wire parser or permission grant. The existing Hub binding alone lacks these fields. Keep this path disconnected until the shared contract carries them.
 
 A hardware-only provider can serve another requester's work. Each session must select an explicitly delegated agent and enrolled device with matching current consent and status. Recheck after the hold. A different requester does not gain access to the device. Zero AI tokens are available. An ambiguous join preserves the hold. Only pre-send refusal or an exact terminal denial to a fresh first join releases it here. Recovery cannot join or start. An accepted historical claim still needs current execution binding, fresh supervision, verified program and input, limits, and independent receipt review. No caller may interpret this component test as installed execution, multi-host acceptance or credit.
+
+### Offline Linux owner control (46682)
+
+The trusted local controller obtains linux_owner_control from its open CPU
+device. An explicit local owner action calls linux_owner_resume only with
+exclusive ownership and no pending or unresolved attempt. The private
+linux.owner file in that same device directory holds the enabled node ID.
+Missing, malformed, busy or foreign state inhibits the Linux path.
+Stop clears and syncs that permit independently of the active device lock.
+This is a local veto. It grants no mission, identity, network or worker access.
+Neither reopening nor reconnecting enables the permit.
+
+The claim gate rereads the permit before and after the durable hold. The
+running supervisor must keep checking it and the sampled owner, spare,
+safety and OS ceilings. Stop intent inhibits work immediately. Only exact
+reap can confirm local exit. Keep uncertain starts charged across recovery.
+A valid local exit does not authenticate a remote state transition. A delayed
+exit for a prior lease, even with the same numeric attempt ID, must not
+clear the later attempt. Check current device generation and start ordering
+in the shared Connect integration before relying on remote evidence.

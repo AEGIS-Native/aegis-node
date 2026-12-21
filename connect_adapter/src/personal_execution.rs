@@ -340,18 +340,21 @@ mod tests{
         assert_ne!(request.requester,binding.identity.owner);
         assert_ne!(Some(&request.requester),binding.identity.agent.as_ref());
         for case in ["absent","program","input","task","schema","criteria","requester","revision",
-            "agent","device","owner","withdrawn","owner-cap","device-only",
+            "agent","device","owner","withdrawn","owner-cap","device-only","offline-stop","disabled",
             "stop","pressure","os","safe","unknown-sample","refused","timeout","actor","unknown","retry","ok"]{
             let dir=Temp::new();
             let mut d=CpuTimeDevice::create(&dir.0,"node".into(),ProfiledBudget{profile:CPU_TIME_US_V1,budget:budget(100)},100,500,10).unwrap();
             let calls=Cell::new(0);
             let session=ConnectSession::with_transport(Wire{case,calls:&calls},"agent".into(),100).unwrap();
+            let control=d.linux_owner_control().unwrap();
+            if case!="disabled"{d.linux_owner_resume().unwrap();}
             let mut binding=binding.clone();
             if case=="device-only"{binding.identity.agent=None;}
             let mut reads=0;
             let sample=|_:&CpuTimeOpportunity|{
                 reads+=1;
                 if reads==2 && case=="stop"{return None;}
+                if reads==2 && case=="offline-stop"{control.stop().unwrap();}
                 let obs=|name|Observation{observed_at_ms:100,expires_at_ms:200,availability:
                     if reads==2 && case==name{Availability::Available(19)}
                     else if case=="unknown-sample"{Availability::Unknown}else{Availability::Available(100)}};
@@ -379,6 +382,7 @@ mod tests{
             assert_eq!(calls.get(),u32::from(sent),"{case}");
             drop(d);
             let mut d=CpuTimeDevice::open(&dir.0).unwrap();
+            assert_eq!(d.linux_owner_control().unwrap().enabled(),!matches!(case,"disabled"|"offline-stop"));
             assert_eq!(d.remaining_cpu_us(),100);
             let held=sent && case!="refused";
             assert_eq!(d.pending_claim().is_some(),held,"{case}");
