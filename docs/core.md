@@ -47,3 +47,22 @@ platform/fixed-worker/README.md. Only explicit local requests can enter it.
 Remote denial, uncertainty and missing authentication have no local fallback.
 Connect compares the request ID, program and version, purpose, input, criteria,
 schema and resource ceilings against the original request before admission.
+
+### Private Linux Connect interoperability (46706)
+
+Use read_linux_exact with independent pins for a private invited issue.
+Recheck those pins with linux_binding on the authenticated R4 lease before
+admission. Legacy binding readers reject the extended record. A matched
+brief alone gives no authority. The requester and resource owner differ.
+
+LinuxStart::readback checks the protected pipe reply against the original
+key and observation, including the exit signature. Preserve the ordered
+start through recovery. Only use fresh status from the pinned host and the
+same verified device. Stop intent inhibits a start. Confirmation requires
+the matching exited phase and measured local wait. Exit alone gives no
+credit. The transport, secure key and fresh status remain host duties.
+
+Offline interoperability tests use LINUX_VECTORS and LINUX_CONSUMER paths
+to the pinned synthetic fixtures from the Hub owner. Run cargo test in
+connect_adapter with --lib linux_fixtures -- --ignored. They exercise wire
+compatibility only. They do not authenticate a real participant.

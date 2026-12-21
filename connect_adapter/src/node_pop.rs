@@ -22,7 +22,7 @@ pub struct Proof{
     pub issued_at_ms:u64,
     pub public_key_fingerprint:[u8;32],
 }
-fn hex(bytes:&[u8])->String{
+pub(super) fn hex(bytes:&[u8])->String{
     bytes.iter().map(|b|format!("{b:02x}")).collect::<String>()
 }
 // RFC4648 standard padded encoding, only used on fixed-size public proof

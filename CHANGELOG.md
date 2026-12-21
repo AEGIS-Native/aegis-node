@@ -1,5 +1,9 @@
 # aegis-node change history
 
+## Linux Connect request and exit checks (46706)
+
+Check the pinned demand, measured exit and original observation on recovery. Preserve legacy rejection and exercise delayed exit against the next start. See docs/core.md.
+
 ## Private Linux offline check (46707)
 
 Expose opt-in A/B checks in the existing worker with the same supervisor and durable stop. Extend Connect request comparisons for 46706. No remote activation.
