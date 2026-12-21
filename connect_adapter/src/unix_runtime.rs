@@ -110,6 +110,21 @@ fn transient_binding(reply:&Result<ConnectReply,TransportError>,handle:&str)->bo
     }
 }
 const R4_MODE:&str="NODE_VERIFIED_V2";
+
+// Only an answered, terminal refusal on this first synchronous join can
+// release an unspent hold. A later receipt lookup never proves refusal.
+#[cfg(target_os="linux")]
+fn definitive_join_refusal(reply:&ConnectReply,handle:&str)->bool{
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Refusal{ok:bool,contract:u64,command:String,#[serde(rename="as")]actor:String,error:Reason}
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Reason{code:String,#[serde(rename="message")]_message:String,retryable:bool}
+    reply.exit==1 && serde_json::from_str::<Refusal>(&reply.envelope).is_ok_and(|r|
+        !r.ok && r.contract==1 && r.command=="join" && r.actor==handle &&
+        !r.error.retryable && matches!(r.error.code.as_str(),"CAPABILITY_DENIED"|"LEASE_CONFLICT"))
+}
 fn present_mode<'de,D:serde::Deserializer<'de>>(d:D)->Result<Option<String>,D::Error>{
     let s=String::deserialize(d)?;
     if s!=R4_MODE{return Err(serde::de::Error::custom("unknown execution mode"));}
@@ -620,6 +635,59 @@ impl CpuTimeClaimedLease{
     pub fn lease_id(&self)->&str{&self.0.lease_id}
     pub fn expires_at_ms(&self)->u64{self.0.expires_at_ms}
 }
+/// Comparison inputs only, never a new wire format or authority. The installed
+/// Connect contract currently lacks authenticated requester pins. Its caller
+/// must supply None until that contract can attest this exact selection.
+#[cfg(target_os="linux")]
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct LinuxRequestPins{
+    pub requester:String,
+    pub selection:CpuTimeOpportunity,
+    pub task:[u8;32],
+    pub program:[u8;32],
+    pub input:[u8;32],
+    pub schema:[u8;32],
+    pub criteria:[u8;32],
+}
+#[cfg(target_os="linux")]
+impl LinuxRequestPins{
+    fn matches(&self,selected:&CpuTimeOpportunity,authenticated:Option<&Self>)->bool{
+        safe_id(&self.requester) && &self.selection==selected &&
+        [self.task,self.program,self.input,self.schema,self.criteria].iter().all(|d|*d!=[0;32]) &&
+        authenticated==Some(self)
+    }
+}
+/// Trusted local CPU-time measurements in microseconds for one window.
+/// The owner limit is separate. No advisory or AI capacity enters the gate.
+#[cfg(target_os="linux")]
+pub struct LinuxCpuSample{
+    pub authenticated_request:Option<LinuxRequestPins>,
+    pub consent:crate::device_authority::DeviceConsent,
+    pub spare:aegis_node_core::admission::Observation,
+    pub safe:aegis_node_core::admission::Observation,
+    pub os_allowance:aegis_node_core::admission::Observation,
+}
+#[cfg(target_os="linux")]
+impl LinuxCpuSample{
+    fn inputs(&self,required:aegis_node_core::admission::ProfiledBudget<'_>,
+        owner:aegis_node_core::admission::ProfiledBudget<'_>,now:u64)
+        ->Option<(aegis_node_core::admission::ProfiledResources<'static>,aegis_node_core::admission::ProfiledResources<'static>)>{
+        use aegis_node_core::admission::{Availability,ProfiledResources,Observation,CPU_TIME_US_V1,cpu_time_v1_inputs};
+        let profile=|compute|ProfiledResources{profile:CPU_TIME_US_V1,resources:Resources{compute:Some(compute),ai:None}};
+        let spare=profile(self.spare);
+        // Validate every original observation before narrowing. A valid
+        // smaller cap must not hide an invalid or expired larger reading.
+        for cap in [self.safe,self.os_allowance]{
+            cpu_time_v1_inputs(required,owner,spare,profile(cap),now).ok()?;
+        }
+        let amount=|o:Observation|match o.availability{Availability::Available(n)=>n,_=>0};
+        let limit=amount(self.safe).min(amount(self.os_allowance));
+        if required.budget.compute_units>limit.min(amount(self.spare)).min(owner.budget.compute_units){return None;}
+        Some((spare,profile(Observation{availability:Availability::Available(limit),
+            observed_at_ms:self.safe.observed_at_ms.min(self.os_allowance.observed_at_ms),
+            expires_at_ms:self.safe.expires_at_ms.min(self.os_allowance.expires_at_ms)})))
+    }
+}
 #[derive(Debug,PartialEq,Eq)]
 pub enum CpuTimeClaimReceipt{Unknown,Claimed(CpuTimeClaimedLease)}
 impl<T:SessionTransport> ConnectSession<T>{
@@ -660,10 +728,88 @@ impl<T:SessionTransport> ConnectSession<T>{
     pub fn claim_cpu_time_verified_selected_bound<F>(&self,selected:&CpuTimeOpportunity,agent:&str,origin:&str,key:&str,authorize:F)
         ->Result<CpuTimeClaimedLease,BridgeError> where F:FnOnce(&CpuTimeOpportunity)->bool{
         Self::authorize_selected(&selected.0,agent,|_|authorize(selected))?;
-        Ok(CpuTimeClaimedLease(parse_claim_for_mode(
-            self.transport.claim_cpu_time_verified_bound(selected.issue_id(),key,agent,origin)?,
-            &self.handle,&selected.0,agent,Some(aegis_node_core::admission::CPU_TIME_US_V1),Some(R4_MODE))?))
+        self.verified_join(selected,agent,origin,key,|_|Ok(()))
     }
+    fn verified_join(&self,selected:&CpuTimeOpportunity,agent:&str,origin:&str,key:&str,
+        on_reply:impl FnOnce(&ConnectReply)->Result<(),BridgeError>)->Result<CpuTimeClaimedLease,BridgeError>{
+        let reply=self.transport.claim_cpu_time_verified_bound(selected.issue_id(),key,agent,origin)?;
+        on_reply(&reply)?;
+        Ok(CpuTimeClaimedLease(parse_claim_for_mode(reply,&self.handle,&selected.0,agent,
+            Some(aegis_node_core::admission::CPU_TIME_US_V1),Some(R4_MODE))?))
+    }
+    /// One exclusive Linux CPU selection. The trusted owner must already have
+    /// persisted the exact approved request, requester, schema, use, V2 mode,
+    /// enrollment and fresh key. The sampler revalidates that intent, local
+    /// stop and containment on each read. None denies. Never use Hub capacity.
+    /// A returned lease still needs current binding and local worker admission.
+    #[cfg(target_os="linux")]
+    pub fn reserve_linux_verified(
+        &self,device:&mut CpuTimeDevice,request:&LinuxRequestPins,key:&str,
+        binding:&crate::node_enrollment::EnrollmentBinding,status:&crate::node_enrollment::StatusEvidence,
+        mut sample:impl FnMut(&CpuTimeOpportunity)->Option<LinuxCpuSample>,
+        mut clock:impl FnMut()->u64,
+    )->Result<CpuTimeClaimedLease,BridgeError>{
+        use aegis_node_core::{admission::{CPU_TIME_US_V1,ProfiledBudget},device::ClaimHold};
+        use crate::device_authority::{check_consent,verified_status_deadline};
+        let selected=&request.selection;
+        let identity=&binding.identity;
+        let agent=identity.agent.as_deref().ok_or(BridgeError::Envelope)?;
+        if binding.platform!=crate::node_enrollment::Platform::Linux || identity.node!=device.node_id()
+            || selected.parallel() || device.pending_claim().is_some() || device.has_unresolved()
+            || !(8..=80).contains(&key.len()) || !key.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-')){
+            return Err(BridgeError::Envelope);
+        }
+        Self::authorize_selected(&selected.0,agent,|_|true)?;
+        let required=ProfiledBudget{profile:CPU_TIME_US_V1,budget:selected.0.required};
+        let mut gate=||{
+            let s=sample(selected)?;
+            if !request.matches(selected,s.authenticated_request.as_ref()){return None;}
+            let now=clock();
+            let grant=check_consent(identity,agent,&s.consent,now,self.max_age_ms)?;
+            verified_status_deadline(binding,status,self.max_age_ms,now)?;
+            let owner=ProfiledBudget{profile:CPU_TIME_US_V1,budget:grant.limit};
+            let (observed,enforced)=s.inputs(required,owner,now)?;
+            Some((owner,observed,enforced,now))
+        };
+        let (owner,observed,enforced,start)=gate().ok_or(BridgeError::Envelope)?;
+        if device.has_unexpired_stopped_lease(start)? || device.new_lease_slots(start)?==0{
+            return Err(BridgeError::Envelope);
+        }
+        device.hold_claim(ClaimHold{key:key.into(),mission:selected.issue_id().into(),agent:agent.into(),
+            policy_revision:selected.policy_revision(),required:required.budget},required,owner,observed,enforced,start)?;
+        // A stop or pressure change can race the durable write. No request
+        // has left the process yet, so the original hold is safe to release.
+        if !gate().is_some_and(|(_,_,_,now)|now>=start && now<device.expires_at_ms()){
+            device.release_proven_unstarted_claim(key,start)?;
+            return Err(BridgeError::Envelope);
+        }
+        let lease=self.verified_join(selected,agent,&identity.origin,key,|reply|{
+            if definitive_join_refusal(reply,&self.handle){
+                device.release_proven_unstarted_claim(key,start)?;
+            }
+            Ok(())
+        })?;
+        if lease.issue_id()!=selected.issue_id(){return Err(BridgeError::Envelope);}
+        Ok(lease)
+    }
+
+    /// Reconcile only the original held selection. No join or hold release,
+    /// even if the historical receipt is absent or the reader is refused.
+    #[cfg(target_os="linux")]
+    pub fn recover_linux_verified(&self,device:&CpuTimeDevice,selected:&CpuTimeOpportunity,
+        binding:&crate::node_enrollment::EnrollmentBinding)->Result<CpuTimeClaimReceipt,BridgeError>{
+        let hold=device.pending_claim().ok_or(BridgeError::Envelope)?;
+        if binding.platform!=crate::node_enrollment::Platform::Linux || selected.parallel()
+            || binding.identity.node!=device.node_id() || binding.identity.agent.as_ref()!=Some(&hold.agent)
+            || hold.mission!=selected.issue_id() || hold.policy_revision!=selected.policy_revision()
+            || hold.required!=selected.0.required{return Err(BridgeError::Envelope);}
+        let receipt=self.recover_cpu_time_verified_claim_bound(selected,&hold.agent,&binding.identity.origin,&hold.key)?;
+        if matches!(&receipt,CpuTimeClaimReceipt::Claimed(l) if l.issue_id()!=hold.mission){
+            return Err(BridgeError::Envelope);
+        }
+        Ok(receipt)
+    }
+
     pub fn recover_cpu_time_verified_claim_bound(&self,selected:&CpuTimeOpportunity,agent:&str,origin:&str,key:&str)
         ->Result<CpuTimeClaimReceipt,BridgeError>{
         match parse_claim_receipt_for_mode(
