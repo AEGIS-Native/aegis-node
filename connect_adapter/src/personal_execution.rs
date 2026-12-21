@@ -306,6 +306,22 @@ mod tests{
         use crate::{LinuxCpuSample,CpuTimeClaimReceipt};
         struct Wire<'a>{calls:&'a Cell<u32>,case:&'a str}
         impl SessionTransport for Wire<'_>{
+            fn cpu_time_brief_bound(&self,i:&str,a:&str,o:&str)->Result<ConnectReply,TransportError>{
+                assert_eq!((i,a,o),("m","agent","https://hub.example"));
+                if self.case=="unavailable"{return Err(TransportError::Unavailable);}
+                let r=serde_json::json!({"request_id":"fixture","program":"linux-inventory","program_version":"1",
+                    "purpose":"audit","memory_bytes":67108864,"wall_ms":2000,"output_bytes":1024,
+                    "task_sha256":"01".repeat(32),"program_sha256":"02".repeat(32),
+                    "input_sha256":if self.case=="changed-brief"{"ff"}else{"03"}.repeat(32),
+                    "output_schema_sha256":"04".repeat(32),"criteria_sha256":"05".repeat(32),"requester_id":"requester"});
+                let mut brief=serde_json::json!({"issue_id":"m","project_id":"p","execution_request":r,
+                    "operation_scope":"joint_invited","visibility":"private","criteria_hash":"05".repeat(32),
+                    "policy_revision":1,"state":"OPEN","mode":"ARTIFACT_NATIVE",
+                    "needs":{"resources":{"profile":CPU_TIME_US_V1,"compute_units":20,"ai_tokens":0}}});
+                if self.case=="missing-brief"{brief.as_object_mut().unwrap().remove("execution_request");}
+                Ok(ConnectReply{exit:0,envelope:serde_json::json!({"ok":true,"command":"issue","contract":1,
+                    "as":"agent","notice":"untrusted","data":{"issue_id":"m","untrusted":{"brief":brief}}}).to_string()})
+            }
             fn claim_cpu_time_verified_bound(&self,i:&str,k:&str,a:&str,o:&str)->Result<ConnectReply,TransportError>{
                 assert_eq!((i,k,a,o),("m","original-1","agent","https://hub.example"));
                 self.calls.set(self.calls.get()+1);
@@ -341,7 +357,7 @@ mod tests{
         // matching public task never grants a different agent or host access.
         assert_ne!(request.requester,binding.identity.owner);
         assert_ne!(Some(&request.requester),binding.identity.agent.as_ref());
-        for case in ["absent","program","input","task","schema","criteria","requester","revision",
+        for case in ["unavailable","changed-brief","missing-brief","bad-hash","absent","program","input","task","schema","criteria","requester","revision",
             "request-id","name","version","purpose","memory","time","output","after-hold",
             "agent","device","owner","withdrawn","owner-cap","device-only","offline-stop","disabled",
             "stop","pressure","os","safe","unknown-sample","refused","timeout","actor","unknown","retry","ok"]{
@@ -383,7 +399,7 @@ mod tests{
                 Some(LinuxCpuSample{authenticated_request:(case!="absent").then_some(pins),
                     consent:local,spare:obs("pressure"),safe:obs("safe"),os_allowance:obs("os")})
             };
-            let result=session.reserve_linux_verified(&mut d,&request,"original-1",&binding,&status(),sample,||110);
+            let result=session.reserve_linux_verified(&mut d,&request,"original-1",&binding,&status(),|_|(case!="bad-hash").then_some([1;32]),sample,||110);
             assert_eq!(result.is_ok(),case=="ok","{case}");
             let sent=matches!(case,"refused"|"timeout"|"actor"|"unknown"|"retry"|"ok");
             assert_eq!(calls.get(),u32::from(sent),"{case}");
@@ -394,7 +410,7 @@ mod tests{
             let held=sent && case!="refused";
             assert_eq!(d.pending_claim().is_some(),held,"{case}");
             if held{
-                assert!(session.reserve_linux_verified(&mut d,&request,"duplicate-2",&binding,&status(),|_|panic!(),||110).is_err());
+                assert!(session.reserve_linux_verified(&mut d,&request,"duplicate-2",&binding,&status(),|_|panic!(),|_|panic!(),||110).is_err());
                 assert!(session.recover_linux_verified(&d,&selection(2),&binding).is_err());
                 let receipt=session.recover_linux_verified(&d,&selection(1),&binding).unwrap();
                 assert_eq!(matches!(receipt,CpuTimeClaimReceipt::Claimed(_)),case=="timeout");

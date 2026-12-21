@@ -742,7 +742,10 @@ impl LinuxStart {
     }
     fn bound(&self,device:&crate::device_authority::DeviceIdentity,a:&Attempt,p:&LinuxRequestPins)->bool{
         let cap=a.reservation.compute_units;
+        use crate::node_enrollment::id;
         !(!crate::node_pop::origin_ok(&device.origin) ||
+            !id(&device.node,"nod_") || !id(&device.owner,"own_") || !id(&self.agent_id,"agt_") ||
+            !id(&p.requester,"own_") || device.public_key_fingerprint==[0;32] ||
             self.node_id!=device.node || self.node_id!=a.scope.node ||
             self.key_generation!=device.key_generation || self.agent_id!=a.scope.agent ||
             device.agent.as_deref()!=Some(&self.agent_id) || self.lease_id!=a.scope.lease ||
@@ -867,7 +870,7 @@ impl<T:SessionTransport> ConnectSession<T>{
     }
     /// Compare discovery with independent pins. This never grants a lease.
     #[cfg(target_os="linux")]
-    pub fn read_linux_exact(&self,p:&LinuxRequestPins,agent:&str,origin:&str,
+    fn read_linux_exact(&self,p:&LinuxRequestPins,agent:&str,origin:&str,
         hash:impl FnOnce(&[u8])->Option<[u8;32]>)->Result<(),BridgeError>{
         let issue=p.selection.issue_id();
         let reply=self.transport.cpu_time_brief_bound(issue,agent,origin)?;
@@ -937,6 +940,7 @@ impl<T:SessionTransport> ConnectSession<T>{
     pub fn reserve_linux_verified(
         &self,device:&mut CpuTimeDevice,request:&LinuxRequestPins,key:&str,
         binding:&crate::node_enrollment::EnrollmentBinding,status:&crate::node_enrollment::StatusEvidence,
+        hash:impl FnOnce(&[u8])->Option<[u8;32]>,
         mut sample:impl FnMut(&CpuTimeOpportunity)->Option<LinuxCpuSample>,
         mut clock:impl FnMut()->u64,
     )->Result<CpuTimeClaimedLease,BridgeError>{
@@ -968,6 +972,9 @@ impl<T:SessionTransport> ConnectSession<T>{
         if device.has_unexpired_stopped_lease(start)? || device.new_lease_slots(start)?==0{
             return Err(BridgeError::Envelope);
         }
+        // A cached local comparison alone cannot establish the current
+        // authenticated issue. Never reserve or join on missing demand.
+        self.read_linux_exact(request,agent,&identity.origin,hash)?;
         device.hold_claim(ClaimHold{key:key.into(),mission:selected.issue_id().into(),agent:agent.into(),
             policy_revision:selected.policy_revision(),required:required.budget},required,owner,observed,enforced,start)?;
         // A stop or pressure change can race the durable write. No request
@@ -1088,7 +1095,7 @@ mod tests{
     #[ignore="requires pinned CLI and protected-pipe synthetic data via LINUX_CONSUMER"]
     fn linux_consumer(){
         let raw=std::fs::read(std::env::var("LINUX_CONSUMER").unwrap()).unwrap();
-        assert_eq!(hash(&raw),Some(bytes("76bf9d82ae4baae23810f70da96ab9a6183cc37095c7340b1c7576c66505f79b")));
+        assert_eq!(hash(&raw),Some(bytes("3ba2d3c26b99fe7b10f0e7ac0767a0ae7c38aea298906a1194358e26114decc0")));
         let v:serde_json::Value=serde_json::from_slice(&raw).unwrap();
         let now=v["at"].as_u64().unwrap();
         let mut first=None;
@@ -1208,6 +1215,13 @@ mod tests{
             apply(&mut fence,&running);
             let accepted=read(&fence,&running,"start_001",None).unwrap();
             assert!(accepted==start);
+            let mut invalid_device=device.clone();
+            invalid_device.node="lnx-1".into();
+            let mut invalid_start=start.clone();
+            invalid_start.node_id=invalid_device.node.clone();
+            let mut invalid_attempt=a.clone();
+            invalid_attempt.scope.node=invalid_device.node.clone();
+            assert!(!invalid_start.bound(&invalid_device,&invalid_attempt,&pins));
             fence["stop_requested_at_ms"]=(now-120).into();
             assert!(read(&fence,&running,"start_001",Some(&accepted)).is_err());
             assert!(read(&fence,exit,"exit_0001",Some(&accepted)).is_err());

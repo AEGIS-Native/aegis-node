@@ -1,5 +1,9 @@
 # aegis-node change history
 
+## Linux claim preflight (46682, 46706)
+
+Require exact private demand before reservation. Check NE9 identity formats against the updated Hub consumer fixture. No new transport or permission.
+
 ## Linux Connect request and exit checks (46706)
 
 Check the pinned demand, measured exit and original observation on recovery. Preserve legacy rejection and exercise delayed exit against the next start. See docs/core.md.
