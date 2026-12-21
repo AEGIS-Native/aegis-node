@@ -23,3 +23,32 @@ parent death, wait4, memory accounting, revocation, device idle CPU sampling
 and actual owner consent must be verified on a signed real device before
 claiming enforcement or enabling execution. No JNI work entry or auto-start
 in this candidate. SDK builds/host unit tests are not device acceptance.
+
+## Private Linux package inventory v1 (46683–46684)
+
+Linux x86_64 only. The existing aegis-node-cpu-worker accepts the fixed operation
+`linux-inventory-v1` and one of the two immutable request IDs after the existing
+parent PID, CPU guard, address-space and wall arguments. The trusted parent
+must authenticate the exact program and request before scheduling. No shell,
+path arguments, network retrieval, archive extraction or payload execution.
+The original zero workload and duty operation retain their own behavior.
+
+Use a nonroot child with an empty environment and anonymous input/output pipes.
+Close the input after the pinned gzip bytes. The worker requires a one-second
+CPU guard, 67108864-byte address-space limit and 1–2000 ms deadline. It checks
+parent death protection, disables privilege gain, and installs a syscall filter
+before consuming input. Only stdin reads and stdout writes are allowed for data.
+The trusted parent must enforce termination, exact reap and measured use.
+The one-second backstop is not a measurement or an admission policy.
+
+The two compressed inputs are limited to 6344 and 6687 bytes respectively.
+The host needs its existing system zlib. One gzip stream must fill exactly
+20480 bytes. Four regular members, strict names, header checksums, padding,
+end marker and exact three-entry SHA256SUMS are required. Output is at most
+1024 bytes of compact JSON with request_id, input_sha256, path-sorted files
+(path, bytes, sha256) and manifest_valid. Require successful exit and
+independent verification. Any other outcome is unusable.
+
+This is an isolated development operation. The installed Connect contract
+and authorization still need to bind the request before actual participation.
+No public distribution, reward, launch or independent acceptance is implied.

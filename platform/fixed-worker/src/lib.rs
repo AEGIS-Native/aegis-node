@@ -100,6 +100,24 @@ fn controlled_compute(parent:u32,deadline:Instant)->bool{
 // Only this fixed, non-extensible workload uses the Android RSS supervisor.
 fn uses_address_space_limit(android:bool)->bool{!android}
 fn child_inner(parent:u32,guard:u32,memory:u64,wall_ms:u64,controlled:bool)->i32{
+    let rc=child_limits(parent,guard,memory,wall_ms);
+    if rc!=0{return rc;}
+    #[cfg(target_os="android")]
+    if !controlled{return 23;} // no unsupervised Android workload
+    #[cfg(target_os="macos")]
+    let done=compute_checked(Instant::now()+Duration::from_millis(wall_ms),||macos_worker::parent_live(parent));
+    #[cfg(not(target_os="macos"))]
+    let done=if controlled{controlled_compute(parent,Instant::now()+Duration::from_millis(wall_ms))}
+        else{compute(Instant::now()+Duration::from_millis(wall_ms))};
+    #[cfg(target_os="macos")]
+    if controlled{return 24;}
+    if done{0}else{24}
+}
+#[cfg(all(target_os="linux",target_arch="x86_64"))]
+mod inventory;
+#[cfg(all(target_os="linux",target_arch="x86_64"))]
+pub use inventory::{inventory_child,INVENTORY};
+fn child_limits(parent:u32,guard:u32,memory:u64,wall_ms:u64)->i32{
     if parent<2||guard==0||memory==0||wall_ms==0||wall_ms>60_000||
         unsafe{libc::geteuid()}==0{return 21;}
     // No workload before verifying parent lifetime and hard process limits.
@@ -121,16 +139,7 @@ fn child_inner(parent:u32,guard:u32,memory:u64,wall_ms:u64,controlled:bool)->i32
     limit!(libc::RLIMIT_CORE,0u64);
     limit!(libc::RLIMIT_CPU,u64::from(guard));
     if uses_address_space_limit(cfg!(target_os="android")){limit!(libc::RLIMIT_AS,memory);}
-    #[cfg(target_os="android")]
-    if !controlled{return 23;} // no unsupervised Android workload
-    #[cfg(target_os="macos")]
-    let done=compute_checked(Instant::now()+Duration::from_millis(wall_ms),||macos_worker::parent_live(parent));
-    #[cfg(not(target_os="macos"))]
-    let done=if controlled{controlled_compute(parent,Instant::now()+Duration::from_millis(wall_ms))}
-        else{compute(Instant::now()+Duration::from_millis(wall_ms))};
-    #[cfg(target_os="macos")]
-    if controlled{return 24;}
-    if done{0}else{24}
+    0
 }
 /// Only the package manager's trusted nativeLibraryDir; reject paths that
 /// are symlinks or writable by the application uid. No copied executable
