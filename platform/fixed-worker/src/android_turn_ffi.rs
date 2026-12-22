@@ -631,7 +631,8 @@ pub unsafe extern "C" fn aegis_node_android_background_turn_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aegis_node_connect_adapter::android_turn_wire::STAGING_ORIGIN;
+    // Any valid address: the native code holds none of its own.
+    const STAGING_ORIGIN:&str="https://ai-agent-world-staging.tradefabric-ops.workers.dev";
     use std::{
         cell::RefCell,
         os::unix::fs::DirBuilderExt,
@@ -720,10 +721,10 @@ mod tests {
     }
 
     #[test]
-    fn refuses_unknown_origin_and_paused_before_wire() {
+    fn refuses_malformed_origin_and_paused_before_wire() {
         let dir = Temp::new();
         let bad_origin = format!(
-            r#"{{"origin":"https://evil.example","store_dir":"{}/store","native_dir":"/nonexistent","owner_id":"own_1","agent_id":"agt_1","node_id":"nod_1111111111111111","pinned_issue":null,"claim_key":"claim_key_1","consent_age_ms":1000,"status_age_ms":1000,"memory_bytes":16777216,"diagnostic_budget_cpu_us":4000000,"per_wake_cpu_us":2000000,"per_day_cpu_us":600000000,"day_start_ms":100,"day_end_ms":86400100,"consent_checked_at_ms":140,"consent_expires_at_ms":500}}"#,
+            r#"{{"origin":"http://hub.aegishome.org","store_dir":"{}/store","native_dir":"/nonexistent","owner_id":"own_1","agent_id":"agt_1","node_id":"nod_1111111111111111","pinned_issue":null,"claim_key":"claim_key_1","consent_age_ms":1000,"status_age_ms":1000,"memory_bytes":16777216,"diagnostic_budget_cpu_us":4000000,"per_wake_cpu_us":2000000,"per_day_cpu_us":600000000,"day_start_ms":100,"day_end_ms":86400100,"consent_checked_at_ms":140,"consent_expires_at_ms":500}}"#,
             dir.0.to_str().unwrap()
         );
         let host = RefCell::new(MockHost { stop_clear: true, ops: vec![] });
@@ -983,6 +984,19 @@ mod tests {
                 }
                 _ => -1,
             }
+        }
+        // Paired with one Hub, asked to work on another: refused by the sealed
+        // record before any discovery (op 10) or claim (op 12).
+        {
+            let dir=Temp::new();
+            let moved=format!(
+                r#"{{"origin":"https://hub.aegishome.org","store_dir":"{}/store","native_dir":"/nonexistent","owner_id":"own_1111111111111111","agent_id":"agt_2222222222222222","node_id":"nod_1111111111111111","pinned_issue":null,"claim_key":"claim_key_1","consent_age_ms":1000,"status_age_ms":1000,"memory_bytes":16777216,"diagnostic_budget_cpu_us":4000000,"per_wake_cpu_us":2000000,"per_day_cpu_us":600000000,"day_start_ms":100,"day_end_ms":86400100,"consent_checked_at_ms":140,"consent_expires_at_ms":500}}"#,
+                dir.0.to_str().unwrap());
+            let host=RefCell::new(MockHost{stop_clear:true,ops:vec![]});
+            let rc=unsafe{aegis_node_android_background_turn_v1(
+                (&host as *const RefCell<MockHost>).cast_mut().cast(),Some(empty_discover_cb),moved.as_ptr(),moved.len())};
+            assert_eq!(rc,TurnStage::Binding as i32);
+            assert!(!host.borrow().ops.iter().any(|o|matches!(o,9|10|12)),"{:?}",host.borrow().ops);
         }
         for report_ok in [true,false] {
         let dir = Temp::new();

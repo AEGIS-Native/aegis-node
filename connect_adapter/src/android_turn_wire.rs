@@ -21,15 +21,6 @@ use serde::{Deserialize, Serialize};
 use std::{ffi::c_void, fs, io::{Read,Write}, path::{Path,PathBuf}, time::Duration};
 use std::os::unix::fs::{MetadataExt,OpenOptionsExt};
 
-pub const STAGING_ORIGIN: &str = "https://ai-agent-world-staging.tradefabric-ops.workers.dev";
-/// Every Hub address an app flavor is built for. This is only the outer list:
-/// each flavor still accepts exactly its own BuildConfig.HUB_ORIGIN, checked
-/// in Kotlin (AndroidEnrollmentHost.valid, AndroidConnectEnrollment.sessionOp).
-/// A test compares this list with the flavors in build.gradle.kts.
-pub const HUB_ORIGINS: [&str; 2] = [STAGING_ORIGIN, "https://hub.aegishome.org"];
-pub fn hub_origin_ok(origin: &str) -> bool {
-    HUB_ORIGINS.contains(&origin)
-}
 pub const MAX_REPLY_BYTES: usize = 16384;
 
 pub type Call = unsafe extern "C" fn(*mut c_void, u32, *const u8, usize, *mut u8, usize) -> i32;
@@ -183,7 +174,7 @@ impl Host{
         let entry:serde_json::Value=serde_json::from_str(&raw).map_err(|_|TransportError::Configuration)?;
         let c=entry.get("candidate").ok_or(TransportError::Configuration)?;
         if entry.get("version").and_then(|v|v.as_u64())!=Some(1)||
-            !entry.get("hub_origin").and_then(|v|v.as_str()).is_some_and(hub_origin_ok)||
+            !entry.get("hub_origin").and_then(|v|v.as_str()).is_some_and(crate::node_pop::origin_ok)||
             c.get("local_allowed").and_then(|v|v.as_bool())!=Some(true)||
             c.get("required").and_then(|v|v.get("profile")).and_then(|v|v.as_str())!=Some("cpu_time_us_v1")||
             c.get("uses").is_some(){return Err(TransportError::Configuration);}
@@ -243,7 +234,7 @@ impl SessionTransport for Host {
     }
 
     fn cpu_time_brief_bound(&self, issue: &str, agent: &str, origin: &str) -> Result<ConnectReply, TransportError> {
-        if !hub_origin_ok(origin) {
+        if !crate::node_pop::origin_ok(origin) {
             return Err(TransportError::Configuration);
         }
         #[derive(Serialize)]
@@ -262,7 +253,7 @@ impl SessionTransport for Host {
         agent: &str,
         origin: &str,
     ) -> Result<ConnectReply, TransportError> {
-        if !hub_origin_ok(origin) {
+        if !crate::node_pop::origin_ok(origin) {
             return Err(TransportError::Configuration);
         }
         #[derive(Serialize)]
@@ -282,7 +273,7 @@ impl SessionTransport for Host {
         agent: &str,
         origin: &str,
     ) -> Result<ConnectReply, TransportError> {
-        if !hub_origin_ok(origin) {
+        if !crate::node_pop::origin_ok(origin) {
             return Err(TransportError::Configuration);
         }
         #[derive(Serialize)]
@@ -368,7 +359,10 @@ pub struct TurnRequest {
 impl TurnRequest {
     pub fn parse(raw: &[u8]) -> Result<Self, ()> {
         let r: Self = serde_json::from_slice(raw).map_err(|_| ())?;
-        if !hub_origin_ok(&r.origin)
+        // Shape only. The one configured Hub address is the app flavor's
+        // BuildConfig.HUB_ORIGIN: the Kotlin transport refuses every other
+        // address, and recover_binding compares it with the sealed record.
+        if !crate::node_pop::origin_ok(&r.origin)
             || !Path::new(&r.store_dir).is_absolute()
             || !Path::new(&r.native_dir).is_absolute()
             || r.memory_bytes == 0
@@ -516,24 +510,6 @@ pub fn make_consent(host: Host, binding: &EnrollmentBinding, r: &TurnRequest) ->
 
 #[cfg(test)]
 mod journal_tests {
-    // 3209 beta: the beta flavor pairs with hub.aegishome.org while this file
-    // accepted only staging, so every turn was refused before its claim.
-    #[test]
-    fn every_android_flavor_origin_is_accepted_by_the_native_turn() {
-        let gradle = include_str!("../../platform/android/app/build.gradle.kts");
-        let mut seen = 0;
-        for line in gradle.lines().filter(|l| l.contains("buildConfigField(\"String\", \"HUB_ORIGIN\"")) {
-            let origin = line.split("\\\"").nth(1).expect("quoted origin");
-            assert!(super::hub_origin_ok(origin), "flavor origin refused by native code: {origin}");
-            seen += 1;
-        }
-        assert_eq!(seen, super::HUB_ORIGINS.len(), "one accepted origin per flavor, no extra");
-        for bad in ["", "http://hub.aegishome.org", "https://hub.aegishome.org/", "https://hub.aegishome.org.evil.example",
-            "https://staging.aegishome.org", "https://evil.example"] {
-            assert!(!super::hub_origin_ok(bad), "{bad}");
-        }
-    }
-
     use super::*;
     use std::{cell::RefCell,os::unix::fs::DirBuilderExt,sync::atomic::{AtomicU64,Ordering}};
     use aegis_node_core::Scope;
@@ -609,7 +585,7 @@ mod journal_tests {
         let c=Candidate{attempt:Attempt{scope:Scope{mission:"m".into(),agent:"a".into(),node:"n".into(),
             lease:"l".into(),epoch:1,expires_at_ms:1000},id:1,reservation:Budget{compute_units:20,ai_tokens:0}},
             policy_revision:Some(1),artifact_sha256:[1;32]};
-        let body=serde_json::json!({"version":1,"hub_origin":STAGING_ORIGIN,"agent_handle":"a","candidate":{
+        let body=serde_json::json!({"version":1,"hub_origin":"https://hub.example","agent_handle":"a","candidate":{
             "issue_id":"m","agent_id":"a","lease_id":"l","policy_revision":1,
             "required":{"compute_units":20,"ai_tokens":0,"profile":"cpu_time_us_v1"},
             "artifact_sha256":"01".repeat(32),"retry_key":"original_key","local_allowed":true,"content":"fixture"

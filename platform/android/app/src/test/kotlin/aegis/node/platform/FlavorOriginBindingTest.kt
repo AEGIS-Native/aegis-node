@@ -17,6 +17,23 @@ class FlavorOriginBindingTest {
 
     private fun q(s: String): String = URLEncoder.encode(s, Charsets.UTF_8.name())
 
+    /** ATLAS MAIL-9ECCD0F7: beta talks only to the real Hub, trial only to
+     * staging. The transport every read, claim and return goes through cannot
+     * even be built for another address. */
+    @Test
+    fun eachFlavorTalksOnlyToItsOwnHub() {
+        val own = when (BuildConfig.FLAVOR) {
+            "beta" -> prodHub
+            "trial" -> staging
+            else -> throw AssertionError("new flavor ${BuildConfig.FLAVOR}: name its Hub here")
+        }
+        assertEquals(own, BuildConfig.HUB_ORIGIN)
+        AndroidConnectEnrollment(own)
+        for (other in listOf(otherOrigin(), "https://staging.aegishome.org", "https://evil.example", "$own/", "$own:443")) {
+            assertThrows(IllegalArgumentException::class.java) { AndroidConnectEnrollment(other) }
+        }
+    }
+
     @Test
     fun activeFlavorOriginAcceptedAndOppositeFlavorRejected() {
         assertEquals(BuildConfig.HUB_ORIGIN, ConnectCodeParser.HUB_ORIGIN)
