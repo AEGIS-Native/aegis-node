@@ -1,0 +1,480 @@
+{
+ "note": "Test key only: RFC 8032 test 1. Never a device key.",
+ "context": {
+  "origin": "https://hub.example",
+  "owner_id": "own_1111111111111111",
+  "agent_id": "agt_2222222222222222",
+  "issue_id": "s1-pack-test",
+  "lease_id": "lse_3333333333333333",
+  "node_id": "nod_4444444444444444",
+  "key_generation": 1,
+  "public_key_b64": "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
+  "now_ms": 1766383200000,
+  "max_age_ms": 120000
+ },
+ "pack_text": "{\"schema\":\"aegis.node.pack/v1\",\"issue_id\":\"s1-pack-test\",\"lease_id\":\"lse_3333333333333333\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"cpu_us_reserved\":5000000,\"expires_at_ms\":1766383800000,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\"},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\"},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\"},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\"},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\"}]}",
+ "vectors": [
+  {
+   "name": "complete",
+   "expect": "ok",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"6c2f1f854174438e7eded5a0a6cd48134f145627d3a36f5ee40ca0fc0bdf6b82\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"COMPLETE\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":0}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":2}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":3}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":4}\",\"fuel\":1000,\"resumes\":0}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "7OutYHbuo5lV8mk4poaVU6JT1OzxN/cTbDad828sEs2Huz474FbCS0UZTENvAXdWTVSuCt+Ea+sN7XvUCsrnBg=="
+    }
+   }
+  },
+  {
+   "name": "complete, quotes, Korean and control characters in output",
+   "expect": "ok",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"450ebc4ecdef54bfed352d7c408c85d702ca626650419d7c8fe1810dfb720325\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"COMPLETE\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"done\",\"output\":\"a\\\"b\\\\c 방패 \\n\\t\\u0001 😀\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":2}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":3}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":4}\",\"fuel\":1000,\"resumes\":0}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "SP1jqtIQKBl6vhoi0bo4GDsZb5Rgq7PRy9Nfmxaz95uNJARHopGdyGBiRXD5fh1IXSv/hM9LbeQBWTY9hZzOAg=="
+    }
+   }
+  },
+  {
+   "name": "complete with one failed unit",
+   "expect": "ok",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"1fa0fc19337e41b4c92734ca909aaaa2cf3a7439a147b91bef4fa177027fe9b0\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"COMPLETE\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":0}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"failed\",\"reason\":\"trap\",\"fuel\":5,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":2}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":3}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":4}\",\"fuel\":1000,\"resumes\":0}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "zXvzhV7IIgsE3GXy3c70XnPx1uVAGrPpl9sihaqqBlbhQudAIGej8nzlIbvd7gsn6a5p+rRU7p5THqwcvPzLBw=="
+    }
+   }
+  },
+  {
+   "name": "owner came back after two units",
+   "expect": "ok",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"dbc62b4e4199ea2fa9f5f4c7428fa49a8056e6650526f5dbc93d8580a590f608\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"OWNER_ACTIVE\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":0}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"not_started\"},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"not_started\"},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"not_started\"}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "WzKudv7KYBIFg+R6rze3oruluxXSTCsK3xVRVYaqKli/sPfuY16uqwmk+3Vxh8JkNeFkOguCOi80fyBQsE7VAQ=="
+    }
+   }
+  },
+  {
+   "name": "owner came back before the first unit ended",
+   "expect": "ok",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"ab57fac33c36140380d3616246daaaced53f2e3686a4e53e95786febe0ffacb0\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"OWNER_ACTIVE\",\"cpu_us\":0,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"not_started\"},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"not_started\"},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"not_started\"},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"not_started\"},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"not_started\"}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "M74mg5MmKv7M0rU2LV2VBnPbe/ZzXmcrZBm6RpjcBsp10yrwtHfrcurPAnkpyd/Ph6cqaAUOVsCKr4Kpr7RkCw=="
+    }
+   }
+  },
+  {
+   "name": "owner came back while a unit ran",
+   "expect": "ok",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"e72ecb3d92078c48bfa3617fe1331e86e32c6c7f64c659d72b86b7514618f1b5\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"OWNER_ACTIVE\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":0}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"interrupted\"},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"not_started\"},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"not_started\"}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "LoJYu5s+9dkofNOdPp5N6UCncWdmPUb0U+z5ADCaTM/W/LE/sH5R3FsS3xuO7T/HTA4zXDjahTZvmE6K1vc0Aw=="
+    }
+   }
+  },
+  {
+   "name": "owner came back during the last unit",
+   "expect": "ok",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"44450aca08ac776b7a164b1f80328c8ac643baa98f8a301cefea69927a715f25\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"OWNER_ACTIVE\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":0}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":2}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":3}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"interrupted\"}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "tgYO8V1lQ8hUHP7gjVCEsJ8lyDvR602yZOQnXQj/LFAJvozISP6KbimXOupGj3ZqzbOtB+okgoKWHGr0NDh3AA=="
+    }
+   }
+  },
+  {
+   "name": "two interrupted units",
+   "expect": "END",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"7327d466e268c797863737143b60d415333937d08602bdb6c0f5cf0d642b8347\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"OWNER_ACTIVE\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":0}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"interrupted\"},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"interrupted\"},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"not_started\"}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "9CKvv4cDnr6VR3NwhCAl+lC+ga4PjOMcA8vn3EFkOmGj3zVqVzSGEsVMeql1tbf9fM3LtlId5dWY9rTewbRDDQ=="
+    }
+   }
+  },
+  {
+   "name": "a unit ran after the interrupted one",
+   "expect": "END",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"c4e68c23862dee008875797c022c10e706954d903f9ca71b4b9877fbe7c43ca5\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"OWNER_ACTIVE\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":0}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"interrupted\"},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":3}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"not_started\"}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "s2S6a1NID+NunVP0mi8mQ1NVWdjHAWUuvH5xMFpW2uDxn1mSA/MQGOXCYfVKIlQyFdDf6/xL5mWM8EbLhlWfCg=="
+    }
+   }
+  },
+  {
+   "name": "COMPLETE with an interrupted unit",
+   "expect": "END",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"6b23eceecd8e77b9f4aaac9a690757990e0df345047991dfbcb5f895ca1f4b1b\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"COMPLETE\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":0}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":2}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":3}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"interrupted\"}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "x1eEYUiSk/FB1ZnfKbT2N1HOycHe8FKC5VJfg3sSqG6+/5fxW+/rxWJIuNoxCJtSHOEAfxSWBdRoLOAP3r9OBg=="
+    }
+   }
+  },
+  {
+   "name": "three failures, then a success, then a stop",
+   "expect": "END",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"93568325086ea6740414d73783593772280a2c37b4830b43b7862d222d2ebe37\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"UNIT_FAILURES\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"failed\",\"reason\":\"fuel\",\"fuel\":5,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"failed\",\"reason\":\"fuel\",\"fuel\":5,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"failed\",\"reason\":\"fuel\",\"fuel\":5,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":3}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"not_started\"}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "MZaOUI5kwceWp51PGlcbgRL7r3Yt6QBhNKoaYDn5yPMrn8utnsI/wSYeL8aA71W8qniu2O9AKBof+pQ2TGSZAA=="
+    }
+   }
+  },
+  {
+   "name": "an interrupted unit that carries output",
+   "expect": "SHAPE",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"d1fd9cc038c4594da8ebe0aadd9facf199698592b8dd18b10af4f20e38643e76\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"OWNER_ACTIVE\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":0}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":2}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":3}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"interrupted\",\"output\":\"x\"}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "rZt6HAbALCTKwmYjVzwQOgEkcO1zw5qETswldyIsFl80buiAhM5qcxB11n6linRs72w71YJBHpcnWMiAUwy4Dg=="
+    }
+   }
+  },
+  {
+   "name": "three failures in a row",
+   "expect": "ok",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"f0fbca1681a0b6cacca1618b0ce1de37b7f9792657c25449e05dabf471c270a0\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"UNIT_FAILURES\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"failed\",\"reason\":\"fuel\",\"fuel\":5,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"failed\",\"reason\":\"trap\",\"fuel\":5,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"failed\",\"reason\":\"output\",\"fuel\":5,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"not_started\"},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"not_started\"}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "bqRgHymZjN3z8UJ9xktJifk9CpcOlnogwXvCmFGsaWXBAruRWU3aSso2QI+S/wCnNax+58wnoMgbSAbUcqcCCQ=="
+    }
+   }
+  },
+  {
+   "name": "output of exactly 1024 bytes",
+   "expect": "ok",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"581e2be2a9fa585b86f8a85935e52cc4c51bfc530a56e06a4101f3430012c8b6\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"COMPLETE\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"done\",\"output\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":2}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":3}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":4}\",\"fuel\":1000,\"resumes\":0}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "wFro1tfAq06OegT9Fs6EEqdjGqO9sxvh2f9vdQXbgvPCIgQ8vFZ+30o5u+woq9AFYlaIqXK2n3nHY1luqqEuAQ=="
+    }
+   }
+  },
+  {
+   "name": "same document with spaces: bytes are signed, not a form",
+   "expect": "ok",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"077ba8146a5a82a2f487370cbdd60f5162e478dead99ebf6222adfdf28e85286\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\": \"aegis.node.pack_result/v1\", \"pack_sha256\": \"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\", \"program_sha256\": \"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\", \"program_manifest_sha256\": \"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\", \"engine\": \"wasmi\", \"engine_version\": \"2.0.6\", \"build_manifest_sha256\": \"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\", \"end\": \"COMPLETE\", \"cpu_us\": 1234567, \"units\": [{\"unit_sha256\": \"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\", \"seed\": \"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\", \"status\": \"done\", \"output\": \"{\\\"s1\\\":1,\\\"n\\\":0}\", \"fuel\": 1000, \"resumes\": 0}, {\"unit_sha256\": \"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\", \"seed\": \"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\", \"status\": \"done\", \"output\": \"{\\\"s1\\\":1,\\\"n\\\":1}\", \"fuel\": 1000, \"resumes\": 0}, {\"unit_sha256\": \"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\", \"seed\": \"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\", \"status\": \"done\", \"output\": \"{\\\"s1\\\":1,\\\"n\\\":2}\", \"fuel\": 1000, \"resumes\": 0}, {\"unit_sha256\": \"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\", \"seed\": \"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\", \"status\": \"done\", \"output\": \"{\\\"s1\\\":1,\\\"n\\\":3}\", \"fuel\": 1000, \"resumes\": 0}, {\"unit_sha256\": \"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\", \"seed\": \"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\", \"status\": \"done\", \"output\": \"{\\\"s1\\\":1,\\\"n\\\":4}\", \"fuel\": 1000, \"resumes\": 0}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "7D7UMQM49o8xvegZ1g9p6jY/boXeYWVmL/jXh4MX592XQwJQWUYsEOGigr1pEQJGGA7bxxwMLdwH8YS9PYOaAQ=="
+    }
+   }
+  },
+  {
+   "name": "one byte of the body changed",
+   "expect": "SIGNATURE",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"6c2f1f854174438e7eded5a0a6cd48134f145627d3a36f5ee40ca0fc0bdf6b82\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"COMPLETE\",\"cpu_us\":1234568,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":0}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":2}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":3}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":4}\",\"fuel\":1000,\"resumes\":0}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "7OutYHbuo5lV8mk4poaVU6JT1OzxN/cTbDad828sEs2Huz474FbCS0UZTENvAXdWTVSuCt+Ea+sN7XvUCsrnBg=="
+    }
+   }
+  },
+  {
+   "name": "signed for another lease",
+   "expect": "SIGNATURE",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_9999999999999999\",\"nod_4444444444444444\",1,\"6c2f1f854174438e7eded5a0a6cd48134f145627d3a36f5ee40ca0fc0bdf6b82\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"COMPLETE\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":0}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":2}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":3}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":4}\",\"fuel\":1000,\"resumes\":0}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "NDyp5BmUODv4ijiaQEgeXzE5hfDO19FjIhnzvj3FCNmAvAm1SeVbb9CSv6IzZnmq9I4pHhniDCuSv9U7v6GKBg=="
+    }
+   }
+  },
+  {
+   "name": "signed for another Hub",
+   "expect": "SIGNATURE",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://other.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"6c2f1f854174438e7eded5a0a6cd48134f145627d3a36f5ee40ca0fc0bdf6b82\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"COMPLETE\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":0}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":2}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":3}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":4}\",\"fuel\":1000,\"resumes\":0}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "FMtu5dBtaqQlGqrP1B5F8Ubcy9/K8lC9jhAC6j2hlgpeN9N/03QY/c6jN5UfK123lU24GJus1hX0QdA9snqkDQ=="
+    }
+   }
+  },
+  {
+   "name": "too old",
+   "expect": "SIGNATURE",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"6c2f1f854174438e7eded5a0a6cd48134f145627d3a36f5ee40ca0fc0bdf6b82\",1766383079999]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"COMPLETE\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":0}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":2}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":3}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":4}\",\"fuel\":1000,\"resumes\":0}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383079999,
+     "signature_b64": "qFmnv8SiE2PELMWLbITcorTWKeiICr3p2qeyWtxjqNMbx+KAno4Gefmn5J2G+l1FDy0o2PtGX20gm4BL0jxIDQ=="
+    }
+   }
+  },
+  {
+   "name": "a unit is left out",
+   "expect": "PACK",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"9482d47f29f6c3585fbf759963e748e93ce41e108fdea20148c2aab8b99407d5\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"COMPLETE\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":0}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":2}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":3}\",\"fuel\":1000,\"resumes\":0}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "tqPXvqGFoTWJWMOFWBEnWJhdTmlH3Sy5UutcvGi6VyKqndQMBkzloSNSHO0E1PU4cBiqbrvPkLVe0nx5Ed2OAQ=="
+    }
+   }
+  },
+  {
+   "name": "units in another order",
+   "expect": "PACK",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"d779c593b0e7e29e29820732ccfc54a32918ae21af69265319c27fc6855200fd\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"COMPLETE\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":0}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":2}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":3}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":4}\",\"fuel\":1000,\"resumes\":0}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "/v3A7UEfLuG4F7Lm+b9htTxp36hCUFaE5R2CV/SXBAzjSoe4StXEXeetxgRYUkPSTbVsBh4zOF6IODcrxVhUDA=="
+    }
+   }
+  },
+  {
+   "name": "a wrong seed",
+   "expect": "PACK",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"187c2cf842183c879d3c3d80079867bcb964a48de56731785e0223d975cdacd0\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"COMPLETE\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":0}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":2}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":3}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":4}\",\"fuel\":1000,\"resumes\":0}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "p2WnAXzJudqYAVHt4W4WJMuQCWQG6xcZgC6n1Y3AFe8uSUnViyzI4k3eC8FPv4jh29yly+CAyD8JBbdk5GKHDg=="
+    }
+   }
+  },
+  {
+   "name": "another pack",
+   "expect": "PACK",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"61758d60e59cfcf88aec7d62b537482a79f6dd93050b2572a11c3b9340fe7921\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"COMPLETE\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":0}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":2}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":3}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":4}\",\"fuel\":1000,\"resumes\":0}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "nof0mz4RYvPA7dhY5iixh9paO5IM1Xq75GKUuCNkCc3MZcUdufZIFnG9kXNDfZG/tdlWiB03/PFTpFTX8cBSCQ=="
+    }
+   }
+  },
+  {
+   "name": "another program",
+   "expect": "PACK",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"c94f4feb5f519cb449916e4740a3d29d8baa3744b2abf64894382d6acc770daa\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"COMPLETE\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":0}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":2}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":3}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":4}\",\"fuel\":1000,\"resumes\":0}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "ppU/ZLEiwA9pGLT2EA+dr9jYE4G349RS7LlMULaUJ1twppFCXtcSBGRyj15CJRkGaLETAkRntTMglDaXlK8CBQ=="
+    }
+   }
+  },
+  {
+   "name": "COMPLETE but a unit did not start",
+   "expect": "END",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"861c45b62f5e4a6192870c4e3ca9304f0a8021580cf9267c8641150104347b71\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"COMPLETE\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":0}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":2}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":3}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"not_started\"}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "4KHeF29/IdNrCVF8pnNjF4dbr6lsuR5+j3Zjr4Ch0lt1QHK3yFWNITS/Ig/iuOrXVRPBGsj0Jf/1O1r+8ICpDQ=="
+    }
+   }
+  },
+  {
+   "name": "OWNER_ACTIVE but all units ran",
+   "expect": "END",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"eb63024a36208aa491c3a0249d8ec049d2d5818323bd770d3290f15515149092\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"OWNER_ACTIVE\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":0}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":2}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":3}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":4}\",\"fuel\":1000,\"resumes\":0}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "VZrF5j5/p8O1i9rS7SE/DjMJKb8tZAxUoIPsLp08YUVfXdN0A643lqiVtI8j6Sd5gJ8AsBi9NUE57ShCCKTzDg=="
+    }
+   }
+  },
+  {
+   "name": "UNIT_FAILURES without three in a row",
+   "expect": "END",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"b7e4acb03c4db7bfffdfad52a32446347fa085460acf7748f146e215d90c5b35\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"UNIT_FAILURES\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"failed\",\"reason\":\"fuel\",\"fuel\":5,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"failed\",\"reason\":\"trap\",\"fuel\":5,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"not_started\"},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"not_started\"}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "4m56n3FsjDLsT6vQJb5GJHbiVcizUUwHBcEjVyVELvk2ckvOlox/VNHKVFbokcYq2Q1oAmZciSVmu8cPDZt2Dw=="
+    }
+   }
+  },
+  {
+   "name": "more CPU than reserved",
+   "expect": "CPU",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"a2aa147d5da5b050b3f31c183eba8ff2dd62e092809fda661a5210a9a14bef86\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"COMPLETE\",\"cpu_us\":5000001,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":0}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":2}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":3}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":4}\",\"fuel\":1000,\"resumes\":0}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "0xVlNcqd1lZ+/UcXM0cNHSTwDvGANlT5fSKH4/0GC9FKgDNSMsBi86tOXZdbY01+iH0VRikjx3sCpad6zdv8BA=="
+    }
+   }
+  },
+  {
+   "name": "unknown field",
+   "expect": "SHAPE",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"c80339d22679853856ee2e131b3a98071cb339a54d55df40f72d4d6c5452a000\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"COMPLETE\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":0}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":2}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":3}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":4}\",\"fuel\":1000,\"resumes\":0}],\"note\":\"hi\"}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "XVwj5RJTYCfa3YBct/EPL36aqLecr79+FamyEFBeURRWykn1+wObP9iYu5QNNqSeqTL7wtxrcWmMbx1fk7LmCw=="
+    }
+   }
+  },
+  {
+   "name": "unknown failure reason",
+   "expect": "SHAPE",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"3b18cde0e272520c5058395a2aaf9149da72ce7371a46e0e88fca5836946b950\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"COMPLETE\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"failed\",\"reason\":\"tired\",\"fuel\":5,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":2}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":3}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":4}\",\"fuel\":1000,\"resumes\":0}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "glRx/VPwmkfQfs6p16Yb4Y0bHcNYUrZAuo8mngBjjIgAzW4Wn2VY9vpWz7RYmU0wVQGENkGALTKEy+ym5fZ3Bg=="
+    }
+   }
+  },
+  {
+   "name": "output of 1026 bytes",
+   "expect": "SHAPE",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"50c9293dc64872dc976caa412901c6d4fc4de13f908601dae4f298a7ffac7e7f\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"COMPLETE\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"done\",\"output\":\"ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":2}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":3}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":4}\",\"fuel\":1000,\"resumes\":0}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "+cza8GqzZNChtT2hqjDgetroNlvCYnYwp4xedg7BOn4vTzOnYEnILRlsz6QTb4f9n8E97NMhs7g6/1xWHpJPBQ=="
+    }
+   }
+  },
+  {
+   "name": "a failed unit that carries output",
+   "expect": "SHAPE",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"b9cd5b3b1d26cfa2157f7f70888650a4e5ee3bc4a9afa8f779c214026ae585af\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"COMPLETE\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"failed\",\"reason\":\"trap\",\"fuel\":5,\"resumes\":0,\"output\":\"x\"},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":2}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":3}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":4}\",\"fuel\":1000,\"resumes\":0}]}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "8oZDL8ibGH00w2zOJpiAdo7e27DHiEubTmTBH5FwD3CaEhjB/Qif17YsnIcxicjtzkHvNjxkQCdmpfoYogsDCg=="
+    }
+   }
+  },
+  {
+   "name": "a duplicate key",
+   "expect": "SHAPE",
+   "signed_message": "[\"aegis-node-pack-result/v1\",\"https://hub.example\",\"own_1111111111111111\",\"agt_2222222222222222\",\"s1-pack-test\",\"lse_3333333333333333\",\"nod_4444444444444444\",1,\"7fe602e1059a98d9ef2d74c45b1f7573ab23095fbc7c90a0f1d1641b475d9c4e\",1766383199000]",
+   "bundle": {
+    "body": "{\"schema\":\"aegis.node.pack_result/v1\",\"pack_sha256\":\"0e16932164949c9d2ca8d9d50aac1ddee34d36a437cb9b188ab118d974049f8c\",\"program_sha256\":\"1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8\",\"program_manifest_sha256\":\"05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f\",\"engine\":\"wasmi\",\"engine_version\":\"2.0.6\",\"build_manifest_sha256\":\"44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66\",\"end\":\"COMPLETE\",\"cpu_us\":1234567,\"units\":[{\"unit_sha256\":\"77366f4f19c41389756903253ab75903cd71a925a4e3a7ced32ac55c23626a47\",\"seed\":\"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":0}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"a7f4909446e1cc8286ceae47afe6ccb698af99769be9c5b4a7fa0aa7cc37667f\",\"seed\":\"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":1}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"0efab319cc113a698ba482dd00dab8c25ee5537c2f974dc8cdc1c2fffdad46c7\",\"seed\":\"35b0fad16758b58124f39f00d26061704514be4e39c1e03b7b23534afd6081e3\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":2}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"df8722f81bbc1f0895b6534b301cb02829c07e5d05b0e41930b57b75119ae7a3\",\"seed\":\"b9e1e9b068c94af0129d20f775a395e4e0ab28cd2026f45eea0821b72bf58d93\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":3}\",\"fuel\":1000,\"resumes\":0},{\"unit_sha256\":\"2a2510dac4f6842bc82a29d352050a529c716ea058d2b3c791b74f920b518f05\",\"seed\":\"13e5c80a2cb759451513d80f7944f1fd979af53f95efeeaf8decfc9c66481dab\",\"status\":\"done\",\"output\":\"{\\\"s1\\\":1,\\\"n\\\":4}\",\"fuel\":1000,\"resumes\":0}],\"end\":\"COMPLETE\"}",
+    "proof": {
+     "node_id": "nod_4444444444444444",
+     "key_generation": 1,
+     "issued_at_ms": 1766383199000,
+     "signature_b64": "2oHDUZ6cMnsxu3iZFLNGvoIWpzBK8/vcySkAZiRsw9a9+n5eVVhdNUXTf3US0+E9mtCo0Rqmc4RWq40mN78rBA=="
+    }
+   }
+  }
+ ]
+}

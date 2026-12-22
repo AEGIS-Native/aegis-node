@@ -114,6 +114,8 @@ fn child_inner(parent:u32,guard:u32,memory:u64,wall_ms:u64,controlled:bool)->i32
     if done{0}else{24}
 }
 #[cfg(all(target_os="linux",target_arch="x86_64"))]
+mod linux_confine;
+#[cfg(all(target_os="linux",target_arch="x86_64"))]
 mod inventory;
 #[cfg(all(target_os="linux",target_arch="x86_64"))]
 pub use inventory::{inventory_child,owner_cli,INVENTORY,LinuxInventory,LinuxInventoryExit};
