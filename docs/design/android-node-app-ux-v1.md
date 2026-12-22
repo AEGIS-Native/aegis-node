@@ -1,0 +1,140 @@
+# Android Node App UX Flow v1 (dec:48441 / dec:48428)
+
+- **Author**: ARGON (Design)
+- **Implementation**: REX (Android UI & state wiring) + NEO (human copy & string pass)
+- **Governing Decisions**: `dec:48441` (Founder 3490), `dec:48428` (Founder 3487), `dec:48049` (explicit unchecked consent), Decision 29300 (one-flow browser pairing)
+- **Lenses**: V1 (Human-first clarity), V4 (Honest boundaries)
+- **Technical Constraint**: Pure Android Framework SDK (`platform/android/app/build.gradle.kts` has zero third-party UI dependencies; all views use standard Android Views, `GradientDrawable`, `Canvas`/`Path`, and `ValueAnimator`).
+
+---
+
+## 1. Core Architectural Shift: From 3-Card Developer Form to a 3-Step App Flow
+
+The current `TrialActivity.kt` renders a single vertical scroll of three developer cards in reverse order (`Status` -> `Background limits` -> `Connect to AEGIS Hub`). On first launch, the required pairing action sits at the bottom of the scroll.
+
+**New App State Machine (3 Guided Steps + Returning User Direct Entry):**
+
+| App State | Entry Condition | Screen Shown |
+| :--- | :--- | :--- |
+| **Step 1: Connect** | Not yet enrolled (`!isPaired`) | Full-focus onboarding screen: AEGIS Shield emblem, 1-sentence value/boundary note, primary `Connect to AEGIS Hub` CTA, folded manual code fallback |
+| **Step 2: Settings** | Enrolled (`isPaired`) and first-time setup not confirmed, OR owner tapped `Settings` from Step 3 | Guided limits screen with **RECOMMENDED** presets pre-selected (editable), clear consent boundary note, primary `Save & Continue` / `Start Node` CTA |
+| **Step 3: Running** | Enrolled (`isPaired`) and setup confirmed (default screen on every subsequent launch) | App-grade main screen: Top human status line -> Center **AEGIS Shield Pulse Stage** -> Contribution pill + Hub link -> **Live Terminal Status** -> Pinned **Start / Stop** bar (never covering animation) -> Folded **Details** accordion |
+
+Returning users land directly on **Step 3 (Running)** and can reach Step 2 (`Settings`) or Step 1 (`Connection`) from compact header/bar actions without losing enrollment state.
+
+---
+
+## 2. Step-by-Step Screen Specification
+
+### Global Top Bar (All Steps, 44dp min-height)
+- Background: `#1D2644` (matching AEGIS Hub mobile `.topline`).
+- Left: Live status dot (`#A8E7D1` active, `#FDE68A` waiting/paused, `#94A3B8` off, `#FCA5A5` blocked) + `AEGIS Node` bold white (`14sp`).
+- Right: Step indicator (`1 / 3`, `2 / 3`) during onboarding; compact `Settings` icon/button (`44dp x 44dp` hit target) on Step 3. Version string moves inside folded `Details` to keep the top bar clean.
+
+---
+
+### Step 1: Connect to Hub & Agent (First Screen for Unpaired Devices)
+
+1. **Header & Visual Anchor**
+   - Centered static AEGIS Shield crest (`72dp x 72dp`, `#0F1F3D` fill, `#5C7EE6` rim, `#F0C451` center star/core).
+   - Headline (`20sp` bold, `#0F1F3D`): `Connect your phone to AEGIS Hub`
+   - Subcopy (`14sp`, `#4C5C77`, max 2 lines): `Pair this phone with your Commander account and agent so it can run small background checks when idle.`
+2. **Primary Action Card**
+   - Hub target pill: `Hub · hub.aegishome.org` (or `Staging` on `trial` flavor).
+   - Full-width primary button (`48dp` height, `#4B5AE8`, white bold text, `12dp` radius): **`Connect to AEGIS Hub`** (launches Decision 29300 browser pairing flow).
+   - Inline honest consent note (`12sp`, `#556781`): `You will review and tick the device agreement yourself on AEGIS Hub.` (**Invariant `dec:48049`**: consent checkbox on the Hub page always starts unchecked; never auto-checked or implied.)
+3. **Connected Confirmation State (Auto-advances or 1-tap `Next: Settings`)**
+   - Shows paired Agent handle + Hub status badge (`Connected`) and primary `Continue to Settings` button.
+4. **Folded Fallback**
+   - Secondary link (`13sp`, `#2B59C3`, `44dp` min-height): `Use manual Connect codes` -> expands the 4 `EditText` fields + `Enroll Node + STANDARD Agent` button (existing logic preserved intact).
+
+---
+
+### Step 2: Settings (RECOMMENDED Values Pre-Selected, Owner-Editable)
+
+All defaults are **pre-selected as Recommended** so the owner can tap `Continue` in one step or customize any limit immediately.
+
+| Setting | Pre-Selected Recommended Value | Owner Controls | Honest Boundary Note |
+| :--- | :--- | :--- | :--- |
+| **Battery minimum** | **30%** (`Recommended` chip) | Toggle + `SeekBar` (`20%–80%`, live phone battery marker) | Built-in unplugged safety always stops at 20% and resumes at 30%. |
+| **Power mode** | **Allow unplugged above 30%** (`Recommended`) | Switch: `Run only while charging` (default `false` when unplugged safety is on; owner can flip to `true`) | Phone pauses immediately if unplugged battery drops below limit. |
+| **Thermal guard** | **Standard** (`Recommended`, read-only badge + plain explanation) | Informational row (`BackgroundPolicy` OS thermal guard) | Automatically yields if the phone gets warm or you actively use it. |
+| **Daily CPU allowance** | **60 min / day** (`Recommended` chip) | Toggle + `SeekBar` (`15–1440 min/day`, or unchecked for no extra daily cap) | Caps total background CPU time per day. |
+| **Free memory floor** (folded under `More limits ▾`) | **1/8 of system RAM** (e.g., `1024 MiB` on 8 GB phone) | `SeekBar` (`1 MiB` to `totalRamMiB`) | Keeps memory free for your apps at all times. |
+| **Power saver** (folded under `More limits ▾`) | **Off** (`allowPowerSaver = false`) | CheckBox: `Allow observation in power saver` | Respects Android Battery Saver by default. |
+
+- **Consent Isolation (`dec:48049`)**: Recommended settings apply strictly to local resource limits (`BackgroundPolicy` + `ContinuousAllocation`). They **never** pre-select or bypass device enrollment consent.
+- **Bottom Action Bar**: Full-width primary button (`48dp` height, `#4B5AE8`): **`Save & Go to Start`** (or `Save changes` when opened from Step 3).
+
+---
+
+### Step 3: Start & Running Screen (Main App Experience)
+
+Layout order top-to-bottom (strictly non-overlapping zones):
+
+#### Zone A — Human Status Header (`dec:48428`, V1/V4)
+- **Primary Status Headline** (`18sp` bold, `#0F1F3D`): Plain human summary mapped from `NodeUiState`:
+  - `OFF`: `Node is off`
+  - `WAITING` (0 missions today): `Ready — waiting for matching work`
+  - `WAITING` / `SUBMITTED` (≥1 mission today): `First job done — resting` / `<N> missions done today — resting`
+  - `CHECKING`: `Checking AEGIS Hub for work…`
+  - `RUNNING`: `Running a mission`
+  - `PAUSED`: `Paused by you`
+  - `BLOCKED`: `Resting — <plain blockedReason>` (e.g. `battery below 20%`, `phone is warm`)
+- **Plain Schedule Line** (`13sp`, `#4C5C77`): One plain sentence explaining when it runs — e.g. `Runs in short bursts when your phone is idle and within your limits. Android chooses the exact check time.`
+
+#### Zone B — Hero Animation Stage (Dedicated Center Card, Never Covered by Controls)
+- Dedicated rounded dark-navy hero card (`#0B1426` -> `#132445` vertical gradient, `18dp` radius, min-height `172dp`, centered).
+- **Custom `AegisShieldStageView` (`View` + `Canvas`/`Path` + `ValueAnimator`, zero external deps)**:
+  - Draws the canonical **AEGIS Shield** (navy body `#0F1F3D`, luminous sapphire inner rim `#5C7EE6`, gold 5-point core star `#F0C451`) centered at `92dp x 92dp`.
+  - **Animation States** (gated by `NodeLiveStatus.shouldPulse(state, animatorDurationScale)`):
+    - `RUNNING` / `CHECKING`: Smooth breathing **pulse** (`scale 0.96 <-> 1.05`, `1800ms` ease-in-out repeat) + soft radial aura glow (`#5C7EE6` alpha `0.18 <-> 0.48`) behind the shield.
+    - `WAITING` / `SUBMITTED`: Calm static shield with subtle steady halo (`#38BDF8` alpha `0.20`).
+    - `OFF` / `PAUSED`: Muted slate outline shield (`#64748B`), no glow, no pulse.
+    - `BLOCKED`: Static shield with amber status ring (`#F59E0B`).
+    - **Reduced motion (`ANIMATOR_DURATION_SCALE == 0f`)**: Zero motion; static state icon + glow only.
+  - **Compact State Pill** centered cleanly below the shield inside the hero card (`CHECKING`, `RUNNING`, `RESTING`, `OFF`).
+- **Contribution & Hub Link Row** (directly below hero card, when `missionsDoneToday > 0` or a recent mission ID exists):
+  - Compact white pill card: `Today: <N> mission(s) contributed` + right-aligned actionable link **`View on Hub ->`** (opens `BuildConfig.HUB_ORIGIN` mission/activity URL in browser).
+
+#### Zone C — Live Terminal Status Strip (`dec:48441`)
+- Compact monospace dark-slate box (`#0D1628` background, `12dp` radius, `12dp` padding, `Typeface.MONOSPACE`, `11.5sp`, 4–5 most recent lines, auto-scrolled to latest):
+  - Example lines (derived strictly from real local events / `NodeLiveSnapshot`, never invented):
+    ```text
+    20:49:24  check    polling Hub for matching work
+    20:49:24  claimed  dev-android-founder-1
+    20:49:25  done     submitted sha256:080acf35 (0.1s CPU)
+    20:49:26  resting  next check ~15 min (Android schedule)
+    ```
+  - Color coding: timestamp `#64748B`, status tag `#93C5FD` (info) / `#34D399` (done/submitted) / `#FBBF24` (waiting/yield) / `#F87171` (blocked/error), message `#E2E8F0`.
+
+#### Zone D — Dedicated Start / Stop Action Bar (Cleanly Below Animation & Terminal)
+- **Never overlaid on the shield animation.**
+- When `OFF` / `PAUSED`:
+  - Primary full-width button (`50dp` height, `#4B5AE8`, white bold): **`Start Node`**
+- When `WAITING` / `CHECKING` / `RUNNING` / `SUBMITTED` / `BLOCKED`:
+  - Primary full-width stop button (`50dp` height, `#FEE2E2` fill / `#DC2626` border & text or clear dark-slate outline): **`Stop Node`**
+- Secondary compact row below (`44dp` height):
+  - `Limits & Settings` (opens Step 2) · `Connection` (opens Step 1 status / re-pair)
+
+#### Zone E — Folded Developer Details (`Details ▾`, Collapsed by Default)
+- Single tap toggles visibility (`View.GONE` by default).
+- Contains all technical telemetry and diagnostics previously cluttering the main screen:
+  - Raw counters: `Today: <wakes> checks · <missions> missions · CPU <used>s / <limit>`
+  - `cpuProgressBar` (horizontal daily CPU bar)
+  - Active limits summary (battery, memory, CPU, charging, power saver)
+  - Device & Hub metadata (`deviceStatusText`, `HUB_ORIGIN`, `AEGIS Node <versionName>`)
+  - `Refresh local status` button
+  - `Repair node ledger` button (`BuildConfig.FLAVOR == "trial"` only)
+
+---
+
+## 3. Handoff Map for REX (Implementation) & NEO (Strings)
+
+1. **REX (`platform/android/app/src/main/kotlin/aegis/node/platform/`)**:
+   - Add `AegisShieldStageView.kt` (pure Android `View` drawing the AEGIS shield `Path` + radial glow + `ValueAnimator` gated by `NodeLiveStatus.shouldPulse`).
+   - Add `NodeTerminalLog.kt` (bounded ring buffer of 20 real timestamped events rendered as 4–5 monospace lines).
+   - Refactor `TrialActivity.kt` into the 3-step view switcher (`STEP_CONNECT`, `STEP_SETTINGS`, `STEP_RUNNING`) backed by existing `AndroidBackground`, `BackgroundPolicy`, `ContinuousAllocation`, and `DevicePairing` — zero new Gradle dependencies.
+   - Add unit tests for step routing (`!paired -> STEP_CONNECT`, `paired && !setupDone -> STEP_SETTINGS`, `paired && setupDone -> STEP_RUNNING`), Recommended defaults (ensuring consent is never pre-checked), and `shouldPulse` reduced-motion behavior.
+2. **NEO (Strings & Copy Pass)**:
+   - Fold current status-card copy work (`dec:48428`) into Zone A human status lines, schedule explanation sentence, and Step 1/2/3 button labels (EN + KO parity when localized).
