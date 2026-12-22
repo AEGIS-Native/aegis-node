@@ -2,21 +2,11 @@
 //! Trusted private Unix directory; no credentials or executable data stored.
 //! Atomic snapshot, not a distributed authority or tamper-proof ledger.
 use super::*;
+use super::day::{self,DayLedger,DayOutcome};
 use std::{fs::{self,File,OpenOptions},io::{Read,Write},path::{Path,PathBuf}};
 use std::os::unix::fs::{OpenOptionsExt,PermissionsExt};
 use crate::admission::{CPU_TIME_US_V1,ProfiledBudget,ProfiledResources};
 pub use super::snapshot::StoreError;
-/// Match exact authenticated candidates, without comparing every pair.
-/// Lease is only a lookup key: every field of the receipt must still match.
-/// Duplicate, missing, foreign or contradictory evidence fails closed.
-fn exact_renewal_candidates(current:&[Candidate],verified:&[Candidate])->bool{
-    if current.len()!=verified.len(){return false;}
-    let mut by_lease=std::collections::BTreeMap::new();
-    for v in verified{
-        if by_lease.insert(v.attempt.scope.lease.as_str(),v).is_some(){return false;}
-    }
-    current.iter().all(|c|by_lease.remove(c.attempt.scope.lease.as_str())==Some(c))&&by_lease.is_empty()
-}
 /// Bounded diagnostic: never expose raw paths, file contents or credentials.
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum LedgerOpenFailure{Busy,BusySelf,Missing,Decode,Profile,Unsafe,Io,IoPermission,IoUnsupported,IoInterrupted,IoInvalid,IoNoLocks,IoBadFd,Other}
@@ -117,45 +107,7 @@ fn self_holds_lock(_: &File)->bool{false}
 use super::snapshot::{Result,corrupt,encode,decode,MAX_BYTES};
 #[cfg(test)]
 use super::snapshot::{MAGIC,HOLD_MAGIC,CPU_MAGIC};
-/// Explicit model-declared reuse; never a grant or proof of merit.
-#[derive(Debug,Clone,PartialEq,Eq)]
-pub struct ArtifactUse{pub artifact_id:String,pub sha256:String}
-/// R4-C immutable projection of the existing measured CPU ledger.
-/// Private construction: only an exact committed candidate can supply
-/// the measurement. Reading it never settles, reserves or refunds budget.
-pub struct CpuUsageEvidence {
-    candidate:Candidate,
-    used_cpu_us:u64,
-}
-impl CpuUsageEvidence {
-    pub fn candidate(&self)->&Candidate{&self.candidate}
-    pub fn used_cpu_us(&self)->u64{self.used_cpu_us}
-}
-/// Exact public result proof from the trusted enrolled runtime. No key material.
-#[derive(Debug,Clone,PartialEq,Eq)]
-pub struct CpuUsageClaim{pub attempt_id:u64,pub reserved_cpu_us:u64,pub used_cpu_us:u64}
-pub struct NodeExecutionProof{
-    pub node_id:String,pub key_generation:u64,pub issued_at_ms:u64,pub signature_b64:String,
-    pub cpu_usage:Option<CpuUsageClaim>,
-}
-impl NodeExecutionProof{
-    fn valid_for(&self,c:&Candidate,now:u64)->bool{
-        self.node_id==c.attempt.scope.node&&self.key_generation>0&&self.key_generation<=crate::admission::JSON_SAFE_MAX&&
-        self.issued_at_ms>0&&self.issued_at_ms<=now&&now-self.issued_at_ms<=300_000&&
-        self.signature_b64.len()==88&&self.signature_b64.ends_with("==")&&
-        self.signature_b64.as_bytes()[..86].iter().all(|b|b.is_ascii_alphanumeric()||*b==b'+'||*b==b'/')
-    }
-}
-
-pub fn valid_artifact_uses(uses:&[ArtifactUse])->bool{
-    uses.len()<=5&&uses.iter().enumerate().all(|(i,u)|{
-        let id=u.artifact_id.as_bytes();
-        id.len()>=3&&id.len()<=64&&id[0].is_ascii_alphanumeric()&&
-        id.iter().all(|b|b.is_ascii_alphanumeric()||matches!(*b,b'_'|b'-'|b'.'|b':'))&&
-        u.sha256.len()==64&&u.sha256.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))&&
-        !uses[..i].contains(u)
-    })
-}
+pub use super::return_journal::{ArtifactUse,CpuUsageClaim,CpuUsageEvidence,NodeExecutionProof,valid_artifact_uses};
 
 fn private_regular(path:&Path)->Result<bool>{
     match fs::symlink_metadata(path){
@@ -299,11 +251,7 @@ impl DurableDevice {
     /// Recover only the canonical private spool of the exact persisted
     /// candidate. No path from an event, worker or remote response is used.
     fn return_path(&self,c:&Candidate)->Result<PathBuf>{
-        let a=&c.attempt;let lease=&a.scope.lease;
-        if lease.is_empty()||lease.len()>128||!lease.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-'){
-            return Err(StoreError::ReturnDenied)
-        }
-        Ok(self.dir.join(format!("return-{}-{}-{}.json",lease,a.scope.epoch,a.id)))
+        Ok(self.dir.join(super::return_journal::return_name(c)?))
     }
     /// Read-only lookup of the already published send intent. No grant is
     /// created or renewed, no files are created, and no network is used.
@@ -364,56 +312,10 @@ impl DurableDevice {
         binding.prepare_return(&c,grant,verified_digest,now,max_age_ms)
             .map_err(|_|StoreError::ReturnDenied)?;
         if let Some(p)=proof{
-            if !p.valid_for(&c,now){return Err(StoreError::ReturnDenied);}
-            match (&p.cpu_usage,self.cpu){
-                (Some(u),true) if u.attempt_id==c.attempt.id&&u.reserved_cpu_us==c.attempt.reservation.compute_units&&
-                    u.used_cpu_us>0&&u.used_cpu_us<=u.reserved_cpu_us&&self.cpu_usage.get(&c.attempt.scope.lease)==Some(&u.used_cpu_us)=>{},
-                (None,false)=>{},
-                _=>return Err(StoreError::ReturnDenied),
-            }
+            super::return_journal::check_proof(p,&c,if self.cpu{self.cpu_usage.get(&c.attempt.scope.lease).copied()}else{None},self.cpu,now)?;
         }
-        let safe=|s:&str,min:usize,max:usize|s.len()>=min&&s.len()<=max&&
-            s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-');
-        if !safe(&binding.lease_id,1,128)||!safe(retry_key,8,80)||
-            origin.is_empty()||origin.len()>512||handle.is_empty()||handle.len()>256||
-            origin.chars().any(char::is_control)||handle.chars().any(char::is_control)||
-            content.trim().is_empty()||content.len()>32768||
-            content.chars().any(|ch|ch.is_ascii_control()&&ch!='\n'&&ch!='\t'){
-            return Err(StoreError::ReturnDenied)
-        }
-        // These strings come from the authenticated runtime, not mission text.
-        // Connect binds origin/handle to its existing credential before sending.
-        fn quote(s:&str)->String{
-            let mut out=String::from("\"");
-            for ch in s.chars(){match ch{
-                '"'=>out.push_str("\\\""),'\\'=>out.push_str("\\\\"),
-                '\n'=>out.push_str("\\n"),'\t'=>out.push_str("\\t"),
-                ch if ch.is_control()=>out.push_str(&format!("\\u{:04x}",ch as u32)),
-                _=>out.push(ch)
-            }}
-            out.push('"');out
-        }
-        let digest=verified_digest.iter().map(|b|format!("{b:02x}")).collect::<String>();
-        // Omit empty uses so old immutable candidate bytes remain compatible.
-        let use_field=if uses.is_empty(){String::new()}else{
-            let entries=uses.iter().map(|u|format!("{{\"artifact_id\":{},\"sha256\":{}}}",quote(&u.artifact_id),quote(&u.sha256))).collect::<Vec<_>>().join(",");
-            format!(",\"uses\":[{}]",entries)
-        };
-        // A profiled window must carry its immutable unit in the existing
-        // Connect candidate; legacy bytes stay exactly unchanged.
-        let profile_field=if self.cpu{",\"profile\":\"cpu_time_us_v1\""}else{""};
-        let usage_field=proof.and_then(|p|p.cpu_usage.as_ref()).map(|u|format!(",\"cpu_usage\":{{\"attempt_id\":{},\"reserved_cpu_us\":{},\"used_cpu_us\":{}}}",u.attempt_id,u.reserved_cpu_us,u.used_cpu_us)).unwrap_or_default();
-        let proof_field=proof.map(|p|format!(",\"node_proof\":{{\"node_id\":{},\"key_generation\":{},\"issued_at_ms\":{},\"signature_b64\":{}}}",
-            quote(&p.node_id),p.key_generation,p.issued_at_ms,quote(&p.signature_b64))).unwrap_or_default();
-        let version=if proof.is_some(){2}else{1};
-        let bytes=format!(concat!(
-            "{{\"version\":{},\"hub_origin\":{},\"agent_handle\":{},\"candidate\":{{",
-            "\"issue_id\":{},\"agent_id\":{},\"lease_id\":{},\"policy_revision\":{},",
-            "\"required\":{{\"compute_units\":{},\"ai_tokens\":{}{}}},",
-            "\"content\":{},\"artifact_sha256\":\"{}\",\"retry_key\":{},\"local_allowed\":true{}{}{}}}}}\n"),
-            version,quote(origin),quote(handle),quote(&binding.issue_id),quote(&binding.agent_id),
-            quote(&binding.lease_id),binding.policy_revision,binding.required.compute_units,
-            binding.required.ai_tokens,profile_field,quote(content),digest,quote(retry_key),use_field,proof_field,usage_field);
+        let bytes=super::return_journal::encode_return(binding,origin,handle,retry_key,content,
+            verified_digest,self.cpu,uses,proof)?;
         let path=self.return_path(&c)?;
         let next=path.with_extension("next");
         // Same-UID owner runtime is trusted, not a hostile-code sandbox.
@@ -852,26 +754,38 @@ impl CpuTimeDevice{
         };
         if (!owner_reconsented&&daily!=old_cap)||w.remaining.compute_units>old_cap{return Err(deny());}
         let current=self.recovery_candidates_since(Some(w.starts_at_ms))?;
-        if !exact_renewal_candidates(&current,verified){return Err(deny());}
+        if !day::exact_renewal_candidates(&current,verified){return Err(deny());}
         for c in &current{if self.recovery_path(c)?.is_none(){return Err(deny());}}
         let retired=w.leases.values().filter(|c|c.scope.expires_at_ms>w.starts_at_ms).count();
         let slots=w.max_leases.checked_add(retired).ok_or_else(deny)?;
-        let archive=self.0.dir.join(format!("cpu-window-{}-{}.state",w.starts_at_ms,w.expires_at_ms));
-        let original=encode(w,true,&self.0.cpu_usage)?;
-        let state=self.0.dir.join("device.state");
-        if !private_regular(&state)?{return Err(deny());}
-        let mut existing=Vec::new();File::open(&state)?.take((MAX_BYTES+1) as u64).read_to_end(&mut existing)?;
-        if original!=existing{return Err(StoreError::Corrupt);}
-        // Atomic hard link of the committed immutable inode under the same
-        // exclusive lock. If a crash left the link, only exact bytes may resume.
-        if !private_regular(&archive)?{fs::hard_link(&state,&archive)?;}
-        let mut archived=Vec::new();File::open(&archive)?.take((MAX_BYTES+1) as u64).read_to_end(&mut archived)?;
-        if archived!=original{return Err(StoreError::Corrupt);}
-        File::open(&archive)?.sync_all()?;File::open(&self.0.dir)?.sync_all()?;
+        self.archive_window()?;
         let w=&mut self.0.window;
         w.starts_at_ms=start;w.expires_at_ms=end;w.last_now_ms=now;
         w.remaining=Budget{compute_units:daily,ai_tokens:0};w.compute_sample=Sample::default();w.max_leases=slots;
         self.0.persist()
+    }
+    /// Preserve the exact committed snapshot before a window is replaced.
+    /// Atomic hard link of the committed immutable inode under the same
+    /// exclusive lock. If a crash left the link, only exact bytes may resume.
+    fn archive_window(&mut self)->Result<()>{
+        let w=&self.0.window;
+        let archive=self.0.dir.join(format!("cpu-window-{}-{}.state",w.starts_at_ms,w.expires_at_ms));
+        let original=encode(w,true,&self.0.cpu_usage)?;
+        let state=self.0.dir.join("device.state");
+        if !private_regular(&state)?{return Err(StoreError::RecoveryRequired);}
+        let mut existing=Vec::new();File::open(&state)?.take((MAX_BYTES+1) as u64).read_to_end(&mut existing)?;
+        if original!=existing{return Err(StoreError::Corrupt);}
+        if !private_regular(&archive)?{fs::hard_link(&state,&archive)?;}
+        let mut archived=Vec::new();File::open(&archive)?.take((MAX_BYTES+1) as u64).read_to_end(&mut archived)?;
+        if archived!=original{return Err(StoreError::Corrupt);}
+        File::open(&archive)?.sync_all()?;File::open(&self.0.dir)?.sync_all()?;
+        Ok(())
+    }
+    /// Open (or adopt) the current UTC day's window (see device::day). The
+    /// trusted adapter supplies the exact positive receipt of every retained
+    /// result; a unit, a pending claim or an unreturned result holds it back.
+    pub fn open_day_allocation(&mut self,now:u64,until:u64,daily:u64,verified:&[Candidate])->Result<DayOutcome>{
+        day::open(self,now,until,daily,verified)
     }
     pub fn node_id(&self)->&str{self.0.node_id()}
     pub fn expires_at_ms(&self)->u64{self.0.expires_at_ms()}
@@ -887,8 +801,8 @@ impl CpuTimeDevice{
             w.leases.values().any(|c|c.active.is_some())||self.has_unexpired_stopped_lease(now)?{return Err(StoreError::RecoveryRequired);}
         if self.new_lease_slots(now)?>0{return Ok(());}
         let bytes=encode(w,true,&self.0.cpu_usage)?;
-        if bytes.len().checked_add(4096).is_none_or(|n|n>MAX_BYTES){return Err(StoreError::Device(DeviceDeny::LeaseLimit));}
-        self.0.window.max_leases=w.max_leases.checked_add(1).ok_or(StoreError::Device(DeviceDeny::LeaseLimit))?;
+        let next=super::one_more_lease_slot(bytes.len(),w.max_leases)?;
+        self.0.window.max_leases=next;
         self.0.persist()
     }
     pub fn preview_cpu_us(&self,owner:ProfiledBudget<'_>,observed:ProfiledResources<'_>,
@@ -971,15 +885,8 @@ impl CpuTimeDevice{
     /// Exact evidence for signing; no extra ledger, writes or new debit.
     pub fn usage_evidence(&self,expected:&Candidate)->Result<CpuUsageEvidence>{
         let(c,used)=self.candidate(&expected.attempt.scope.lease)?.ok_or(StoreError::Missing)?;
-        let reserved=c.attempt.reservation.compute_units;
-        let max=crate::admission::JSON_SAFE_MAX;
-        if &c!=expected||c.attempt.scope.node!=self.node_id()||
-            c.attempt.id==0||c.attempt.id>max||c.attempt.reservation.ai_tokens!=0||
-            reserved==0||reserved>max||used==0||used>reserved||
-            !c.policy_revision.is_some_and(|r|r>0&&r<=max){
-            return Err(StoreError::ReturnDenied);
-        }
-        Ok(CpuUsageEvidence{candidate:c,used_cpu_us:used})
+        if &c!=expected{return Err(StoreError::ReturnDenied);}
+        super::return_journal::usage_evidence(c,used,self.node_id())
     }
     /// Enumerate exact durable candidates for receipt reconciliation only.
     /// Active/unreconciled workers are not candidates. This does not imply
@@ -992,16 +899,7 @@ impl CpuTimeDevice{
     // tombstones or look up a lease again while already walking its entry.
     fn recovery_candidates_since(&self,after:Option<u64>)->Result<Vec<Candidate>>{
         self.0.ready()?;
-        let mut out=Vec::new();
-        for (lease,c) in &self.0.window.leases{
-            let Some(candidate)=c.candidate.as_ref() else{continue;};
-            let used=*self.0.cpu_usage.get(lease).ok_or(StoreError::Corrupt)?;
-            if used==0||used>candidate.attempt.reservation.compute_units{return Err(StoreError::Corrupt);}
-            if after.is_none_or(|start|candidate.attempt.scope.expires_at_ms>start){
-                out.push(candidate.clone());
-            }
-        }
-        Ok(out)
+        super::snapshot::cpu_recovery_candidates(&self.0.window,&self.0.cpu_usage,after)
     }
     /// First typed publication uses the same exclusive state lock, private
     /// immutable spool, dual fresh-authorization check and original key.
@@ -1046,6 +944,17 @@ impl CpuTimeDevice{
     pub fn release_proven_unstarted_claim(&mut self,key:&str,now:u64)->Result<()>{
         self.0.release_proven_unstarted_claim(key,now)
     }
+}
+/// The Unix store's small durable operations for the one day rule.
+impl DayLedger for CpuTimeDevice{
+    fn day_window(&self)->&DeviceWindow{&self.0.window}
+    fn day_window_mut(&mut self)->&mut DeviceWindow{&mut self.0.window}
+    fn day_candidates_since_start(&self)->Result<Vec<Candidate>>{
+        self.recovery_candidates_since(Some(self.0.window.starts_at_ms))
+    }
+    fn day_staged(&self,c:&Candidate)->Result<bool>{Ok(self.recovery_path(c)?.is_some())}
+    fn day_archive(&mut self)->Result<()>{self.archive_window()}
+    fn day_persist(&mut self)->Result<()>{self.0.persist()}
 }
 #[cfg(test)]
 mod tests{
@@ -1323,27 +1232,27 @@ mod tests{
         let first=Candidate{attempt:a,policy_revision:Some(1),artifact_sha256:[1;32]};
         let mut second=first.clone();second.attempt.scope.lease="second".into();
         let current=vec![first.clone(),second.clone()];
-        assert!(exact_renewal_candidates(&current,&[second.clone(),first.clone()]));
-        assert!(exact_renewal_candidates(&[],&[]));
-        assert!(!exact_renewal_candidates(&current,&[first.clone(),first.clone()]));
-        assert!(!exact_renewal_candidates(&[first.clone(),first.clone()],&current));
-        assert!(!exact_renewal_candidates(&current,&[first.clone()]));
+        assert!(day::exact_renewal_candidates(&current,&[second.clone(),first.clone()]));
+        assert!(day::exact_renewal_candidates(&[],&[]));
+        assert!(!day::exact_renewal_candidates(&current,&[first.clone(),first.clone()]));
+        assert!(!day::exact_renewal_candidates(&[first.clone(),first.clone()],&current));
+        assert!(!day::exact_renewal_candidates(&current,&[first.clone()]));
         let mut wrong=second.clone();wrong.artifact_sha256=[2;32];
-        assert!(!exact_renewal_candidates(&current,&[first.clone(),wrong]));
+        assert!(!day::exact_renewal_candidates(&current,&[first.clone(),wrong]));
         let mut wrong=second.clone();wrong.attempt.id+=1;
-        assert!(!exact_renewal_candidates(&current,&[first.clone(),wrong]));
+        assert!(!day::exact_renewal_candidates(&current,&[first.clone(),wrong]));
         let mut wrong=second.clone();wrong.policy_revision=Some(2);
-        assert!(!exact_renewal_candidates(&current,&[first.clone(),wrong]));
+        assert!(!day::exact_renewal_candidates(&current,&[first.clone(),wrong]));
         let mut wrong=second.clone();wrong.attempt.scope.lease="foreign".into();
-        assert!(!exact_renewal_candidates(&current,&[first.clone(),wrong]));
+        assert!(!day::exact_renewal_candidates(&current,&[first.clone(),wrong]));
         // Pure matching workload, not an allocation or an increase to device limits.
         let many:Vec<_>=(0..10_000).map(|i|{
             let mut c=first.clone();c.attempt.scope.lease=format!("lease-{}",i);c
         }).collect();
         let mut reversed=many.clone();reversed.reverse();
-        assert!(exact_renewal_candidates(&many,&reversed));
+        assert!(day::exact_renewal_candidates(&many,&reversed));
         reversed[5000].artifact_sha256=[3;32];
-        assert!(!exact_renewal_candidates(&many,&reversed));
+        assert!(!day::exact_renewal_candidates(&many,&reversed));
     }
     #[test] fn reconciled_rollover_keeps_original_debit_snapshot_and_lease_tombstone(){
         let t=Temp::new();let(mut a,mut o,mut g,mut r)=fixture();
@@ -1852,5 +1761,105 @@ mod tests{
         r.ai.as_mut().unwrap().availability=Availability::Available(100);
         assert!(matches!(s.begin(a,&o,&g,r,102),Err(StoreError::Device(DeviceDeny::Admission(AdmissionDeny::Insufficient(Dimension::Ai))))));
         assert_eq!(s.remaining(),b(100,100));
+    }
+    const DAY:u64=86_400_000;
+    const DAY10:u64=10*DAY;
+    fn profiled(n:u64)->ProfiledBudget<'static>{ProfiledBudget{profile:CPU_TIME_US_V1,budget:b(n,0)}}
+    // One receipted unit in the window: a candidate with its original staged
+    // return bytes, exactly as the adapter leaves them.
+    fn one_returned_unit(s:&mut CpuTimeDevice,a:&Attempt,o:&MissionOffer,g:&AdmissionGrant,
+        sample:ProfiledResources<'_>,key:&str)->Candidate{
+        let a=(*a).clone();let g=(*g).clone();
+        s.hold_claim(ClaimHold{key:key.into(),mission:"m".into(),agent:"a".into(),policy_revision:1,
+            required:a.reservation},profiled(a.reservation.compute_units),profiled(g.owner_limit.compute_units),sample,sample,101).unwrap();
+        s.begin_held_claim(key,a.clone(),o,&g,profiled(a.reservation.compute_units),
+            profiled(g.owner_limit.compute_units),sample,sample,102).unwrap();
+        let c=s.finish_after_reap(&a,[1;32],7,103).unwrap();
+        let binding=crate::hub_binding::HubBinding{issue_id:"m".into(),agent_id:"a".into(),lease_id:"l".into(),
+            policy_revision:1,required:a.reservation,checked_at_ms:104,expires_at_ms:a.scope.expires_at_ms};
+        s.dispatch_return_with_uses("l","https://hub.example","a","original_key","fixture",[1;32],30_000,&[],
+            |_|Some((binding.clone(),g.clone(),104)),|path|{
+                let mut intent=path.as_os_str().to_os_string();intent.push(".intent");
+                OpenOptions::new().write(true).create_new(true).mode(0o600).open(PathBuf::from(intent)).unwrap();
+            }).unwrap();
+        c
+    }
+    fn archives(dir:&Path)->Vec<String>{
+        let mut out:Vec<String>=fs::read_dir(dir).unwrap().flatten().map(|e|e.file_name().to_string_lossy().into_owned())
+            .filter(|n|n.starts_with("cpu-window-")).collect();
+        out.sort();out
+    }
+    #[test] fn day_window_adopts_an_old_ledger_once_and_keeps_history(){
+        let t=Temp::new();let(mut a,mut o,mut g,mut r)=fixture();
+        a.reservation=b(20,0);o.required=a.reservation;g.required=a.reservation;g.owner_limit=b(100,0);r.ai=None;
+        let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:r};
+        // What Connect made on an old installation: one 30-day window, one slot.
+        let old_end=DAY10+30*DAY;
+        let mut s=CpuTimeDevice::create(&t.0,"node".into(),profiled(100),100,old_end,1).unwrap();
+        let c=one_returned_unit(&mut s,&a,&o,&g,sample,"k");
+        let old=fs::read(t.0.join("device.state")).unwrap();
+        // An unreturned result never opens the day.
+        assert_eq!(s.open_day_allocation(DAY10+1,DAY10+DAY,100,&[]).unwrap(),DayOutcome::Waiting);
+        assert_eq!(fs::read(t.0.join("device.state")).unwrap(),old);
+        // The exact receipt adopts the day, carrying only what is left.
+        assert_eq!(s.open_day_allocation(DAY10+1,DAY10+DAY,100,&[c.clone()]).unwrap(),DayOutcome::Open);
+        assert_eq!(s.remaining_cpu_us(),93);
+        assert_eq!(s.0.window.starts_at_ms,DAY10);
+        assert_eq!(s.0.window.expires_at_ms,DAY10+DAY);
+        assert_eq!(s.0.window.max_leases,2);
+        assert_eq!(s.new_lease_slots(DAY10+1).unwrap(),1);
+        assert_eq!(s.candidate("l").unwrap(),Some((c.clone(),7)));
+        // The old debit snapshot is preserved exactly, once.
+        assert_eq!(archives(&t.0),vec![format!("cpu-window-100-{old_end}.state")]);
+        assert_eq!(fs::read(t.0.join(format!("cpu-window-100-{old_end}.state"))).unwrap(),old);
+        let opened=fs::read(t.0.join("device.state")).unwrap();
+        // A second Start in the same day is the same window, not a second one.
+        assert_eq!(s.open_day_allocation(DAY10+DAY/2,DAY10+DAY,100,&[c.clone()]).unwrap(),DayOutcome::Open);
+        assert_eq!(fs::read(t.0.join("device.state")).unwrap(),opened);
+        assert_eq!(archives(&t.0).len(),1);
+        // The clock going back opens nothing.
+        assert_eq!(s.open_day_allocation(DAY10,DAY10+DAY,100,&[c.clone()]).unwrap(),DayOutcome::Refused);
+    }
+    #[test] fn day_window_is_one_per_day_and_a_used_day_waits() {
+        let t=Temp::new();
+        let mut s=CpuTimeDevice::create(&t.0,"node".into(),profiled(20),DAY10,DAY10+DAY,1).unwrap();
+        assert_eq!(s.open_day_allocation(DAY10+1,DAY10+DAY,20,&[]).unwrap(),DayOutcome::Open);
+        let opened=fs::read(t.0.join("device.state")).unwrap();
+        assert_eq!(s.open_day_allocation(DAY10+2,DAY10+DAY,20,&[]).unwrap(),DayOutcome::Open);
+        assert_eq!(fs::read(t.0.join("device.state")).unwrap(),opened);
+        assert!(archives(&t.0).is_empty());
+        // Used up: said, and asked again only at the next UTC day.
+        s.0.window.remaining.compute_units=0;s.0.persist().unwrap();
+        assert_eq!(s.open_day_allocation(DAY10+5,DAY10+DAY,20,&[]).unwrap(),
+            DayOutcome::UsedUp{retry_at_ms:DAY10+DAY});
+        assert_eq!(s.open_day_allocation(DAY10+DAY,DAY10+2*DAY,20,&[]).unwrap(),DayOutcome::Open);
+        assert_eq!(s.remaining_cpu_us(),20);
+        assert_eq!(archives(&t.0),vec![format!("cpu-window-{DAY10}-{}.state",DAY10+DAY)]);
+    }
+    #[test] fn day_window_resumes_a_crash_between_archive_and_write() {
+        let t=Temp::new();
+        let old_end=DAY10+30*DAY;
+        let mut s=CpuTimeDevice::create(&t.0,"node".into(),profiled(100),100,old_end,1).unwrap();
+        let archive=t.0.join(format!("cpu-window-100-{old_end}.state"));
+        fs::hard_link(t.0.join("device.state"),&archive).unwrap();
+        let old=fs::read(&archive).unwrap();
+        // The archive is the committed old snapshot; only exact bytes resume.
+        assert_eq!(s.open_day_allocation(DAY10+1,DAY10+DAY,100,&[]).unwrap(),DayOutcome::Open);
+        assert_eq!(fs::read(&archive).unwrap(),old);
+        assert_eq!(s.0.window.starts_at_ms,DAY10);
+        // Different archived bytes are never overwritten or trusted.
+        let t2=Temp::new();
+        let mut s=CpuTimeDevice::create(&t2.0,"node".into(),profiled(100),100,old_end,1).unwrap();
+        let wrong=t2.0.join(format!("cpu-window-100-{old_end}.state"));
+        OpenOptions::new().write(true).create_new(true).mode(0o600).open(&wrong).unwrap().write_all(b"different").unwrap();
+        assert!(matches!(s.open_day_allocation(DAY10+1,DAY10+DAY,100,&[]),Err(StoreError::Corrupt)));
+        assert_eq!(fs::read(&wrong).unwrap(),b"different");
+    }
+    #[test] fn day_window_keeps_every_slot_and_admission_grows_one() {
+        let t=Temp::new();
+        let mut s=CpuTimeDevice::create(&t.0,"node".into(),profiled(100),DAY10,DAY10+DAY,5).unwrap();
+        assert_eq!(s.open_day_allocation(DAY10+DAY,DAY10+2*DAY,100,&[]).unwrap(),DayOutcome::Open);
+        assert_eq!(s.0.window.max_leases,5);
+        assert_eq!(s.new_lease_slots(DAY10+DAY).unwrap(),5);
     }
 }

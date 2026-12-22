@@ -3,6 +3,16 @@
 #[cfg(any(unix, windows, test))]
 #[path = "device_snapshot.rs"]
 mod snapshot;
+/// The one daily CPU rule, shared by the Unix and the Windows device store.
+#[cfg(any(unix, windows, test))]
+#[path = "device_day.rs"]
+pub mod day;
+#[cfg(any(unix,windows,test))]
+#[path = "return_journal.rs"]
+mod return_journal;
+/// Signed-result types shared by every platform's store and transport.
+#[cfg(any(unix,windows,test))]
+pub mod execution_proof{pub use super::return_journal::{CpuUsageClaim,CpuUsageEvidence,NodeExecutionProof};}
 #[cfg(windows)]
 #[path = "windows_snapshot.rs"]
 mod windows_snapshot;
@@ -44,6 +54,16 @@ pub(super) fn cpu_projection(required:ProfiledBudget<'_>,owner:ProfiledBudget<'_
             observed_at_ms:a.observed_at_ms.min(b.observed_at_ms),expires_at_ms:a.expires_at_ms.min(b.expires_at_ms)}),ai:None})
     }
 
+/// One more lease slot for a new locally admissible unit, on the SAME rule
+/// for every store: slots are never deleted and the existing snapshot byte
+/// limit is the real storage guard (scope strings are <= 256 bytes each).
+#[cfg(any(unix,windows))]
+pub(super) fn one_more_lease_slot(encoded_len:usize,max_leases:usize)->snapshot::Result<usize>{
+    if encoded_len.checked_add(4096).is_none_or(|n|n>snapshot::MAX_BYTES){
+        return Err(snapshot::StoreError::Device(DeviceDeny::LeaseLimit));
+    }
+    max_leases.checked_add(1).ok_or(snapshot::StoreError::Device(DeviceDeny::LeaseLimit))
+}
 /// Retain the last trusted sample and its unspent ceiling. A newer sample
 /// can narrow this window but cannot refill capacity without reconciliation.
 #[derive(Default)]

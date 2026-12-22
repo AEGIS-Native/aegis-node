@@ -17,6 +17,23 @@ pub(super) fn corrupt<T>()->Result<T>{Err(StoreError::Corrupt)}
 pub(super) fn requires_reconciliation(w:&DeviceWindow)->bool{
     w.claim_hold.is_some()||w.leases.values().any(|c|c.active.is_some())
 }
+// Shared CPU candidate enumeration for recovery, never admission. Keep the
+// original candidate and measured debit; do not synthesize any receipt.
+pub(super) fn cpu_recovery_candidates(w:&DeviceWindow,usage:&BTreeMap<String,u64>,after:Option<u64>)->Result<Vec<Candidate>>{
+    let mut out=Vec::new();
+    for (lease,c) in &w.leases{
+        if let Some(candidate)=&c.candidate{
+            let used=*usage.get(lease).ok_or(StoreError::Corrupt)?;
+            if candidate.attempt.scope.lease!=*lease||candidate.attempt.reservation.ai_tokens!=0||
+                used==0||used>candidate.attempt.reservation.compute_units{
+                return Err(StoreError::Corrupt);
+            }
+            // Every retained candidate is validated above, also outside the window.
+            if after.is_none_or(|start|candidate.attempt.scope.expires_at_ms>start){out.push(candidate.clone());}
+        }
+    }
+    Ok(out)
+}
 // Non-cryptographic accidental corruption detector; OS permissions are the trust
 // boundary. This does NOT protect against malicious modification or rollback.
 fn check(bytes:&[u8])->u64{bytes.iter().fold(0xcbf29ce484222325u64,|h,b|(h^(*b as u64)).wrapping_mul(0x100000001b3))}
