@@ -1801,9 +1801,9 @@ mod tests{
         // An unreturned result never opens the day.
         assert_eq!(s.open_day_allocation(DAY10+1,DAY10+DAY,100,&[]).unwrap(),DayOutcome::Waiting);
         assert_eq!(fs::read(t.0.join("device.state")).unwrap(),old);
-        // The exact receipt adopts the day, carrying only what is left.
+        // The exact receipt adopts the day. The window was last used ten days ago, so the day is whole.
         assert_eq!(s.open_day_allocation(DAY10+1,DAY10+DAY,100,&[c.clone()]).unwrap(),DayOutcome::Open);
-        assert_eq!(s.remaining_cpu_us(),93);
+        assert_eq!(s.remaining_cpu_us(),100);
         assert_eq!(s.0.window.starts_at_ms,DAY10);
         assert_eq!(s.0.window.expires_at_ms,DAY10+DAY);
         assert_eq!(s.0.window.max_leases,2);
@@ -1861,5 +1861,58 @@ mod tests{
         assert_eq!(s.open_day_allocation(DAY10+DAY,DAY10+2*DAY,100,&[]).unwrap(),DayOutcome::Open);
         assert_eq!(s.0.window.max_leases,5);
         assert_eq!(s.new_lease_slots(DAY10+DAY).unwrap(),5);
+    }
+    // What the Linux package up to 1.0.0-rc2 left behind: 24 hours for one job, spent by it.
+    #[test] fn a_computer_after_its_only_job_works_again_the_next_day(){
+        for days in [1u64,3]{
+            let t=Temp::new();let(mut a,mut o,mut g,mut r)=fixture();
+            a.reservation=b(20,0);o.required=a.reservation;g.required=a.reservation;g.owner_limit=b(100,0);r.ai=None;
+            let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:r};
+            let mut s=CpuTimeDevice::create(&t.0,"node".into(),profiled(20),100,100+DAY,1).unwrap();
+            let c=one_returned_unit(&mut s,&a,&o,&g,sample,"k");
+            assert_eq!((s.remaining_cpu_us(),s.new_lease_slots(200).unwrap()),(0,0));
+            // Still the same day: used up, and it says when.
+            assert_eq!(s.open_day_allocation(200,DAY*400,2000,&[c.clone()]).unwrap(),DayOutcome::UsedUp{retry_at_ms:DAY});
+            let now=days*DAY+7;
+            assert_eq!(s.open_day_allocation(now,DAY*400,2000,&[]).unwrap(),DayOutcome::Waiting,"no receipt, no new day");
+            assert_eq!(s.open_day_allocation(now,DAY*400,2000,&[c.clone()]).unwrap(),DayOutcome::Open);
+            assert_eq!((s.remaining_cpu_us(),s.new_lease_slots(now).unwrap(),s.expires_at_ms()),(2000,1,(days+1)*DAY));
+            // The old job is still known: it can never be done twice.
+            assert_eq!(s.candidate("l").unwrap(),Some((c.clone(),7)));
+            drop(s);let mut s=CpuTimeDevice::open(&t.0).unwrap();
+            assert_eq!(s.open_day_allocation(now-DAY,DAY*400,2000,&[c]).unwrap(),DayOutcome::Refused,"a clock that went back");
+        }
+    }
+    #[test] fn a_first_day_without_a_job_is_followed_by_a_whole_one(){
+        let t=Temp::new();
+        let mut s=CpuTimeDevice::create(&t.0,"node".into(),profiled(2000),DAY10+5,DAY10+DAY,1).unwrap();
+        assert_eq!(s.open_day_allocation(DAY10+6,DAY*400,2000,&[]).unwrap(),DayOutcome::Open);
+        assert_eq!(s.open_day_allocation(DAY10+DAY+1,DAY*400,2000,&[]).unwrap(),DayOutcome::Open);
+        assert_eq!((s.remaining_cpu_us(),s.new_lease_slots(DAY10+DAY+1).unwrap()),(2000,1));
+    }
+    // One day of the Linux package: every sample shows the day's allowance, a job reserves its part, and the last one that
+    // does not fit is refused. With samples of one job each the second job of a day would be refused: that is the ledger's rule.
+    #[test] fn a_day_holds_as_many_jobs_as_its_allowance(){
+        for (sample_shows,jobs) in [(200u64,10usize),(20,1)]{
+            let t=Temp::new();let(mut a,mut o,mut g,mut r)=fixture();
+            a.reservation=b(20,0);o.required=a.reservation;g.required=a.reservation;g.owner_limit=b(200,0);r.ai=None;
+            r.compute.as_mut().unwrap().availability=Availability::Available(sample_shows);
+            let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:r};
+            let mut s=CpuTimeDevice::create(&t.0,"node".into(),profiled(200),100,1000,1).unwrap();
+            assert_eq!(s.open_day_allocation(101,DAY*400,200,&[]).unwrap(),DayOutcome::Open);
+            let mut done=0;
+            for n in 0..20{
+                if s.remaining_cpu_us()<20{break;}
+                s.ensure_cpu_lease_slot(20,102).unwrap();
+                let key=format!("k{n}");a.scope.lease=format!("l{n}");g.scope=a.scope.clone();
+                if s.hold_claim(ClaimHold{key:key.clone(),mission:"m".into(),agent:"a".into(),policy_revision:1,required:a.reservation},
+                    profiled(20),profiled(200),sample,sample,102).is_err(){break;}
+                s.begin_held_claim(&key,a.clone(),&o,&g,profiled(20),profiled(200),sample,sample,102).unwrap();
+                s.finish_after_reap(&a,[n+1;32],7,102).unwrap();
+                done+=1;
+            }
+            assert_eq!(done,jobs,"samples of {sample_shows}");
+            if jobs==10{assert_eq!(s.open_day_allocation(103,DAY*400,200,&[]).unwrap(),DayOutcome::UsedUp{retry_at_ms:DAY});}
+        }
     }
 }

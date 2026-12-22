@@ -18,7 +18,7 @@ pub(crate) fn utc_day(now:u64,until:u64)->Option<(u64,u64)>{
     (end>now&&end<=JSON_SAFE_MAX).then_some((start,end))
 }
 /// The start of the next UTC day: when a used-up day is asked again.
-pub(crate) fn next_day(now:u64)->Option<u64>{
+pub fn next_day(now:u64)->Option<u64>{
     if now==0||now>JSON_SAFE_MAX{return None;}
     Some((now/DAY_MS).checked_add(1)?.checked_mul(DAY_MS)?)
 }
@@ -64,9 +64,11 @@ pub(crate) fn plan(v:&DayView,now:u64,until:u64,daily:u64)->DayPlan{
     // A window that begins after this day ends comes from the future.
     if !is_day&&v.start_ms>=end{return Refused;}
     if v.pending_claim||v.active||!v.settled{return Waiting;}
-    // A window from Connect (or an old installation) is adopted: carry only
-    // what it still leaves, never more than the day's agreement.
-    let cpu_us=if is_day{daily}else{daily.min(v.remaining)};
+    // A window from Connect (or an old installation) is adopted. What it spent
+    // on an earlier day is not of this day: untouched since midnight, the day
+    // opens in full, else a window that is spent would never open again. Used
+    // on this day it carries only what it still leaves.
+    let cpu_us=if is_day||v.last_now_ms<start{daily}else{daily.min(v.remaining)};
     if cpu_us==0{return UsedUp{retry_at_ms:next_day(now).unwrap_or_else(|| now.saturating_add(DAY_MS))};}
     Open{start_ms:start,end_ms:end,cpu_us,slots:v.max_leases.max(v.leases.saturating_add(1))}
 }
@@ -204,15 +206,21 @@ mod tests{
     #[test]
     fn an_old_ledger_is_adopted_without_a_refill(){
         // Connect made one 30-day window: adopt it, carrying only the rest.
-        let connect=view(DAY10-D/2,DAY10-D/2+30*D,1000);
-        assert_eq!(plan(&connect,DAY10+1,DAY10+D,3600),
+        let used_today=|remaining|{let mut v=view(DAY10-D/2,DAY10-D/2+30*D,remaining);v.last_now_ms=DAY10;v};
+        assert_eq!(plan(&used_today(1000),DAY10+1,DAY10+D,3600),
             DayPlan::Open{start_ms:DAY10,end_ms:DAY10+D,cpu_us:1000,slots:1});
         // An old installation that already spent most of it never gets more.
-        assert_eq!(plan(&view(DAY10-D/2,DAY10-D/2+30*D,100),DAY10+1,DAY10+D,3600),
+        assert_eq!(plan(&used_today(100),DAY10+1,DAY10+D,3600),
             DayPlan::Open{start_ms:DAY10,end_ms:DAY10+D,cpu_us:100,slots:1});
-        // Spent entirely: the day waits for the next one.
-        assert_eq!(plan(&view(DAY10-D/2,DAY10-D/2+30*D,0),DAY10+1,DAY10+D,3600),
-            DayPlan::UsedUp{retry_at_ms:DAY10+D});
+        // Spent entirely today: the day waits for the next one, and that opens in full.
+        assert_eq!(plan(&used_today(0),DAY10+1,DAY10+D,3600),DayPlan::UsedUp{retry_at_ms:DAY10+D});
+        for days in [1,2,3,29,400]{
+            assert_eq!(plan(&used_today(0),DAY10+days*D+1,DAY10+900*D,3600),
+                DayPlan::Open{start_ms:DAY10+days*D,end_ms:DAY10+(days+1)*D,cpu_us:3600,slots:1},"{days}");
+        }
+        // Last touched one millisecond before midnight: nothing of this day is spent.
+        let mut v=used_today(0);v.last_now_ms=DAY10-1;
+        assert_eq!(plan(&v,DAY10,DAY10+D,3600),DayPlan::Open{start_ms:DAY10,end_ms:DAY10+D,cpu_us:3600,slots:1});
         // A settled window from an earlier day keeps all of its slots.
         let mut old=view(DAY10-D,DAY10,100);old.max_leases=5;old.leases=4;
         assert_eq!(plan(&old,DAY10+1,DAY10+D,3600),
