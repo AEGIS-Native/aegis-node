@@ -17,7 +17,7 @@ The current `TrialActivity.kt` renders a single vertical scroll of three develop
 | App State | Entry Condition | Screen Shown |
 | :--- | :--- | :--- |
 | **Step 1: Connect** | Not yet enrolled (`!isPaired`) | Full-focus onboarding screen: AEGIS Shield emblem, 1-sentence value/boundary note, primary `Connect to AEGIS Hub` CTA, folded manual code fallback |
-| **Step 2: Settings** | Enrolled (`isPaired`) and first-time setup not confirmed, OR owner tapped `Settings` from Step 3 | Guided limits screen with **RECOMMENDED** presets pre-selected (editable), clear consent boundary note, primary `Save & Continue` / `Start Node` CTA |
+| **Step 2: Settings** | Enrolled (`isPaired`), no saved limits and first-time setup not confirmed, OR owner tapped `Settings` from Step 3 | Guided limits screen with **RECOMMENDED** presets pre-selected (editable), clear consent boundary note, primary `Save & Continue` / `Start Node` CTA |
 | **Step 3: Running** | Enrolled (`isPaired`) and setup confirmed (default screen on every subsequent launch) | App-grade main screen: Top human status line -> Center **AEGIS Shield Pulse Stage** -> Contribution pill + Hub link -> **Live Terminal Status** -> Pinned **Start / Stop** bar (never covering animation) -> Folded **Details** accordion |
 
 Returning users land directly on **Step 3 (Running)** and can reach Step 2 (`Settings`) or Step 1 (`Connection`) from compact header/bar actions without losing enrollment state.
@@ -58,7 +58,7 @@ All defaults are **pre-selected as Recommended** so the owner can tap `Continue`
 | :--- | :--- | :--- | :--- |
 | **Battery minimum** | **30%** (`Recommended` chip) | Toggle + `SeekBar` (`20%–80%`, live phone battery marker) | Built-in unplugged safety always stops at 20% and resumes at 30%. |
 | **Power mode** | **Allow unplugged above 30%** (`Recommended`) | Switch: `Run only while charging` (default `false` when unplugged safety is on; owner can flip to `true`) | Phone pauses immediately if unplugged battery drops below limit. |
-| **Thermal guard** | **Standard** (`Recommended`, read-only badge + plain explanation) | Informational row (`BackgroundPolicy` OS thermal guard) | Automatically yields if the phone gets warm or you actively use it. |
+| **Thermal guard** | **Standard** (`Recommended`, read-only badge + plain explanation) | Informational row (`BackgroundPolicy` OS thermal guard) | Pauses by itself when the phone gets hot. The app does not know whether you are using the phone, so it does not say so. |
 | **Daily CPU allowance** | **60 min / day** (`Recommended` chip) | Toggle + `SeekBar` (`15–1440 min/day`, or unchecked for no extra daily cap) | Caps total background CPU time per day. |
 | **Free memory floor** (folded under `More limits ▾`) | **1/8 of system RAM** (e.g., `1024 MiB` on 8 GB phone) | `SeekBar` (`1 MiB` to `totalRamMiB`) | Keeps memory free for your apps at all times. |
 | **Power saver** (folded under `More limits ▾`) | **Off** (`allowPowerSaver = false`) | CheckBox: `Allow observation in power saver` | Respects Android Battery Saver by default. |
@@ -81,7 +81,7 @@ Layout order top-to-bottom (strictly non-overlapping zones):
   - `RUNNING`: `Running a mission`
   - `PAUSED`: `Paused by you`
   - `BLOCKED`: `Resting — <plain blockedReason>` (e.g. `battery below 20%`, `phone is warm`)
-- **Plain Schedule Line** (`13sp`, `#4C5C77`): One plain sentence explaining when it runs — e.g. `Runs in short bursts when your phone is idle and within your limits. Android chooses the exact check time.`
+- **Plain Schedule Line** (`13sp`, `#4C5C77`): One plain sentence explaining when it runs — e.g. `Works when the battery has 30 percent or more and the phone is not hot. A charger is not needed.` It is built from the owner's own limits; with the charger switch on it says `Only on the charger.`
 
 #### Zone B — Hero Animation Stage (Dedicated Center Card, Never Covered by Controls)
 - Dedicated rounded dark-navy hero card (`#0B1426` -> `#132445` vertical gradient, `18dp` radius, min-height `172dp`, centered).
@@ -104,7 +104,7 @@ Layout order top-to-bottom (strictly non-overlapping zones):
     20:49:24  check    polling Hub for matching work
     20:49:24  claimed  dev-android-founder-1
     20:49:25  done     submitted sha256:080acf35 (0.1s CPU)
-    20:49:26  resting  next check ~15 min (Android schedule)
+    20:49:26  resting  next check in 1 to 5 min
     ```
   - Color coding: timestamp `#64748B`, status tag `#93C5FD` (info) / `#34D399` (done/submitted) / `#FBBF24` (waiting/yield) / `#F87171` (blocked/error), message `#E2E8F0`.
 
@@ -138,3 +138,13 @@ Layout order top-to-bottom (strictly non-overlapping zones):
    - Add unit tests for step routing (`!paired -> STEP_CONNECT`, `paired && !setupDone -> STEP_SETTINGS`, `paired && setupDone -> STEP_RUNNING`), Recommended defaults (ensuring consent is never pre-checked), and `shouldPulse` reduced-motion behavior.
 2. **NEO (Strings & Copy Pass)**:
    - Fold current status-card copy work (`dec:48428`) into Zone A human status lines, schedule explanation sentence, and Step 1/2/3 button labels (EN + KO parity when localized).
+
+---
+
+## 4. Facts from the code (REX, 2026-12-22, main 108d1e65)
+
+1. **Running means running.** Today the state `RUNNING` is written before the app has asked the Hub, so every check looks like work. The app shows `CHECKING` until the worker process starts, and only then `RUNNING`. The pulse is faster and brighter for `RUNNING` than for `CHECKING`.
+2. **Checks.** The service asks the Hub again after 1 minute, then 2, 4 and at most 5 minutes. After a job it asks again at once.
+3. **An updated phone keeps its limits.** A connected phone that has saved limits opens on Step 3. The recommended values never replace a choice the owner made.
+4. **First job.** `First job done` is only for the first job ever. An app updated from a build that did not count says `Resting`.
+5. **Words.** The sentences of NEO's card (MAIL-D088000B) win where they differ from the examples above; English and Korean, by the phone's language. The build never says signed, XP, reward or earned.
