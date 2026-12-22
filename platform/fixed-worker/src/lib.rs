@@ -117,6 +117,11 @@ fn child_inner(parent:u32,guard:u32,memory:u64,wall_ms:u64,controlled:bool)->i32
 mod linux_confine;
 #[cfg(all(target_os="linux",target_arch="x86_64"))]
 mod inventory;
+// The one group the program slot uses too (4B, dec 47770).
+#[cfg(all(target_os="linux",target_arch="x86_64"))]
+#[path="../../linux-slot/src/group.rs"]
+#[allow(dead_code)] // GiveWay is the slot's own report
+mod group;
 #[cfg(all(target_os="linux",target_arch="x86_64"))]
 pub use inventory::{inventory_child,owner_cli,INVENTORY,LinuxInventory,LinuxInventoryExit};
 fn child_limits(parent:u32,guard:u32,memory:u64,wall_ms:u64)->i32{
@@ -276,14 +281,14 @@ fn run_bounded_diagnosed(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
             return (Uncertain,false);
         }
     };
-    wait_bounded(child,reserved,end,memory,safe,duty,failure,
+    wait_bounded(child,reserved,end,memory,&mut ||{},safe,duty,failure,
         #[cfg(target_os="android")] page,
         ||Some(Sha256::digest(artifact().as_bytes()).into()))
 }
 
 // One wait owner for both fixed operations. The output verifier runs only
 // after successful wait4 on this exact child and measured budget checks.
-fn wait_bounded(mut child:std::process::Child,reserved:u64,end:Instant,memory:u64,
+fn wait_bounded(mut child:std::process::Child,reserved:u64,end:Instant,memory:u64,before_kill:&mut dyn FnMut(),
     mut safe:impl FnMut()->bool,mut duty:Option<impl FnMut()->u8>,failure:&mut ProbeDiagnostic,
     #[cfg(target_os="android")] page:u64,
     verify:impl FnOnce()->Option<[u8;32]>)->(CpuWorkerResult,bool){
@@ -352,6 +357,7 @@ fn wait_bounded(mut child:std::process::Child,reserved:u64,end:Instant,memory:u6
                 }
             }
             if !permitted||!control_ok{
+            before_kill();
             // Exact child is still unreaped; never signal a recovered bare PID.
             if unsafe{libc::kill(pid,libc::SIGKILL)}!=0{
                 // It may have exited in the interim; only wait for reap.
