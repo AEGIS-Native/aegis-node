@@ -82,17 +82,21 @@ fn the_owner_ends_a_running_unit_and_keeps_the_finished_ones() {
     assert!(late < Duration::from_secs(1) && asked.get() > 20);
     assert!(consistent(r.end, &r.units));
 }
+/// A busy test machine takes the processor from a unit (OWNER_ACTIVE): try again.
+fn calm(run: impl Fn() -> PackRun) -> PackRun {
+    (0..12).map(|_| run()).find(|r| r.end != End::OwnerActive).expect("this machine stayed busy 12 times")
+}
 #[test]
 fn time_and_cpu_limits_end_the_pack_below_the_reservation() {
     let w = tiny(SPIN);
-    let r = go(&w, 1 << 40, 300, 3, 9_000_000, || None);
+    let r = calm(|| go(&w, 1 << 40, 300, 3, 9_000_000, || None));
     assert_eq!((r.end, &r.units[0]), (End::TimeUp, &Status::Interrupted), "wall time of one unit");
-    let r = go(&w, 1 << 40, 2000, 3, 1_100_000, || None);
+    let r = calm(|| go(&w, 1 << 40, 2000, 3, 1_100_000, || None));
     println!("SLOT cpu limit: used {} of 1100000", r.cpu_us);
     assert_eq!((r.end, &r.units[0]), (End::TimeUp, &Status::Interrupted));
     assert!(r.cpu_us <= 1_100_000, "a bundle above the reservation is refused: {}", r.cpu_us);
     // about 0.3 s per unit: the pack stops before a unit that might not fit
-    let r = go(&tiny(SPIN), 300_000_000, 2000, 50, 2_000_000, || None);
+    let r = calm(|| go(&tiny(SPIN), 300_000_000, 2000, 50, 2_000_000, || None));
     assert!(matches!(r.end, End::UnitFailures | End::TimeUp) && r.cpu_us <= 2_000_000, "{r:?}");
 }
 #[test]

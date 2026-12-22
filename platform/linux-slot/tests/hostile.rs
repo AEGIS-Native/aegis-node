@@ -49,7 +49,8 @@ fn one_unit_never_gets_more_than_its_cpu() {
     for w in [module("(func $s (loop $l (br $l))) (start $s)", ""), module("", "(loop $l (br $l))")] {
         let r = go(&w).unwrap();
         println!("SLOT endless unit: cpu {} of 1000000", r.cpu_us);
-        assert!(r.end == End::TimeUp && r.units[0] == Status::Interrupted && r.cpu_us < 1_150_000, "{r:?}");
+        // on a busy computer the unit gave way before its share was used up
+        assert!(matches!(r.end, End::TimeUp | End::OwnerActive) && r.units[0] == Status::Interrupted && r.cpu_us < 1_150_000, "{r:?}");
     }
     let deep = go(&module("(func $f (call $f))", "(call $f)")).unwrap();
     assert!(deep.units.iter().all(|u| matches!(u, Status::Failed { reason: Fail::Trap, .. })), "{deep:?}");

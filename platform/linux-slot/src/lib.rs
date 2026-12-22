@@ -10,6 +10,8 @@
 //! the owner, the lease and the CPU reservation still allow it.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub mod child;
+mod group;
+pub use group::GiveWay;
 #[path = "../../fixed-worker/src/linux_confine.rs"]
 mod linux_confine;
 pub mod owner;
