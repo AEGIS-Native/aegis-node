@@ -9,7 +9,7 @@ fn go(wasm: &[u8]) -> Result<PackRun, String> {
         "engine":ENGINE,"engine_version":ENGINE_VERSION,"fuel_per_unit_max":2_000_000_000u64,"cpu_us_per_unit_max":1_000_000,"wall_ms_per_unit_max":2000,"native":{}}).to_string();
     let l = Limits { cpu_us_reserved: 8_000_000, until: Instant::now() + Duration::from_secs(30) };
     let u = |n: usize| { let bytes = vec![n as u8 + 1]; Some(UnitInput { sha256: sha256(&bytes), bytes, seed: None }) };
-    run_pack(&File::open(env!("CARGO_BIN_EXE_aegis-node-slot-child")).unwrap(), m.as_bytes(), wasm, 2, &l, u, || None).map_err(str::to_owned)
+    run_pack(&File::open(env!("CARGO_BIN_EXE_aegis-node-slot-child")).unwrap(), m.as_bytes(), wasm, 2, &l, u, || None, |_| false).map_err(str::to_owned)
 }
 fn module(extra: &str, body: &str) -> Vec<u8> {
     wat::parse_str(format!(r#"(module (memory (export "memory") 2) {extra} (global (export "SLOT_REC_PTR") i32 (i32.const 0)) (global (export "SLOT_REC_LEN") i32 (i32.const 0))

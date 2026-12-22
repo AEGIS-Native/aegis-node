@@ -43,6 +43,7 @@ struct Io<'a> {
     tx: ChildStdin,
     rx: ChildStdout,
     stop: &'a mut dyn FnMut() -> Option<End>,
+    owner_active: &'a mut dyn FnMut(u64) -> bool,
     until: Instant,
     cpu_us_stop: u64,
     /// CPU at which the running unit has had its share.
@@ -56,6 +57,7 @@ impl Io<'_> {
         }
         match self.cpu_us() {
             None => Err(End::NodeError),
+            Some(used) if (self.owner_active)(used) => Err(End::OwnerActive),
             Some(used) if used >= self.cpu_us_stop.min(self.unit_cpu_stop) || Instant::now() >= self.until.min(unit_end) => Err(End::TimeUp),
             Some(_) => Ok(()),
         }
@@ -140,6 +142,8 @@ impl Io<'_> {
 /// checked its hash on this same handle. `unit` gives unit n, or None when it
 /// can not (that ends the pack as NODE_ERROR). `stop` is asked before every
 /// unit and at least every 5 ms while one runs; Some(end) ends the child now.
+/// `owner_active` is asked as often, with the child's CPU time so far: pass
+/// `OwnerWatch::active`. True ends the child as OWNER_ACTIVE.
 /// Err: no child ran and nothing was used.
 pub fn run_pack(
     program: &File,
@@ -149,6 +153,7 @@ pub fn run_pack(
     limits: &Limits,
     mut unit: impl FnMut(usize) -> Option<UnitInput>,
     mut stop: impl FnMut() -> Option<End>,
+    mut owner_active: impl FnMut(u64) -> bool,
 ) -> Result<PackRun, &'static str> {
     let m = Manifest::parse(manifest_raw).map_err(|_| "manifest")?;
     let memory = m.memory_bytes as u64;
@@ -177,7 +182,7 @@ pub fn run_pack(
             f < 0 || libc::fcntl(fd, libc::F_SETFL, f | libc::O_NONBLOCK) != 0
         }
     });
-    let mut io = Io { child, tx, rx, stop: &mut stop, until: limits.until, cpu_us_stop: limits.cpu_us_reserved - CPU_MARGIN_US, unit_cpu_stop: u64::MAX };
+    let mut io = Io { child, tx, rx, stop: &mut stop, owner_active: &mut owner_active, until: limits.until, cpu_us_stop: limits.cpu_us_reserved - CPU_MARGIN_US, unit_cpu_stop: u64::MAX };
     let mut units = Vec::with_capacity(count);
     let mut end = if blocking { Err(End::NodeError) } else { load(&mut io, manifest_raw, wasm) };
     let mut failed = 0;
@@ -197,8 +202,20 @@ pub fn run_pack(
         };
         // Fuel ends a unit first. This is the net behind it (at most 1 s, decision 47770).
         io.unit_cpu_stop = io.cpu_us().map_or(0, |used| used + m.cpu_us_per_unit_max);
-        let ran = io.unit(&u, Duration::from_millis(m.wall_ms_per_unit_max));
+        let (began, cpu_before) = (Instant::now(), io.cpu_us());
+        let wall = Duration::from_millis(m.wall_ms_per_unit_max);
+        let mut ran = io.unit(&u, wall);
         io.unit_cpu_stop = u64::MAX;
+        // At idle priority a unit misses its wall limit for one reason: other
+        // programs used every processor. Measured 2026-12-22: 0 of 40 units
+        // finished then, 60 of 60 with one processor free. That is the owner.
+        if ran == Err(End::TimeUp) && began.elapsed() >= wall && Instant::now() < limits.until {
+            if let (Some(a), Some(b)) = (cpu_before, io.cpu_us()) {
+                if Duration::from_micros(b.saturating_sub(a)) < wall / 2 {
+                    ran = Err(End::OwnerActive);
+                }
+            }
+        }
         match ran {
             Ok(s) => {
                 failed = if matches!(s, Status::Failed { .. }) { failed + 1 } else { 0 };

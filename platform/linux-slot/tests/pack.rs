@@ -27,7 +27,7 @@ fn unit(n: usize) -> Option<UnitInput> {
 }
 fn go(wasm: &[u8], fuel: u64, wall: u64, count: usize, cpu: u64, stop: impl FnMut() -> Option<End>) -> PackRun {
     let l = Limits { cpu_us_reserved: cpu, until: Instant::now() + Duration::from_secs(60) };
-    run_pack(&child(), manifest(wasm, false, fuel, wall).as_bytes(), wasm, count, &l, unit, stop).unwrap()
+    run_pack(&child(), manifest(wasm, false, fuel, wall).as_bytes(), wasm, count, &l, unit, stop, |_| false).unwrap()
 }
 fn done(s: &Status) -> bool {
     matches!(s, Status::Done { output, .. } if output == "ok")
@@ -39,13 +39,13 @@ fn the_real_program_runs_a_pack_inside_the_filter() {
     let l = Limits { cpu_us_reserved: 30_000_000, until: Instant::now() + Duration::from_secs(60) };
     let u = |n: usize| Some(UnitInput { bytes: UNIT1.to_vec(), sha256: sha256(UNIT1), seed: Some([n as u8 / 2; 32]) });
     // At idle priority a busy machine may not give a unit its CPU within 2 s.
-    // That ends a pack by design (TIME_UP), so a busy test machine tries again.
-    let mut r = run_pack(&child(), m.as_bytes(), WASM, 6, &l, u, || None).unwrap();
+    // That ends a pack by design (OWNER_ACTIVE), so a busy test machine tries again.
+    let mut r = run_pack(&child(), m.as_bytes(), WASM, 6, &l, u, || None, |_| false).unwrap();
     for _ in 0..12 {
-        if r.end != End::TimeUp { break; }
+        if r.end != End::OwnerActive { break; }
         println!("SLOT busy machine: {} CPU us before the 2 s were over", r.cpu_us);
         let l = Limits { cpu_us_reserved: 30_000_000, until: Instant::now() + Duration::from_secs(60) };
-        r = run_pack(&child(), m.as_bytes(), WASM, 6, &l, u, || None).unwrap();
+        r = run_pack(&child(), m.as_bytes(), WASM, 6, &l, u, || None, |_| false).unwrap();
     }
     println!("SLOT real pack: end {:?}, cpu_us {}, 6 units", r.end, r.cpu_us);
     assert_eq!(r.end, End::Complete, "{:?}", r.units);
@@ -104,10 +104,10 @@ fn failures_are_named_and_three_in_a_row_end_the_pack() {
     let l = Limits { cpu_us_reserved: 5_000_000, until: Instant::now() + Duration::from_secs(30) };
     let w = tiny(OK);
     let bad = |n: usize| unit(n).map(|u| if n == 1 { UnitInput { sha256: [9; 32], ..u } } else { u });
-    let r = run_pack(&child(), manifest(&w, false, 100_000, 2000).as_bytes(), &w, 3, &l, bad, || None).unwrap();
+    let r = run_pack(&child(), manifest(&w, false, 100_000, 2000).as_bytes(), &w, 3, &l, bad, || None, |_| false).unwrap();
     assert!(r.end == End::Complete && done(&r.units[0]) && done(&r.units[2]));
     assert!(matches!(r.units[1], Status::Failed { reason: Fail::Input, .. }), "a unit that is not the named one");
-    let r = run_pack(&child(), manifest(&w, false, 100_000, 2000).as_bytes(), &w, 3, &l, |n| if n == 1 { None } else { unit(n) }, || None).unwrap();
+    let r = run_pack(&child(), manifest(&w, false, 100_000, 2000).as_bytes(), &w, 3, &l, |n| if n == 1 { None } else { unit(n) }, || None, |_| false).unwrap();
     assert_eq!((r.end, &r.units[1]), (End::NodeError, &Status::NotStarted), "a unit the parent can not give");
 }
 #[test]
@@ -115,11 +115,11 @@ fn a_wrong_program_or_a_wrong_start_runs_nothing() {
     let (w, other) = (tiny(OK), tiny(SPIN));
     let l = Limits { cpu_us_reserved: 5_000_000, until: Instant::now() + Duration::from_secs(30) };
     let m = manifest(&w, false, 100_000, 2000);
-    let r = run_pack(&child(), m.as_bytes(), &other, 2, &l, unit, || None).unwrap();
+    let r = run_pack(&child(), m.as_bytes(), &other, 2, &l, unit, || None, |_| false).unwrap();
     assert_eq!((r.end, r.units), (End::NodeError, vec![Status::NotStarted; 2]));
-    assert!(run_pack(&child(), b"{}", &w, 2, &l, unit, || None).is_err());
-    assert!(run_pack(&child(), m.as_bytes(), &w, 2, &l, unit, || Some(End::OwnerActive)).is_err(), "the owner is here: nothing starts");
-    assert!(run_pack(&child(), m.as_bytes(), &w, 0, &l, unit, || None).is_err());
+    assert!(run_pack(&child(), b"{}", &w, 2, &l, unit, || None, |_| false).is_err());
+    assert!(run_pack(&child(), m.as_bytes(), &w, 2, &l, unit, || Some(End::OwnerActive), |_| false).is_err(), "the owner is here: nothing starts");
+    assert!(run_pack(&child(), m.as_bytes(), &w, 0, &l, unit, || None, |_| false).is_err());
     // started by hand, without the parent's pipes or with a wrong parent: refused before any work
     for args in [vec!["1", "5", "65536"], vec!["99999999", "5", "65536"], vec![], vec!["2", "5", "999999999999"]] {
         let s = std::process::Command::new(env!("CARGO_BIN_EXE_aegis-node-slot-child")).args(&args).stdin(std::process::Stdio::null()).output().unwrap();
@@ -134,7 +134,7 @@ fn a_run_becomes_a_body_the_pack_accepts() {
     let raw = serde_json::json!({"schema":PACK_SCHEMA,"issue_id":"i","lease_id":"l","program_sha256":hex(&sha256(&w)),"program_manifest_sha256":hex(&sha256(m.as_bytes())),"cpu_us_reserved":5_000_000,"expires_at_ms":1,"units":units}).to_string();
     let pack = Pack::parse(raw.as_bytes(), 512, false).unwrap();
     let l = Limits { cpu_us_reserved: pack.cpu_us_reserved, until: Instant::now() + Duration::from_secs(30) };
-    let r = run_pack(&child(), m.as_bytes(), &w, 3, &l, unit, || None).unwrap();
+    let r = run_pack(&child(), m.as_bytes(), &w, 3, &l, unit, || None, |_| false).unwrap();
     let text = body(&pack, raw.as_bytes(), &"a".repeat(64), r.end, r.cpu_us, &r.units).unwrap();
     assert!(text.contains(r#""end":"COMPLETE""#) && text.matches(r#""status":"done","output":"ok""#).count() == 3, "{text}");
 }

@@ -100,3 +100,9 @@ LEDGER's measurements on a busy server: unit 1 takes 93 to 247 ms in the interpr
 2. **FORGE:** do you accept the interpreter for v1 and the compiled file inside the package for Windows and Android?
 3. **FORGE:** is a partial bundle after OWNER_ACTIVE one accepted return for the finished units, or must the whole pack be repeated? I propose the first.
 4. **QUEST:** nothing yet. Your part starts from FORGE's bundle format.
+
+## 8. Giving way to the owner, Linux (decision 47770, FG-YIELD)
+
+- While a unit runs, `OwnerWatch` looks every 250 ms at the CPU use of all other programs. More than half of the processors twice in a row ends the child: `OWNER_ACTIVE`. The unit's own CPU time over the same interval is subtracted.
+- A unit that misses its 2 s wall limit with less than half of that time on a processor also ends as `OWNER_ACTIVE`: at idle priority only full use of the computer by others does that (measured: 0 of 40 units finished then, 60 of 60 with one processor free). With more CPU than that it is `TIME_UP`.
+- Not used yet: keyboard, mouse or an unlocked screen. Linux tells an ordinary program only an idle hint of the login session, and some desktops never set it; such a computer would then never work. To be decided with a person on a real desktop.

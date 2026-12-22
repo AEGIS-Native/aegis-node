@@ -12,6 +12,7 @@
 pub mod child;
 #[path = "../../fixed-worker/src/linux_confine.rs"]
 mod linux_confine;
+pub mod owner;
 mod parent;
 pub use parent::{run_pack, Limits, PackRun, UnitInput};
 
