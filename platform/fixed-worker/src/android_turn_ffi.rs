@@ -720,7 +720,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_non_staging_origin_and_paused_before_wire() {
+    fn refuses_unknown_origin_and_paused_before_wire() {
         let dir = Temp::new();
         let bad_origin = format!(
             r#"{{"origin":"https://evil.example","store_dir":"{}/store","native_dir":"/nonexistent","owner_id":"own_1","agent_id":"agt_1","node_id":"nod_1111111111111111","pinned_issue":null,"claim_key":"claim_key_1","consent_age_ms":1000,"status_age_ms":1000,"memory_bytes":16777216,"diagnostic_budget_cpu_us":4000000,"per_wake_cpu_us":2000000,"per_day_cpu_us":600000000,"day_start_ms":100,"day_end_ms":86400100,"consent_checked_at_ms":140,"consent_expires_at_ms":500}}"#,
@@ -758,6 +758,15 @@ mod tests {
         let rc3=unsafe{aegis_node_android_background_turn_v1(
             (&host as *const RefCell<MockHost>).cast_mut().cast(),Some(mock_cb),paused_req.as_ptr(),paused_req.len())};
         assert_eq!(rc3,TurnStage::Binding as i32);
+        assert_eq!(host.borrow().ops,vec![17,8]);
+        // The beta flavor's real Hub reaches the same stage as staging; it was
+        // refused at Request before 3209.
+        host.borrow_mut().ops.clear();
+        let live_req=paused_req.replace(STAGING_ORIGIN,"https://hub.aegishome.org");
+        assert_ne!(live_req,paused_req);
+        let rc4=unsafe{aegis_node_android_background_turn_v1(
+            (&host as *const RefCell<MockHost>).cast_mut().cast(),Some(mock_cb),live_req.as_ptr(),live_req.len())};
+        assert_eq!(rc4,TurnStage::Binding as i32);
         assert_eq!(host.borrow().ops,vec![17,8]);
     }
 
