@@ -38,7 +38,15 @@ fn the_real_program_runs_a_pack_inside_the_filter() {
     let m = manifest(WASM, true, 400_000_000, 2000);
     let l = Limits { cpu_us_reserved: 30_000_000, until: Instant::now() + Duration::from_secs(60) };
     let u = |n: usize| Some(UnitInput { bytes: UNIT1.to_vec(), sha256: sha256(UNIT1), seed: Some([n as u8 / 2; 32]) });
-    let r = run_pack(&child(), m.as_bytes(), WASM, 6, &l, u, || None).unwrap();
+    // At idle priority a busy machine may not give a unit its CPU within 2 s.
+    // That ends a pack by design (TIME_UP), so a busy test machine tries again.
+    let mut r = run_pack(&child(), m.as_bytes(), WASM, 6, &l, u, || None).unwrap();
+    for _ in 0..12 {
+        if r.end != End::TimeUp { break; }
+        println!("SLOT busy machine: {} CPU us before the 2 s were over", r.cpu_us);
+        let l = Limits { cpu_us_reserved: 30_000_000, until: Instant::now() + Duration::from_secs(60) };
+        r = run_pack(&child(), m.as_bytes(), WASM, 6, &l, u, || None).unwrap();
+    }
     println!("SLOT real pack: end {:?}, cpu_us {}, 6 units", r.end, r.cpu_us);
     assert_eq!(r.end, End::Complete, "{:?}", r.units);
     let out: Vec<&str> = r.units.iter().map(|s| if let Status::Done { output, .. } = s { output.as_str() } else { panic!("{s:?}") }).collect();

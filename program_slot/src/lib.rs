@@ -16,6 +16,8 @@ pub const ENGINE: &str = "wasmi";
 pub const ENGINE_VERSION: &str = "2.0.6";
 pub const MAX_MEMORY: usize = 64 << 20;
 pub const MAX_OUTPUT: usize = 1024;
+/// Function pointers of one program; S1 needs a few hundred.
+pub const MAX_TABLE: usize = 65_536;
 pub const MAX_RESUMES: u32 = 64;
 pub const MAX_UNIT: usize = 4 << 20;
 pub const MAX_PROGRAM: usize = 8 << 20;
@@ -172,6 +174,10 @@ impl Program {
         // Translate everything at load. Lazily, the first unit of a process
         // would pay fuel that later copies of the same unit do not.
         config.compilation_mode(CompilationMode::Eager);
+        // One memory of the manifest's size is all a program gets. What is left
+        // out here would let it take more, or give two honest computers
+        // different results: floating point has more than one valid NaN.
+        config.wasm_multi_memory(false).wasm_memory64(false).floats(false);
         let engine = Engine::new(&config);
         let module = Module::new(&engine, wasm).map_err(|_| LoadError::Program("invalid module"))?;
         // This is the sandbox: nothing is linked in, so nothing can be reached.
@@ -229,7 +235,7 @@ impl Program {
     }
 
     fn attempt(&self, input: &[u8], prior: &[u8], resumed: bool, r: &mut UnitResult) -> Attempt {
-        let limits: StoreLimits = StoreLimitsBuilder::new().memory_size(self.manifest.memory_bytes).build();
+        let limits: StoreLimits = StoreLimitsBuilder::new().memory_size(self.manifest.memory_bytes).memories(1).instances(1).tables(1).table_elements(MAX_TABLE).build();
         let mut store = Store::new(&self.engine, limits);
         store.limiter(|l| l);
         let budget = self.manifest.fuel_per_unit_max.saturating_sub(r.fuel);

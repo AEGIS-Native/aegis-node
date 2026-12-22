@@ -55,9 +55,11 @@ Input: one pack = many units, each with its own sha256, and one lease. Order:
 | Limit | v1 value | Enforced by |
 |---|---|---|
 | Memory | 64 MiB in the module; child total set per platform | runtime and OS |
+| What else a program can hold | one memory, one table of at most 65,536 entries, one instance; no second memory, no 64-bit memory | runtime |
+| Floating point | refused at load: two honest computers may give different bits for the same NaN | runtime |
 | Threads | 1 | no thread support in the runtime |
 | Output | 1024 bytes per unit | slot |
-| CPU per unit | manifest value, at most 1.0 s on one server core | fuel first, OS limit behind it |
+| CPU per unit | manifest value, at most 1.0 s on one server core | fuel first, the parent behind it: it reads the CPU clock of the child every 5 ms |
 | Wall per unit | manifest value, at most 2 s | parent |
 | CPU per pack | the reservation of the lease | OS job object or rlimit, plus the local ledger |
 

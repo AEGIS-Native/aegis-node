@@ -45,6 +45,8 @@ struct Io<'a> {
     stop: &'a mut dyn FnMut() -> Option<End>,
     until: Instant,
     cpu_us_stop: u64,
+    /// CPU at which the running unit has had its share.
+    unit_cpu_stop: u64,
 }
 impl Io<'_> {
     /// Asked at least every TICK while anything is pending.
@@ -54,7 +56,7 @@ impl Io<'_> {
         }
         match self.cpu_us() {
             None => Err(End::NodeError),
-            Some(used) if used >= self.cpu_us_stop || Instant::now() >= self.until.min(unit_end) => Err(End::TimeUp),
+            Some(used) if used >= self.cpu_us_stop.min(self.unit_cpu_stop) || Instant::now() >= self.until.min(unit_end) => Err(End::TimeUp),
             Some(_) => Ok(()),
         }
     }
@@ -175,7 +177,7 @@ pub fn run_pack(
             f < 0 || libc::fcntl(fd, libc::F_SETFL, f | libc::O_NONBLOCK) != 0
         }
     });
-    let mut io = Io { child, tx, rx, stop: &mut stop, until: limits.until, cpu_us_stop: limits.cpu_us_reserved - CPU_MARGIN_US };
+    let mut io = Io { child, tx, rx, stop: &mut stop, until: limits.until, cpu_us_stop: limits.cpu_us_reserved - CPU_MARGIN_US, unit_cpu_stop: u64::MAX };
     let mut units = Vec::with_capacity(count);
     let mut end = if blocking { Err(End::NodeError) } else { load(&mut io, manifest_raw, wasm) };
     let mut failed = 0;
@@ -193,7 +195,11 @@ pub fn run_pack(
             end = Err(End::NodeError);
             break;
         };
-        match io.unit(&u, Duration::from_millis(m.wall_ms_per_unit_max)) {
+        // Fuel ends a unit first. This is the net behind it (at most 1 s, decision 47770).
+        io.unit_cpu_stop = io.cpu_us().map_or(0, |used| used + m.cpu_us_per_unit_max);
+        let ran = io.unit(&u, Duration::from_millis(m.wall_ms_per_unit_max));
+        io.unit_cpu_stop = u64::MAX;
+        match ran {
             Ok(s) => {
                 failed = if matches!(s, Status::Failed { .. }) { failed + 1 } else { 0 };
                 units.push(s);
