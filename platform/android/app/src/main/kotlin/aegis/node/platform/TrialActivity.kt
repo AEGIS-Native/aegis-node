@@ -756,7 +756,7 @@ class TrialActivity : Activity() {
 
         connectBtn.setOnClickListener {
             hideKeyboard()
-            enrollFeedback.text = "Opening AEGIS Hub in your browser..."
+            enrollFeedback.text = "Asking AEGIS Hub, then opening your browser..."
             ioExecutor.execute {
                 val urlOrError = try {
                     fun openVault() = enrollmentStage(EnrollmentStage.SLOT_ACCESS) {
@@ -767,7 +767,12 @@ class TrialActivity : Activity() {
                         if (AndroidBackground.serviceActive) throw DevicePairingException("STOP_FIRST")
                         val record = enrollmentStage(EnrollmentStage.SLOT_ACCESS) { vault.readExisting() }
                         val known = try {
-                            AndroidConnectEnrollment(ConnectCodeParser.HUB_ORIGIN).hubKnowsThisPhone(JSONObject(String(record, Charsets.UTF_8)).getString("credential"))
+                            // The Hub can answer "no" to a good key during a short fault of its own: a "no" counts only twice,
+                            // some seconds apart (FORGE T2, 3c38430a). The keys are destroyed after it.
+                            val hub = AndroidConnectEnrollment(ConnectCodeParser.HUB_ORIGIN)
+                            val key = JSONObject(String(record, Charsets.UTF_8)).getString("credential")
+                            val first = hub.hubKnowsThisPhone(key)
+                            if (first != false) first else { Thread.sleep(5_000L); hub.hubKnowsThisPhone(key) }
                         } catch (e: java.io.IOException) {
                             throw DevicePairingException(DevicePairing.transportErrorCode(e) ?: "HUB_CHECK_FAILED")
                         } finally { record.fill(0) }
