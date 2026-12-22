@@ -3,6 +3,7 @@
 //! Contract: docs/program_slot_v1.md. This module only computes: no network,
 //! no files, no clock, no signature. The parent process owns the lease, the
 //! OS limits, the wall clock and the owner's stop; it ends this process.
+pub mod bundle;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use wasmi::{errors::ErrorKind, CompilationMode, Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, TrapCode, Val};

@@ -1,0 +1,23 @@
+[package]
+name = "aegis-node-linux-slot"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+aegis-node-program-slot = { path = "../../program_slot" }
+libc = "=0.2.186"
+
+[dev-dependencies]
+serde_json = "=1.0.149"
+wat = "1"
+
+[[bin]]
+name = "aegis-node-slot-child"
+path = "src/main.rs"
+
+[workspace]
+
+# The interpreter without optimisation is about 50 times slower.
+[profile.dev]
+opt-level = 2
