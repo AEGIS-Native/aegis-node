@@ -151,15 +151,23 @@ where T:SessionTransport,A:LocalAuthority,S:DeviceConsentSource,P:PlatformSafety
         session.max_age_ms_for_platform(),platform==Platform::Android,||cell.borrow_mut().now_ms(),
         |a,start,end|{
             provider_entered=true;
+            LAST_STOP.with(|c|c.set(stop_check::NONE));
             let mut safe=||{
                 let mut auth=cell.borrow_mut();
                 let current=auth.current_cpu_time(a);
                 let now=auth.now_ms();
-                now>=start&&now<end&&
-                    auth.observation_valid_until_ms().is_some_and(|until|now<until)&&
-                    current.is_some_and(|g|g.policy_revision==revision&&g.scope==a.scope&&
-                        g.required==a.reservation&&g.allowed&&g.expires_at_ms>now&&
-                        cpu_inputs(platform,p(g.owner_limit),Some(e),now).is_some())
+                // The same conditions in the same order; each only carries a label.
+                let why=if now<start{stop_check::CLOCK_BACK}else if now>=end{stop_check::DEADLINE}
+                    else if !auth.observation_valid_until_ms().is_some_and(|until|now<until){stop_check::OBSERVATION}
+                    else{match current{
+                        None=>stop_check::OWNER_OR_DEVICE,
+                        Some(g) if !(g.policy_revision==revision&&g.scope==a.scope&&
+                            g.required==a.reservation&&g.allowed&&g.expires_at_ms>now)=>stop_check::GRANT,
+                        Some(g) if cpu_inputs(platform,p(g.owner_limit),Some(e),now).is_none()=>stop_check::EVIDENCE,
+                        Some(_)=>stop_check::NONE,
+                    }};
+                if why!=stop_check::NONE{LAST_STOP.with(|c|if c.get()==stop_check::NONE{c.set(why)});}
+                why==stop_check::NONE
             };
             if !safe(){return CpuWorkerResult::ProvenStopped;}
             execute(a,start,end,&mut safe)
@@ -178,6 +186,15 @@ where T:SessionTransport,A:LocalAuthority,S:DeviceConsentSource,P:PlatformSafety
     // with separately refreshed authority. Never derive new retry keys here.
     Ok(result)
 }
+
+/// Closed label of the first check that ended the last job on this thread
+/// (0 = none). For the owner's status text only: never read to decide anything.
+pub mod stop_check{
+    pub const NONE:u8=0;pub const CLOCK_BACK:u8=1;pub const DEADLINE:u8=2;pub const OBSERVATION:u8=3;
+    pub const OWNER_OR_DEVICE:u8=4;pub const GRANT:u8=5;pub const EVIDENCE:u8=6;
+}
+thread_local!{static LAST_STOP:std::cell::Cell<u8>=const{std::cell::Cell::new(0)};}
+pub fn last_stop_check()->u8{LAST_STOP.with(|c|c.get())}
 
 /// Return the exact persisted personal-device candidate through the existing
 /// profiled Connect spool, using separately refreshed enrolled status and

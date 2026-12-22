@@ -574,8 +574,9 @@ class TrialActivity : Activity() {
                 hasNode || hasAgent -> DevicePairing.errorSentence("ALREADY_PAIRED")
                 else -> "Not connected yet"
             }
-            connectBtn.isEnabled = !DevicePairing.pairingBlocked(hasNode, hasAgent)
-            connectBtn.text = if (paired) "Connected to AEGIS Hub" else "Connect to AEGIS Hub"
+            // Paired: the button asks the Hub first; it starts a new pairing only when the Hub has removed this phone.
+            connectBtn.isEnabled = !isRunning || !DevicePairing.pairingBlocked(hasNode, hasAgent)
+            connectBtn.text = if (DevicePairing.pairingBlocked(hasNode, hasAgent)) "Connect again" else "Connect to AEGIS Hub"
             val vaultState = "Node vault: " + (if (hasNode) "enrolled" else "not enrolled") +
                 " | Agent key: " + (if (hasAgent) "sealed" else "absent")
             deviceStatusText.text = trialStatus(loaded, sample, paired, AndroidBackground.foregroundConfirmed, snap.state) + "\n" + vaultState
@@ -758,9 +759,23 @@ class TrialActivity : Activity() {
             enrollFeedback.text = "Opening AEGIS Hub in your browser..."
             ioExecutor.execute {
                 val urlOrError = try {
-                    val slotNodeId = enrollmentStage(EnrollmentStage.NODE_ID) { AndroidEnrollmentVault.loadOrCreateNodeId(this@TrialActivity) }
-                    val vault = enrollmentStage(EnrollmentStage.SLOT_ACCESS) { AndroidEnrollmentVault(this@TrialActivity, slotNodeId) }
-                    if (enrollmentStage(EnrollmentStage.SLOT_ACCESS) { DevicePairing.pairingBlocked(vault.hasExistingNode(), vault.hasAgentCredential()) }) throw DevicePairingException("ALREADY_PAIRED")
+                    fun openVault() = enrollmentStage(EnrollmentStage.SLOT_ACCESS) {
+                        AndroidEnrollmentVault(this@TrialActivity, enrollmentStage(EnrollmentStage.NODE_ID) { AndroidEnrollmentVault.loadOrCreateNodeId(this@TrialActivity) })
+                    }
+                    var vault = openVault()
+                    if (enrollmentStage(EnrollmentStage.SLOT_ACCESS) { DevicePairing.pairingBlocked(vault.hasExistingNode(), vault.hasAgentCredential()) }) {
+                        if (AndroidBackground.serviceActive) throw DevicePairingException("STOP_FIRST")
+                        val record = enrollmentStage(EnrollmentStage.SLOT_ACCESS) { vault.readExisting() }
+                        val known = try {
+                            AndroidConnectEnrollment(ConnectCodeParser.HUB_ORIGIN).hubKnowsThisPhone(JSONObject(String(record, Charsets.UTF_8)).getString("credential"))
+                        } catch (e: java.io.IOException) {
+                            throw DevicePairingException(DevicePairing.transportErrorCode(e) ?: "HUB_CHECK_FAILED")
+                        } finally { record.fill(0) }
+                        if (known == true) throw DevicePairingException("ALREADY_PAIRED")
+                        if (known == null) throw DevicePairingException("HUB_CHECK_FAILED")
+                        enrollmentStage(EnrollmentStage.SLOT_ACCESS) { vault.retireDisconnected() }
+                        vault = openVault()
+                    }
                     val pub = enrollmentStage(EnrollmentStage.EXISTING_KEY) { vault.ensureDevicePublicKey() }
                     val pkce = DevicePairing.generatePkceRequest(
                         origin = ConnectCodeParser.HUB_ORIGIN,

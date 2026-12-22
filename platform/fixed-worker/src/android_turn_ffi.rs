@@ -2,7 +2,7 @@
 //! (`probe_fixed_worker` + `execute_personal_fixed_held` + `wait4`),
 //! decision 29042 `CpuSupply::OwnerAllocated`, fail-closed device open/create,
 //! and original receipt recovery.
-use crate::{artifact, execute_personal_fixed_held_diagnosed, probe_fixed_worker_diagnosed, FixedWorkerProbe, ProbeOutcome, ProbeFailure, ANDROID_FIXED_QUALIFIED_CPU_US};
+use crate::{artifact, execute_personal_fixed_held_diagnosed, probe_fixed_worker_diagnosed, FixedWorkerProbe, ProbeOutcome, ProbeDiagnostic, ProbeFailure, ANDROID_FIXED_QUALIFIED_CPU_US};
 use aegis_node_connect_adapter::{
     android_turn_wire::{make_consent, recover_binding, Call, Host, HostLocal, HostSafety, TurnRequest},
     node_enrollment::{EnrollmentBinding, StatusEvidence},
@@ -250,6 +250,7 @@ fn execute_and_dispatch(
     let exec_now = host.clock_ms();
     let exec_evidence = probe.android_evidence(native_dir, r.memory_bytes, required_cpu_us, supply, exec_now);
     let mut execution_detail=personal_execution::PersonalExecutionStage::Other;
+    let mut failure=ProbeDiagnostic::new();
     let progress = match execute_personal_fixed_held_diagnosed(
         session,
         device,
@@ -267,6 +268,7 @@ fn execute_and_dispatch(
         r.memory_bytes,
         || host_duty(host),
         &mut execution_detail,
+        &mut failure,
     ) {
         Ok(p) => p,
         Err(_) => {
@@ -281,6 +283,9 @@ fn execute_and_dispatch(
         CpuProgress::Interrupted=>{
             // Supervisor persisted exact stop/reap (or proven no launch).
             // No candidate, return or new mutation. Keep original debit.
+            // Say why: a job that ends early with no reason cannot be fixed.
+            let w=failure.wire(false);
+            let _=host.op(22,&[w[0],w[1],w[2],w[3],w[4],personal_execution::last_stop_check()],0);
             probe.invalidate();return Ok(2);
         },
         _=>{

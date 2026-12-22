@@ -396,7 +396,11 @@ internal object DevicePairing {
         "HUB_TIMEOUT" ->
             "AEGIS Hub did not answer in time. Check your connection and tap Connect again."
         "ALREADY_PAIRED" ->
-            "This phone is already connected, or only partly connected. Disconnect it in AEGIS Hub before connecting again."
+            "This phone is still connected. To connect it again, first remove it in AEGIS Hub, then tap Connect again."
+        "STOP_FIRST" ->
+            "Tap Stop first, then Connect again."
+        "HUB_CHECK_FAILED" ->
+            "AEGIS Hub did not confirm the state of this phone. Nothing was changed. Please try again."
         else ->
             "Device pairing could not be completed. Please try again."
     }
@@ -412,6 +416,17 @@ internal object DevicePairing {
     /** The 15 s exchange deadline: no time left means the Hub did not answer in time. */
     fun deadlineMs(remainingMs: Long): Int =
         if (remainingMs in 1L..15000L) remainingMs.toInt() else throw DevicePairingException("HUB_TIMEOUT")
+
+    /** What the Hub says about this phone's own key. true = still connected, false = the Hub refuses the key or
+     * names the device as removed, null = no clear answer. Only `false` may retire the local records: a timeout,
+     * a proxy page or a server error never does (ATLAS MAIL-54D958B0). */
+    fun hubKnowsThisPhone(http: Int, ourSchema: Boolean, status: String, errorCode: String, node: String, key: String): Boolean? = when {
+        !ourSchema -> null
+        http in 200..299 && status == "OK" && node == "active" && key == "ACTIVE" -> true
+        http in 200..299 && status == "OK" && (node == "revoked" || key == "REVOKED" || key == "EXPIRED") -> false
+        http == 401 && errorCode == "UNAUTHENTICATED_CLAIM" -> false
+        else -> null
+    }
 
     /** Connect is blocked when any local pairing record exists, so the screen and the Connect guard always agree. */
     fun pairingBlocked(hasNode: Boolean, hasAgent: Boolean): Boolean = hasNode || hasAgent

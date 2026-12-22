@@ -544,7 +544,7 @@ where T:aegis_node_connect_adapter::session_transport::SessionTransport,
     P:aegis_node_connect_adapter::platform_consent::PlatformSafetySource{
     let mut stage=aegis_node_connect_adapter::personal_execution::PersonalExecutionStage::Other;
     execute_personal_fixed_held_diagnosed(session,device,key,a,binding,status,local,consent,safety,
-        consent_age_ms,status_age_ms,evidence,native_dir,memory_bytes,duty,&mut stage)
+        consent_age_ms,status_age_ms,evidence,native_dir,memory_bytes,duty,&mut stage,&mut ProbeDiagnostic::new())
 }
 #[cfg(any(target_os="linux",target_os="android"))]
 pub fn execute_personal_fixed_held_diagnosed<T,A,S,P>(
@@ -556,6 +556,7 @@ pub fn execute_personal_fixed_held_diagnosed<T,A,S,P>(
     evidence:Option<aegis_node_connect_adapter::personal_cpu::CpuWorkerEvidence>,
     native_dir:&Path,memory_bytes:u64,duty:impl FnMut()->u8,
     stage:&mut aegis_node_connect_adapter::personal_execution::PersonalExecutionStage,
+    failure:&mut ProbeDiagnostic,
 )->Result<CpuProgress,aegis_node_connect_adapter::BridgeError>
 where T:aegis_node_connect_adapter::session_transport::SessionTransport,
     A:aegis_node_connect_adapter::LocalAuthority,
@@ -569,7 +570,9 @@ where T:aegis_node_connect_adapter::session_transport::SessionTransport,
         consent_age_ms,status_age_ms,evidence,stage,
         |attempt,now,deadline,safe|{
             if attempt.reservation.ai_tokens!=0{return CpuWorkerResult::ProvenStopped;}
-            run_bounded_inner(native_dir,attempt.reservation.compute_units,now,deadline,memory_bytes,safe,Some(duty)).0
+            // Phase 4 = the real job, not a probe. Its reason is shown to the owner.
+            failure.phase=4;
+            run_bounded_diagnosed(native_dir,attempt.reservation.compute_units,now,deadline,memory_bytes,safe,Some(duty),failure).0
         })
 }
 

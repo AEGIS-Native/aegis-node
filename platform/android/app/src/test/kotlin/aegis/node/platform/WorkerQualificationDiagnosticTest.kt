@@ -24,4 +24,12 @@ class WorkerQualificationDiagnosticTest {
         assertNull(WorkerQualificationDiagnostic.parse(18,0))
         assertNull(WorkerQualificationDiagnostic.parse(1,2))
     }
+
+    @Test fun aJobThatEndsEarlySaysWhy() {
+        assertEquals("The job stopped early: the time for this job ended",
+            WorkerQualificationDiagnostic.parse(10,0,4,2,9,2)!!.text())
+        assertEquals("The job stopped early: child exit or workload mismatch (exit 24)",
+            WorkerQualificationDiagnostic.parse(7,0,4,1,24,0)!!.text())
+        assertNull(WorkerQualificationDiagnostic.parse(7,0,4,1,24,7))
+    }
 }

@@ -420,7 +420,7 @@ internal object AndroidNativeTurn {
             var lastSample = sample
             var lastSampleAt = android.os.SystemClock.elapsedRealtime()
             fun permitted(): Boolean {
-                return if (stop.get() || AndroidBackground.current(c) != policy) false
+                return if (stop.get() || AndroidBackground.current(c) != policy) { android.util.Log.i("AegisNode","not permitted: stopped or limits changed"); false }
                 else {
                     val tick = android.os.SystemClock.elapsedRealtime()
                     if (tick < lastSampleAt || tick - lastSampleAt >= 250) {
@@ -429,7 +429,8 @@ internal object AndroidNativeTurn {
                         if (fresh != null) lastSample = fresh
                         else lastSample = lastSample.copy(thermalSafe = false, thermalMode = ThermalMode.UNAVAILABLE, thermalDuty = 0)
                     }
-                    policy.permits(lastSample, System.currentTimeMillis())
+                    policy.permits(lastSample, System.currentTimeMillis()).also { if (!it) android.util.Log.i("AegisNode",
+                        "not permitted: age=${System.currentTimeMillis()-lastSample.observedAtMs} thermal=${lastSample.thermalMode}/${lastSample.thermalDuty}/${lastSample.thermalSafe}") }
                 }
             }
             val host = AndroidEnrollmentHost(vault, transport, thermalDuty = {
@@ -511,7 +512,7 @@ internal object AndroidNativeTurn {
                     // Exact proven stop, not a lost or ambiguous mutation.
                     // Rust still fences the original unexpired lease/debit.
                     AndroidBackground.updateTurnState(c,policy,stop,NodeUiState.WAITING,
-                        blockedReason=host.eligibilityReasons.takeIf{it.isNotEmpty()}?.joinToString("; "))
+                        blockedReason=(listOfNotNull(host.workerDiagnostic?.takeIf{it.phase==4}?.text())+host.eligibilityReasons).takeIf{it.isNotEmpty()}?.joinToString("; "))
                     NativeTurnOutcome.IDLE
                 }
                 -18 -> {

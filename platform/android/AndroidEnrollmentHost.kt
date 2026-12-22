@@ -227,9 +227,11 @@ internal class AndroidEnrollmentHost(
             byteArrayOf()
         }
         22 -> {
-            check(backgroundActive && data.size==5)
+            // The sixth byte names the check that ended the real job (phase 4).
+            check(backgroundActive && (data.size==5 || data.size==6))
             workerDiagnostic=WorkerQualificationDiagnostic.parse(data[0].toInt() and 255,data[1].toInt() and 255,
-                data[2].toInt() and 255,data[3].toInt() and 255,data[4].toInt() and 255)
+                data[2].toInt() and 255,data[3].toInt() and 255,data[4].toInt() and 255,
+                if (data.size==6) data[5].toInt() and 255 else 0)
             check(workerDiagnostic!=null)
             byteArrayOf()
         }

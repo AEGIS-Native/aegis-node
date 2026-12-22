@@ -2,7 +2,7 @@ package aegis.node.platform
 
 /** Closed native diagnostic codes, never remote/exception text. */
 internal data class WorkerQualificationDiagnostic(val reason:String,val uncertain:Boolean,
-    val phase:Int=0,val waitKind:Int=0,val waitValue:Int=0) {
+    val phase:Int=0,val waitKind:Int=0,val waitValue:Int=0,val stopCheck:Int=0) {
     companion object {
         private val reasons=listOf("unknown","not extracted / missing worker","unsafe worker path or mode",
             "exec denied","exec format unsupported","process limit / parent protection",
@@ -10,15 +10,19 @@ internal data class WorkerQualificationDiagnostic(val reason:String,val uncertai
             "stop proof failed","worker identity / evidence changed","local safety",
             "clock / observation expired","diagnostic budget","child outcome uncertain",
             "resident memory limit exceeded","resident memory measurement unavailable")
-        fun parse(code:Int,uncertainty:Int,phase:Int=0,waitKind:Int=0,waitValue:Int=0):WorkerQualificationDiagnostic? =
-            if(code in 1..reasons.size && uncertainty in 0..1 && phase in 0..3 &&
+        private val stops=listOf("","the phone clock moved back","the time for this job ended","the last safety reading is too old",
+            "the phone or its owner's limits do not allow work right now","the permission for this job ended","the CPU check is too old")
+        fun parse(code:Int,uncertainty:Int,phase:Int=0,waitKind:Int=0,waitValue:Int=0,stopCheck:Int=0):WorkerQualificationDiagnostic? =
+            if(code in 1..reasons.size && uncertainty in 0..1 && phase in 0..4 && stopCheck in stops.indices &&
                 ((waitKind==0 && waitValue==0) ||
-                 (phase in 1..2 && waitKind==1 && waitValue in 0..255) ||
-                 (phase in 1..2 && waitKind==2 && waitValue in 1..127)))
-                WorkerQualificationDiagnostic(reasons[code-1],uncertainty==1 || code==15,phase,waitKind,waitValue)
+                 ((phase in 1..2 || phase==4) && waitKind==1 && waitValue in 0..255) ||
+                 ((phase in 1..2 || phase==4) && waitKind==2 && waitValue in 1..127)))
+                WorkerQualificationDiagnostic(reasons[code-1],uncertainty==1 || code==15,phase,waitKind,waitValue,stopCheck)
             else null
     }
     fun text():String {
+        if(phase==4) return "The job stopped early: "+(if(stopCheck!=0) stops[stopCheck] else reason+
+            when(waitKind){1->" (exit $waitValue)";2->" (signal $waitValue)";else->""})
         val phaseText=when(phase){1->" [completion probe]";2->" [stop/reap probe]";3->" [evidence check]";else->""}
         val waitText=when(waitKind){1->"; child exit $waitValue";2->"; child signal $waitValue";else->""}
         return "Worker qualification: $reason$phaseText$waitText"+if(uncertain)"; reconciliation required" else ""

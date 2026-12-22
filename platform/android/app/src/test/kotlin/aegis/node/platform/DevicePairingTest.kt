@@ -259,7 +259,7 @@ class DevicePairingTest {
         assertEquals("The return link did not match this AEGIS Hub.", DevicePairing.errorSentence("RETURN_URI_INVALID"))
         assertEquals("No internet connection. Connect to Wi-Fi or mobile data and tap Connect again.", DevicePairing.errorSentence("NETWORK_UNAVAILABLE"))
         assertEquals("AEGIS Hub did not answer in time. Check your connection and tap Connect again.", DevicePairing.errorSentence("HUB_TIMEOUT"))
-        assertEquals("This phone is already connected, or only partly connected. Disconnect it in AEGIS Hub before connecting again.", DevicePairing.errorSentence("ALREADY_PAIRED"))
+        assertEquals("This phone is still connected. To connect it again, first remove it in AEGIS Hub, then tap Connect again.", DevicePairing.errorSentence("ALREADY_PAIRED"))
     }
 
     @Test
@@ -404,5 +404,20 @@ class DevicePairingTest {
         )) {
             try { bad(); fail("must refuse") } catch (e: DevicePairingException) { assertEquals("SOFT_KEY_REFUSED", e.code) }
         }
+    }
+
+    /** Only a clear "no" from the Hub itself may end the local pairing. */
+    @Test
+    fun onlyTheHubEndsAPairing() {
+        fun ask(http: Int, schema: Boolean = true, status: String = "", code: String = "", node: String = "", key: String = "") =
+            DevicePairing.hubKnowsThisPhone(http, schema, status, code, node, key)
+        assertEquals(true, ask(200, status = "OK", node = "active", key = "ACTIVE"))
+        assertEquals(false, ask(401, status = "ERROR", code = "UNAUTHENTICATED_CLAIM"))
+        assertEquals(false, ask(200, status = "OK", node = "revoked", key = "REVOKED"))
+        assertEquals(null, ask(401, schema = false, code = "UNAUTHENTICATED_CLAIM"))
+        assertEquals(null, ask(401, status = "ERROR", code = "OTHER"))
+        assertEquals(null, ask(403, status = "ERROR", code = "UNAUTHENTICATED_CLAIM"))
+        assertEquals(null, ask(500)); assertEquals(null, ask(200)); assertEquals(null, ask(503, schema = false))
+        assertEquals(null, ask(200, status = "OK", node = "active", key = "SOMETHING_NEW"))
     }
 }

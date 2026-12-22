@@ -87,6 +87,20 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
         }
     }
 
+    /** One read-only question with this phone's own key: does the Hub still know it? See DevicePairing.hubKnowsThisPhone. */
+    fun hubKnowsThisPhone(credential: String): Boolean? {
+        require(credential.matches(Regex("aaw_nod_[0-9a-f]{12}_[0-9a-f]{48}")))
+        val bytes = JSONObject().put("schema_version", "aegis.hearthwork.v0").put("request_id", "req_" + UUID.randomUUID())
+            .put("idempotency_key", JSONObject.NULL).put("expected_revision", JSONObject.NULL)
+            .put("capability_requirements", JSONArray()).put("payload", JSONObject()).toString().toByteArray(Charsets.UTF_8)
+        val (http, out) = postHttpsRaw("$origin/api/v2/hw/identity.node.status", credential, bytes, allowError = true, contentType = "application/json")
+        val v = try { JSONObject(out.toString(Charsets.UTF_8)) } catch (_: Exception) { return null }
+        val d = v.optJSONObject("data")
+        return DevicePairing.hubKnowsThisPhone(http, v.optString("schema_version") == "aegis.hearthwork.v0", v.optString("status"),
+            v.optJSONObject("error")?.optString("code") ?: "", d?.optJSONObject("node")?.optString("status") ?: "",
+            d?.optJSONObject("credential_record")?.optString("status") ?: "")
+    }
+
     /** Use only the existing NODE credential and capacity verb. The
      * reported quantity is advisory, never a new local or remote grant. */
     override fun reportCapacity(frame: AndroidCapacityFrame, credential: String) {
