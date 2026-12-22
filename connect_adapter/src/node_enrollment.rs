@@ -4,6 +4,7 @@
 //! This is NOT a transport, signature verifier, keychain implementation, or
 //! proof that Hub has verified possession of the device's private key.
 use super::device_authority::DeviceIdentity;
+use super::node_qualification::JobPermission;
 use aegis_node_core::admission::JSON_SAFE_MAX;
 use serde::Deserialize;
 
@@ -55,7 +56,7 @@ fn required_nullable<'de,D:serde::Deserializer<'de>,T:Deserialize<'de>>(d:D)->Re
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StatusData{node:Node,credential_record:Record}
+struct StatusData{node:Node,credential_record:Record,#[serde(default)] job_permission:Option<JobPermission>}
 /// Observation only: this does not create a mission grant or prove local
 /// delegation. The existing LocalAuthority must still check current consent.
 #[derive(Debug,Clone,PartialEq,Eq)]
@@ -66,6 +67,15 @@ pub struct StatusEvidence{pub checked_at_ms:u64,pub expires_at_ms:u64}
 /// existing bounded check cadence; this function performs no network call.
 pub fn validate_status(raw_data:&[u8],binding:&EnrollmentBinding,request_started_ms:u64,
     received_ms:u64,max_roundtrip_ms:u64)->Result<StatusEvidence,EnrollmentError>{
+    validate_status_with_permission(raw_data,binding,request_started_ms,received_ms,max_roundtrip_ms,None)
+        .map(|(status,_)|status)
+}
+/// One parse of the existing authenticated status. `asked_build` is the build
+/// this node named in its request: only then may the reply carry
+/// `job_permission`, and only for that build. No cache, grant or activation.
+pub fn validate_status_with_permission(raw_data:&[u8],binding:&EnrollmentBinding,request_started_ms:u64,
+    received_ms:u64,max_roundtrip_ms:u64,asked_build:Option<&str>)
+    ->Result<(StatusEvidence,Option<JobPermission>),EnrollmentError>{
     let deny=EnrollmentError::Invalid;
     if raw_data.len()>16384||request_started_ms==0||received_ms<request_started_ms||
         received_ms>JSON_SAFE_MAX||max_roundtrip_ms==0||max_roundtrip_ms>60_000||
@@ -89,7 +99,9 @@ pub fn validate_status(raw_data:&[u8],binding:&EnrollmentBinding,request_started
     if tail.len()!=12||!tail.bytes().all(lower_hex){return Err(deny);}
     // Age starts at request initiation, not at completion. A slow response
     // cannot extend the freshness window.
-    Ok(StatusEvidence{checked_at_ms:request_started_ms,expires_at_ms:r.expires_at})
+    let permission=d.job_permission;
+    if permission.as_ref().is_some_and(|p|asked_build.is_none_or(|b|p.build_manifest_sha256!=b)){return Err(deny);}
+    Ok((StatusEvidence{checked_at_ms:request_started_ms,expires_at_ms:r.expires_at},permission))
 }
 pub use aegis_node_core::hub_binding::HUB_CLOCK_AHEAD_MS;
 pub(super) fn id(s:&str,prefix:&str)->bool{
@@ -133,11 +145,31 @@ fn accept_classified<S:EnrollmentStore>(
 )->Result<EnrollmentBinding,(EnrollmentError,u8)>{
     use accept_check as c;
     let deny=|k:u8|Err((EnrollmentError::Invalid,k));
+    if proof.public_key_fingerprint!=expected.public_key_fingerprint||
+        proof.issued_at_ms==0||proof.issued_at_ms>now_ms||
+        now_ms-proof.issued_at_ms>300_000{return deny(c::PRECONDITION);}
+    let (binding,bearer)=validate_initial_record(raw_data,expected,&proof.public_key_b64,platform,now_ms,Some(proof.issued_at_ms))?;
+    store.store_new(&binding,&bearer).map_err(|_|(EnrollmentError::Store,c::STORE))?;
+    Ok(binding)
+}
+// Read-only inspection of a previously sealed initial enrollment receipt.
+// This is NOT a fresh enrollment proof, authenticated status, or work grant.
+// Caller must verify the actual current key and independently pin the origin,
+// owner and agent; fresh remote status is still required for execution.
+#[cfg(any(windows,test))]
+pub(crate) fn inspect_saved_enrollment(raw_data:&[u8],expected:&DeviceIdentity,public_key_b64:&str,
+    platform:Platform,now_ms:u64)->Result<EnrollmentBinding,EnrollmentError>{
+    validate_initial_record(raw_data,expected,public_key_b64,platform,now_ms,None).map(|(binding,_)|binding).map_err(|(e,_)|e)
+}
+// `signed_at_ms` is known only for a fresh reply: its record may not be older
+// than the request that this device signed.
+fn validate_initial_record(raw_data:&[u8],expected:&DeviceIdentity,public_key_b64:&str,
+    platform:Platform,now_ms:u64,signed_at_ms:Option<u64>)->Result<(EnrollmentBinding,String),(EnrollmentError,u8)>{
+    use accept_check as c;
+    let deny=|k:u8|Err((EnrollmentError::Invalid,k));
     if raw_data.len()>16384||now_ms==0||now_ms>JSON_SAFE_MAX||
         expected.key_generation!=1||expected.public_key_fingerprint==[0;32]||
-        proof.public_key_fingerprint!=expected.public_key_fingerprint||
-        proof.public_key_b64.len()!=44||proof.issued_at_ms==0||proof.issued_at_ms>now_ms||
-        now_ms-proof.issued_at_ms>300_000||
+        public_key_b64.len()!=44||
         !id(&expected.owner,"own_")||!id(&expected.node,"nod_")||
         expected.agent.as_ref().is_some_and(|a|!id(a,"agt_"))||
         !expected.origin.starts_with("https://")||expected.origin.len()>256{return deny(c::PRECONDITION);}
@@ -154,7 +186,7 @@ fn accept_classified<S:EnrollmentStore>(
     if n.node_id!=expected.node||r.node_id!=expected.node{return deny(c::NODE_ID);}
     if n.agent_id!=expected.agent||r.agent_id!=expected.agent{return deny(c::AGENT);}
     if n.platform!=platform.wire(){return deny(c::PLATFORM);}
-    if n.public_key_b64!=proof.public_key_b64||r.public_key_b64!=proof.public_key_b64{return deny(c::PUBLIC_KEY);}
+    if n.public_key_b64!=public_key_b64||r.public_key_b64!=public_key_b64{return deny(c::PUBLIC_KEY);}
     if n.public_fingerprint!=fp||r.public_fingerprint!=fp{return deny(c::FINGERPRINT);}
     if n.key_generation!=1||r.key_generation!=1{return deny(c::KEY_GENERATION);}
     if n.status!="active"||r.status!="ACTIVE"{return deny(c::STATUS);}
@@ -165,7 +197,7 @@ fn accept_classified<S:EnrollmentStore>(
     // Hub time vs device time: allow the Hub clock to run ahead by a bounded
     // amount, and never accept a record stamped before this request was signed.
     if r.issued_at==0||r.issued_at>now_ms.saturating_add(HUB_CLOCK_AHEAD_MS)||
-        r.issued_at.saturating_add(HUB_CLOCK_AHEAD_MS)<proof.issued_at_ms{return deny(c::ISSUED_AT);}
+        signed_at_ms.is_some_and(|t|r.issued_at.saturating_add(HUB_CLOCK_AHEAD_MS)<t){return deny(c::ISSUED_AT);}
     if n.created_at!=r.issued_at||n.updated_at!=r.issued_at{return deny(c::CREATED_UPDATED);}
     if r.expires_at<=now_ms||r.expires_at>JSON_SAFE_MAX{return deny(c::EXPIRES_AT);}
     // Wire shape from Hub: prefix + 12 lowercase hex + '_' + 48 lowercase hex.
@@ -175,9 +207,8 @@ fn accept_classified<S:EnrollmentStore>(
     let Some(body)=d.credential.strip_prefix(&r.key_prefix).and_then(|s|s.strip_prefix('_')) else{return deny(c::CREDENTIAL_SHAPE)};
     if body.len()!=48||!body.bytes().all(lower_hex){return deny(c::CREDENTIAL_SHAPE);}
     let binding=EnrollmentBinding{identity:expected.clone(),platform,credential_id:n.credential_id.clone(),
-        public_key_b64:proof.public_key_b64.clone(),expires_at_ms:r.expires_at};
-    store.store_new(&binding,&d.credential).map_err(|_|(EnrollmentError::Store,c::STORE))?;
-    Ok(binding)
+        public_key_b64:public_key_b64.to_owned(),expires_at_ms:r.expires_at};
+    Ok((binding,d.credential))
 }
 
 #[cfg(test)]
@@ -314,6 +345,27 @@ mod tests{
         assert!(validate_status(status.to_string().as_bytes(),&b,110,170,60).is_err());
         assert!(validate_status(status.to_string().as_bytes(),&b,110,109,60).is_err());
         assert!(validate_status(status.to_string().as_bytes(),&b,199,200,60).is_err());
+    }
+    #[test]
+    fn job_permission_is_read_only_when_this_build_was_asked(){
+        let(x,v)=fixture();let mut s=Store::default();
+        let b=accept(&x,&v,&mut s).unwrap();
+        let status=json!({"node":v["node"],"credential_record":v["credential_record"]});
+        let raw=|v:&Value|v.to_string().into_bytes();
+        let build="a".repeat(64);
+        let perm=json!({"build_manifest_sha256":build,"allowed":true,"reason":"NONE",
+            "policy_seq":3,"qualification_max_age_ms":2592000000u64,"checked_at_ms":110});
+        let (e,p)=validate_status_with_permission(&raw(&status),&b,110,111,60,Some(build.as_str())).unwrap();
+        assert_eq!((e,p),(StatusEvidence{checked_at_ms:110,expires_at_ms:200},None),"asked, none sent");
+        let mut w=status.clone();w["job_permission"]=perm.clone();
+        let (e,p)=validate_status_with_permission(&raw(&w),&b,110,111,60,Some(build.as_str())).unwrap();
+        assert_eq!((e,p.map(|p|p.allowed)),(StatusEvidence{checked_at_ms:110,expires_at_ms:200},Some(true)));
+        assert!(validate_status_with_permission(&raw(&w),&b,110,111,60,None).is_err(),"not asked: refused");
+        assert!(validate_status(&raw(&w),&b,110,111,60).is_err(),"plain status refuses it too");
+        let other="c".repeat(64);
+        assert!(validate_status_with_permission(&raw(&w),&b,110,111,60,Some(other.as_str())).is_err(),"another build");
+        let mut old=w.clone();old["node"]["activation"]=json!({});
+        assert!(validate_status_with_permission(&raw(&old),&b,110,111,60,Some(build.as_str())).is_err(),"the old record is gone");
     }
     #[test]
     fn status_refuses_changed_revoked_or_incomplete_device(){

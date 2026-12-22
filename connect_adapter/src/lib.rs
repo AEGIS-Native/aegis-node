@@ -7,6 +7,7 @@ use aegis_node_core::{Attempt,admission::AdmissionGrant};
 pub mod device_authority;
 pub mod node_enrollment;
 pub mod node_pop;
+pub mod node_qualification;
 pub mod storage_settings;
 pub mod platform_consent;
 pub mod native_device_crypto;
