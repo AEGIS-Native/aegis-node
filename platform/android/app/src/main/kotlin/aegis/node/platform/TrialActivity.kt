@@ -203,6 +203,13 @@ class TrialActivity : Activity() {
         val refreshBtn = Button(this).apply {
             text = "Refresh local status"
         }
+        if (BuildConfig.SCOPE_NOTICE.isNotEmpty()) statusCard.addView(TextView(this).apply {
+            text = BuildConfig.SCOPE_NOTICE
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#132238"))
+            setPadding(0, 0, 0, dp(8))
+        })
         statusCard.addView(stateBadge)
         statusCard.addView(wakeSummary)
         statusCard.addView(countersText)

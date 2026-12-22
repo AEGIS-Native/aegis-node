@@ -53,6 +53,7 @@ android {
             versionName = "0.1.0-trial-$trialSourceLabel"
             buildConfigField("String", "HUB_ORIGIN", "\"https://ai-agent-world-staging.tradefabric-ops.workers.dev\"")
             buildConfigField("String", "HUB_LABEL", "\"Staging\"")
+            buildConfigField("String", "SCOPE_NOTICE", "\"\"")
             manifestPlaceholders["appLabel"] = "AEGIS Node — Trial"
             manifestPlaceholders["callbackHost"] = "ai-agent-world-staging.tradefabric-ops.workers.dev"
         }
@@ -62,6 +63,8 @@ android {
             versionName = "0.1.0-beta-$trialSourceLabel"
             buildConfigField("String", "HUB_ORIGIN", "\"https://hub.aegishome.org\"")
             buildConfigField("String", "HUB_LABEL", "\"Hub\"")
+            // Shown first in the status card; empty it when the beta runs its first real job (ATLAS MAIL-AF3008BB).
+            buildConfigField("String", "SCOPE_NOTICE", "\"This beta connects your phone to AEGIS Hub. It does not run jobs yet.\"")
             manifestPlaceholders["appLabel"] = "AEGIS Node Beta"
             manifestPlaceholders["callbackHost"] = "hub.aegishome.org"
         }

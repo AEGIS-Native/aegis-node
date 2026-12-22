@@ -17,6 +17,14 @@ class FlavorOriginBindingTest {
 
     private fun q(s: String): String = URLEncoder.encode(s, Charsets.UTF_8.name())
 
+    /** ATLAS MAIL-AF3008BB: until the beta runs a real job, it says so. */
+    @Test
+    fun betaSaysItDoesNotRunJobsYet() {
+        val expected = if (BuildConfig.FLAVOR == "beta")
+            "This beta connects your phone to AEGIS Hub. It does not run jobs yet." else ""
+        assertEquals(expected, BuildConfig.SCOPE_NOTICE)
+    }
+
     /** ATLAS MAIL-9ECCD0F7: beta talks only to the real Hub, trial only to
      * staging. The transport every read, claim and return goes through cannot
      * even be built for another address. */
