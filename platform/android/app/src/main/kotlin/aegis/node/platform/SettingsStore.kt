@@ -11,6 +11,8 @@ internal class SettingsStore(context: Context) {
 
     fun setupConfirmed(): Boolean = appPrefs.getBoolean(KEY_SETUP_CONFIRMED, false)
 
+    fun startAfterRestart(): Boolean = appPrefs.getBoolean(KEY_START_AGAIN, false)
+
     fun setSetupConfirmed(confirmed: Boolean) {
         appPrefs.edit().putBoolean(KEY_SETUP_CONFIRMED, confirmed).apply()
     }
@@ -45,7 +47,8 @@ internal class SettingsStore(context: Context) {
                 } else null,
                 allowPowerSaver = if (appPrefs.contains(KEY_ALLOW_POWER_SAVER)) {
                     appPrefs.getBoolean(KEY_ALLOW_POWER_SAVER, false)
-                } else null
+                } else null,
+                startAfterRestart = startAfterRestart()
             )
         }
         return OwnerSavedLimits(
@@ -77,6 +80,7 @@ internal class SettingsStore(context: Context) {
             .putBoolean(KEY_CPU_CAP, draft.cpuCap)
             .putInt(KEY_CPU_MINUTES, draft.cpuMinutes)
             .putBoolean(KEY_ALLOW_POWER_SAVER, draft.allowPowerSaver)
+            .putBoolean(KEY_START_AGAIN, draft.startAfterRestart)
             .putBoolean(KEY_SETUP_CONFIRMED, setupConfirmed)
             .apply()
     }
@@ -92,6 +96,7 @@ internal class SettingsStore(context: Context) {
         private const val KEY_MEMORY_MIB = "memory_mib"
         private const val KEY_CPU_CAP = "cpu_cap"
         private const val KEY_CPU_MINUTES = "cpu_minutes"
+        private const val KEY_START_AGAIN = "start_after_restart"
         private const val KEY_ALLOW_POWER_SAVER = "allow_power_saver"
     }
 }

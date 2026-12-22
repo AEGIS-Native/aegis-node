@@ -720,6 +720,7 @@ class TrialActivity : Activity() {
         outState.putBoolean(KEY_DRAFT_CPU_CAP, draft.cpuCap)
         outState.putInt(KEY_DRAFT_CPU_MIN, draft.cpuMinutes)
         outState.putBoolean(KEY_DRAFT_SAVER, draft.allowPowerSaver)
+        outState.putBoolean(KEY_DRAFT_AGAIN, draft.startAfterRestart)
         for (step in AppStep.values()) {
             outState.putInt(scrollKey(step), savedScroll[step] ?: scrollFor(step).scrollY)
         }
@@ -737,7 +738,8 @@ class TrialActivity : Activity() {
             cpuCap = bundle.getBoolean(KEY_DRAFT_CPU_CAP, fallback.cpuCap),
             cpuMinutes = bundle.getInt(KEY_DRAFT_CPU_MIN, fallback.cpuMinutes)
                 .coerceIn(0, ContinuousAllocation.MAX_SERIAL_MINUTES),
-            allowPowerSaver = bundle.getBoolean(KEY_DRAFT_SAVER, fallback.allowPowerSaver)
+            allowPowerSaver = bundle.getBoolean(KEY_DRAFT_SAVER, fallback.allowPowerSaver),
+            startAfterRestart = bundle.getBoolean(KEY_DRAFT_AGAIN, fallback.startAfterRestart)
         )
     }
 
@@ -778,5 +780,6 @@ class TrialActivity : Activity() {
         private const val KEY_DRAFT_CPU_CAP = "draft_cpu_cap"
         private const val KEY_DRAFT_CPU_MIN = "draft_cpu_min"
         private const val KEY_DRAFT_SAVER = "draft_saver"
+        private const val KEY_DRAFT_AGAIN = "draft_again"
     }
 }

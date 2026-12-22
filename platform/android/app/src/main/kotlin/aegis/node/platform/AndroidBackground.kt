@@ -35,6 +35,7 @@ internal object AndroidBackground {
     @Volatile var foregroundConfirmed=false
         private set
     fun confirmForeground() { foregroundConfirmed=true }
+    fun adopt(why: String) { serviceActive=true;note("restart",NodeTerminalLevel.INFO,why) }
     private val lock = Any()
     private fun prefs(c: Context) = c.getSharedPreferences("background-observation-v1", Context.MODE_PRIVATE)
     private fun scheduler(c: Context) = c.getSystemService(JobScheduler::class.java)
@@ -359,7 +360,10 @@ class NodeForegroundService : Service() {
             return START_NOT_STICKY
         }
         if (token!=null) return START_NOT_STICKY
-        if (policy==null || intent?.getLongExtra("generation",-1)!=policy.generation) {
+        // Android ended the process and brings the service back without an intent: go on only with the owner's choice.
+        val broughtBack=intent==null && policy!=null && SettingsStore(this).startAfterRestart()
+        if(broughtBack) AndroidBackground.adopt("Android ended the app and brought it back")
+        if (policy==null || (!broughtBack && intent?.getLongExtra("generation",-1)!=policy.generation)) {
             stopSelf(startId);return START_NOT_STICKY
         }
         val run=AndroidBackground.turns.acquire()
@@ -383,6 +387,7 @@ class NodeForegroundService : Service() {
             else startForeground(NOTICE,notice)
             AndroidBackground.confirmForeground()
             Thread({runLoop(policy,run,startId)},"aegis-node-runtime").start()
+            if (SettingsStore(this).startAfterRestart()) return START_STICKY
         } catch (_: Exception) {
             AndroidBackground.turns.stop(run);AndroidBackground.turns.release(run)
             token=null;AndroidBackground.serviceFinished(this,policy,"Foreground service or notification unavailable")

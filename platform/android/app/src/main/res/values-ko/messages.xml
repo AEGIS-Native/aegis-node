@@ -34,4 +34,8 @@
     <string name="pair_error_hub_check_failed">AEGIS Hub가 이 폰의 상태를 확인해 주지 않았어요. 바뀐 것은 없어요. 다시 해 주세요.</string>
     <string name="pair_error_failed">연결을 마치지 못했어요. 다시 해 주세요.</string>
     <string name="msg_connect_failed">폰을 연결하지 못했어요. AEGIS Hub에서 다시 해 주세요. (코드 %1$d)</string>
+    <string name="app_words_name">AEGIS 노드</string>
+    <string name="start_again_title">폰을 다시 켜면 이어서 하기</string>
+    <string name="start_again_note">폰을 껐다 켜거나 앱이 업데이트되면 스스로 이어서 해요. 멈춤을 눌렀다면 계속 멈춰 있어요.</string>
+    <string name="start_again_one_tap">폰이 다시 켜졌어요. 여기를 누른 뒤 시작을 눌러 주세요.</string>
 </resources>

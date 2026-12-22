@@ -19,7 +19,8 @@ internal data class OwnerSavedLimits(
     val chargingOnly: Boolean? = null,
     val memoryMiB: Long? = null,
     val cpuMinutes: Int? = null,
-    val allowPowerSaver: Boolean? = null
+    val allowPowerSaver: Boolean? = null,
+    val startAfterRestart: Boolean? = null
 )
 
 /** Draft values edited on the Settings step and used by Start. */
@@ -30,7 +31,9 @@ internal data class SettingsDraft(
     val memoryMiB: Long = 1024L,
     val cpuCap: Boolean = true,
     val cpuMinutes: Int = RECOMMENDED_CPU_MINUTES,
-    val allowPowerSaver: Boolean = false
+    val allowPowerSaver: Boolean = false,
+    /** Never recommended silently: it stays off until the owner turns it on. */
+    val startAfterRestart: Boolean = false
 ) {
     companion object {
         const val RECOMMENDED_BATTERY_PERCENT = 30
@@ -108,7 +111,8 @@ internal object SettingsResolver {
             memoryMiB = memory,
             cpuCap = cpuCap,
             cpuMinutes = cpuMinutes,
-            allowPowerSaver = owner.allowPowerSaver ?: recommended.allowPowerSaver
+            allowPowerSaver = owner.allowPowerSaver ?: recommended.allowPowerSaver,
+            startAfterRestart = owner.startAfterRestart ?: false
         )
     }
 }

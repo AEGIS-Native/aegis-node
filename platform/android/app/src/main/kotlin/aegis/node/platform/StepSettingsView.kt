@@ -66,6 +66,8 @@ internal class StepSettingsView(
     private var cpuCap = initial.cpuCap
     private var cpuMinutes = initial.cpuMinutes.coerceIn(0, ContinuousAllocation.MAX_SERIAL_MINUTES)
     private var allowPowerSaver = initial.allowPowerSaver
+    private var startAfterRestart = initial.startAfterRestart
+    private val againSwitch: Switch
 
     init {
         val c = activity
@@ -264,6 +266,19 @@ internal class StepSettingsView(
             setPadding(0, c.dpInt(6), 0, 0)
         }
 
+        againSwitch = Switch(c).apply {
+            text = c.getString(R.string.start_again_title)
+            textSize = 15f
+            isChecked = startAfterRestart
+            setPadding(0, c.dpInt(14), 0, c.dpInt(2))
+            setOnCheckedChangeListener { _, checked -> if (!updating) startAfterRestart = checked }
+        }
+        card.addView(againSwitch)
+        card.addView(TextView(c).apply {
+            text = c.getString(R.string.start_again_note)
+            textSize = 12f
+            setTextColor(color("#556781"))
+        })
         body.addView(card)
         body.addView(moreLimits.card)
         body.addView(saveBtn)
@@ -353,7 +368,8 @@ internal class StepSettingsView(
         memoryMiB = memoryMiB,
         cpuCap = cpuCap,
         cpuMinutes = cpuMinutes,
-        allowPowerSaver = allowPowerSaver
+        allowPowerSaver = allowPowerSaver,
+        startAfterRestart = startAfterRestart
     )
 
     fun setDraft(next: SettingsDraft) {
@@ -365,6 +381,7 @@ internal class StepSettingsView(
         cpuCap = next.cpuCap
         cpuMinutes = next.cpuMinutes.coerceIn(0, ContinuousAllocation.MAX_SERIAL_MINUTES)
         allowPowerSaver = next.allowPowerSaver
+        startAfterRestart = next.startAfterRestart
         batteryCheck.isChecked = batteryCap
         batterySeek.isEnabled = batteryCap
         batterySeek.progress = batteryPercent
@@ -374,6 +391,7 @@ internal class StepSettingsView(
         cpuSeek.isEnabled = cpuCap
         cpuSeek.progress = cpuMinutes
         saverSwitch.isChecked = allowPowerSaver
+        againSwitch.isChecked = startAfterRestart
         updating = false
         renderLabels(lastSample ?: AndroidResources.read(activity))
         renderRecommended()

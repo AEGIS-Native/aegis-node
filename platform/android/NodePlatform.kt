@@ -94,6 +94,8 @@ data class AndroidResourceSample(
         !lowMemory && availableMemoryBytes >= requiredFreeMemoryBytes
 }
 
+internal fun onCharger(charging: Boolean, plugged: Int): Boolean = charging || plugged > 0
+
 object AndroidResources {
     private val recovery = ThermalRecovery()
     private val batteryRecovery = BatteryRecovery()
@@ -106,10 +108,12 @@ object AndroidResources {
             val activity = context.getSystemService(ActivityManager::class.java) ?: return null
             val percent = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
             if (percent !in 0..100) { batteryRecovery.update(null,false); return null }
-            val charging = battery.isCharging
+            val batteryIntent = runCatching { context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }.getOrNull()
+            // A phone that holds its charge at 80 percent is plugged in and "not charging" at the same time.
+            // What the owner means by "on the charger" is the cable.
+            val charging = onCharger(battery.isCharging, batteryIntent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0)
             val batterySafe = batteryRecovery.update(percent,charging)
             val osStatus = if (Build.VERSION.SDK_INT >= 29) runCatching { power.currentThermalStatus }.getOrNull() else null
-            val batteryIntent = runCatching { context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }.getOrNull()
             val batteryTenths = batteryIntent?.takeIf { it.hasExtra(BatteryManager.EXTRA_TEMPERATURE) }
                 ?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
             val overheat = batteryIntent?.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN) == BatteryManager.BATTERY_HEALTH_OVERHEAT

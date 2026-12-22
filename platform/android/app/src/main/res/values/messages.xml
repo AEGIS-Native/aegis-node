@@ -34,4 +34,8 @@
     <string name="pair_error_hub_check_failed">AEGIS Hub did not confirm the state of this phone. Nothing was changed. Please try again.</string>
     <string name="pair_error_failed">The connection could not be completed. Please try again.</string>
     <string name="msg_connect_failed">Could not connect this phone. Try again from AEGIS Hub. (code %1$d)</string>
+    <string name="app_words_name">AEGIS Node</string>
+    <string name="start_again_title">Start again after a restart</string>
+    <string name="start_again_note">When the phone was restarted or the app was updated, it goes on by itself. If you tapped Stop, it stays off.</string>
+    <string name="start_again_one_tap">The phone was restarted. Tap here, then Start.</string>
 </resources>
