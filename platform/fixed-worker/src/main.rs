@@ -1,7 +1,16 @@
 #[cfg(any(target_os="linux",target_os="android",target_os="macos"))]
 fn main(){
     let args:Vec<_>=std::env::args().collect();
+    #[cfg(all(target_os="linux",target_arch="x86_64"))]
+    if args.get(1).map(String::as_str)==Some("owner"){
+        std::process::exit(aegis_node_fixed_worker::owner_cli(&args[2..]));
+    }
     let rc=(||{
+        #[cfg(all(target_os="linux",target_arch="x86_64"))]
+        if args.len()==7 && args[5]==aegis_node_fixed_worker::INVENTORY {
+            return Some(aegis_node_fixed_worker::inventory_child(args[1].parse().ok()?,args[2].parse().ok()?,
+                args[3].parse().ok()?,args[4].parse().ok()?,&args[6]));
+        }
         #[cfg(any(target_os="linux",target_os="android"))]
         if args.len()==6&&args[5]=="duty-v1"{
             return Some(aegis_node_fixed_worker::child_controlled(args[1].parse().ok()?,args[2].parse().ok()?,args[3].parse().ok()?,args[4].parse().ok()?));

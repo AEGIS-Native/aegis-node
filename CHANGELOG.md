@@ -1,0 +1,33 @@
+# aegis-node change history
+
+## Linux reaper evidence (46730)
+
+Share the existing worker with the opt-in host. Bind measured exit to the original attempt and ordered start. See platform/fixed-worker/README.md.
+
+## Linux claim preflight (46682, 46706)
+
+Require exact private demand before reservation. Check NE9 identity formats against the updated Hub consumer fixture. No new transport or permission.
+
+## Linux Connect request and exit checks (46706)
+
+Check the pinned demand, measured exit and original observation on recovery. Preserve legacy rejection and exercise delayed exit against the next start. See docs/core.md.
+
+## Private Linux offline check (46707)
+
+Expose opt-in A/B checks in the existing worker with the same supervisor and durable stop. Extend Connect request comparisons for 46706. No remote activation.
+
+## Private Linux owner control (46682, 46706)
+
+Persist local stop, check pressure and preserve the original device lock and CPU ledger. Share child wait and reap with the isolated inventory exercise. Reject delayed exit from an earlier lease. See docs/core.md and platform/fixed-worker/README.md.
+
+## Private Linux inventory (46683–46684)
+
+Extend the existing fixed CPU worker with an in-memory operation for two pinned package inventories. Preserve the zero benchmark and require the existing Linux system zlib for this target. See platform/fixed-worker/README.md.
+
+## Private Linux claim controls (46682, 46687)
+
+Reuse the durable CPU hold and verified Connect session. Distinguish request and provider authority, definitive refusal and uncertain recovery. See docs/core.md. No installed claimant or new transport.
+
+## 2026-12-18 · Native source `c7e3c7140ec9`
+
+Preserve the fence for uncertain runs, enforce private state and limit reads to the active lease.

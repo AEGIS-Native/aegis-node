@@ -100,6 +100,24 @@ fn controlled_compute(parent:u32,deadline:Instant)->bool{
 // Only this fixed, non-extensible workload uses the Android RSS supervisor.
 fn uses_address_space_limit(android:bool)->bool{!android}
 fn child_inner(parent:u32,guard:u32,memory:u64,wall_ms:u64,controlled:bool)->i32{
+    let rc=child_limits(parent,guard,memory,wall_ms);
+    if rc!=0{return rc;}
+    #[cfg(target_os="android")]
+    if !controlled{return 23;} // no unsupervised Android workload
+    #[cfg(target_os="macos")]
+    let done=compute_checked(Instant::now()+Duration::from_millis(wall_ms),||macos_worker::parent_live(parent));
+    #[cfg(not(target_os="macos"))]
+    let done=if controlled{controlled_compute(parent,Instant::now()+Duration::from_millis(wall_ms))}
+        else{compute(Instant::now()+Duration::from_millis(wall_ms))};
+    #[cfg(target_os="macos")]
+    if controlled{return 24;}
+    if done{0}else{24}
+}
+#[cfg(all(target_os="linux",target_arch="x86_64"))]
+mod inventory;
+#[cfg(all(target_os="linux",target_arch="x86_64"))]
+pub use inventory::{inventory_child,owner_cli,INVENTORY,LinuxInventory,LinuxInventoryExit};
+fn child_limits(parent:u32,guard:u32,memory:u64,wall_ms:u64)->i32{
     if parent<2||guard==0||memory==0||wall_ms==0||wall_ms>60_000||
         unsafe{libc::geteuid()}==0{return 21;}
     // No workload before verifying parent lifetime and hard process limits.
@@ -121,16 +139,7 @@ fn child_inner(parent:u32,guard:u32,memory:u64,wall_ms:u64,controlled:bool)->i32
     limit!(libc::RLIMIT_CORE,0u64);
     limit!(libc::RLIMIT_CPU,u64::from(guard));
     if uses_address_space_limit(cfg!(target_os="android")){limit!(libc::RLIMIT_AS,memory);}
-    #[cfg(target_os="android")]
-    if !controlled{return 23;} // no unsupervised Android workload
-    #[cfg(target_os="macos")]
-    let done=compute_checked(Instant::now()+Duration::from_millis(wall_ms),||macos_worker::parent_live(parent));
-    #[cfg(not(target_os="macos"))]
-    let done=if controlled{controlled_compute(parent,Instant::now()+Duration::from_millis(wall_ms))}
-        else{compute(Instant::now()+Duration::from_millis(wall_ms))};
-    #[cfg(target_os="macos")]
-    if controlled{return 24;}
-    if done{0}else{24}
+    0
 }
 /// Only the package manager's trusted nativeLibraryDir; reject paths that
 /// are symlinks or writable by the application uid. No copied executable
@@ -152,9 +161,20 @@ impl WorkerWaitStatus {
     fn wire(self)->(u8,u8){match self{Self::None=>(0,0),Self::Exit(code)=>(1,code),Self::Signal(sig)=>(2,sig)}}
 }
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
-pub struct ProbeDiagnostic { reason:ProbeFailure, phase:u8, wait:WorkerWaitStatus }
+pub struct ProbeDiagnostic { reason:ProbeFailure, phase:u8, wait:WorkerWaitStatus, measured_us:Option<u64> }
 impl ProbeDiagnostic {
-    fn new()->Self{Self{reason:ProbeFailure::Unknown,phase:0,wait:WorkerWaitStatus::None}}
+    fn new()->Self{Self{reason:ProbeFailure::Unknown,phase:0,wait:WorkerWaitStatus::None,measured_us:None}}
+    /// Same wait4 measurement for success, failure and owner interruption.
+    /// No exit evidence exists on launch failure or an uncertain wait.
+    #[cfg(target_os="linux")]
+    pub fn measured_exit(&self)->Option<(i16,u64)>{
+        let code=match self.wait{
+            WorkerWaitStatus::Exit(n)=>i16::from(n),
+            WorkerWaitStatus::Signal(n @ 1..=64)=>-i16::from(n),
+            _=>return None,
+        };
+        Some((code,self.measured_us?))
+    }
     pub fn wire(self,uncertain:bool)->[u8;5]{
         let (kind,value)=self.wait.wire();
         [self.reason as u8,u8::from(uncertain),self.phase,kind,value]
@@ -245,7 +265,7 @@ fn run_bounded_diagnosed(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
     let mut command=Command::new(path);
     command.args([std::process::id().to_string(),guard.to_string(),memory.to_string(),wall.to_string()]);
     if duty.is_some(){command.arg("duty-v1").stdin(Stdio::piped());}else{command.stdin(Stdio::null());}
-    let mut child=match command.env_clear().stdout(Stdio::null()).stderr(Stdio::null()).spawn(){
+    let child=match command.env_clear().stdout(Stdio::null()).stderr(Stdio::null()).spawn(){
         Ok(c)=>c,Err(e)=>{
             failure.reason=match e.raw_os_error(){Some(libc::EACCES)|Some(libc::EPERM)=>ProbeFailure::ExecDenied,
                 Some(libc::ENOENT)=>ProbeFailure::Missing,Some(libc::ENOEXEC)=>ProbeFailure::ExecFormat,
@@ -254,6 +274,18 @@ fn run_bounded_diagnosed(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
             return (Uncertain,false);
         }
     };
+    wait_bounded(child,reserved,end,memory,safe,duty,failure,
+        #[cfg(target_os="android")] page,
+        ||Some(Sha256::digest(artifact().as_bytes()).into()))
+}
+
+// One wait owner for both fixed operations. The output verifier runs only
+// after successful wait4 on this exact child and measured budget checks.
+fn wait_bounded(mut child:std::process::Child,reserved:u64,end:Instant,memory:u64,
+    mut safe:impl FnMut()->bool,mut duty:Option<impl FnMut()->u8>,failure:&mut ProbeDiagnostic,
+    #[cfg(target_os="android")] page:u64,
+    verify:impl FnOnce()->Option<[u8;32]>)->(CpuWorkerResult,bool){
+    use CpuWorkerResult::*;
     let pid=child.id() as libc::pid_t;
     let mut last_duty=0;
     let mut pipe=child.stdin.take();
@@ -284,11 +316,16 @@ fn run_bounded_diagnosed(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
             failure.wait=WorkerWaitStatus::from_wait(status);
             let usage=unsafe{usage.assume_init()};
             let used=clock_us(usage.ru_utime).and_then(|u|u.checked_add(clock_us(usage.ru_stime)?));
+            failure.measured_us=used;
             let rss=rss_bytes(i64::try_from(usage.ru_maxrss).ok().unwrap_or(-1),cfg!(target_os="macos"));
             drop(child);
             if !killed&&Instant::now()<end&&safe()&&libc::WIFEXITED(status)&&libc::WEXITSTATUS(status)==0&&
                 used.is_some_and(|u|u>0&&u<=reserved)&&rss.is_some_and(|v|v>0&&v<=memory){
-                return (Completed{digest:Sha256::digest(artifact().as_bytes()).into(),used_cpu_us:used.unwrap()},false);
+                if let Some(digest)=verify(){
+                    return (Completed{digest,used_cpu_us:used.unwrap()},false);
+                }
+                failure.reason=ProbeFailure::ChildExit;
+                return (ProvenStopped,false);
             }
             let stop_reaped=kill_sent&&libc::WIFSIGNALED(status)&&libc::WTERMSIG(status)==libc::SIGKILL;
             failure.reason=if killed{if stop_reaped{memory_failure.unwrap_or(ProbeFailure::StopProof)}else{ProbeFailure::Uncertain}}
@@ -448,6 +485,7 @@ fn probe_fixed_worker_inner(dir:&Path,memory_bytes:u64,diagnostic_budget_cpu_us:
     if !safe(){failure.reason=ProbeFailure::Safety;return Unavailable;}
     failure.phase=2;
     failure.wait=WorkerWaitStatus::None;
+    failure.measured_us=None;
     let mut before_spawn=true;
     let (stopped,reaped)=run_bounded_diagnosed(dir,CAP,1,5001,memory_bytes,||{
         let permit=before_spawn&&safe();before_spawn=false;permit
@@ -456,6 +494,7 @@ fn probe_fixed_worker_inner(dir:&Path,memory_bytes:u64,diagnostic_budget_cpu_us:
     if !matches!(stopped,CpuWorkerResult::ProvenStopped)||!reaped||!safe(){failure.reason=ProbeFailure::StopProof;return Unavailable;}
     failure.phase=3;
     failure.wait=WorkerWaitStatus::None;
+    failure.measured_us=None;
     let at=clock();
     if at<started||at>JSON_SAFE_MAX||at-started>20_000{failure.reason=ProbeFailure::Clock;return Unavailable;}
     let Some(exact)=trusted_worker(dir)else{failure.reason=ProbeFailure::ImageChanged;return Unavailable;};
@@ -579,6 +618,18 @@ mod tests{
     }
     #[test]fn wait_status_diagnostics_preserve_exit_signal_and_phase(){
         let mut d=ProbeDiagnostic::new();d.reason=ProbeFailure::ChildExit;d.phase=1;
+        #[cfg(target_os="linux")]
+        {
+            assert_eq!(d.measured_exit(),None);
+            d.wait=WorkerWaitStatus::from_wait(libc::SIGTERM);
+            assert_eq!(d.measured_exit(),None);
+            d.measured_us=Some(34420);
+            assert_eq!(d.measured_exit(),Some((-15,34420)));
+            d.wait=WorkerWaitStatus::from_wait(0);
+            assert_eq!(d.measured_exit(),Some((0,34420)));
+            d.wait=WorkerWaitStatus::None;
+            assert_eq!(d.measured_exit(),None);
+        }
         d.wait=WorkerWaitStatus::from_wait(24<<8);
         assert_eq!(d.wire(false),[7,0,1,1,24]);
         d.phase=2;d.wait=WorkerWaitStatus::from_wait(libc::SIGABRT);

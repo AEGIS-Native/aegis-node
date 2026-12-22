@@ -300,6 +300,128 @@ mod tests{
         (d,a,b,l,c,e)
     }
     fn status()->StatusEvidence{StatusEvidence{checked_at_ms:100,expires_at_ms:300}}
+    #[cfg(target_os="linux")]
+    #[test]
+    fn linux_exclusive_claim_and_restart(){
+        use crate::{LinuxCpuSample,CpuTimeClaimReceipt};
+        struct Wire<'a>{calls:&'a Cell<u32>,case:&'a str}
+        impl SessionTransport for Wire<'_>{
+            fn cpu_time_brief_bound(&self,i:&str,a:&str,o:&str)->Result<ConnectReply,TransportError>{
+                assert_eq!((i,a,o),("m","agent","https://hub.example"));
+                if self.case=="unavailable"{return Err(TransportError::Unavailable);}
+                let r=serde_json::json!({"request_id":"fixture","program":"linux-inventory","program_version":"1",
+                    "purpose":"audit","memory_bytes":67108864,"wall_ms":2000,"output_bytes":1024,
+                    "task_sha256":"01".repeat(32),"program_sha256":"02".repeat(32),
+                    "input_sha256":if self.case=="changed-brief"{"ff"}else{"03"}.repeat(32),
+                    "output_schema_sha256":"04".repeat(32),"criteria_sha256":"05".repeat(32),"requester_id":"requester"});
+                let mut brief=serde_json::json!({"issue_id":"m","project_id":"p","execution_request":r,
+                    "operation_scope":"alliance_public","visibility":"public","criteria_hash":"05".repeat(32),
+                    "policy_revision":1,"state":"OPEN","mode":"ARTIFACT_NATIVE",
+                    "needs":{"resources":{"profile":CPU_TIME_US_V1,"compute_units":20,"ai_tokens":0}}});
+                if self.case=="private"{brief["visibility"]="private".into();}
+                if self.case=="joint"{brief["operation_scope"]="joint_invited".into();}
+                if self.case=="missing-brief"{brief.as_object_mut().unwrap().remove("execution_request");}
+                Ok(ConnectReply{exit:0,envelope:serde_json::json!({"ok":true,"command":"issue","contract":1,
+                    "as":"agent","notice":"untrusted","data":{"issue_id":"m","untrusted":{"brief":brief}}}).to_string()})
+            }
+            fn claim_cpu_time_verified_bound(&self,i:&str,k:&str,a:&str,o:&str)->Result<ConnectReply,TransportError>{
+                assert_eq!((i,k,a,o),("m","original-1","agent","https://hub.example"));
+                self.calls.set(self.calls.get()+1);
+                match self.case{
+                    "timeout"=>Err(TransportError::Uncertain),
+                    "ok"=>Ok(ConnectReply{exit:0,envelope:serde_json::json!({"ok":true,"command":"join",
+                        "contract":1,"as":"agent","data":{"holder":"agent","holder_handle":"agent","issue_id":"m",
+                        "lease_id":"L","expires_at":300,"resource_profile":CPU_TIME_US_V1,"execution_mode":"NODE_VERIFIED_V2"}}).to_string()}),
+                    case=>Ok(ConnectReply{exit:1,envelope:serde_json::json!({"ok":false,"command":"join",
+                        "contract":1,"as":if case=="actor"{"other"}else{"agent"},
+                        "error":{"code":if case=="unknown"{"UNKNOWN"}else{"CAPABILITY_DENIED"},
+                        "message":"denied","retryable":case=="retry"}}).to_string()}),
+                }
+            }
+            fn claim_cpu_time_verified_receipt_bound(&self,i:&str,k:&str,a:&str,o:&str)->Result<ConnectReply,TransportError>{
+                assert_eq!((i,k,a,o),("m","original-1","agent","https://hub.example"));
+                let data=if self.case=="timeout"{serde_json::json!({"status":"CLAIMED","issue_id":"m",
+                    "agent_id":"agent","lease_id":"L","expires_at":300,"resource_profile":CPU_TIME_US_V1,
+                    "execution_mode":"NODE_VERIFIED_V2"})}else{serde_json::json!({"status":"UNKNOWN"})};
+                Ok(ConnectReply{exit:0,envelope:serde_json::json!({"ok":true,"contract":1,"as":"agent",
+                    "command":"claim-receipt","data":data}).to_string()})
+            }
+        }
+        let tmp=Temp::new();
+        let (_,_,mut binding,_,consent,_)=fixture(&tmp);
+        binding.platform=Platform::Linux;
+        let selection=|rev|CpuTimeOpportunity::restore_cpu_time_intent("m".into(),"p".into(),rev,20,CPU_TIME_US_V1).unwrap();
+        let request=crate::LinuxRequestPins{requester:"requester".into(),selection:selection(1),
+            request_id:"fixture".into(),program_name:"linux-inventory".into(),program_version:"1".into(),
+            purpose:"audit".into(),memory_bytes:67108864,wall_ms:2000,output_bytes:1024,
+            task:[1;32],program:[2;32],input:[3;32],schema:[4;32],criteria:[5;32]};
+        // The requester, provider and delegated agent are distinct. A
+        // matching public task never grants a different agent or host access.
+        assert_ne!(request.requester,binding.identity.owner);
+        assert_ne!(Some(&request.requester),binding.identity.agent.as_ref());
+        for case in ["private","joint","unavailable","changed-brief","missing-brief","bad-hash","absent","program","input","task","schema","criteria","requester","revision",
+            "request-id","name","version","purpose","memory","time","output","after-hold",
+            "agent","device","owner","withdrawn","owner-cap","device-only","offline-stop","disabled",
+            "stop","pressure","os","safe","unknown-sample","refused","timeout","actor","unknown","retry","ok"]{
+            let dir=Temp::new();
+            let mut d=CpuTimeDevice::create(&dir.0,"node".into(),ProfiledBudget{profile:CPU_TIME_US_V1,budget:budget(100)},100,500,10).unwrap();
+            let calls=Cell::new(0);
+            let session=ConnectSession::with_transport(Wire{case,calls:&calls},"agent".into(),100).unwrap();
+            let control=d.linux_owner_control().unwrap();
+            if case!="disabled"{d.linux_owner_resume().unwrap();}
+            let mut binding=binding.clone();
+            if case=="device-only"{binding.identity.agent=None;}
+            let mut reads=0;
+            let sample=|_:&CpuTimeOpportunity|{
+                reads+=1;
+                if reads==2 && case=="stop"{return None;}
+                if reads==2 && case=="offline-stop"{control.stop().unwrap();}
+                let obs=|name|Observation{observed_at_ms:100,expires_at_ms:200,availability:
+                    if reads==2 && case==name{Availability::Available(19)}
+                    else if case=="unknown-sample"{Availability::Unknown}else{Availability::Available(100)}};
+                let mut pins=request.clone();
+                match case{
+                    "request-id"=>pins.request_id="different".into(),"name"=>pins.program_name="other".into(),
+                    "version"=>pins.program_version="2".into(),"purpose"=>pins.purpose="other".into(),
+                    "memory"=>pins.memory_bytes+=1,"time"=>pins.wall_ms+=1,"output"=>pins.output_bytes+=1,
+                    "after-hold" if reads==2=>pins.program_version="2".into(),
+                    "program"=>pins.program=[9;32],"input"=>pins.input=[9;32],"task"=>pins.task=[9;32],
+                    "schema"=>pins.schema=[9;32],"criteria"=>pins.criteria=[9;32],
+                    "requester"=>pins.requester="other".into(),"revision"=>pins.selection=selection(2),_=>{}
+                }
+                let mut local=consent.0.clone();
+                match case{
+                    "agent"=>local.authorized_agent="other".into(),
+                    "device"=>local.identity.node="other".into(),
+                    "owner"=>local.identity.owner="other".into(),
+                    "withdrawn" if reads==2=>local.enabled=false,
+                    "owner-cap" if reads==2=>local.limit=budget(19),
+                    _=>{}
+                }
+                Some(LinuxCpuSample{authenticated_request:(case!="absent").then_some(pins),
+                    consent:local,spare:obs("pressure"),safe:obs("safe"),os_allowance:obs("os")})
+            };
+            let result=session.reserve_linux_verified(&mut d,&request,"original-1",&binding,&status(),|_|(case!="bad-hash").then_some([1;32]),sample,||110);
+            assert_eq!(result.is_ok(),case=="ok","{case}");
+            let sent=matches!(case,"refused"|"timeout"|"actor"|"unknown"|"retry"|"ok");
+            assert_eq!(calls.get(),u32::from(sent),"{case}");
+            drop(d);
+            let mut d=CpuTimeDevice::open(&dir.0).unwrap();
+            assert_eq!(d.linux_owner_control().unwrap().enabled(),!matches!(case,"disabled"|"offline-stop"));
+            assert_eq!(d.remaining_cpu_us(),100);
+            let held=sent && case!="refused";
+            assert_eq!(d.pending_claim().is_some(),held,"{case}");
+            if held{
+                assert!(session.reserve_linux_verified(&mut d,&request,"duplicate-2",&binding,&status(),|_|panic!(),|_|panic!(),||110).is_err());
+                assert!(session.recover_linux_verified(&d,&selection(2),&binding).is_err());
+                let receipt=session.recover_linux_verified(&d,&selection(1),&binding).unwrap();
+                assert_eq!(matches!(receipt,CpuTimeClaimReceipt::Claimed(_)),case=="timeout");
+                assert!(d.pending_claim().is_some());
+                assert_eq!(calls.get(),1);
+            }
+        }
+    }
+
     #[test]fn personal_claim_hold_survives_uncertain_send_and_prevents_duplicate(){
         struct ClaimWire<'a>(&'a Cell<u32>);
         impl SessionTransport for ClaimWire<'_>{
