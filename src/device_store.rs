@@ -569,6 +569,14 @@ pub struct CpuTimeDevice(DurableDevice);
 /// A local veto only. The owner can withdraw while the supervisor holds
 /// the device ledger. Only the exclusive device holder may explicitly resume.
 /// A missing, replaced, busy or malformed permit always inhibits work.
+// Linux open(2) flag values differ by architecture; a wrong value silently
+// follows symlinks (0o400000 is O_LARGEFILE on arm64).
+#[cfg(all(target_os="linux",any(target_arch="x86_64",target_arch="x86")))]
+const O_NOFOLLOW:i32=0o400000;
+#[cfg(all(target_os="linux",any(target_arch="aarch64",target_arch="arm")))]
+const O_NOFOLLOW:i32=0o100000;
+#[cfg(target_os="linux")]
+const O_NONBLOCK:i32=0o4000;
 #[cfg(target_os="linux")]
 pub struct LinuxOwnerControl {
     dir:PathBuf,
@@ -599,10 +607,11 @@ impl LinuxOwnerControl {
         let path=self.dir.join("linux.owner");
         let exists=private_regular(&path)?;
         if !exists&&!write{return Err(StoreError::Missing);}
-        // Linux O_NOFOLLOW | O_NONBLOCK. Never truncate before inspecting
+        // Per-architecture Linux O_NOFOLLOW | O_NONBLOCK (no libc in this
+        // crate). Never truncate before inspecting
         // the pinned descriptor, including on an owner stop.
         let f=OpenOptions::new().read(true).write(write).create_new(!exists)
-            .mode(0o600).custom_flags(0o400000|0o4000).open(path)?;
+            .mode(0o600).custom_flags(O_NOFOLLOW|O_NONBLOCK).open(path)?;
         let m=f.metadata()?;
         if !m.is_file() || m.uid()!=native_flock::uid() || m.nlink()!=1 || m.mode()&0o077!=0{
             return Err(StoreError::UntrustedDirectory);

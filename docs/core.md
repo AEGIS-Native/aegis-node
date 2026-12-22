@@ -50,7 +50,7 @@ schema and resource ceilings against the original request before admission.
 
 ### Private Linux Connect interoperability (46706)
 
-reserve_linux_verified calls read_linux_exact with independent pins for a private invited issue before holding resources.
+reserve_linux_verified calls read_linux_exact with independent pins for a public Open Mission (visibility public, operation_scope alliance_public, criteria hash equal to the request) before holding resources.
 Recheck those pins with linux_binding on the authenticated R4 lease before
 admission. Legacy binding readers reject the extended record. A matched
 brief alone gives no authority. The requester and resource owner differ.

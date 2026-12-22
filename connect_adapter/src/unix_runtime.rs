@@ -116,14 +116,9 @@ const R4_MODE:&str="NODE_VERIFIED_V2";
 // release an unspent hold. A later receipt lookup never proves refusal.
 #[cfg(target_os="linux")]
 fn definitive_join_refusal(reply:&ConnectReply,handle:&str)->bool{
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Refusal{ok:bool,contract:u64,command:String,#[serde(rename="as")]actor:String,error:Reason}
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Reason{code:String,#[serde(rename="message")]_message:String,retryable:bool}
-    reply.exit==1 && serde_json::from_str::<Refusal>(&reply.envelope).is_ok_and(|r|
-        !r.ok && r.contract==1 && r.command=="join" && r.actor==handle &&
+    // Same failure envelope definition as transient_binding.
+    reply.exit==1 && serde_json::from_str::<FailureEnvelope>(&reply.envelope).is_ok_and(|r|
+        !r.ok && r.contract==1 && r.command=="join" && r.handle==handle &&
         !r.error.retryable && matches!(r.error.code.as_str(),"CAPABILITY_DENIED"|"LEASE_CONFLICT"))
 }
 #[derive(Deserialize)]
@@ -134,8 +129,10 @@ struct WireRequest {
     output_schema_sha256:String, memory_bytes:u64, wall_ms:u64, output_bytes:u64,
     purpose:String, task_sha256:String,
 }
+// An explicit null means no request, exactly as an absent field did before
+// this field was read; any present object must be a complete request.
 fn present_request<'de,D:serde::Deserializer<'de>>(d:D)->Result<Option<WireRequest>,D::Error>{
-    WireRequest::deserialize(d).map(Some)
+    Option::<WireRequest>::deserialize(d)
 }
 #[cfg(target_os="linux")]
 impl WireRequest {
@@ -705,9 +702,9 @@ impl CpuTimeClaimedLease{
     pub fn lease_id(&self)->&str{&self.0.lease_id}
     pub fn expires_at_ms(&self)->u64{self.0.expires_at_ms}
 }
-/// Comparison inputs only, never a new wire format or authority. The installed
-/// Connect contract currently lacks authenticated requester pins. Its caller
-/// must supply None until that contract can attest this exact selection.
+/// Owner-side comparison inputs. They are matched against the public brief's
+/// execution_request (WireRequest) and rechecked on the authenticated lease;
+/// a match alone grants no authority.
 #[cfg(target_os="linux")]
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct LinuxRequestPins{
@@ -1328,6 +1325,11 @@ mod tests{
             assert!(read(&s).is_err());
         }
         assert!(read(&raw.replace(r#","profile":"cpu_time_us_v1""#,"")).is_err());
+        // An explicit null request is the same as an absent one (pre-46682 contract).
+        let null=raw.replace(r#""visibility":"private""#,r#""visibility":"private","execution_request":null"#);
+        assert_eq!(read(&null).unwrap().issue_id(),"private-1");
+        // A present but incomplete request is never silently dropped.
+        assert!(read(&raw.replace(r#""visibility":"private""#,r#""visibility":"private","execution_request":{}"#)).is_err());
     }
     #[test]fn cpu_time_return_receipt_must_preserve_exact_profile(){
         let c=Candidate{attempt:attempt(),policy_revision:Some(1),artifact_sha256:[1;32]};

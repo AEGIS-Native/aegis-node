@@ -201,6 +201,7 @@ fn confine() -> bool {
         SYS_madvise,
         SYS_clock_gettime,
         SYS_clock_nanosleep,
+        SYS_nanosleep,
         SYS_futex,
         SYS_getppid,
         SYS_rt_sigprocmask,
@@ -217,6 +218,15 @@ fn confine() -> bool {
             ret(deny),
         ]);
     }
+    // Anonymous allocator fallback (large or brk-failed malloc) may map
+    // memory, never executable memory.
+    code.extend([
+        eq(SYS_mmap as u32, 0, 4),
+        load(32),
+        ins((BPF_JMP | BPF_JSET | BPF_K) as u16, 1, 0, PROT_EXEC as u32),
+        ret(allow),
+        ret(deny),
+    ]);
     code.push(ret(deny));
     let prog = sock_fprog {
         len: code.len() as u16,
@@ -637,6 +647,18 @@ impl LinuxInventory {
         if !start.matches_attempt(identity, attempt, p) || !control.enabled() || !safe() {
             return None;
         }
+        // The child must end, and its exit be issued, before the lease
+        // expires; otherwise a charged attempt could never carry evidence.
+        const EXIT_MARGIN_MS: u64 = 250;
+        let wall = attempt
+            .scope
+            .expires_at_ms
+            .saturating_sub(now())
+            .saturating_sub(EXIT_MARGIN_MS)
+            .min(p.wall_ms);
+        if wall == 0 {
+            return None;
+        }
         let mut diag = super::ProbeDiagnostic::new();
         let mut output = Vec::new();
         let mut stopped = false;
@@ -647,7 +669,7 @@ impl LinuxInventory {
             &self.expected,
             attempt.reservation.compute_units,
             p.memory_bytes,
-            p.wall_ms,
+            wall,
             p.output_bytes,
             || {
                 stopped |= !control.enabled();
@@ -660,9 +682,12 @@ impl LinuxInventory {
         if used > attempt.reservation.compute_units {
             return None;
         }
-        let reason = if stopped || !control.enabled() {
+        // Only a stop seen while the child ran changes the reason; a stop
+        // pressed after a verified completion must not discard its output.
+        let completed = matches!(result, super::CpuWorkerResult::Completed { .. });
+        let reason = if stopped || (!completed && !control.enabled()) {
             "OWNER_STOP"
-        } else if matches!(result, super::CpuWorkerResult::Completed { .. }) {
+        } else if completed {
             "NONE"
         } else {
             "NODE_ERROR"
@@ -932,6 +957,16 @@ fn owner_action(args: &[String]) -> Result<(), &'static str> {
                         .and_then(|_| receipt.sync_all())
                         .map_err(|_| "exit_not_durable")?;
                     return Err("interrupted_after_reap");
+                }
+                // Proven stopped with no reaped child: the worker never ran,
+                // so the request is not left blocked for reconciliation. An
+                // uncertain spawn stays unknown.
+                super::CpuWorkerResult::ProvenStopped => {
+                    receipt
+                        .write_all(b"not_started\n")
+                        .and_then(|_| receipt.sync_all())
+                        .map_err(|_| "withdrawal_not_durable")?;
+                    return Err("not_started");
                 }
                 _ => return Err("exit_unknown"),
             }
