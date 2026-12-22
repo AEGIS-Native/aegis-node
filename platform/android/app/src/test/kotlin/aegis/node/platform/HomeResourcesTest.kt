@@ -159,7 +159,7 @@ class HomeResourcesTest {
         assertEquals("\uC26C\uACE0 \uC788\uC5B4\uC694", ko["headline_waiting_more"])
         assertEquals("\uC791\uC5C5\uC774 \uC0DD\uAE30\uBA74 \uC2A4\uC2A4\uB85C \uB2E4\uC2DC \uC2DC\uC791\uD574\uC694.", ko["sentence_waiting_again"])
         assertEquals("\uC791\uC5C5\uC744 \uCC3E\uACE0 \uC788\uC5B4\uC694", ko["headline_checking"])
-        assertEquals("\uC7A0\uC2DC\uBA74 \uB418\uC694.", ko["sentence_checking"])
+        assertEquals("\uC7A0\uC2DC\uBA74 \uB3FC\uC694.", ko["sentence_checking"])
         assertEquals("\uC791\uC5C5 \uC911\uC774\uC5D0\uC694", ko["headline_working"])
         assertEquals("\uC791\uC5C5 \uC644\uB8CC \u2713", ko["headline_submitted"])
         assertEquals("\uACB0\uACFC\uB97C AEGIS Hub\uC5D0 \uBCF4\uB0C8\uC5B4\uC694.", ko["sentence_submitted"])

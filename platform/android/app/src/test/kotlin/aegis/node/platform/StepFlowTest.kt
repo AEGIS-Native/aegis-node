@@ -115,7 +115,7 @@ class StepFlowTest {
         assertFalse(batteryChanged.isBatteryRecommended())
         val batteryCapOff = recommended.copy(batteryCap = false)
         assertFalse(batteryCapOff.isBatteryRecommended())
-        assertFalse(batteryCapOff.isPowerRecommended())
+        assertTrue(batteryCapOff.isPowerRecommended()) // the built-in 30 percent still holds
         val chargingOnly = recommended.copy(chargingOnly = true)
         assertFalse(chargingOnly.isPowerRecommended())
         val cpuChanged = recommended.copy(cpuMinutes = 59)
