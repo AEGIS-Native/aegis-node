@@ -79,19 +79,37 @@ class HomeScreenTest {
         assertEquals("headline_working", workingUnknownTitle.headlineKey)
         assertNull(workingUnknownTitle.sentenceText)
 
-        for (state in listOf(NodeUiState.WAITING, NodeUiState.CHECKING)) {
-            val first = HomeScreen.decide(input(state = state, totalJobs = 0L))
-            assertEquals("headline_waiting_first", first.headlineKey)
-            assertEquals("sentence_waiting_first", first.sentenceKey)
+        val first = HomeScreen.decide(input(state = NodeUiState.WAITING, totalJobs = 0L))
+        assertEquals("headline_waiting_first", first.headlineKey)
+        assertEquals("sentence_waiting_first", first.sentenceKey)
 
-            val one = HomeScreen.decide(input(state = state, totalJobs = 1L))
-            assertEquals("headline_waiting_one", one.headlineKey)
-            assertEquals("sentence_waiting_again", one.sentenceKey)
+        val one = HomeScreen.decide(input(state = NodeUiState.WAITING, totalJobs = 1L))
+        assertEquals("headline_waiting_one", one.headlineKey)
+        assertEquals("sentence_waiting_again", one.sentenceKey)
 
-            val many = HomeScreen.decide(input(state = state, totalJobs = 7L))
-            assertEquals("headline_waiting_more", many.headlineKey)
-            assertEquals("sentence_waiting_again", many.sentenceKey)
+        val many = HomeScreen.decide(input(state = NodeUiState.WAITING, totalJobs = 7L))
+        assertEquals("headline_waiting_more", many.headlineKey)
+        assertEquals("sentence_waiting_again", many.sentenceKey)
+    }
+
+    @Test fun checkingHasItsOwnWords() {
+        for (total in listOf(0L, 1L, 7L)) {
+            val checking = HomeScreen.decide(input(state = NodeUiState.CHECKING, totalJobs = total, monthJobs = total))
+            assertEquals("headline_checking", checking.headlineKey)
+            assertEquals("sentence_checking", checking.sentenceKey)
         }
+        // CHECKING is a short check, never the waiting/resting headline.
+        assertFalse(HomeScreen.decide(input(state = NodeUiState.CHECKING)).headlineKey == "headline_waiting_more")
+    }
+
+    @Test fun stagePillFollowsState() {
+        assertEquals("stage_pill_off", HomeScreen.stagePillKey(NodeUiState.OFF))
+        assertEquals("headline_waiting_more", HomeScreen.stagePillKey(NodeUiState.WAITING))
+        assertEquals("headline_checking", HomeScreen.stagePillKey(NodeUiState.CHECKING))
+        assertEquals("headline_working", HomeScreen.stagePillKey(NodeUiState.RUNNING))
+        assertEquals("headline_submitted", HomeScreen.stagePillKey(NodeUiState.SUBMITTED))
+        assertEquals("headline_stopped", HomeScreen.stagePillKey(NodeUiState.PAUSED))
+        assertEquals("headline_blocked", HomeScreen.stagePillKey(NodeUiState.BLOCKED))
     }
 
     @Test fun updatedAppWithPriorJobRestsNeverFirstJob() {

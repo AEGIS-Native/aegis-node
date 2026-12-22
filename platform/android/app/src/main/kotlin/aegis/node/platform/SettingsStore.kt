@@ -1,0 +1,97 @@
+package aegis.node.platform
+
+import android.content.Context
+
+/** One small store for the three-step setup: whether setup is confirmed and the
+ * Settings draft. Existing saved owner limits live in AndroidBackground's prefs and
+ * are read as owner choices (never replaced by recommended values). */
+internal class SettingsStore(context: Context) {
+    private val appPrefs = context.getSharedPreferences(APP_PREFS, Context.MODE_PRIVATE)
+    private val backgroundPrefs = context.getSharedPreferences(BACKGROUND_PREFS, Context.MODE_PRIVATE)
+
+    fun setupConfirmed(): Boolean = appPrefs.getBoolean(KEY_SETUP_CONFIRMED, false)
+
+    fun setSetupConfirmed(confirmed: Boolean) {
+        appPrefs.edit().putBoolean(KEY_SETUP_CONFIRMED, confirmed).apply()
+    }
+
+    /** A connected phone that has saved limits (including a paused policy) opens on Running. */
+    fun hasSavedLimits(): Boolean {
+        if (appPrefs.getBoolean(KEY_LIMITS_SAVED, false)) return true
+        return backgroundPrefs.contains("generation") ||
+            backgroundPrefs.contains("battery") ||
+            backgroundPrefs.contains("memory") ||
+            backgroundPrefs.contains("charging") ||
+            backgroundPrefs.contains("saver") ||
+            backgroundPrefs.contains("cpu_minutes")
+    }
+
+    fun readSavedOwnerLimits(): OwnerSavedLimits {
+        if (appPrefs.getBoolean(KEY_LIMITS_SAVED, false)) {
+            return OwnerSavedLimits(
+                batteryPercent = if (appPrefs.contains(KEY_BATTERY_PERCENT)) {
+                    if (appPrefs.getBoolean(KEY_BATTERY_CAP, true)) appPrefs.getInt(KEY_BATTERY_PERCENT, 30)
+                    else NO_OWNER_BATTERY_LIMIT
+                } else null,
+                chargingOnly = if (appPrefs.contains(KEY_CHARGING_ONLY)) {
+                    appPrefs.getBoolean(KEY_CHARGING_ONLY, false)
+                } else null,
+                memoryMiB = if (appPrefs.contains(KEY_MEMORY_MIB)) {
+                    appPrefs.getLong(KEY_MEMORY_MIB, 0L)
+                } else null,
+                cpuMinutes = if (appPrefs.contains(KEY_CPU_MINUTES)) {
+                    if (appPrefs.getBoolean(KEY_CPU_CAP, true)) appPrefs.getInt(KEY_CPU_MINUTES, 60)
+                    else ContinuousAllocation.NO_OWNER_CAP
+                } else null,
+                allowPowerSaver = if (appPrefs.contains(KEY_ALLOW_POWER_SAVER)) {
+                    appPrefs.getBoolean(KEY_ALLOW_POWER_SAVER, false)
+                } else null
+            )
+        }
+        return OwnerSavedLimits(
+            batteryPercent = if (backgroundPrefs.contains("battery")) {
+                backgroundPrefs.getInt("battery", NO_OWNER_BATTERY_LIMIT)
+            } else null,
+            chargingOnly = if (backgroundPrefs.contains("charging")) {
+                backgroundPrefs.getBoolean("charging", true)
+            } else null,
+            memoryMiB = if (backgroundPrefs.contains("memory")) {
+                backgroundPrefs.getLong("memory", 0L)
+            } else null,
+            cpuMinutes = if (backgroundPrefs.contains("cpu_minutes")) {
+                backgroundPrefs.getInt("cpu_minutes", ContinuousAllocation.NO_OWNER_CAP)
+            } else null,
+            allowPowerSaver = if (backgroundPrefs.contains("saver")) {
+                backgroundPrefs.getBoolean("saver", false)
+            } else null
+        )
+    }
+
+    fun saveDraft(draft: SettingsDraft, setupConfirmed: Boolean = true) {
+        appPrefs.edit()
+            .putBoolean(KEY_LIMITS_SAVED, true)
+            .putBoolean(KEY_BATTERY_CAP, draft.batteryCap)
+            .putInt(KEY_BATTERY_PERCENT, draft.batteryPercent)
+            .putBoolean(KEY_CHARGING_ONLY, draft.chargingOnly)
+            .putLong(KEY_MEMORY_MIB, draft.memoryMiB)
+            .putBoolean(KEY_CPU_CAP, draft.cpuCap)
+            .putInt(KEY_CPU_MINUTES, draft.cpuMinutes)
+            .putBoolean(KEY_ALLOW_POWER_SAVER, draft.allowPowerSaver)
+            .putBoolean(KEY_SETUP_CONFIRMED, setupConfirmed)
+            .apply()
+    }
+
+    companion object {
+        const val APP_PREFS = "android-node-ux-v1"
+        const val BACKGROUND_PREFS = "background-observation-v1"
+        private const val KEY_LIMITS_SAVED = "limits_saved"
+        private const val KEY_SETUP_CONFIRMED = "setup_confirmed"
+        private const val KEY_BATTERY_CAP = "battery_cap"
+        private const val KEY_BATTERY_PERCENT = "battery_percent"
+        private const val KEY_CHARGING_ONLY = "charging_only"
+        private const val KEY_MEMORY_MIB = "memory_mib"
+        private const val KEY_CPU_CAP = "cpu_cap"
+        private const val KEY_CPU_MINUTES = "cpu_minutes"
+        private const val KEY_ALLOW_POWER_SAVER = "allow_power_saver"
+    }
+}

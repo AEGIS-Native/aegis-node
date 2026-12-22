@@ -23,6 +23,7 @@ internal object AndroidBackground {
     private const val JOB = 0x414547
     const val DEFAULT_CPU_MINUTES_PER_DAY = ContinuousAllocation.NO_OWNER_CAP
     val turns = BackgroundTurnGate()
+    val terminal = NodeTerminalLog()
     @Volatile var serviceActive = false
         private set
     @Volatile var ledgerRepairActive=false

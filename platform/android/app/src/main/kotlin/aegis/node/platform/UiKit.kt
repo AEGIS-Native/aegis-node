@@ -1,0 +1,184 @@
+package aegis.node.platform
+
+import android.app.Activity
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.View
+import android.view.accessibility.AccessibilityEvent
+import android.view.inputmethod.InputMethodManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+
+internal fun Context.dpInt(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+internal fun color(hex: String): Int = Color.parseColor(hex)
+
+internal fun TextView.setTextIfChanged(value: CharSequence) {
+    if (text?.toString() != value.toString()) text = value
+}
+
+internal fun View.setVisibilityIfChanged(next: Int) {
+    if (visibility != next) visibility = next
+}
+
+internal fun roundedDrawable(
+    fillHex: String,
+    radiusDp: Int,
+    strokeHex: String? = null,
+    strokeDp: Int = 1,
+    context: Context
+): GradientDrawable = GradientDrawable().apply {
+    setColor(color(fillHex))
+    cornerRadius = context.dpInt(radiusDp).toFloat()
+    if (strokeHex != null) setStroke(context.dpInt(strokeDp).coerceAtLeast(1), color(strokeHex))
+}
+
+internal fun makeCardBase(context: Context): LinearLayout = LinearLayout(context).apply {
+    orientation = LinearLayout.VERTICAL
+    setPadding(context.dpInt(16), context.dpInt(14), context.dpInt(16), context.dpInt(14))
+    background = roundedDrawable("#FFFFFF", 14, "#C7D5EF", context = context)
+    layoutParams = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT
+    ).apply { bottomMargin = context.dpInt(14) }
+}
+
+internal fun makeSectionTitle(context: Context, title: String): TextView = TextView(context).apply {
+    text = title
+    textSize = 15f
+    setTypeface(null, Typeface.BOLD)
+    setTextColor(color("#233653"))
+    setPadding(0, 0, 0, context.dpInt(8))
+}
+
+internal fun makeRecommendedChip(context: Context): TextView = TextView(context).apply {
+    text = context.getString(R.string.recommended_badge)
+    textSize = 11f
+    setTypeface(null, Typeface.BOLD)
+    setTextColor(color("#2C43A8"))
+    background = roundedDrawable("#E9EFFF", 99, context = context)
+    setPadding(context.dpInt(8), context.dpInt(2), context.dpInt(8), context.dpInt(2))
+    gravity = Gravity.CENTER
+    layoutParams = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.WRAP_CONTENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT
+    ).apply { marginStart = context.dpInt(8) }
+    visibility = View.GONE
+}
+
+internal fun stylePrimaryButton(button: Button, fillHex: String, textHex: String, context: Context, strokeHex: String? = null) {
+    button.isAllCaps = false
+    button.setTypeface(null, Typeface.BOLD)
+    button.setTextColor(color(textHex))
+    button.background = roundedDrawable(fillHex, 12, strokeHex, context = context)
+    button.stateListAnimator = null
+}
+
+internal fun styleSecondaryButton(button: Button, context: Context) {
+    button.isAllCaps = false
+    button.setTextColor(color("#132238"))
+    button.background = roundedDrawable("#FFFFFF", 12, "#C7D5EF", context = context)
+    button.stateListAnimator = null
+}
+
+internal fun hideKeyboard(activity: Activity, root: View, focus: View?) {
+    val imm = activity.getSystemService(InputMethodManager::class.java)
+    val target = focus ?: root
+    imm?.hideSoftInputFromWindow(target.windowToken, 0)
+}
+
+internal fun showResult(activity: Activity, banner: TextView, msg: String) {
+    banner.setTextIfChanged(msg)
+    Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+}
+
+internal class FoldSection(
+    val card: LinearLayout,
+    val header: LinearLayout,
+    val content: LinearLayout,
+    val arrow: TextView,
+    val title: String,
+    val openDesc: String,
+    val closedDesc: String
+) {
+    var isOpen: Boolean = true
+        private set
+
+    fun setOpen(open: Boolean) {
+        isOpen = open
+        content.visibility = if (open) View.VISIBLE else View.GONE
+        arrow.text = if (open) "\u25BE" else "\u25B8"
+        header.contentDescription = if (open) openDesc.format(title) else closedDesc.format(title)
+    }
+
+    fun toggle() {
+        setOpen(!isOpen)
+    }
+}
+
+internal fun makeFold(
+    context: Context,
+    title: String,
+    startOpen: Boolean,
+    onUserToggle: (() -> Unit)? = null
+): FoldSection {
+    val card = makeCardBase(context)
+    val titleView = TextView(context).apply {
+        text = title
+        textSize = 17f
+        setTypeface(null, Typeface.BOLD)
+        setTextColor(color("#132238"))
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+    val arrow = TextView(context).apply {
+        textSize = 16f
+        setTextColor(color("#4C5C77"))
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+    val header = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = context.dpInt(48)
+        isClickable = true
+        isFocusable = true
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+    }
+    header.addView(titleView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+    header.addView(arrow)
+    val content = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(0, context.dpInt(8), 0, 0)
+    }
+    card.addView(header)
+    card.addView(content)
+    val fold = FoldSection(
+        card = card,
+        header = header,
+        content = content,
+        arrow = arrow,
+        title = title,
+        openDesc = context.getString(R.string.fold_open_desc),
+        closedDesc = context.getString(R.string.fold_closed_desc)
+    )
+    fold.setOpen(startOpen)
+    header.setOnClickListener {
+        fold.toggle()
+        onUserToggle?.invoke()
+        header.sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_STATE_CHANGED)
+    }
+    return fold
+}
+
+/** A horizontal row: value text grows/shrinks, the Recommended chip sits beside it. */
+internal fun makeValueRow(context: Context, valueView: TextView, chip: TextView): LinearLayout =
+    LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        addView(valueView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        addView(chip)
+    }

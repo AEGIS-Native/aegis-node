@@ -48,6 +48,17 @@ internal object HomeScreen {
     fun whenKey(requireCharging: Boolean): String =
         if (requireCharging) "when_charger_only" else "when_any_charger"
 
+    /** Short label under the AEGIS shield for the current engine state. */
+    fun stagePillKey(state: NodeUiState): String = when (state) {
+        NodeUiState.OFF -> "stage_pill_off"
+        NodeUiState.WAITING -> "headline_waiting_more"
+        NodeUiState.CHECKING -> "headline_checking"
+        NodeUiState.RUNNING -> "headline_working"
+        NodeUiState.SUBMITTED -> "headline_submitted"
+        NodeUiState.PAUSED -> "headline_stopped"
+        NodeUiState.BLOCKED -> "headline_blocked"
+    }
+
     fun actionKey(action: HomeAction): String = when (action) {
         HomeAction.CONNECT -> "action_connect"
         HomeAction.START -> "action_start"
@@ -114,7 +125,9 @@ internal object HomeScreen {
                 Triple("headline_submitted", "sentence_submitted", null)
             input.state == NodeUiState.OFF ->
                 Triple("headline_ready", "sentence_ready", null)
-            input.state == NodeUiState.WAITING || input.state == NodeUiState.CHECKING -> {
+            input.state == NodeUiState.CHECKING ->
+                Triple("headline_checking", "sentence_checking", null)
+            input.state == NodeUiState.WAITING -> {
                 val total = input.totalJobs.coerceAtLeast(0L)
                 val firstEver = total == 0L && !input.legacyJobDone
                 val exactlyOne = total == 1L && !input.legacyJobDone
@@ -153,6 +166,9 @@ internal fun homeStringRes(key: String): Int = when (key) {
     "headline_waiting_one" -> R.string.headline_waiting_one
     "headline_waiting_more" -> R.string.headline_waiting_more
     "sentence_waiting_again" -> R.string.sentence_waiting_again
+    "headline_checking" -> R.string.headline_checking
+    "sentence_checking" -> R.string.sentence_checking
+    "stage_pill_off" -> R.string.stage_pill_off
     "headline_working" -> R.string.headline_working
     "headline_submitted" -> R.string.headline_submitted
     "sentence_submitted" -> R.string.sentence_submitted

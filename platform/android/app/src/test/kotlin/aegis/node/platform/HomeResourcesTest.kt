@@ -66,6 +66,7 @@ class HomeResourcesTest {
             "headline_ready", "sentence_ready",
             "headline_waiting_first", "sentence_waiting_first",
             "headline_waiting_one", "headline_waiting_more", "sentence_waiting_again",
+            "headline_checking", "sentence_checking",
             "headline_working",
             "headline_submitted", "sentence_submitted",
             "headline_stopped", "sentence_stopped",
@@ -85,7 +86,20 @@ class HomeResourcesTest {
             "limits_memory_label", "limits_set_cpu", "limits_cpu_label",
             "limits_cpu_label_none", "limits_charging", "limits_power_saver",
             "limits_unknown",
-            "details_refresh", "details_repair", "details_manual_codes"
+            "details_refresh", "details_repair", "details_manual_codes",
+            "step1_headline", "step1_subcopy", "step1_consent_note", "step1_continue",
+            "action_settings", "recommended_badge",
+            "settings_battery_title", "settings_power_mode", "settings_power_allow",
+            "settings_power_charger_only", "settings_power_note",
+            "settings_thermal_guard", "settings_thermal_standard", "settings_thermal_note",
+            "settings_cpu_title", "settings_cpu_note", "settings_more_limits",
+            "settings_memory_title", "settings_memory_note",
+            "settings_power_saver_title", "settings_power_saver_off", "settings_power_saver_on",
+            "settings_power_saver_note", "settings_save_start", "settings_save_changes",
+            "stage_pill_off", "terminal_empty", "terminal_content_desc",
+            "details_limits_summary",
+            "settings_value_none", "settings_value_yes", "settings_value_no",
+            "settings_cpu_value", "settings_battery_value", "settings_memory_value"
         )
         for (key in required) {
             assertTrue("English missing $key", en.containsKey(key))
@@ -106,6 +120,8 @@ class HomeResourcesTest {
         assertEquals("First job done \u2713", en["headline_waiting_one"])
         assertEquals("Resting", en["headline_waiting_more"])
         assertEquals("It starts again by itself when there is a job.", en["sentence_waiting_again"])
+        assertEquals("Looking for a job", en["headline_checking"])
+        assertEquals("This takes a moment.", en["sentence_checking"])
         assertEquals("Working", en["headline_working"])
         assertEquals("Job done \u2713", en["headline_submitted"])
         assertEquals("The result is on AEGIS Hub.", en["sentence_submitted"])
@@ -142,6 +158,8 @@ class HomeResourcesTest {
         assertEquals("\uCCAB \uC791\uC5C5 \uC644\uB8CC \u2713", ko["headline_waiting_one"])
         assertEquals("\uC26C\uACE0 \uC788\uC5B4\uC694", ko["headline_waiting_more"])
         assertEquals("\uC791\uC5C5\uC774 \uC0DD\uAE30\uBA74 \uC2A4\uC2A4\uB85C \uB2E4\uC2DC \uC2DC\uC791\uD574\uC694.", ko["sentence_waiting_again"])
+        assertEquals("\uC791\uC5C5\uC744 \uCC3E\uACE0 \uC788\uC5B4\uC694", ko["headline_checking"])
+        assertEquals("\uC7A0\uC2DC\uBA74 \uB418\uC694.", ko["sentence_checking"])
         assertEquals("\uC791\uC5C5 \uC911\uC774\uC5D0\uC694", ko["headline_working"])
         assertEquals("\uC791\uC5C5 \uC644\uB8CC \u2713", ko["headline_submitted"])
         assertEquals("\uACB0\uACFC\uB97C AEGIS Hub\uC5D0 \uBCF4\uB0C8\uC5B4\uC694.", ko["sentence_submitted"])
@@ -184,6 +202,7 @@ class HomeResourcesTest {
             "headline_ready", "sentence_ready",
             "headline_waiting_first", "sentence_waiting_first",
             "headline_waiting_one", "headline_waiting_more", "sentence_waiting_again",
+            "headline_checking", "sentence_checking", "stage_pill_off",
             "headline_working", "headline_submitted", "sentence_submitted",
             "headline_stopped", "sentence_stopped",
             "headline_blocked",
