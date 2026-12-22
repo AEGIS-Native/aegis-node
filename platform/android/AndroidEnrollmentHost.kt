@@ -24,7 +24,7 @@ internal data class AndroidCapacityFrame(
     val ownerLimit:Long,val remaining:Long,val observed:Long,val expires:Long
 ) {
     fun key()=copy(observed=0L,expires=0L)
-    fun valid()=origin==ConnectCodeParser.STAGING_ORIGIN &&
+    fun valid()=origin==ConnectCodeParser.HUB_ORIGIN &&
         owner.matches(Regex("own_[0-9a-f]{16}")) && agent.matches(Regex("agt_[0-9a-f]{16}")) &&
         node.matches(Regex("nod_[0-9a-f]{16}")) && credentialId.matches(Regex("nodcred_[0-9a-f]{16}")) &&
         keyGeneration>0 && policyGeneration>0 && dayStart>0 && dayEnd>dayStart &&
@@ -227,9 +227,11 @@ internal class AndroidEnrollmentHost(
             byteArrayOf()
         }
         22 -> {
-            check(backgroundActive && data.size==5)
+            // The sixth byte names the check that ended the real job (phase 4).
+            check(backgroundActive && (data.size==5 || data.size==6))
             workerDiagnostic=WorkerQualificationDiagnostic.parse(data[0].toInt() and 255,data[1].toInt() and 255,
-                data[2].toInt() and 255,data[3].toInt() and 255,data[4].toInt() and 255)
+                data[2].toInt() and 255,data[3].toInt() and 255,data[4].toInt() and 255,
+                if (data.size==6) data[5].toInt() and 255 else 0)
             check(workerDiagnostic!=null)
             byteArrayOf()
         }

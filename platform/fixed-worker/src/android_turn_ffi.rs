@@ -2,7 +2,7 @@
 //! (`probe_fixed_worker` + `execute_personal_fixed_held` + `wait4`),
 //! decision 29042 `CpuSupply::OwnerAllocated`, fail-closed device open/create,
 //! and original receipt recovery.
-use crate::{artifact, execute_personal_fixed_held_diagnosed, probe_fixed_worker_diagnosed, FixedWorkerProbe, ProbeOutcome, ProbeFailure, ANDROID_FIXED_QUALIFIED_CPU_US};
+use crate::{artifact, execute_personal_fixed_held_diagnosed, probe_fixed_worker_diagnosed, FixedWorkerProbe, ProbeOutcome, ProbeDiagnostic, ProbeFailure, ANDROID_FIXED_QUALIFIED_CPU_US};
 use aegis_node_connect_adapter::{
     android_turn_wire::{make_consent, recover_binding, Call, Host, HostLocal, HostSafety, TurnRequest},
     node_enrollment::{EnrollmentBinding, StatusEvidence},
@@ -250,6 +250,7 @@ fn execute_and_dispatch(
     let exec_now = host.clock_ms();
     let exec_evidence = probe.android_evidence(native_dir, r.memory_bytes, required_cpu_us, supply, exec_now);
     let mut execution_detail=personal_execution::PersonalExecutionStage::Other;
+    let mut failure=ProbeDiagnostic::new();
     let progress = match execute_personal_fixed_held_diagnosed(
         session,
         device,
@@ -267,6 +268,7 @@ fn execute_and_dispatch(
         r.memory_bytes,
         || host_duty(host),
         &mut execution_detail,
+        &mut failure,
     ) {
         Ok(p) => p,
         Err(_) => {
@@ -281,6 +283,9 @@ fn execute_and_dispatch(
         CpuProgress::Interrupted=>{
             // Supervisor persisted exact stop/reap (or proven no launch).
             // No candidate, return or new mutation. Keep original debit.
+            // Say why: a job that ends early with no reason cannot be fixed.
+            let w=failure.wire(false);
+            let _=host.op(22,&[w[0],w[1],w[2],w[3],w[4],personal_execution::last_stop_check()],0);
             probe.invalidate();return Ok(2);
         },
         _=>{
@@ -631,7 +636,8 @@ pub unsafe extern "C" fn aegis_node_android_background_turn_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aegis_node_connect_adapter::android_turn_wire::STAGING_ORIGIN;
+    // Any valid address: the native code holds none of its own.
+    const STAGING_ORIGIN:&str="https://ai-agent-world-staging.tradefabric-ops.workers.dev";
     use std::{
         cell::RefCell,
         os::unix::fs::DirBuilderExt,
@@ -720,10 +726,10 @@ mod tests {
     }
 
     #[test]
-    fn refuses_non_staging_origin_and_paused_before_wire() {
+    fn refuses_malformed_origin_and_paused_before_wire() {
         let dir = Temp::new();
         let bad_origin = format!(
-            r#"{{"origin":"https://evil.example","store_dir":"{}/store","native_dir":"/nonexistent","owner_id":"own_1","agent_id":"agt_1","node_id":"nod_1111111111111111","pinned_issue":null,"claim_key":"claim_key_1","consent_age_ms":1000,"status_age_ms":1000,"memory_bytes":16777216,"diagnostic_budget_cpu_us":4000000,"per_wake_cpu_us":2000000,"per_day_cpu_us":600000000,"day_start_ms":100,"day_end_ms":86400100,"consent_checked_at_ms":140,"consent_expires_at_ms":500}}"#,
+            r#"{{"origin":"http://hub.aegishome.org","store_dir":"{}/store","native_dir":"/nonexistent","owner_id":"own_1","agent_id":"agt_1","node_id":"nod_1111111111111111","pinned_issue":null,"claim_key":"claim_key_1","consent_age_ms":1000,"status_age_ms":1000,"memory_bytes":16777216,"diagnostic_budget_cpu_us":4000000,"per_wake_cpu_us":2000000,"per_day_cpu_us":600000000,"day_start_ms":100,"day_end_ms":86400100,"consent_checked_at_ms":140,"consent_expires_at_ms":500}}"#,
             dir.0.to_str().unwrap()
         );
         let host = RefCell::new(MockHost { stop_clear: true, ops: vec![] });
@@ -758,6 +764,15 @@ mod tests {
         let rc3=unsafe{aegis_node_android_background_turn_v1(
             (&host as *const RefCell<MockHost>).cast_mut().cast(),Some(mock_cb),paused_req.as_ptr(),paused_req.len())};
         assert_eq!(rc3,TurnStage::Binding as i32);
+        assert_eq!(host.borrow().ops,vec![17,8]);
+        // The beta flavor's real Hub reaches the same stage as staging; it was
+        // refused at Request before 3209.
+        host.borrow_mut().ops.clear();
+        let live_req=paused_req.replace(STAGING_ORIGIN,"https://hub.aegishome.org");
+        assert_ne!(live_req,paused_req);
+        let rc4=unsafe{aegis_node_android_background_turn_v1(
+            (&host as *const RefCell<MockHost>).cast_mut().cast(),Some(mock_cb),live_req.as_ptr(),live_req.len())};
+        assert_eq!(rc4,TurnStage::Binding as i32);
         assert_eq!(host.borrow().ops,vec![17,8]);
     }
 
@@ -974,6 +989,19 @@ mod tests {
                 }
                 _ => -1,
             }
+        }
+        // Paired with one Hub, asked to work on another: refused by the sealed
+        // record before any discovery (op 10) or claim (op 12).
+        {
+            let dir=Temp::new();
+            let moved=format!(
+                r#"{{"origin":"https://hub.aegishome.org","store_dir":"{}/store","native_dir":"/nonexistent","owner_id":"own_1111111111111111","agent_id":"agt_2222222222222222","node_id":"nod_1111111111111111","pinned_issue":null,"claim_key":"claim_key_1","consent_age_ms":1000,"status_age_ms":1000,"memory_bytes":16777216,"diagnostic_budget_cpu_us":4000000,"per_wake_cpu_us":2000000,"per_day_cpu_us":600000000,"day_start_ms":100,"day_end_ms":86400100,"consent_checked_at_ms":140,"consent_expires_at_ms":500}}"#,
+                dir.0.to_str().unwrap());
+            let host=RefCell::new(MockHost{stop_clear:true,ops:vec![]});
+            let rc=unsafe{aegis_node_android_background_turn_v1(
+                (&host as *const RefCell<MockHost>).cast_mut().cast(),Some(empty_discover_cb),moved.as_ptr(),moved.len())};
+            assert_eq!(rc,TurnStage::Binding as i32);
+            assert!(!host.borrow().ops.iter().any(|o|matches!(o,9|10|12)),"{:?}",host.borrow().ops);
         }
         for report_ok in [true,false] {
         let dir = Temp::new();

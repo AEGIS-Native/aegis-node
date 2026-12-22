@@ -32,16 +32,50 @@ android {
     compileSdk = 35
     buildToolsVersion = "34.0.0"
     defaultConfig {
-        // Isolated test identity only; distribution identity/signing requires owner approval.
+        // Isolated test identity by default; external beta uses the separate `beta` flavor.
         applicationId = "aegis.node.platform.trial"
         minSdk = 29
         targetSdk = 35
         versionCode = 2
         versionName = "0.1.0-trial-$trialSourceLabel"
         ndk { abiFilters += selectedAbi }
+        manifestPlaceholders["appLabel"] = "AEGIS Node — Trial"
+        manifestPlaceholders["callbackHost"] = "ai-agent-world-staging.tradefabric-ops.workers.dev"
+    }
+    buildFeatures {
+        buildConfig = true
+    }
+    flavorDimensions += "channel"
+    productFlavors {
+        create("trial") {
+            dimension = "channel"
+            applicationId = "aegis.node.platform.trial"
+            versionName = "0.1.0-trial-$trialSourceLabel"
+            buildConfigField("String", "HUB_ORIGIN", "\"https://ai-agent-world-staging.tradefabric-ops.workers.dev\"")
+            buildConfigField("String", "HUB_LABEL", "\"Staging\"")
+            buildConfigField("String", "SCOPE_NOTICE", "\"\"")
+            manifestPlaceholders["appLabel"] = "AEGIS Node — Trial"
+            manifestPlaceholders["callbackHost"] = "ai-agent-world-staging.tradefabric-ops.workers.dev"
+        }
+        create("beta") {
+            dimension = "channel"
+            applicationId = "org.aegishome.node.beta"
+            versionName = "0.1.0-beta-$trialSourceLabel"
+            buildConfigField("String", "HUB_ORIGIN", "\"https://hub.aegishome.org\"")
+            buildConfigField("String", "HUB_LABEL", "\"Hub\"")
+            // A sentence shown first in the status card when a build cannot do something its owner expects.
+            buildConfigField("String", "SCOPE_NOTICE", "\"\"")
+            manifestPlaceholders["appLabel"] = "AEGIS Node Beta"
+            manifestPlaceholders["callbackHost"] = "hub.aegishome.org"
+        }
     }
     buildTypes {
         debug {
+            signingConfig = null
+            isMinifyEnabled = false
+        }
+        create("nondebug") {
+            isDebuggable = false
             signingConfig = null
             isMinifyEnabled = false
         }
@@ -61,5 +95,39 @@ kotlin { jvmToolchain(17) }
 androidComponents.beforeVariants(androidComponents.selector().withBuildType("release")) {
     it.enable = false
 }
+androidComponents.beforeVariants(
+    androidComponents.selector().withFlavor("channel" to "trial").withBuildType("nondebug")
+) {
+    it.enable = false
+}
 tasks.named("preBuild") { dependsOn(nativeSources, nativeLibraries) }
+// Export exactly one unsigned debug APK per chosen flavor into app/build/outputs/apk/debug/ for vm_startup_android.sh.
+listOf("trial", "beta").forEach { flavor ->
+    val cap = flavor.replaceFirstChar { it.uppercase() }
+    tasks.register("export${cap}DebugApk") {
+        dependsOn("assemble${cap}Debug")
+        doLast {
+            val srcDir = layout.buildDirectory.dir("outputs/apk/$flavor/debug").get().asFile
+            val outDir = layout.buildDirectory.dir("outputs/apk/debug").get().asFile
+            if (outDir.exists()) outDir.listFiles()?.forEach { it.deleteRecursively() }
+            outDir.mkdirs()
+            val apks = srcDir.listFiles()?.filter { it.isFile && it.name.endsWith(".apk") }.orEmpty()
+            require(apks.size == 1) { "Expected exactly 1 APK for $flavor debug, found ${apks.size}" }
+            apks.single().copyTo(outDir.resolve(apks.single().name), overwrite = true)
+        }
+    }
+}
+// Export the single unsigned non-debuggable beta APK (dec:46450) into app/build/outputs/apk/debug/ for vm_startup_android.sh.
+tasks.register("exportBetaNondebugApk") {
+    dependsOn("assembleBetaNondebug")
+    doLast {
+        val srcDir = layout.buildDirectory.dir("outputs/apk/beta/nondebug").get().asFile
+        val outDir = layout.buildDirectory.dir("outputs/apk/debug").get().asFile
+        if (outDir.exists()) outDir.listFiles()?.forEach { it.deleteRecursively() }
+        outDir.mkdirs()
+        val apks = srcDir.listFiles()?.filter { it.isFile && it.name.endsWith(".apk") }.orEmpty()
+        require(apks.size == 1) { "Expected exactly 1 APK for beta nondebug, found ${apks.size}" }
+        apks.single().copyTo(outDir.resolve(apks.single().name), overwrite = true)
+    }
+}
 dependencies { testImplementation("junit:junit:4.13.2") }

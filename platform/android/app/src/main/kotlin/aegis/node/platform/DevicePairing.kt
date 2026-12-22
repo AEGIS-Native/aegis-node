@@ -16,7 +16,7 @@ internal data class PkcePairingRequest(
     val verifier: String,
     val challenge: String,
     val createdAtMs: Long,
-    val origin: String = ConnectCodeParser.STAGING_ORIGIN,
+    val origin: String = ConnectCodeParser.HUB_ORIGIN,
     val devicePubB64: String = ""
 )
 
@@ -74,7 +74,7 @@ internal object DevicePairing {
 
     fun generatePkceRequest(
         nowMs: Long = System.currentTimeMillis(),
-        origin: String = ConnectCodeParser.STAGING_ORIGIN,
+        origin: String = ConnectCodeParser.HUB_ORIGIN,
         devicePub32: ByteArray? = null,
         rng: SecureRandom = SecureRandom()
     ): PkcePairingRequest {
@@ -138,7 +138,7 @@ internal object DevicePairing {
 
     fun parseReturnLink(
         uriString: String,
-        expectedOrigin: String = ConnectCodeParser.STAGING_ORIGIN,
+        expectedOrigin: String = ConnectCodeParser.HUB_ORIGIN,
         pending: PkcePairingRequest?,
         nowMs: Long = System.currentTimeMillis()
     ): ReturnLinkResult {
@@ -390,10 +390,46 @@ internal object DevicePairing {
         "MISSING_VERIFIER" ->
             "No active pairing request was found. Please tap Connect to AEGIS Hub again."
         "RETURN_URI_INVALID" ->
-            "The return link did not match the staging AEGIS Hub."
+            "The return link did not match this AEGIS Hub."
+        "NETWORK_UNAVAILABLE" ->
+            "No internet connection. Connect to Wi-Fi or mobile data and tap Connect again."
+        "HUB_TIMEOUT" ->
+            "AEGIS Hub did not answer in time. Check your connection and tap Connect again."
+        "ALREADY_PAIRED" ->
+            "This phone is still connected. To connect it again, first remove it in AEGIS Hub, then tap Connect again."
+        "STOP_FIRST" ->
+            "Tap Stop first, then Connect again."
+        "HUB_CHECK_FAILED" ->
+            "AEGIS Hub did not confirm the state of this phone. Nothing was changed. Please try again."
         else ->
             "Device pairing could not be completed. Please try again."
     }
+
+    /** Closed code for a failed Hub exchange; null keeps the generic sentence. TLS errors stay generic: they are not a lost connection. */
+    fun transportErrorCode(e: Throwable): String? = when (e) {
+        is java.net.SocketTimeoutException -> "HUB_TIMEOUT"
+        is javax.net.ssl.SSLException -> null
+        is java.io.IOException -> "NETWORK_UNAVAILABLE"
+        else -> null
+    }
+
+    /** The 15 s exchange deadline: no time left means the Hub did not answer in time. */
+    fun deadlineMs(remainingMs: Long): Int =
+        if (remainingMs in 1L..15000L) remainingMs.toInt() else throw DevicePairingException("HUB_TIMEOUT")
+
+    /** What the Hub says about this phone's own key. true = still connected, false = the Hub refuses the key or
+     * names the device as removed, null = no clear answer. Only `false` may retire the local records: a timeout,
+     * a proxy page or a server error never does (ATLAS MAIL-54D958B0). */
+    fun hubKnowsThisPhone(http: Int, ourSchema: Boolean, status: String, errorCode: String, node: String, key: String): Boolean? = when {
+        !ourSchema -> null
+        http in 200..299 && status == "OK" && node == "active" && key == "ACTIVE" -> true
+        http in 200..299 && status == "OK" && (node == "revoked" || key == "REVOKED" || key == "EXPIRED") -> false
+        http == 401 && errorCode == "UNAUTHENTICATED_CLAIM" -> false
+        else -> null
+    }
+
+    /** Connect is blocked when any local pairing record exists, so the screen and the Connect guard always agree. */
+    fun pairingBlocked(hasNode: Boolean, hasAgent: Boolean): Boolean = hasNode || hasAgent
 
     private fun parseQueryParams(rawQuery: String?): Map<String, String> {
         if (rawQuery.isNullOrEmpty()) return emptyMap()

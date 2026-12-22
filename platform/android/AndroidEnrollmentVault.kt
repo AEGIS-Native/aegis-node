@@ -165,6 +165,22 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
         true
     }
 
+    /** Ends a pairing that the Hub itself has ended (DevicePairing.hubKnowsThisPhone == false), so that Connect works
+     * again without clearing the app's data. The sealed keys and the device key are destroyed; the next pairing gets a
+     * new device id and key. The old CPU ledger holds no key and is kept aside under the old device id. */
+    fun retireDisconnected() = locked {
+        val ks = store()
+        // The sealed records go first: a crash after this leaves an unpaired slot, which Connect already resets.
+        for (f in listOf(pairedState, pairedNext, state, next, agentState, agentNext)) if (f.exists()) check(f.delete())
+        syncDir()
+        if (ks.containsAlias(keyAlias)) ks.deleteEntry(keyAlias)
+        if (ks.containsAlias(sealAlias)) ks.deleteEntry(sealAlias)
+        val ledger = cpuStoreDir()
+        if (ledger.exists()) check(ledger.renameTo(File(dir, "cpu-device-v1.ended-$nodeId")))
+        for (f in listOf(intent, softKey, marker, File(dir, "meta.json"), File(dir, "pending_pairing.json"), File(dir, "node_id"))) if (f.exists()) check(f.delete())
+        syncDir()
+    }
+
     private fun sealingKey(): SecretKey {
         check(marker.isFile)
         return store().getKey(sealAlias, null) as? SecretKey

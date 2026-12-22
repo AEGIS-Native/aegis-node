@@ -117,8 +117,8 @@ internal object AndroidBackground {
             val node=meta.optString("node_id","").ifEmpty{local}
             check(owner.matches(Regex("own_[0-9a-f]{16}")) && agent.matches(Regex("agt_[0-9a-f]{16}")) &&
                 node.matches(Regex("nod_[0-9a-f]{16}")))
-            val host=AndroidEnrollmentHost(vault,AndroidConnectEnrollment(ConnectCodeParser.STAGING_ORIGIN))
-            val req=org.json.JSONObject().put("origin",ConnectCodeParser.STAGING_ORIGIN)
+            val host=AndroidEnrollmentHost(vault,AndroidConnectEnrollment(ConnectCodeParser.HUB_ORIGIN))
+            val req=org.json.JSONObject().put("origin",ConnectCodeParser.HUB_ORIGIN)
                 .put("owner_id",owner).put("agent_id",agent).put("node_id",node)
                 .toString().toByteArray(Charsets.UTF_8)
             host.recoverStatus(req)
@@ -294,7 +294,7 @@ class NodeForegroundService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             val notice=Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_notify_sync)
                 .setContentTitle("AEGIS Node").setContentText("Enabled · subject to local safety and mission availability")
-                .setContentIntent(open).setOngoing(true).addAction(Notification.Action.Builder(null,"Pause",stop).build()).build()
+                .setContentIntent(open).setOngoing(true).addAction(Notification.Action.Builder(null,"Stop",stop).build()).build()
             if (Build.VERSION.SDK_INT>=34) startForeground(NOTICE,notice,ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             else startForeground(NOTICE,notice)
             AndroidBackground.confirmForeground()
@@ -378,7 +378,7 @@ internal object AndroidNativeTurn {
             val node=slot.readText(Charsets.UTF_8).trim()
             check(node.matches(Regex("nod_[0-9a-f]{16}")))
             val vault=AndroidEnrollmentVault(c,node)
-            AndroidCapacityReporter.safetyLost(vault,AndroidConnectEnrollment(ConnectCodeParser.STAGING_ORIGIN),
+            AndroidCapacityReporter.safetyLost(vault,AndroidConnectEnrollment(ConnectCodeParser.HUB_ORIGIN),
                 policy.generation,System.currentTimeMillis())
         }
     }
@@ -414,13 +414,13 @@ internal object AndroidNativeTurn {
             val effectiveNodeId = meta.optString("node_id", "").ifEmpty { nodeId }
             if (!ownerId.startsWith("own_") || !agentId.startsWith("agt_") || !effectiveNodeId.startsWith("nod_")) return refuse("Enrollment metadata invalid")
             stage="Device key / native host"
-            val transport = AndroidConnectEnrollment(ConnectCodeParser.STAGING_ORIGIN)
+            val transport = AndroidConnectEnrollment(ConnectCodeParser.HUB_ORIGIN)
             // Recheck real device signals during the native worker, not merely
             // the policy generation. Bound OS sampling to avoid a 10ms Binder loop.
             var lastSample = sample
             var lastSampleAt = android.os.SystemClock.elapsedRealtime()
             fun permitted(): Boolean {
-                return if (stop.get() || AndroidBackground.current(c) != policy) false
+                return if (stop.get() || AndroidBackground.current(c) != policy) { android.util.Log.i("AegisNode","not permitted: stopped or limits changed"); false }
                 else {
                     val tick = android.os.SystemClock.elapsedRealtime()
                     if (tick < lastSampleAt || tick - lastSampleAt >= 250) {
@@ -429,7 +429,8 @@ internal object AndroidNativeTurn {
                         if (fresh != null) lastSample = fresh
                         else lastSample = lastSample.copy(thermalSafe = false, thermalMode = ThermalMode.UNAVAILABLE, thermalDuty = 0)
                     }
-                    policy.permits(lastSample, System.currentTimeMillis())
+                    policy.permits(lastSample, System.currentTimeMillis()).also { if (!it) android.util.Log.i("AegisNode",
+                        "not permitted: age=${System.currentTimeMillis()-lastSample.observedAtMs} thermal=${lastSample.thermalMode}/${lastSample.thermalDuty}/${lastSample.thermalSafe}") }
                 }
             }
             val host = AndroidEnrollmentHost(vault, transport, thermalDuty = {
@@ -465,7 +466,7 @@ internal object AndroidNativeTurn {
                 cpuReservedUs = 0L
             )
             val req = org.json.JSONObject()
-                .put("origin", ConnectCodeParser.STAGING_ORIGIN)
+                .put("origin", ConnectCodeParser.HUB_ORIGIN)
                 .put("store_dir", vault.cpuStoreDir().absolutePath)
                 .put("native_dir", c.applicationInfo.nativeLibraryDir)
                 .put("owner_id", ownerId)
@@ -511,7 +512,7 @@ internal object AndroidNativeTurn {
                     // Exact proven stop, not a lost or ambiguous mutation.
                     // Rust still fences the original unexpired lease/debit.
                     AndroidBackground.updateTurnState(c,policy,stop,NodeUiState.WAITING,
-                        blockedReason=host.eligibilityReasons.takeIf{it.isNotEmpty()}?.joinToString("; "))
+                        blockedReason=(listOfNotNull(host.workerDiagnostic?.takeIf{it.phase==4}?.text())+host.eligibilityReasons).takeIf{it.isNotEmpty()}?.joinToString("; "))
                     NativeTurnOutcome.IDLE
                 }
                 -18 -> {

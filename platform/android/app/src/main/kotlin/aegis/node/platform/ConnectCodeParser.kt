@@ -15,16 +15,20 @@ internal data class RedeemedAgentCredential(
     val expiresAtMs: Long
 )
 
-/** Pure Kotlin validation for staging origin, independent NODE & STANDARD agent
- * Connect codes (decision 28952), and Hub agent redeem responses. */
+/** Pure Kotlin validation for the active flavor's Hub origin (single BuildConfig source),
+ * independent NODE & STANDARD agent Connect codes (decision 28952), and Hub agent redeem responses. */
 internal object ConnectCodeParser {
-    const val STAGING_ORIGIN = "https://ai-agent-world-staging.tradefabric-ops.workers.dev"
+    val HUB_ORIGIN: String = BuildConfig.HUB_ORIGIN
+    // Kept as a flavor-bound alias so all existing callers enforce the active flavor's single origin.
+    val STAGING_ORIGIN: String = HUB_ORIGIN
     private val CONNECT_CODE_REGEX = Regex("^aaw_cc_[0-9a-f]{8}_[0-9a-f]{32}$")
     private val AGENT_CREDENTIAL_REGEX = Regex("^aaw_[a-z0-9]+_[0-9a-f]{48}$")
 
-    fun requireStagingOrigin(origin: String): String {
+    fun requireStagingOrigin(origin: String): String = requireOrigin(origin, HUB_ORIGIN)
+
+    fun requireOrigin(origin: String, expected: String = HUB_ORIGIN): String {
         val trimmed = origin.trim()
-        require(trimmed == STAGING_ORIGIN) { "Only staging origin is allowed" }
+        require(trimmed == expected) { "Only configured Hub origin is allowed" }
         return trimmed
     }
 

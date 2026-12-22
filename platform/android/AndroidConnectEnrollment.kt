@@ -87,6 +87,20 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
         }
     }
 
+    /** One read-only question with this phone's own key: does the Hub still know it? See DevicePairing.hubKnowsThisPhone. */
+    fun hubKnowsThisPhone(credential: String): Boolean? {
+        require(credential.matches(Regex("aaw_nod_[0-9a-f]{12}_[0-9a-f]{48}")))
+        val bytes = JSONObject().put("schema_version", "aegis.hearthwork.v0").put("request_id", "req_" + UUID.randomUUID())
+            .put("idempotency_key", JSONObject.NULL).put("expected_revision", JSONObject.NULL)
+            .put("capability_requirements", JSONArray()).put("payload", JSONObject()).toString().toByteArray(Charsets.UTF_8)
+        val (http, out) = postHttpsRaw("$origin/api/v2/hw/identity.node.status", credential, bytes, allowError = true, contentType = "application/json")
+        val v = try { JSONObject(out.toString(Charsets.UTF_8)) } catch (_: Exception) { return null }
+        val d = v.optJSONObject("data")
+        return DevicePairing.hubKnowsThisPhone(http, v.optString("schema_version") == "aegis.hearthwork.v0", v.optString("status"),
+            v.optJSONObject("error")?.optString("code") ?: "", d?.optJSONObject("node")?.optString("status") ?: "",
+            d?.optJSONObject("credential_record")?.optString("status") ?: "")
+    }
+
     /** Use only the existing NODE credential and capacity verb. The
      * reported quantity is advisory, never a new local or remote grant. */
     override fun reportCapacity(frame: AndroidCapacityFrame, credential: String) {
@@ -291,11 +305,17 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
         val bytes = formBody.toByteArray(Charsets.UTF_8)
         var raw = ByteArray(0)
         return try {
-            val (status, resp) = postHttpsAllowError(
-                "$origin${DevicePairing.TOKEN_PATH}",
-                bytes,
-                contentType = "application/x-www-form-urlencoded"
-            )
+            val (status, resp) = try {
+                postHttpsAllowError(
+                    "$origin${DevicePairing.TOKEN_PATH}",
+                    bytes,
+                    contentType = "application/x-www-form-urlencoded"
+                )
+            } catch (e: DevicePairingException) {
+                throw e
+            } catch (e: Exception) {
+                throw DevicePairingException(DevicePairing.transportErrorCode(e) ?: "DEVICE_PAIRING_FAILED")
+            }
             raw = resp
             val root = JSONObject(resp.toString(Charsets.UTF_8))
             val errObj = root.optJSONObject("error")
@@ -389,11 +409,7 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
         try {
             require(bytes.size in 1..16384)
             val deadline = SystemClock.elapsedRealtime() + 15000L
-            fun remaining(): Int {
-                val ms = deadline - SystemClock.elapsedRealtime()
-                check(ms in 1..15000)
-                return ms.toInt()
-            }
+            fun remaining(): Int = DevicePairing.deadlineMs(deadline - SystemClock.elapsedRealtime())
             val https = URL(endpoint).openConnection() as HttpsURLConnection
             conn = https
             https.instanceFollowRedirects = false

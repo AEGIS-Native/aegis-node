@@ -5,7 +5,7 @@ import org.junit.Test
 
 class AndroidCapacityReportGateTest {
     private fun frame()=AndroidCapacityFrame(
-        "https://ai-agent-world-staging.tradefabric-ops.workers.dev",
+        ConnectCodeParser.HUB_ORIGIN,
         "own_1111111111111111","agt_1111111111111111","nod_1111111111111111","nodcred_1111111111111111",
         1,1,1000,86_401_000,600_000_000,600_000_000,2000,62_000)
     @Test fun unchangedExpiryNeverBecomesHeartbeat(){

@@ -2,7 +2,7 @@ package aegis.node.platform
 
 /** Closed native diagnostic codes, never remote/exception text. */
 internal data class WorkerQualificationDiagnostic(val reason:String,val uncertain:Boolean,
-    val phase:Int=0,val waitKind:Int=0,val waitValue:Int=0) {
+    val phase:Int=0,val waitKind:Int=0,val waitValue:Int=0,val stopCheck:Int=0) {
     companion object {
         private val reasons=listOf("unknown","not extracted / missing worker","unsafe worker path or mode",
             "exec denied","exec format unsupported","process limit / parent protection",
@@ -10,21 +10,26 @@ internal data class WorkerQualificationDiagnostic(val reason:String,val uncertai
             "stop proof failed","worker identity / evidence changed","local safety",
             "clock / observation expired","diagnostic budget","child outcome uncertain",
             "resident memory limit exceeded","resident memory measurement unavailable")
-        fun parse(code:Int,uncertainty:Int,phase:Int=0,waitKind:Int=0,waitValue:Int=0):WorkerQualificationDiagnostic? =
-            if(code in 1..reasons.size && uncertainty in 0..1 && phase in 0..3 &&
+        private val stops=listOf("","the phone clock moved back","the time for this job ended","the last safety reading is too old",
+            "the phone or its owner's limits do not allow work right now","the permission for this job ended","the CPU check is too old")
+        fun parse(code:Int,uncertainty:Int,phase:Int=0,waitKind:Int=0,waitValue:Int=0,stopCheck:Int=0):WorkerQualificationDiagnostic? =
+            if(code in 1..reasons.size && uncertainty in 0..1 && phase in 0..4 && stopCheck in stops.indices &&
                 ((waitKind==0 && waitValue==0) ||
-                 (phase in 1..2 && waitKind==1 && waitValue in 0..255) ||
-                 (phase in 1..2 && waitKind==2 && waitValue in 1..127)))
-                WorkerQualificationDiagnostic(reasons[code-1],uncertainty==1 || code==15,phase,waitKind,waitValue)
+                 ((phase in 1..2 || phase==4) && waitKind==1 && waitValue in 0..255) ||
+                 ((phase in 1..2 || phase==4) && waitKind==2 && waitValue in 1..127)))
+                WorkerQualificationDiagnostic(reasons[code-1],uncertainty==1 || code==15,phase,waitKind,waitValue,stopCheck)
             else null
     }
     fun text():String {
+        if(phase==4) return "The job stopped early: "+(if(stopCheck!=0) stops[stopCheck] else reason+
+            when(waitKind){1->" (exit $waitValue)";2->" (signal $waitValue)";else->""})
         val phaseText=when(phase){1->" [completion probe]";2->" [stop/reap probe]";3->" [evidence check]";else->""}
         val waitText=when(waitKind){1->"; child exit $waitValue";2->"; child signal $waitValue";else->""}
         return "Worker qualification: $reason$phaseText$waitText"+if(uncertain)"; reconciliation required" else ""
     }
 }
 internal object TurnDiagnostics {
+    // TODO(3209): a Hub-side revoke reaches the app as -39 (ExecuteAuthority: verified status invalidated, connect_adapter/src/device_authority.rs invalidate_status), but -39 is also consent expiry and local stop, so no "disconnected in AEGIS Hub" sentence is shown. Add it when the native side returns a distinct rc.
     private val stages=mapOf(
         -10 to "Request validation", -11 to "Local safety / consent",
         -12 to "Enrollment recovery", -13 to "Resource ledger open",
@@ -42,7 +47,7 @@ internal object TurnDiagnostics {
         -34 to "Resource ledger IO (ENOLCK)", -35 to "Resource ledger IO (EBADF)", -36 to "CPU availability report",
         -37 to "Original lease expired; keep app paused",
         -38 to "Original claim or local hold mismatch; reconciliation required",
-        -39 to "Current execution authority denied",
+        -39 to "This phone is not allowed to run work right now; check it in AEGIS Hub",
         -40 to "Worker or resource evidence unavailable",
         -41 to "Execution binding transport unavailable",
         -42 to "Execution binding receipt invalid or mismatched",
@@ -56,7 +61,7 @@ internal object TurnDiagnostics {
     fun failure(rc:Int,callback:String?):String {
         val stage=stages[rc] ?: "Native turn unavailable"
         val detail=callback?.takeIf{it in callbacks}?.let{" ($it)"} ?: ""
-        val code=if(rc in -47..-37) " [$rc]" else ""
-        return "$stage$code$detail; existing data preserved"
+        val code=if(rc in -47..-37) " (code $rc)" else ""
+        return "$stage$detail. Your existing data was kept.$code"
     }
 }

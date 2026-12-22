@@ -242,12 +242,56 @@ class DevicePairingTest {
             "DEVICE_PROOF_INVALID",
             "MAX_NODES_REACHED",
             "AGENT_NOT_YOURS",
-            "CONSENT_DENIED"
+            "CONSENT_DENIED",
+            "RETURN_URI_INVALID",
+            "NETWORK_UNAVAILABLE",
+            "HUB_TIMEOUT",
+            "ALREADY_PAIRED"
         )) {
             val s = DevicePairing.errorSentence(code)
             assertFalse("Error sentence must not leak raw code $code", s.contains(code))
             assertTrue(s.endsWith("."))
         }
+    }
+
+    @Test
+    fun pairingFailuresHaveExactPlainSentences() {
+        assertEquals("The return link did not match this AEGIS Hub.", DevicePairing.errorSentence("RETURN_URI_INVALID"))
+        assertEquals("No internet connection. Connect to Wi-Fi or mobile data and tap Connect again.", DevicePairing.errorSentence("NETWORK_UNAVAILABLE"))
+        assertEquals("AEGIS Hub did not answer in time. Check your connection and tap Connect again.", DevicePairing.errorSentence("HUB_TIMEOUT"))
+        assertEquals("This phone is still connected. To connect it again, first remove it in AEGIS Hub, then tap Connect again.", DevicePairing.errorSentence("ALREADY_PAIRED"))
+    }
+
+    @Test
+    fun transportFailuresMapToClosedCodesBeforeTheSentence() {
+        assertEquals("HUB_TIMEOUT", DevicePairing.transportErrorCode(java.net.SocketTimeoutException("read timed out")))
+        assertEquals("NETWORK_UNAVAILABLE", DevicePairing.transportErrorCode(java.net.UnknownHostException("hub")))
+        assertEquals("NETWORK_UNAVAILABLE", DevicePairing.transportErrorCode(java.io.IOException("unreachable")))
+        assertEquals(null, DevicePairing.transportErrorCode(javax.net.ssl.SSLHandshakeException("tls")))
+        assertEquals(null, DevicePairing.transportErrorCode(IllegalStateException("other")))
+    }
+
+    @Test
+    fun exchangeDeadlineIsHubTimeoutOnlyWhenNoTimeIsLeft() {
+        assertEquals(15000, DevicePairing.deadlineMs(15000L))
+        assertEquals(1, DevicePairing.deadlineMs(1L))
+        for (left in listOf(0L, -5L)) {
+            try {
+                DevicePairing.deadlineMs(left)
+                fail("expected HUB_TIMEOUT for $left")
+            } catch (e: DevicePairingException) {
+                assertEquals("HUB_TIMEOUT", e.code)
+                assertEquals("AEGIS Hub did not answer in time. Check your connection and tap Connect again.", DevicePairing.errorSentence(e.code))
+            }
+        }
+    }
+
+    @Test
+    fun partialPairingBlocksConnectTheSameWayTheScreenShowsIt() {
+        assertTrue(DevicePairing.pairingBlocked(hasNode = true, hasAgent = false))
+        assertTrue(DevicePairing.pairingBlocked(hasNode = false, hasAgent = true))
+        assertTrue(DevicePairing.pairingBlocked(hasNode = true, hasAgent = true))
+        assertFalse(DevicePairing.pairingBlocked(hasNode = false, hasAgent = false))
     }
 
     // SHARED TEST VECTOR with the Hub (aegis-hub tests/device-pairing.test.mjs "shared vector"): the same literal on both sides, so a drift in either repo goes red.
@@ -257,9 +301,14 @@ class DevicePairingTest {
         val pub = ByteArray(32) { (it + 1).toByte() }
         assertEquals("AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=", Base64.getEncoder().encodeToString(pub))
         assertEquals("937cb2f2d19f598a073f4d4eabd2f5aa2b44b803ae647b9ea2d5530fca8834de", DevicePairing.sha256Hex(code.toByteArray(Charsets.UTF_8)))
+        val expectedEnroll = if (BuildConfig.HUB_ORIGIN == "https://hub.aegishome.org") {
+            "aegis-node-enroll/v1|https://hub.aegishome.org|937cb2f2d19f598a073f4d4eabd2f5aa2b44b803ae647b9ea2d5530fca8834de||AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=|1796738000000"
+        } else {
+            "aegis-node-enroll/v1|https://ai-agent-world-staging.tradefabric-ops.workers.dev|937cb2f2d19f598a073f4d4eabd2f5aa2b44b803ae647b9ea2d5530fca8834de||AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=|1796738000000"
+        }
         assertEquals(
-            "aegis-node-enroll/v1|https://ai-agent-world-staging.tradefabric-ops.workers.dev|937cb2f2d19f598a073f4d4eabd2f5aa2b44b803ae647b9ea2d5530fca8834de||AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=|1796738000000",
-            String(DevicePairing.exchangeSigningMessage(ConnectCodeParser.STAGING_ORIGIN, code, pub, 1_796_738_000_000L), Charsets.UTF_8)
+            expectedEnroll,
+            String(DevicePairing.exchangeSigningMessage(ConnectCodeParser.HUB_ORIGIN, code, pub, 1_796_738_000_000L), Charsets.UTF_8)
         )
     }
 
@@ -355,5 +404,20 @@ class DevicePairingTest {
         )) {
             try { bad(); fail("must refuse") } catch (e: DevicePairingException) { assertEquals("SOFT_KEY_REFUSED", e.code) }
         }
+    }
+
+    /** Only a clear "no" from the Hub itself may end the local pairing. */
+    @Test
+    fun onlyTheHubEndsAPairing() {
+        fun ask(http: Int, schema: Boolean = true, status: String = "", code: String = "", node: String = "", key: String = "") =
+            DevicePairing.hubKnowsThisPhone(http, schema, status, code, node, key)
+        assertEquals(true, ask(200, status = "OK", node = "active", key = "ACTIVE"))
+        assertEquals(false, ask(401, status = "ERROR", code = "UNAUTHENTICATED_CLAIM"))
+        assertEquals(false, ask(200, status = "OK", node = "revoked", key = "REVOKED"))
+        assertEquals(null, ask(401, schema = false, code = "UNAUTHENTICATED_CLAIM"))
+        assertEquals(null, ask(401, status = "ERROR", code = "OTHER"))
+        assertEquals(null, ask(403, status = "ERROR", code = "UNAUTHENTICATED_CLAIM"))
+        assertEquals(null, ask(500)); assertEquals(null, ask(200)); assertEquals(null, ask(503, schema = false))
+        assertEquals(null, ask(200, status = "OK", node = "active", key = "SOMETHING_NEW"))
     }
 }
