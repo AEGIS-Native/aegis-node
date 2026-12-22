@@ -63,6 +63,7 @@ LOAD line at 10,000 times today's traffic: packs 667 requests/s spread over shar
 
 Rules:
 - **The hot path never touches Identity.** A node gets a signed pass valid 15 minutes: node, owner number, build, regions, limits. Queue and Relay check the signature themselves. A revoke or Stop goes to the Relay at once and enters a short deny list the Queue reads; the pass ends the rest.
+- **The deny list has a number, `deny_seq`, that only grows** (ARGON condition 2). A Queue never goes back to a lower number. If its copy is older than 60 s, or it restarted and has none, it gives no pack and confirms no unit until it has a fresh one. A bundle from a revoked node, owner or stopped build is refused at confirmation and again when the ledger record is written, not only at the Relay.
 - **The Queue chooses the pack, not the node.** A node that picks its own work can meet its friends (section 6).
 - **No viewer causes work.** A million people watching the Shield view read one cached file.
 
@@ -101,6 +102,9 @@ Never arbitrary code. One form for every platform: a WebAssembly module with **n
 
 - Speed, measured by LEDGER on a busy server: an interpreter is 30 to 60 times slower than native, a compiling runtime 2.4 to 2.6 times. S1 needs a compiling runtime.
 - Decision proposed: we compile the module once per platform inside the gate, and the node loads that file only by its pinned hash. The node then needs no compiler. **Cost: today's Linux sandbox kills any process that maps executable memory; it must allow exactly the pinned file.** This is a T2 security change and the first thing to prove.
+- **How that file is loaded** (ARGON condition 1). Opened once; copied into a sealed, unchangeable memory file; the hash is checked on that same descriptor; only then is it mapped. No second open, so nobody can swap the file in between. A page is never writable and executable at the same time. The file is tied to one engine version and one set of processor features: a node that does not match uses the interpreter. The engine counts fuel and can interrupt a unit inside its 1 s limit; a compiled engine has its own fuel limit.
+- Private proof, 2026-12-22: the interpreter runs inside today's Linux sandbox unchanged. A compiled module loaded before the sandbox closes needs one addition, `mprotect` without execute permission; new executable memory and a second module were still killed. That proof did not yet use a sealed descriptor.
+- The interpreter runs everything in step 1. It costs the volunteer 12 to 25 times more electricity than compiled code, so from step 2 it runs small units only.
 - If compiling is refused on a platform, small units run in the interpreter there and large ones are not offered.
 
 The automatic gate (47639) runs before a build can get a GO; each check gives a machine-readable result stored under the program hash: manifest; licence; same bytes from two independent builds; no imports, fixed memory; scan for mining and malware; data class (no personal data); measured CPU, memory and output limits; misuse and export triage, which sends tiers B and C to people. Source is published before any node receives the program.
@@ -113,10 +117,10 @@ What it is: the public, checkable list of accepted contributions. What it is not
 
 Reused: ContributionEvidence from the PoC whitepaper (sections 3, 4, 6B) and the event chain, correction and checkpoint rules of CONTRIBUTION_POINTS_LEDGER_V0.1 (sections 4, 5). Not reused: its point awards.
 
-- **One record per owner and confirmed unit group of a pack.** Key: sha256(mission, unit list, owner). A second write with the same key is refused, so a retry cannot count twice.
+- **One record per owner and confirmed unit group of a pack.** Key: HMAC-SHA256(owner's ledger secret, mission and unit list) (ARGON condition 3). A second write with the same key is refused, so a retry cannot count twice. The secret is random, one per owner, and lives only in the private link table: with a plain hash, anyone who knows an owner id could find that owner's records again.
 - Written only by the acceptance step, never by a node, agent or owner. Every owner in the quorum gets one record: each did independent work.
 - Holds: mission, program and input hashes, result digest, quorum size, node signature hash, acceptance reference, policy version. Not CPU time: computing more is not a merit. No owner names; the owner link stays private.
-- Mistakes are corrected by a new signed record that names the old one. Nothing is edited or deleted; a person's deletion request removes the private link, not the anonymous record.
+- Mistakes are corrected by a new signed record that names the old one. Nothing is edited or deleted; a person's deletion request erases the private link and the ledger secret. The anonymous record stays, and nobody, we included, can connect it to the person again.
 - Each chain is closed daily into one checkpoint, whose hash is also published outside our database. Without that outside copy, whoever holds our keys could rewrite the chain unseen.
 - Anyone can rebuild all totals from the public records with a small program. Test: rebuild equals the Hub's own totals, 0 doubled, 0 self-written.
 
@@ -129,7 +133,7 @@ Paid Missions escrow is a separate track with its own contract design and review
 | A node disappears | its pack ends at the end time; finished units are kept if they were sent; the rest go out again |
 | A Queue is down | its Operation pauses; others go on; nodes wait and try later with a growing, random delay |
 | A Relay is down | its nodes stop their running unit within 5 s and reconnect to another |
-| Identity is down | working nodes go on until their pass ends (15 minutes at most); no new joins; the local stop always works |
+| Identity is down | no new joins. Within 60 s the Queues have no fresh deny list: they give no new pack and confirm nothing. Running units may finish, their bundles wait on the node; the local stop always works |
 | Budget stop | running packs finish; no new pack is given |
 | A bad build is found | STOP reaches running nodes in under 60 s; its unconfirmed results are thrown away, confirmed ones are marked and run again |
 | Cloudflare is down | everything pauses, nothing is lost: results wait on the node for 24 hours. We depend on one provider and say so; a second one is not planned before 10,000 nodes |
@@ -167,7 +171,7 @@ FORGE's hours are estimates from today's comparable pieces, not measurements.
 ## 12. Decisions needed
 
 1. DECIDED yes (ATLAS MAIL-BE3DCC1F): packs as the unit of assignment, and the bound of 0.001 USD per working node and day.
-2. DECIDED yes (ATLAS, same mail): compiled modules loaded by pinned hash. ARGON still reads it; the sandbox proof comes first.
+2. DECIDED yes (ATLAS, same mail; ARGON PASS with three conditions, all binding): compiled modules loaded by pinned hash. The sandbox change is a separate T2.
 3. LEDGER and CLO: seeded cases, so an S1 pass shows that the library really ran.
 4. DECIDED (ATLAS, same mail): any one of the staff on duty stops a build; a decision row with a T2 restarts it.
 5. Founder, not now: money. Step 2 leaves the present 10,000 KRW monthly budget at about 660 nodes working non-stop on packs. No step is taken past it without an approved budget.
@@ -175,3 +179,16 @@ FORGE's hours are estimates from today's comparable pieces, not measurements.
 ## 13. Not known
 
 Rows written per pack; running-time cost of Queue and Relay objects; how many requests one object really serves; how many volunteers share one real owner; behaviour on phones; how often owners interrupt a pack. Steps 1 and 2 measure the first three and the last.
+
+## 14. Registered items
+
+SH-FORM: A program is one WebAssembly module with no imports, named by the hash of its wasm bytes on every platform. A module that imports anything, or whose hash is not the one in its manifest, never runs.
+SH-PACK: A pack holds one lease and 1 to 1200 different units. The node refuses a pack with unknown fields, a repeated unit, or a size that could make its own bundle larger than 4 MiB.
+SH-RUN: One child at idle priority runs the units of a pack one after another inside the node's sandbox. When the owner needs the computer the child ends within 1 s, and only the unit that was running is lost.
+SH-BUNDLE: One signed bundle per lease lists every unit of the pack as done, failed, interrupted or not started. The signature covers the exact bytes of the body. The shared test vectors decide what is valid.
+SH-SEED: Every assigned unit depends on a secret seed that the node learns only with its pack. The unit's name is the hash of its file without the seed, and all owners who check a unit get the same seed.
+SH-EXEC: Compiled code is mapped only from a sealed descriptor whose hash was checked on that same descriptor, never writable and executable together, with fuel or interruption that ends a unit within its 1 s limit.
+SH-DENY: The deny list has a number that only grows. A Queue whose copy is older than 60 s gives no pack and confirms no unit. A result from a revoked node, a revoked owner or a stopped build is refused at confirmation and at the ledger.
+SH-QUORUM: The Queue chooses the pack. Two copies of a unit never go to one owner, and a unit is confirmed only when enough different owners returned the same output.
+SH-LEDGER: The contribution ledger is keyed by a per-owner secret that is erased on deletion. It is written only by the acceptance step and holds no balance, value or owner name.
+SH-COST: The network costs at most 0.001 USD per working node and day. Each step of section 10 measures it before the next one starts.
