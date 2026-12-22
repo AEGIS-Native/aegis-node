@@ -198,7 +198,7 @@ class TrialActivity : Activity() {
             header.setOnClickListener {
                 fold.toggle()
                 onUserToggle?.invoke()
-                header.sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_STATE_CHANGED)
+                header.sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
             }
             return fold
         }
