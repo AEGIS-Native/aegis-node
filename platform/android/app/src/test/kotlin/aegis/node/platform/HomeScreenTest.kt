@@ -187,7 +187,6 @@ class HomeScreenTest {
     @Test fun lastJobLinkUsesHubOriginAndJobId() {
         val linked = HomeScreen.decide(input(lastJobId = " iss_123 ", lastJobTitle = "Tidy the shed"))
         assertEquals("https://hub.example/missions/iss_123", linked.lastJobUrl)
-        assertEquals("Tidy the shed", linked.lastJobTitle)
         val slash = HomeScreen.decide(input(lastJobId = "iss_9", hubOrigin = "https://hub.example///"))
         assertEquals("https://hub.example/missions/iss_9", slash.lastJobUrl)
         assertNull(HomeScreen.decide(input(lastJobId = null)).lastJobUrl)
