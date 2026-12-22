@@ -264,7 +264,7 @@ internal object AndroidBackground {
             rawState == NodeUiState.PAUSED -> NodeUiState.PAUSED
             configured == null && rawState == NodeUiState.BLOCKED -> NodeUiState.BLOCKED
             configured == null -> NodeUiState.OFF
-            !serviceActive -> NodeUiState.BLOCKED
+            !serviceActive -> NodeUiState.OFF // it worked before a restart or an update; one tap goes on
             rawState != null -> rawState
             else -> NodeUiState.WAITING
         }
@@ -288,7 +288,7 @@ internal object AndroidBackground {
         )
         NodeLiveSnapshot(
             state = state,
-            blockedReason = if (configured!=null && !serviceActive) "Service not running; Start to resume" else p.getString("blocked_reason", null),
+            blockedReason = if (configured!=null && !serviceActive) null else p.getString("blocked_reason", null),
             lastWakeMs = lastWakeMs,
             nextWakeMinutes = null,
             wakesToday = if (sameDay) p.getLong("wakes_today", 0L) else 0L,
