@@ -3,7 +3,7 @@
 Branch baseline: `aegis-node` `main` `c7e3c7140ec9964b5a9f56d38bf0482ef52e5ef2` (`dec:45887` / `MAIL-811A6F82`).
 
 ## Variants
-- **`trial`** (unchanged staging trial): `aegis.node.platform.trial`, callback `https://ai-agent-world-staging.tradefabric-ops.workers.dev/device/return`.
+- **`trial`** (unchanged staging trial): `aegis.node.platform.trial`, callback `https://staging.aegishome.org/device/return`.
 - **`beta`** (isolated external beta config): `org.aegishome.node.beta`, callback `https://hub.aegishome.org/device/return`.
 - `release` build type remains disabled (`enable = false`) and `signingConfig = null` until an external beta signing key is approved. No trial keys are used for public distribution.
 

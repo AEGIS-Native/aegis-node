@@ -40,10 +40,10 @@ class ConnectCodeParserTest {
         )
         for (bad in listOf(
             "https://ai-agent-world.tradefabric-ops.workers.dev",
-            "http://ai-agent-world-staging.tradefabric-ops.workers.dev",
+            "http://staging.aegishome.org",
             "${ConnectCodeParser.STAGING_ORIGIN}/",
             "${ConnectCodeParser.STAGING_ORIGIN}:443",
-            "https://user@ai-agent-world-staging.tradefabric-ops.workers.dev",
+            "https://user@staging.aegishome.org",
             "https://localhost"
         )) {
             assertThrows(IllegalArgumentException::class.java) {

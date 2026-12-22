@@ -299,7 +299,7 @@ class DevicePairingTest {
         val expectedEnroll = if (BuildConfig.HUB_ORIGIN == "https://hub.aegishome.org") {
             "aegis-node-enroll/v1|https://hub.aegishome.org|937cb2f2d19f598a073f4d4eabd2f5aa2b44b803ae647b9ea2d5530fca8834de||AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=|1796738000000"
         } else {
-            "aegis-node-enroll/v1|https://ai-agent-world-staging.tradefabric-ops.workers.dev|937cb2f2d19f598a073f4d4eabd2f5aa2b44b803ae647b9ea2d5530fca8834de||AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=|1796738000000"
+            "aegis-node-enroll/v1|https://staging.aegishome.org|937cb2f2d19f598a073f4d4eabd2f5aa2b44b803ae647b9ea2d5530fca8834de||AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=|1796738000000"
         }
         assertEquals(
             expectedEnroll,
