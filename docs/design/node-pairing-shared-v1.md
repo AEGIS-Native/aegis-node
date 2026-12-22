@@ -47,7 +47,8 @@ Hub changes:
 3. `/api/v2/hub/stream` accepts a NODE credential. A node that supports 4A names its `build_manifest_sha256` in the request that opens the socket, and the socket gets tags `n:<node_id>` and `b:<build_manifest_sha256>`; at most 1 socket per node. Tags are fixed when a socket is accepted, so a socket opened without the build never gets the `b:` tag: a changed build means a new socket. Revoking a node closes its socket. The agent key is NOT used: agent sockets are capped at 2 and the oldest is closed, so a third node of one agent would cut off a running one.
 
 Node:
-- While a unit is RUNNING it holds that socket and pings every 2 s (Android 3 s); the platform answers without waking the object.
+- It opens that socket before its first unit, keeps it while units follow each other, and closes it when it goes idle. While a unit is RUNNING it sends a WebSocket PROTOCOL ping frame every 2 s (Android 3 s). Protocol pings are answered by the platform without waking the object and are free by Cloudflare's price list; the text message "ping" the owner screens use may count as a billed message and is not used by nodes. No socket, no start.
+- BUDGET STOP: when HUB_SPEND_STOP trips, open sockets stay open and a new one gets 503 with a clear code. A node that gets it while a unit runs lets that one unit finish inside its wall limit and takes no more ("not accepting jobs"); it is not a Stop. The local stop works throughout.
 - On any hint it re-reads `identity.node.status` (the hint is never trusted) and on a stop request sets the platform's local veto. The supervisor kills the child, the node returns its signed exit.
 - It also re-reads status every 30 s while RUNNING, so a lost hint on a healthy socket is still found.
 - Pausing the agent (OWNER_PAUSED) means the same to a running unit as Stop: the Hub hints every node of that agent and the unit is ended at once. After a pause the device stays connected and takes work again when the owner resumes.
@@ -56,7 +57,7 @@ Node:
 
 Targets, not yet measured: hint path well under 5 s; a lost hint on a healthy socket is bounded by 30 s, not 5 s, and is reported separately.
 
-Limits: every stream socket lives in ONE Hub object. Cloudflare allows 32,768 per object, fewer under load, and owner screens share it. This design serves about 10,000 RUNNING nodes; 100,000 needs sharding (Shield Architecture v1). Whether auto-answered pings are billed is NOT confirmed: QUEST confirms before land.
+Limits: every stream socket lives in ONE Hub object. Cloudflare allows 32,768 per object, fewer under load, and owner screens share it. `node_stream_max` (Hub config) caps node sockets and refuses the next one with code NODE_STREAM_FULL, so nodes can never crowd out owner screens. It starts at 200, for the BUDGET, not for the socket limit: each 30 s re-read is a billed request, and 200 nodes busy all day make about 576,000 a day, roughly 5 USD a month for Worker plus object requests, inside the 7 USD spend stop. ATLAS raises it with the budget. The object itself should serve about 10,000; 100,000 needs sharding (Shield Architecture v1). QUEST measures the real ping and re-read cost on staging before land.
 
 ## 4A. Permission to run jobs (dec 47755; every platform)
 
