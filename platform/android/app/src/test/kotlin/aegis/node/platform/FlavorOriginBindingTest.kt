@@ -36,7 +36,7 @@ class FlavorOriginBindingTest {
         }
         assertEquals(own, BuildConfig.HUB_ORIGIN)
         AndroidConnectEnrollment(own)
-        for (other in listOf(otherOrigin(), "https://staging.aegishome.org", "https://evil.example", "$own/", "$own:443")) {
+        for (other in listOf(otherOrigin(), "https://ai-agent-world-staging.tradefabric-ops.workers.dev", "https://evil.example", "$own/", "$own:443")) {
             assertThrows(IllegalArgumentException::class.java) { AndroidConnectEnrollment(other) }
         }
     }
