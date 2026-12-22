@@ -58,7 +58,7 @@
     <string name="headline_checking">작업을 찾고 있어요</string>
     <string name="sentence_checking">잠시면 돼요.</string>
     <string name="step1_headline">폰을 AEGIS Hub에 연결하세요</string>
-    <string name="step1_subcopy">폰이 내 에이전트를 위해 작은 계산을 해요. 언제, 얼마나 할지는 직접 정해요.</string>
+    <string name="step1_subcopy">폰이 내 에이전트를 위해 작은 계산을 해요.\n언제, 얼마나 할지는 직접 정해요.</string>
     <string name="step1_consent_note">기기 동의는 AEGIS Hub에서 직접 확인하고 표시해요.</string>
     <string name="step1_continue">설정으로 계속</string>
     <string name="action_settings">설정</string>
@@ -92,4 +92,6 @@
     <string name="settings_cpu_value">하루 %1$d분</string>
     <string name="settings_battery_value">%1$d%%</string>
     <string name="settings_memory_value">%1$d MiB</string>
+    <string name="headline_settling">준비하고 있어요</string>
+    <string name="sentence_settling">먼저 1분 동안 폰의 온도를 지켜봐요.</string>
 </resources>

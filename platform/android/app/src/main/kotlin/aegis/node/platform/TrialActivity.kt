@@ -180,6 +180,7 @@ class TrialActivity : Activity() {
         contentHolder.addView(settingsView.scrollView)
         contentHolder.addView(runningView.scrollView)
 
+        breakBetweenWords(rootContainer)
         setContentView(rootContainer)
 
         val restoredStep = savedInstanceState?.getString(KEY_STEP)?.let { name ->

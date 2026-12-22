@@ -319,8 +319,8 @@ internal object AndroidBackground {
         val sameDay = p.getLong("day_key", -1L) == day
         val wakesToday = if (sameDay) p.getLong("wakes_today", 0L) else 0L
         val observation = observeBackground(expected,sample,now)
-        val nextUiState = if (observation == BackgroundObservation.SAFE_OBSERVED) NodeUiState.CHECKING else NodeUiState.BLOCKED
         val reason = if (observation == BackgroundObservation.SAFE_OBSERVED) null else safetyRestrictionReason(expected, sample, now)
+        val nextUiState = when (reason) { null -> NodeUiState.CHECKING; SETTLING -> NodeUiState.WAITING; else -> NodeUiState.BLOCKED }
         val legacyDone = p.getBoolean("jobs_done_before_counters", false) ||
             (p.getLong("jobs_total", 0L) == 0L && p.getLong("missions_today", 0L) > 0L)
         // Bounded aggregate only. No observation history, identity, task or secret.
@@ -332,6 +332,7 @@ internal object AndroidBackground {
             .apply { if (reason != null) putString("blocked_reason", reason) else remove("blocked_reason") }
             .commit()
         if (reason == null) note("check", NodeTerminalLevel.INFO, "asking the Hub for a job")
+        else if (reason == SETTLING) note("resting", NodeTerminalLevel.WAIT, "watching the temperature for a minute")
         else note("blocked", NodeTerminalLevel.WARN, reason)
     }
     fun status(c: Context): String = synchronized(lock) {
@@ -399,6 +400,7 @@ class NodeForegroundService : Service() {
         var failure: String?=null
         var idleMs=60_000L
         var lastSafety: BackgroundObservation?=null
+        var lastWhy: String?=null
         var waitingForSafetyChange=false
         fun active()=!run.get() && AndroidBackground.current(this)==policy
         fun waitWhileActive(ms: Long) {
@@ -415,7 +417,9 @@ class NodeForegroundService : Service() {
                 val now=System.currentTimeMillis()
                 val safety=observeBackground(policy,sample,now)
                 if (safety!=BackgroundObservation.SAFE_OBSERVED || sample==null) {
-                    if(safety!=lastSafety) AndroidBackground.record(this,policy,sample,run)
+                    val why=safetyRestrictionReason(policy,sample,now)
+                    if(safety!=lastSafety || why!=lastWhy) AndroidBackground.record(this,policy,sample,run)
+                    lastWhy=why
                     if(lastSafety==BackgroundObservation.SAFE_OBSERVED && active()) {
                         AndroidNativeTurn.reportSafetyLost(this,policy)
                     }

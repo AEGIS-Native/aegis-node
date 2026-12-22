@@ -31,6 +31,8 @@ internal class ThermalRecovery(private val limits: ThermalLimits = ThermalLimits
     private var stopped = true
     private var coolSince: Long? = null
     private var last: Long? = null
+    /** Cool now, but not watched for long enough. It is not heat, and the owner is not told so. */
+    val settling: Boolean get() = stopped && coolSince != null
     fun update(os: Int?, temp: Int?, overheat: Boolean, elapsedMs: Long): ThermalMode {
         val raw = thermalMode(os, temp, overheat, limits)
         val previous = last
@@ -76,7 +78,8 @@ data class AndroidResourceSample(
     val lowMemory: Boolean,
     val thermalMode: ThermalMode = if (thermalSafe) ThermalMode.NORMAL else ThermalMode.STOP,
     val thermalDuty: Int = if (thermalSafe) 100 else 0,
-    val batterySafe: Boolean = charging || batteryPercent >= 30
+    val batterySafe: Boolean = charging || batteryPercent >= 30,
+    val thermalSettling: Boolean = false
 ) {
     // Explicit installer limits only. Memory availability is advisory,
     // never an enforced limit or a CPU-time observation.
@@ -128,7 +131,7 @@ object AndroidResources {
             activity.getMemoryInfo(mem)
             if (mem.availMem < 0 || mem.totalMem <= 0 || mem.availMem > mem.totalMem) return null
             AndroidResourceSample(now, percent, charging, thermal,
-                power.isPowerSaveMode, mem.availMem, mem.lowMemory, mode, duty, batterySafe)
+                power.isPowerSaveMode, mem.availMem, mem.lowMemory, mode, duty, batterySafe, recovery.settling)
         } catch (_: Exception) { null }
     }
 }

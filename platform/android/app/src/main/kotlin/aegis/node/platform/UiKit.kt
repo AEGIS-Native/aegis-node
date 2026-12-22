@@ -203,3 +203,12 @@ internal fun pairingError(c: android.content.Context, code: String): String = c.
     "pair_error_hub_check_failed" -> R.string.pair_error_hub_check_failed
     else -> R.string.pair_error_failed
 })
+
+/** Korean lines break between words, not inside them (Android 13 and later can do it). */
+internal fun breakBetweenWords(v: android.view.View) {
+    if (android.os.Build.VERSION.SDK_INT < 33) return
+    if (v is android.widget.TextView && v !is android.widget.EditText) {
+        v.lineBreakWordStyle = android.graphics.text.LineBreakConfig.LINE_BREAK_WORD_STYLE_PHRASE
+    }
+    if (v is android.view.ViewGroup) for (i in 0 until v.childCount) breakBetweenWords(v.getChildAt(i))
+}

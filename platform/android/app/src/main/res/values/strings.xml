@@ -58,7 +58,7 @@
     <string name="headline_checking">Looking for a job</string>
     <string name="sentence_checking">This takes a moment.</string>
     <string name="step1_headline">Connect your phone to AEGIS Hub</string>
-    <string name="step1_subcopy">Your phone does small calculations for your agent. You decide when and how much.</string>
+    <string name="step1_subcopy">Your phone does small calculations for your agent.\nYou decide when and how much.</string>
     <string name="step1_consent_note">You will review and tick the device agreement yourself on AEGIS Hub.</string>
     <string name="step1_continue">Continue to Settings</string>
     <string name="action_settings">Settings</string>
@@ -92,4 +92,6 @@
     <string name="settings_cpu_value">%1$d min/day</string>
     <string name="settings_battery_value">%1$d%%</string>
     <string name="settings_memory_value">%1$d MiB</string>
+    <string name="headline_settling">Getting ready</string>
+    <string name="sentence_settling">It watches the temperature for a minute first.</string>
 </resources>

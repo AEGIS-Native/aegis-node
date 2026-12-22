@@ -40,7 +40,6 @@ internal class StepConnectView(
     private val pairedStatusText: TextView
     private val connectedBadge: TextView
     private val continueBtn: Button
-    private val hubLine: TextView
     private val enrollFeedback: TextView
     private val fallbackToggle: TextView
     private val manualBox: LinearLayout
@@ -159,12 +158,6 @@ internal class StepConnectView(
             visibility = View.GONE
             setOnClickListener { onContinueToSettings() }
         }
-        hubLine = TextView(c).apply {
-            text = "${BuildConfig.HUB_LABEL}: ${ConnectCodeParser.HUB_ORIGIN}"
-            textSize = 12f
-            setTextColor(color("#556781"))
-            setPadding(0, c.dpInt(4), 0, 0)
-        }
         enrollFeedback = TextView(c).apply {
             textSize = 12f
             setTextColor(color("#4C5C77"))
@@ -176,7 +169,6 @@ internal class StepConnectView(
         primaryCard.addView(pairedStatusText)
         primaryCard.addView(connectedBadge)
         primaryCard.addView(continueBtn)
-        primaryCard.addView(hubLine)
         primaryCard.addView(enrollFeedback)
 
         fallbackToggle = TextView(c).apply {
@@ -196,13 +188,7 @@ internal class StepConnectView(
             setPadding(0, c.dpInt(6), 0, c.dpInt(8))
         }
         val manualCard = makeCardBase(c)
-        manualCard.addView(TextView(c).apply {
-            text = c.getString(R.string.details_manual_codes)
-            textSize = 14f
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(color("#132238"))
-            setPadding(0, 0, 0, c.dpInt(4))
-        })
+        manualCard.visibility = View.GONE
 
         fun makeInput(hintText: String, secret: Boolean): EditText = EditText(c).apply {
             hint = hintText
@@ -256,7 +242,9 @@ internal class StepConnectView(
         manualCard.addView(manualBox)
 
         fallbackToggle.setOnClickListener {
-            manualBox.setVisibilityIfChanged(if (manualBox.visibility == View.VISIBLE) View.GONE else View.VISIBLE)
+            val open = manualCard.visibility != View.VISIBLE
+            manualCard.visibility = if (open) View.VISIBLE else View.GONE
+            manualBox.visibility = manualCard.visibility
         }
         connectBtn.setOnClickListener { launchConnect() }
         enrollBtn.setOnClickListener { enrollManually() }

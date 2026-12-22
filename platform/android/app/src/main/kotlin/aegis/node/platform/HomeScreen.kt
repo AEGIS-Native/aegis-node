@@ -127,6 +127,8 @@ internal object HomeScreen {
                 Triple("headline_ready", "sentence_ready", null)
             input.state == NodeUiState.CHECKING ->
                 Triple("headline_checking", "sentence_checking", null)
+            input.state == NodeUiState.WAITING && input.blockedReason == SETTLING ->
+                Triple("headline_settling", "sentence_settling", null)
             input.state == NodeUiState.WAITING -> {
                 val total = input.totalJobs.coerceAtLeast(0L)
                 val firstEver = total == 0L && !input.legacyJobDone
@@ -167,6 +169,8 @@ internal fun homeStringRes(key: String): Int = when (key) {
     "headline_waiting_more" -> R.string.headline_waiting_more
     "sentence_waiting_again" -> R.string.sentence_waiting_again
     "headline_checking" -> R.string.headline_checking
+    "headline_settling" -> R.string.headline_settling
+    "sentence_settling" -> R.string.sentence_settling
     "sentence_checking" -> R.string.sentence_checking
     "stage_pill_off" -> R.string.stage_pill_off
     "headline_working" -> R.string.headline_working
