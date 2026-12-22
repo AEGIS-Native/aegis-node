@@ -22,19 +22,38 @@ internal data class AegisShieldStageStyle(
     val baseAuraAlpha: Float,
     val maxAuraAlpha: Float,
     val warningRingHex: Int?,
-    val allowsPulse: Boolean
+    val allowsPulse: Boolean,
+    val pulseDurationMs: Long,
+    val pulseMinScale: Float,
+    val pulseMaxScale: Float
 ) {
     companion object {
         fun forState(state: NodeUiState): AegisShieldStageStyle = when (state) {
-            NodeUiState.RUNNING, NodeUiState.CHECKING -> AegisShieldStageStyle(
+            NodeUiState.RUNNING -> AegisShieldStageStyle(
+                shieldFillHex = 0xFF0F1F3D.toInt(),
+                innerRimHex = 0xFF7FA0FF.toInt(),
+                starFillHex = 0xFFF0C451.toInt(),
+                auraHex = 0xFF60A5FA.toInt(),
+                baseAuraAlpha = 0.30f,
+                maxAuraAlpha = 0.68f,
+                warningRingHex = null,
+                allowsPulse = true,
+                pulseDurationMs = 1150L,
+                pulseMinScale = 0.95f,
+                pulseMaxScale = 1.07f
+            )
+            NodeUiState.CHECKING -> AegisShieldStageStyle(
                 shieldFillHex = 0xFF0F1F3D.toInt(),
                 innerRimHex = 0xFF5C7EE6.toInt(),
                 starFillHex = 0xFFF0C451.toInt(),
                 auraHex = 0xFF5C7EE6.toInt(),
-                baseAuraAlpha = 0.20f,
-                maxAuraAlpha = 0.50f,
+                baseAuraAlpha = 0.14f,
+                maxAuraAlpha = 0.34f,
                 warningRingHex = null,
-                allowsPulse = true
+                allowsPulse = true,
+                pulseDurationMs = 2100L,
+                pulseMinScale = 0.97f,
+                pulseMaxScale = 1.03f
             )
             NodeUiState.WAITING, NodeUiState.SUBMITTED -> AegisShieldStageStyle(
                 shieldFillHex = 0xFF0F1F3D.toInt(),
@@ -44,7 +63,10 @@ internal data class AegisShieldStageStyle(
                 baseAuraAlpha = 0.20f,
                 maxAuraAlpha = 0.20f,
                 warningRingHex = null,
-                allowsPulse = false
+                allowsPulse = false,
+                pulseDurationMs = 0L,
+                pulseMinScale = 1.0f,
+                pulseMaxScale = 1.0f
             )
             NodeUiState.BLOCKED -> AegisShieldStageStyle(
                 shieldFillHex = 0xFF1E293B.toInt(),
@@ -54,7 +76,10 @@ internal data class AegisShieldStageStyle(
                 baseAuraAlpha = 0.16f,
                 maxAuraAlpha = 0.16f,
                 warningRingHex = 0xFFF59E0B.toInt(),
-                allowsPulse = false
+                allowsPulse = false,
+                pulseDurationMs = 0L,
+                pulseMinScale = 1.0f,
+                pulseMaxScale = 1.0f
             )
             NodeUiState.OFF, NodeUiState.PAUSED -> AegisShieldStageStyle(
                 shieldFillHex = 0xFF1E293B.toInt(),
@@ -64,7 +89,10 @@ internal data class AegisShieldStageStyle(
                 baseAuraAlpha = 0.0f,
                 maxAuraAlpha = 0.0f,
                 warningRingHex = null,
-                allowsPulse = false
+                allowsPulse = false,
+                pulseDurationMs = 0L,
+                pulseMinScale = 1.0f,
+                pulseMaxScale = 1.0f
             )
         }
     }
@@ -157,9 +185,12 @@ internal class AegisShieldStageView(context: Context) : View(context) {
             pulsePhase = 0f
             return
         }
-        if (pulseAnimator?.isRunning == true) return
+        val targetDuration = style.pulseDurationMs.coerceAtLeast(300L)
+        val existing = pulseAnimator
+        if (existing != null && existing.isRunning && existing.duration == targetDuration) return
+        existing?.cancel()
         pulseAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 1800L
+            duration = targetDuration
             repeatMode = ValueAnimator.REVERSE
             repeatCount = ValueAnimator.INFINITE
             interpolator = AccelerateDecelerateInterpolator()
@@ -197,7 +228,11 @@ internal class AegisShieldStageView(context: Context) : View(context) {
         val minDim = min(width, height).toFloat()
         if (minDim <= 0f) return
 
-        val pulseScale = if (style.allowsPulse) 0.96f + (0.09f * pulsePhase) else 1.0f
+        val pulseScale = if (style.allowsPulse) {
+            style.pulseMinScale + ((style.pulseMaxScale - style.pulseMinScale) * pulsePhase)
+        } else {
+            1.0f
+        }
         val auraAlpha = style.baseAuraAlpha + ((style.maxAuraAlpha - style.baseAuraAlpha) * pulsePhase)
 
         if (auraAlpha > 0.01f) {

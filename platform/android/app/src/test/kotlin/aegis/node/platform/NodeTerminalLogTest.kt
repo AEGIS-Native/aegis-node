@@ -34,6 +34,10 @@ class NodeTerminalLogTest {
 
         assertTrue(running.allowsPulse)
         assertTrue(checking.allowsPulse)
+        assertTrue(running.pulseDurationMs in 1L until checking.pulseDurationMs)
+        assertTrue(running.maxAuraAlpha > checking.maxAuraAlpha)
+        assertTrue(running.baseAuraAlpha > checking.baseAuraAlpha)
+        assertTrue(running.pulseMaxScale > checking.pulseMaxScale)
         assertFalse(waiting.allowsPulse)
         assertFalse(off.allowsPulse)
         assertEquals(0.0f, off.baseAuraAlpha, 0.001f)
