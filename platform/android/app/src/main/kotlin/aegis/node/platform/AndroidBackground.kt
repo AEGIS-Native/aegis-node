@@ -228,7 +228,7 @@ internal object AndroidBackground {
         when (state) {
             NodeUiState.RUNNING -> note("working", NodeTerminalLevel.INFO, jobId ?: "job")
             NodeUiState.SUBMITTED -> note("done", NodeTerminalLevel.DONE,
-                (jobId ?: "job") + String.format(java.util.Locale.US, " sent (%.1f s of CPU)", cpuUsedUs / 1_000_000.0))
+                (jobId ?: "job") + String.format(java.util.Locale.US, " sent, %.1f s CPU", cpuUsedUs / 1_000_000.0))
             NodeUiState.BLOCKED -> note("blocked", NodeTerminalLevel.WARN, blockedReason ?: "local limits")
             else -> Unit
         }
@@ -332,7 +332,7 @@ internal object AndroidBackground {
             .apply { if (reason != null) putString("blocked_reason", reason) else remove("blocked_reason") }
             .commit()
         if (reason == null) note("check", NodeTerminalLevel.INFO, "asking the Hub for a job")
-        else if (reason == SETTLING) note("resting", NodeTerminalLevel.WAIT, "watching the temperature for a minute")
+        else if (reason == SETTLING) note("resting", NodeTerminalLevel.WAIT, "watching temperature, 1 min")
         else note("blocked", NodeTerminalLevel.WARN, reason)
     }
     fun status(c: Context): String = synchronized(lock) {
@@ -438,7 +438,7 @@ class NodeForegroundService : Service() {
                 AndroidBackground.record(this,policy,sample,run)
                 when(AndroidNativeTurn.runNativeTurnOnce(this,policy,sample,now,run)) {
                     NativeTurnOutcome.SUBMITTED -> idleMs=60_000L
-                    NativeTurnOutcome.IDLE -> {if(active())AndroidBackground.note("resting",NodeTerminalLevel.WAIT,"no job for this phone, next look in ${idleMs/60_000L} min");waitWhileActive(idleMs);idleMs=minOf(idleMs*2,300_000L)}
+                    NativeTurnOutcome.IDLE -> {if(active())AndroidBackground.note("resting",NodeTerminalLevel.WAIT,"no job, next look in ${idleMs/60_000L} min");waitWhileActive(idleMs);idleMs=minOf(idleMs*2,300_000L)}
                     NativeTurnOutcome.WAIT_FOR_SAFETY_CHANGE -> {waitingForSafetyChange=true;waitWhileActive(1000L)}
                     NativeTurnOutcome.REFUSED -> {failure="Turn refused or uncertain; reconcile before restart";break}
                 }

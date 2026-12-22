@@ -163,6 +163,7 @@ internal class StepRunningView(
         contributionCard.addView(lastJobLink)
 
         terminalText = TextView(c).apply {
+            minLines = 5 // the Stop button below does not move while lines arrive
             typeface = Typeface.MONOSPACE
             textSize = 11.5f
             setTextColor(color("#E2E8F0"))
