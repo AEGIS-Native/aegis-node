@@ -22,7 +22,14 @@ internal data class NodeLiveSnapshot(
     val activeMissionName: String?,
     val activeElapsedSec: Long,
     val activeCpuUsedUs: Long,
-    val activeCpuReservedUs: Long
+    val activeCpuReservedUs: Long,
+    val totalJobs: Long = 0L,
+    val monthJobs: Long = 0L,
+    val lastJobId: String? = null,
+    val lastJobTitle: String? = null,
+    val legacyJobDone: Boolean = false,
+    val activeJobId: String? = null,
+    val activeJobTitle: String? = null
 )
 
 internal object NodeLiveStatus {

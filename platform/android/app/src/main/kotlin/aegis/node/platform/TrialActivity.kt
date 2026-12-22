@@ -18,6 +18,7 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
+import android.view.accessibility.AccessibilityEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
@@ -128,20 +129,22 @@ class TrialActivity : Activity() {
             setPadding(dp(16), dp(14), dp(16), dp(24))
         }
 
-        fun makeCard(title: String): LinearLayout {
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(16), dp(14), dp(16), dp(14))
-                background = GradientDrawable().apply {
-                    setColor(Color.WHITE)
-                    cornerRadius = dp(14).toFloat()
-                    setStroke(dp(1).coerceAtLeast(1), Color.parseColor("#C7D5EF"))
-                }
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(14) }
+        fun makeCardBase(): LinearLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = GradientDrawable().apply {
+                setColor(Color.WHITE)
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1).coerceAtLeast(1), Color.parseColor("#C7D5EF"))
             }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(14) }
+        }
+
+        fun makeCard(title: String): LinearLayout {
+            val card = makeCardBase()
             card.addView(TextView(this).apply {
                 text = title
                 textSize = 15f
@@ -150,6 +153,54 @@ class TrialActivity : Activity() {
                 setPadding(0, 0, 0, dp(8))
             })
             return card
+        }
+
+        fun makeFold(title: String, startOpen: Boolean, onUserToggle: (() -> Unit)? = null): FoldSection {
+            val card = makeCardBase()
+            val titleView = TextView(this).apply {
+                text = title
+                textSize = 17f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor("#132238"))
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            val arrow = TextView(this).apply {
+                textSize = 16f
+                setTextColor(Color.parseColor("#4C5C77"))
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            val header = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(48)
+                isClickable = true
+                isFocusable = true
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            }
+            header.addView(titleView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            header.addView(arrow)
+            val content = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(8), 0, 0)
+            }
+            card.addView(header)
+            card.addView(content)
+            val fold = FoldSection(
+                card = card,
+                header = header,
+                content = content,
+                arrow = arrow,
+                title = title,
+                openDesc = getString(R.string.fold_open_desc),
+                closedDesc = getString(R.string.fold_closed_desc)
+            )
+            fold.setOpen(startOpen)
+            header.setOnClickListener {
+                fold.toggle()
+                onUserToggle?.invoke()
+                header.sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_STATE_CHANGED)
+            }
+            return fold
         }
 
         fun hideKeyboard(view: View? = currentFocus) {
@@ -163,8 +214,260 @@ class TrialActivity : Activity() {
             Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
         }
 
-        // Card 1: Status Card (live state badge, next wake, today's counters, active mission)
-        val statusCard = makeCard("Status")
+        // A. MAIN CARD: what the phone did, what it does now and one big action.
+        val mainCard = makeCardBase()
+        val headlineText = TextView(this).apply {
+            textSize = 22f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#132238"))
+        }
+        val sentenceText = TextView(this).apply {
+            textSize = 15f
+            setTextColor(Color.parseColor("#233653"))
+            setPadding(0, dp(4), 0, 0)
+        }
+        val headlineGroup = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            isFocusable = true
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            setPadding(0, 0, 0, dp(8))
+        }
+        headlineText.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        sentenceText.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        headlineGroup.addView(headlineText)
+        headlineGroup.addView(sentenceText)
+        val monthText = TextView(this).apply {
+            textSize = 14f
+            setTextColor(Color.parseColor("#2C43A8"))
+            setPadding(0, 0, 0, dp(2))
+        }
+        val lastJobLink = TextView(this).apply {
+            text = getString(R.string.link_last_job)
+            textSize = 14f
+            setTextColor(Color.parseColor("#2B59C3"))
+            paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
+            minimumHeight = dp(48)
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+        }
+        val mainButton = Button(this).apply {
+            minimumHeight = dp(48)
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+            isAllCaps = false
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        var currentAction: HomeAction = HomeAction.CONNECT
+        var currentLastJobUrl: String? = null
+        mainCard.addView(headlineGroup)
+        mainCard.addView(monthText)
+        mainCard.addView(lastJobLink)
+        mainCard.addView(mainButton)
+        body.addView(mainCard)
+
+        // B. WHEN IT WORKS: one sentence made from the owner's settings.
+        val whenCard = makeCard(getString(R.string.title_when))
+        val whenText = TextView(this).apply {
+            textSize = 15f
+            setTextColor(Color.parseColor("#233653"))
+        }
+        whenCard.addView(whenText)
+        body.addView(whenCard)
+
+        // C. LIMITS (folded): today's three settings and the two switches.
+        val limitsFold = makeFold(getString(R.string.title_limits), startOpen = false)
+        val totalRamMiB = totalSystemRamMiB()
+        val initialSample = AndroidResources.read(this)
+        val defaultBattery = AndroidBackground.currentOwnerBattery(this)
+        val defaultMemMiB = (AndroidBackground.current(this)?.minimumFreeMemory?.div(1048576L)
+            ?: (totalRamMiB / 8L).coerceAtLeast(1L)).coerceIn(1L, totalRamMiB)
+        val defaultCpuMin = AndroidBackground.currentCpuMinutes(this)
+
+        var selectedBattery = if (defaultBattery==NO_OWNER_BATTERY_LIMIT) 30 else defaultBattery
+        val batteryCap = CheckBox(this).apply {
+            text = getString(R.string.limits_set_battery)
+            isChecked = defaultBattery!=NO_OWNER_BATTERY_LIMIT
+        }
+        var selectedMemoryMiB = defaultMemMiB
+        var selectedCpuMinutes = if (defaultCpuMin==ContinuousAllocation.NO_OWNER_CAP) 60 else defaultCpuMin
+        val cpuCap = CheckBox(this).apply {
+            text = getString(R.string.limits_set_cpu)
+            isChecked = defaultCpuMin!=ContinuousAllocation.NO_OWNER_CAP
+        }
+
+        val batteryLabel = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.parseColor("#233653"))
+        }
+        val batterySeek = SeekBar(this).apply {
+            max = 100
+            progress = selectedBattery
+            isEnabled = batteryCap.isChecked
+        }
+        val memoryLabel = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.parseColor("#233653"))
+            setPadding(0, dp(10), 0, 0)
+        }
+        val memorySeek = SeekBar(this).apply {
+            max = totalRamMiB.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            progress = selectedMemoryMiB.coerceAtMost(max.toLong()).toInt()
+        }
+        val cpuLabel = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.parseColor("#233653"))
+            setPadding(0, dp(10), 0, 0)
+        }
+        val cpuSeek = SeekBar(this).apply {
+            max = ContinuousAllocation.MAX_SERIAL_MINUTES
+            progress = selectedCpuMinutes
+            isEnabled = cpuCap.isChecked
+        }
+        val charging = Switch(this).apply {
+            text = getString(R.string.limits_charging)
+            isChecked = AndroidBackground.current(this@TrialActivity)?.requireCharging ?: true
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        val saver = Switch(this).apply {
+            text = getString(R.string.limits_power_saver)
+            isChecked = AndroidBackground.current(this@TrialActivity)?.allowPowerSaver ?: false
+        }
+        fun updateWhenText() {
+            val pct = HomeScreen.effectiveBatteryPercent(
+                if (batteryCap.isChecked) selectedBattery else NO_OWNER_BATTERY_LIMIT
+            )
+            whenText.text = getString(homeStringRes(HomeScreen.whenKey(charging.isChecked)), pct)
+        }
+        fun updateSliderLabels(sample: AndroidResourceSample?) {
+            val unknown = getString(R.string.limits_unknown)
+            val curBat = sample?.batteryPercent?.let { "$it%" } ?: unknown
+            batteryLabel.text = if (batteryCap.isChecked) {
+                getString(R.string.limits_battery_label, selectedBattery, curBat)
+            } else {
+                getString(R.string.limits_battery_label_none, curBat)
+            }
+            val curAvail = sample?.availableMemoryBytes?.let { "${it / 1048576L} MiB" } ?: unknown
+            memoryLabel.text = getString(R.string.limits_memory_label, selectedMemoryMiB, totalRamMiB, curAvail)
+            cpuLabel.text = if (cpuCap.isChecked) {
+                getString(R.string.limits_cpu_label, selectedCpuMinutes)
+            } else {
+                getString(R.string.limits_cpu_label_none)
+            }
+            updateWhenText()
+        }
+        batterySeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                selectedBattery = progress
+                updateSliderLabels(AndroidResources.read(this@TrialActivity))
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+        memorySeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                selectedMemoryMiB = progress.toLong()
+                updateSliderLabels(AndroidResources.read(this@TrialActivity))
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+        cpuSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                selectedCpuMinutes = progress
+                updateSliderLabels(AndroidResources.read(this@TrialActivity))
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+        batteryCap.setOnCheckedChangeListener { _, checked ->
+            batterySeek.isEnabled=checked
+            updateSliderLabels(AndroidResources.read(this@TrialActivity))
+        }
+        cpuCap.setOnCheckedChangeListener { _, checked ->
+            cpuSeek.isEnabled=checked
+            updateSliderLabels(AndroidResources.read(this@TrialActivity))
+        }
+        updateSliderLabels(initialSample)
+        charging.setOnCheckedChangeListener { _, _ -> updateWhenText() }
+
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(8), 0, dp(4))
+            visibility = View.GONE
+        }
+        val enableBtn = Button(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+        }
+        val pauseBtn = Button(this).apply {
+            text = getString(R.string.action_stop)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val limitsFeedback = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#4C5C77"))
+        }
+        actionRow.addView(enableBtn)
+        actionRow.addView(pauseBtn)
+        limitsFold.content.addView(batteryCap)
+        limitsFold.content.addView(batteryLabel)
+        limitsFold.content.addView(batterySeek)
+        limitsFold.content.addView(memoryLabel)
+        limitsFold.content.addView(memorySeek)
+        limitsFold.content.addView(cpuCap)
+        limitsFold.content.addView(cpuLabel)
+        limitsFold.content.addView(cpuSeek)
+        limitsFold.content.addView(charging)
+        limitsFold.content.addView(saver)
+        limitsFold.content.addView(actionRow)
+        limitsFold.content.addView(limitsFeedback)
+        body.addView(limitsFold.card)
+
+        // D. CONNECTION (folded when connected): status and Connect again.
+        var connectionUserToggled = false
+        val connectionFold = makeFold(getString(R.string.title_connection), startOpen = true) {
+            connectionUserToggled = true
+        }
+        val pairedStatusText = TextView(this).apply {
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#132238"))
+            setPadding(0, 0, 0, dp(4))
+        }
+        connectionFold.content.addView(pairedStatusText)
+        connectionFold.content.addView(TextView(this).apply {
+            text = "${BuildConfig.HUB_LABEL}: ${ConnectCodeParser.HUB_ORIGIN}"
+            textSize = 12f
+            setTextColor(Color.parseColor("#556781"))
+            setPadding(0, 0, 0, dp(8))
+        })
+        val connectBtn = Button(this).apply {
+            text = getString(R.string.action_connect_full)
+        }
+        val enrollFeedback = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#4C5C77"))
+            setPadding(0, dp(6), 0, 0)
+        }
+        connectionFold.content.addView(connectBtn)
+        connectionFold.content.addView(enrollFeedback)
+        body.addView(connectionFold.card)
+
+        // E. DETAILS (folded): everything the page showed before, out of the way.
+        val detailsFold = makeFold(getString(R.string.title_details), startOpen = false)
+        if (BuildConfig.SCOPE_NOTICE.isNotEmpty()) detailsFold.content.addView(TextView(this).apply {
+            text = BuildConfig.SCOPE_NOTICE
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#132238"))
+            setPadding(0, 0, 0, dp(8))
+        })
         val stateBadge = TextView(this).apply {
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
@@ -201,188 +504,23 @@ class TrialActivity : Activity() {
             setTextColor(Color.parseColor("#556781"))
         }
         val refreshBtn = Button(this).apply {
-            text = "Refresh local status"
+            text = getString(R.string.details_refresh)
         }
-        if (BuildConfig.SCOPE_NOTICE.isNotEmpty()) statusCard.addView(TextView(this).apply {
-            text = BuildConfig.SCOPE_NOTICE
-            textSize = 14f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#132238"))
-            setPadding(0, 0, 0, dp(8))
-        })
-        statusCard.addView(stateBadge)
-        statusCard.addView(wakeSummary)
-        statusCard.addView(countersText)
-        statusCard.addView(cpuProgressBar)
-        statusCard.addView(activeMissionText)
-        statusCard.addView(deviceStatusText)
-        statusCard.addView(refreshBtn)
-        body.addView(statusCard)
-
-        // Card 2: Background limits (Battery & Memory SeekBars with totals + current markers)
-        val limitsCard = makeCard("Background limits")
-        val totalRamMiB = totalSystemRamMiB()
-        val initialSample = AndroidResources.read(this)
-        val defaultBattery = AndroidBackground.currentOwnerBattery(this)
-        val defaultMemMiB = (AndroidBackground.current(this)?.minimumFreeMemory?.div(1048576L)
-            ?: (totalRamMiB / 8L).coerceAtLeast(1L)).coerceIn(1L, totalRamMiB)
-        val defaultCpuMin = AndroidBackground.currentCpuMinutes(this)
-
-        var selectedBattery = if (defaultBattery==NO_OWNER_BATTERY_LIMIT) 30 else defaultBattery
-        val batteryCap = CheckBox(this).apply {
-            text = "Set optional minimum battery"
-            isChecked = defaultBattery!=NO_OWNER_BATTERY_LIMIT
+        val repairBtn = Button(this).apply {
+            text = getString(R.string.details_repair)
+            visibility = if (BuildConfig.FLAVOR=="trial") View.VISIBLE else View.GONE
         }
-        var selectedMemoryMiB = defaultMemMiB
-        var selectedCpuMinutes = if (defaultCpuMin==ContinuousAllocation.NO_OWNER_CAP) 60 else defaultCpuMin
-        val cpuCap = CheckBox(this).apply {
-            text = "Set optional daily CPU allowance"
-            isChecked = defaultCpuMin!=ContinuousAllocation.NO_OWNER_CAP
-        }
-
-        val batteryLabel = TextView(this).apply {
-            textSize = 13f
-            setTextColor(Color.parseColor("#233653"))
-        }
-        val batterySeek = SeekBar(this).apply {
-            max = 100
-            progress = selectedBattery
-            isEnabled = batteryCap.isChecked
-        }
-        val memoryLabel = TextView(this).apply {
-            textSize = 13f
-            setTextColor(Color.parseColor("#233653"))
-            setPadding(0, dp(10), 0, 0)
-        }
-        val memorySeek = SeekBar(this).apply {
-            max = totalRamMiB.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-            progress = selectedMemoryMiB.coerceAtMost(max.toLong()).toInt()
-        }
-        val cpuLabel = TextView(this).apply {
-            textSize = 13f
-            setTextColor(Color.parseColor("#233653"))
-            setPadding(0, dp(10), 0, 0)
-        }
-        val cpuSeek = SeekBar(this).apply {
-            max = ContinuousAllocation.MAX_SERIAL_MINUTES
-            progress = selectedCpuMinutes
-            isEnabled = cpuCap.isChecked
-        }
-        fun updateSliderLabels(sample: AndroidResourceSample?) {
-            val curBat = sample?.batteryPercent?.let { "$it%" } ?: "unknown"
-            val extra = if (batteryCap.isChecked) "Owner minimum: $selectedBattery%" else "No extra owner minimum"
-            batteryLabel.text = "$extra · Phone: $curBat · Unplugged safety: stop 20%, resume 30%"
-            val curAvail = sample?.availableMemoryBytes?.let { "${it / 1048576L} MiB" } ?: "unknown"
-            memoryLabel.text = "Minimum free memory: $selectedMemoryMiB MiB / $totalRamMiB MiB  (Currently available: $curAvail)"
-            cpuLabel.text = if (cpuCap.isChecked) "Owner CPU allowance: $selectedCpuMinutes min/day" else "No owner daily CPU cap"
-        }
-        batterySeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                selectedBattery = progress
-                updateSliderLabels(AndroidResources.read(this@TrialActivity))
-            }
-            override fun onStartTrackingTouch(sb: SeekBar?) {}
-            override fun onStopTrackingTouch(sb: SeekBar?) {}
-        })
-        memorySeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                selectedMemoryMiB = progress.toLong()
-                updateSliderLabels(AndroidResources.read(this@TrialActivity))
-            }
-            override fun onStartTrackingTouch(sb: SeekBar?) {}
-            override fun onStopTrackingTouch(sb: SeekBar?) {}
-        })
-        cpuSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                selectedCpuMinutes = progress
-                updateSliderLabels(AndroidResources.read(this@TrialActivity))
-            }
-            override fun onStartTrackingTouch(sb: SeekBar?) {}
-            override fun onStopTrackingTouch(sb: SeekBar?) {}
-        })
-        batteryCap.setOnCheckedChangeListener { _, checked ->
-            batterySeek.isEnabled=checked
-            updateSliderLabels(AndroidResources.read(this@TrialActivity))
-        }
-        cpuCap.setOnCheckedChangeListener { _, checked ->
-            cpuSeek.isEnabled=checked
-            updateSliderLabels(AndroidResources.read(this@TrialActivity))
-        }
-        updateSliderLabels(initialSample)
-
-        val charging = Switch(this).apply {
-            text = "Run only while charging"
-            isChecked = AndroidBackground.current(this@TrialActivity)?.requireCharging ?: true
-            setPadding(0, dp(8), 0, dp(4))
-        }
-        val saver = CheckBox(this).apply {
-            text = "Allow observation in power saver"
-            isChecked = AndroidBackground.current(this@TrialActivity)?.allowPowerSaver ?: false
-        }
-        val actionRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(8), 0, dp(4))
-        }
-        val enableBtn = Button(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(8)
-            }
-        }
-        val pauseBtn = Button(this).apply {
-            text = "Stop"
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val limitsFeedback = TextView(this).apply {
-            textSize = 12f
-            setTextColor(Color.parseColor("#4C5C77"))
-        }
-        actionRow.addView(enableBtn)
-        actionRow.addView(pauseBtn)
-        limitsCard.addView(batteryCap)
-        limitsCard.addView(batteryLabel)
-        limitsCard.addView(batterySeek)
-        limitsCard.addView(memoryLabel)
-        limitsCard.addView(memorySeek)
-        limitsCard.addView(cpuCap)
-        limitsCard.addView(cpuLabel)
-        limitsCard.addView(cpuSeek)
-        limitsCard.addView(charging)
-        limitsCard.addView(saver)
-        limitsCard.addView(actionRow)
-        val repairBtn=Button(this).apply { text="Repair node ledger (if initialization failed)"; visibility=if(BuildConfig.FLAVOR=="trial") View.VISIBLE else View.GONE }
-        limitsCard.addView(repairBtn)
-        limitsCard.addView(limitsFeedback)
-        body.addView(limitsCard)
-
-        // Card 3: One-flow Staging Pairing (Decision 29300) + hidden manual fallback
-        val enrollCard = makeCard("Connect to AEGIS Hub")
-        val pairedStatusText = TextView(this).apply {
-            textSize = 14f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#132238"))
-            setPadding(0, 0, 0, dp(4))
-        }
-        enrollCard.addView(pairedStatusText)
-        enrollCard.addView(TextView(this).apply {
-            text = "${BuildConfig.HUB_LABEL}: ${ConnectCodeParser.HUB_ORIGIN}"
-            textSize = 12f
-            setTextColor(Color.parseColor("#556781"))
-            setPadding(0, 0, 0, dp(8))
-        })
-
-        val connectBtn = Button(this).apply {
-            text = "Connect to AEGIS Hub"
-        }
-        val enrollFeedback = TextView(this).apply {
-            textSize = 12f
-            setTextColor(Color.parseColor("#4C5C77"))
-            setPadding(0, dp(6), 0, 0)
-        }
-        enrollCard.addView(connectBtn)
-        enrollCard.addView(enrollFeedback)
+        detailsFold.content.addView(stateBadge)
+        detailsFold.content.addView(wakeSummary)
+        detailsFold.content.addView(countersText)
+        detailsFold.content.addView(cpuProgressBar)
+        detailsFold.content.addView(activeMissionText)
+        detailsFold.content.addView(deviceStatusText)
+        detailsFold.content.addView(refreshBtn)
+        detailsFold.content.addView(repairBtn)
 
         val fallbackToggle = TextView(this).apply {
-            text = "Use manual Connect codes (fallback)"
+            text = getString(R.string.details_manual_codes)
             textSize = 12f
             setTextColor(Color.parseColor("#2B59C3"))
             setPadding(0, dp(10), 0, dp(4))
@@ -413,7 +551,15 @@ class TrialActivity : Activity() {
             setOnFocusChangeListener { v, hasFocus ->
                 if (hasFocus) {
                     scrollView.post {
-                        scrollView.smoothScrollTo(0, (v.top + enrollCard.top).coerceAtLeast(0))
+                        var y = 0
+                        var cur: View? = v
+                        while (true) {
+                            val view = cur ?: break
+                            if (view === body) break
+                            y += view.top
+                            cur = view.parent as? View
+                        }
+                        scrollView.smoothScrollTo(0, y.coerceAtLeast(0))
                     }
                 }
             }
@@ -432,9 +578,26 @@ class TrialActivity : Activity() {
         fallbackToggle.setOnClickListener {
             manualBox.visibility = if (manualBox.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         }
-        enrollCard.addView(fallbackToggle)
-        enrollCard.addView(manualBox)
-        body.addView(enrollCard)
+        detailsFold.content.addView(fallbackToggle)
+        detailsFold.content.addView(manualBox)
+        body.addView(detailsFold.card)
+
+        mainButton.setOnClickListener {
+            hideKeyboard()
+            when (currentAction) {
+                HomeAction.CONNECT -> if (connectBtn.isEnabled) connectBtn.performClick()
+                HomeAction.START -> if (enableBtn.isEnabled) enableBtn.performClick()
+                HomeAction.STOP -> if (pauseBtn.isEnabled) pauseBtn.performClick()
+            }
+        }
+        lastJobLink.setOnClickListener {
+            val url = currentLastJobUrl ?: return@setOnClickListener
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            } catch (_: Exception) {
+                showResult(limitsFeedback, "No browser app was found to open AEGIS Hub.")
+            }
+        }
 
         scrollView.addView(body)
         rootContainer.addView(scrollView)
@@ -507,6 +670,44 @@ class TrialActivity : Activity() {
             }
         }
 
+        fun renderHome(snap: NodeLiveSnapshot, connected: Boolean) {
+            val copy = HomeScreen.decide(
+                HomeScreenInput(
+                    connected = connected,
+                    state = snap.state,
+                    serviceActive = AndroidBackground.serviceActive,
+                    blockedReason = snap.blockedReason,
+                    totalJobs = snap.totalJobs,
+                    monthJobs = snap.monthJobs,
+                    legacyJobDone = snap.legacyJobDone,
+                    activeJobTitle = snap.activeJobTitle,
+                    lastJobId = snap.lastJobId,
+                    lastJobTitle = snap.lastJobTitle,
+                    ownerBatteryPercent = if (batteryCap.isChecked) selectedBattery else NO_OWNER_BATTERY_LIMIT,
+                    requireCharging = charging.isChecked,
+                    hubOrigin = ConnectCodeParser.HUB_ORIGIN
+                )
+            )
+            val headline = getString(homeStringRes(copy.headlineKey))
+            val sentence = copy.sentenceKey?.let { getString(homeStringRes(it)) }
+                ?: copy.sentenceText.orEmpty()
+            headlineText.text = headline
+            sentenceText.text = sentence
+            sentenceText.visibility = if (sentence.isEmpty()) View.GONE else View.VISIBLE
+            headlineGroup.contentDescription = if (sentence.isEmpty()) headline else "$headline $sentence"
+            monthText.text = getString(homeStringRes(copy.monthKey), copy.monthCount)
+            currentLastJobUrl = copy.lastJobUrl
+            lastJobLink.visibility = if (copy.lastJobUrl == null) View.GONE else View.VISIBLE
+            whenText.text = getString(homeStringRes(copy.whenKey), copy.whenBatteryPercent)
+            mainButton.text = getString(homeStringRes(copy.actionKey))
+            currentAction = copy.action
+            mainButton.isEnabled = when (copy.action) {
+                HomeAction.CONNECT -> connectBtn.isEnabled
+                HomeAction.START -> enableBtn.isEnabled
+                HomeAction.STOP -> pauseBtn.isEnabled
+            }
+        }
+
         fun refresh() {
             val loaded = try {
                 AndroidProofBridge.libraryLoaded()
@@ -557,6 +758,8 @@ class TrialActivity : Activity() {
                 connectBtn.isEnabled = false
                 enableBtn.isEnabled = false
                 deviceStatusText.text = unreadable
+                if (!connectionUserToggled) connectionFold.setOpen(true)
+                renderHome(snap, connected = false)
                 return
             }
             val (hasNode, hasAgent) = pairingFlags
@@ -569,17 +772,23 @@ class TrialActivity : Activity() {
                 }.getOrDefault("")
             } else ""
             pairedStatusText.text = when {
-                paired && handle.isNotEmpty() -> "Connected as @$handle"
-                paired -> "Connected"
+                paired && handle.isNotEmpty() -> getString(R.string.connection_connected_as, handle)
+                paired -> getString(R.string.connection_connected)
                 hasNode || hasAgent -> DevicePairing.errorSentence("ALREADY_PAIRED")
-                else -> "Not connected yet"
+                else -> getString(R.string.connection_not_connected)
             }
             // Paired: the button asks the Hub first; it starts a new pairing only when the Hub has removed this phone.
             connectBtn.isEnabled = !isRunning || !DevicePairing.pairingBlocked(hasNode, hasAgent)
-            connectBtn.text = if (DevicePairing.pairingBlocked(hasNode, hasAgent)) "Connect again" else "Connect to AEGIS Hub"
+            connectBtn.text = if (DevicePairing.pairingBlocked(hasNode, hasAgent)) {
+                getString(R.string.action_connect_again)
+            } else {
+                getString(R.string.action_connect_full)
+            }
             val vaultState = "Node vault: " + (if (hasNode) "enrolled" else "not enrolled") +
                 " | Agent key: " + (if (hasAgent) "sealed" else "absent")
             deviceStatusText.text = trialStatus(loaded, sample, paired, AndroidBackground.foregroundConfirmed, snap.state) + "\n" + vaultState
+            if (!connectionUserToggled) connectionFold.setOpen(!paired)
+            renderHome(snap, connected = paired)
         }
         refreshUi = ::refresh
 
@@ -964,5 +1173,29 @@ class TrialActivity : Activity() {
         } catch (_: Exception) {
             4096L
         }
+    }
+}
+
+private class FoldSection(
+    val card: LinearLayout,
+    val header: LinearLayout,
+    val content: LinearLayout,
+    val arrow: TextView,
+    val title: String,
+    val openDesc: String,
+    val closedDesc: String
+) {
+    var isOpen: Boolean = true
+        private set
+
+    fun setOpen(open: Boolean) {
+        isOpen = open
+        content.visibility = if (open) View.VISIBLE else View.GONE
+        arrow.text = if (open) "\u25BE" else "\u25B8"
+        header.contentDescription = if (open) openDesc.format(title) else closedDesc.format(title)
+    }
+
+    fun toggle() {
+        setOpen(!isOpen)
     }
 }

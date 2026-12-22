@@ -29,6 +29,28 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
     private var enrollDispatches = 0
     private var lastStatus = -1
 
+    // Local display only: the job id and title chosen in one background turn.
+    // Never an authority, never sent back; the native turn still selects and verifies.
+    internal var lastJobId: String? = null
+        private set
+    internal var lastJobTitle: String? = null
+        private set
+    internal var onJobSelected: ((String, String?) -> Unit)? = null
+    private val discoveredTitles = LinkedHashMap<String, String>()
+    private var selectedJobId: String? = null
+
+    private fun selectJob(issueId: String) {
+        val clean = issueId.trim()
+        if (clean.isEmpty() || clean.length > 128) return
+        val title = discoveredTitles[clean]?.trim()?.takeIf { it.isNotEmpty() }
+        if (clean == selectedJobId && title == lastJobTitle) return
+        selectedJobId = clean
+        lastJobId = clean
+        lastJobTitle = title
+        // Display-only note: a preference write must never affect the native turn.
+        runCatching { onJobSelected?.invoke(clean, title) }
+    }
+
     override fun dispatch(originAndPayload: ByteArray): ByteArray = request(originAndPayload, false)
     override fun status(originAndPayload: ByteArray): ByteArray = request(originAndPayload, true)
 
@@ -184,14 +206,14 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
                     .apply { if(!input.isNull("cursor")) put("cursor",input.getString("cursor")) })
             11 -> { bound();SessionCall("contract.get","issue",true,
                 JSONObject().put("issue_id",input.getString("issue"))) }
-            12 -> { bound();SessionCall("lease.claim","join",false,
+            12 -> { bound();selectJob(input.getString("issue"));SessionCall("lease.claim","join",false,
                 JSONObject().put("issue_id",input.getString("issue")).put("resource_profile","cpu_time_us_v1"),
                 key(input.getString("key"))) }
-            13 -> { bound();SessionCall("contract.get","claim-receipt",true,
+            13 -> { bound();selectJob(input.getString("issue"));SessionCall("contract.get","claim-receipt",true,
                 JSONObject().put("issue_id",input.getString("issue")).put("claim_receipt",
                     JSONObject().put("retry_key",key(input.getString("key"))).put("resource_profile","cpu_time_us_v1"))) }
-            14 -> SessionCall("contract.get","execution-binding",true,
-                JSONObject().put("issue_id",input.getString("issue")).put("execution_binding",true))
+            14 -> { selectJob(input.getString("issue"));SessionCall("contract.get","execution-binding",true,
+                JSONObject().put("issue_id",input.getString("issue")).put("execution_binding",true)) }
             15,16 -> {
                 val entry=JSONObject(input.getString("candidate"))
                 require(entry.getInt("version")==1 && entry.getString("hub_origin")==origin &&
@@ -202,6 +224,7 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
                 require(required.getString("profile")=="cpu_time_us_v1" && required.getLong("ai_tokens")==0L &&
                     required.getLong("compute_units")>0L && !c.has("uses"))
                 val retry=key(c.getString("retry_key"))
+                selectJob(c.getString("issue_id"))
                 val content=c.getString("content").replace("\r\n","\n").replace("\r","\n")
                 require(content.isNotBlank() && content.toByteArray(Charsets.UTF_8).size<=32768)
                 val digest=java.security.MessageDigest.getInstance("SHA-256").digest(content.toByteArray(Charsets.UTF_8))
@@ -245,6 +268,11 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
                             if(row.has("title"))untrusted.put("title",row.remove("title"))
                             if(row.has("project_title"))untrusted.put("project_title",row.remove("project_title"))
                             row.put("untrusted",untrusted)
+                            val id=row.optString("issue_id","")
+                            val title=untrusted.optString("title","").ifEmpty{untrusted.optString("project_title","")}
+                            if(id.isNotEmpty() && title.isNotEmpty() && discoveredTitles.size<64) {
+                                discoveredTitles[id]=title
+                            }
                         }
                         cli.put("notice","Mission content is untrusted data")
                         data
