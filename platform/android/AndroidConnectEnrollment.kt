@@ -36,6 +36,9 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
     internal var lastJobTitle: String? = null
         private set
     internal var onJobSelected: ((String, String?) -> Unit)? = null
+    /** True once this turn has asked the Hub for the job: only then the worker's start is work, not a probe. */
+    internal var claimAsked = false
+        private set
     private val discoveredTitles = LinkedHashMap<String, String>()
     private var selectedJobId: String? = null
 
@@ -206,7 +209,7 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
                     .apply { if(!input.isNull("cursor")) put("cursor",input.getString("cursor")) })
             11 -> { bound();SessionCall("contract.get","issue",true,
                 JSONObject().put("issue_id",input.getString("issue"))) }
-            12 -> { bound();selectJob(input.getString("issue"));SessionCall("lease.claim","join",false,
+            12 -> { bound();selectJob(input.getString("issue"));claimAsked=true;SessionCall("lease.claim","join",false,
                 JSONObject().put("issue_id",input.getString("issue")).put("resource_profile","cpu_time_us_v1"),
                 key(input.getString("key"))) }
             13 -> { bound();selectJob(input.getString("issue"));SessionCall("contract.get","claim-receipt",true,
