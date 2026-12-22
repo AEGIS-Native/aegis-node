@@ -1,5 +1,9 @@
 # aegis-node change history
 
+## Android: three steps and an app that tells the truth (48441, POST-9F79E0B5)
+
+Connect, Settings, Running with the breathing shield; every sentence in English and Korean. RUNNING is a job, not a check. New settings are used at once. The cable counts as the charger. The node can start again after a restart, by the owner's choice. The trial app talks to staging.aegishome.org. See docs/design/android-node-app-ux-v1.md and platform/android/BACKGROUND.md.
+
 ## Linux reaper evidence (46730)
 
 Share the existing worker with the opt-in host. Bind measured exit to the original attempt and ordered start. See platform/fixed-worker/README.md.

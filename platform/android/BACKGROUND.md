@@ -1,25 +1,11 @@
-# Android background lifecycle — opt-in observation trial
+# Android: when the node works
 
-Founder CMT-E9984E09 requires screen-off, Activity-independent operation and
-recovery after lawful OS wake. Use the built-in JobScheduler, no external
-dependency or perpetual foreground service. One persisted periodic job,
-15 min minimum trial cadence, Android controls actual timing. Explicit local
-user consent and numeric resource limits, default disabled. Pause commits
-disabled before cancelling; no restart from Activity or boot broadcast.
-RECEIVE_BOOT_COMPLETED is necessary for setPersisted(true), not a boot receiver
-or direct boot key access. No internet, wake lock, alarm, exemption or
-background execution of remote missions. Local diagnostic aggregate only.
+The node is one foreground service that the owner starts with a tap and stops with a tap, in the app or in the notification. It is not a scheduled job.
 
-This is the actual OS scheduling/observation path, not the completed resident
-mission host. Once signed device proof, actual CPU evidence, authenticated
-claim, local delegation and return path are integrated, reuse this one
-lifecycle callback for bounded work/recovery instead of a second scheduler.
-No auto-redeem or blind retry; stop signal and current policy must be checked
-throughout execution. Worker package and CPU supervisor remain the candidate
-from 8e57c538. Do not equate an observed battery/memory sample with available
-CPU time or hard execution limits. Device 24h test must measure real screen-off
-wake times, energy and work/return receipts separately; force-stop, Doze,
-reboot and policy cancellation are mandatory negative cases.
+1. **Before any work** the app watches the temperature for one minute after its process starts. Then every start of a turn needs: the battery above the owner's limit and the built-in one (stop at 20 percent, again from 30), the phone not hot, enough free memory, no power saver unless the owner allows it, and the cable when the owner chose "Only on the charger". The cable counts, not the charging current: a phone that holds its charge at 80 percent is on the charger.
+2. **Checks.** It asks the Hub at once after a job, else after 1, 2, 4 and at most 5 minutes. While something local stands in the way it asks nothing.
+3. **What the owner reads** is written by the engine when it happens (`AndroidBackground.terminal`). RUNNING is said only when the worker starts after a claim.
+4. **After a restart** of the phone, an update of the app, or when Android ended the process, a node that was working goes on only if its owner turned on "Start again after a restart" (`StartAgain.kt`). It is off until then. Stop stays Stop. Android delivers the restart signal after the first unlock. If Android refuses the start, a notice asks for one tap.
+5. **New limits** saved while it works stop the service and start it again with them.
 
-References: https://developer.android.com/reference/android/app/job/JobScheduler
-https://developer.android.com/reference/android/app/job/JobService
+Measured on Android 14 in a virtual phone on 2026-12-22: jobs, update over the installed app, charge held at 90 percent with status "not charging", restart with the choice on and after Stop. Not measured: Android 10 to 13 and 15, a long night of Doze, the process ended by Android.
