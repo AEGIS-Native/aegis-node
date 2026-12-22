@@ -227,7 +227,8 @@ class TrialActivity : Activity() {
             window.statusBarColor = Color.TRANSPARENT
             window.navigationBarColor = Color.TRANSPARENT
             // Dark system bars (the top bar and the inset strip are dark navy): light icons.
-            window.insetsController?.setSystemBarsAppearance(
+            // Asking the window for its controller before it has a decor view throws; the decor view makes itself.
+            window.decorView.windowInsetsController?.setSystemBarsAppearance(
                 0,
                 WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
                     WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
