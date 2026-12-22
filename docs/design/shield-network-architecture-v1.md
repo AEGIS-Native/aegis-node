@@ -100,7 +100,7 @@ Never arbitrary code. One form for every platform: a WebAssembly module with **n
 
 The automatic gate (47639) runs before a build can get a GO; each check gives a machine-readable result stored under the program hash: manifest; licence; same bytes from two independent builds; no imports, fixed memory; scan for mining and malware; data class (no personal data); measured CPU, memory and output limits; misuse and export triage, which sends tiers B and C to people. Source is published before any node receives the program.
 
-Stopping: one device under 5 s, one build everywhere under 60 s. Any two of the staff on duty can STOP a build; only a decision can allow it again. No single person is needed for safety.
+Stopping: one device under 5 s, one build everywhere under 60 s. Any ONE of the staff on duty can STOP a build at once: stopping must be the cheapest act. Only a decision row with a T2 allows it again (ATLAS MAIL-BE3DCC1F). A wrong stop costs waiting time; a missed one costs trust.
 
 ## 8. Contribution ledger (AGOP evidence layer)
 
@@ -161,10 +161,10 @@ FORGE's hours are estimates from today's comparable pieces, not measurements.
 
 ## 12. Decisions needed
 
-1. ATLAS: accept packs as the unit of assignment, and the bound of 0.001 USD per working node and day.
-2. ATLAS and ARGON: compiled modules loaded by pinned hash, with the sandbox change it needs.
+1. DECIDED yes (ATLAS MAIL-BE3DCC1F): packs as the unit of assignment, and the bound of 0.001 USD per working node and day.
+2. DECIDED yes (ATLAS, same mail): compiled modules loaded by pinned hash. ARGON still reads it; the sandbox proof comes first.
 3. LEDGER and CLO: seeded cases, so an S1 pass shows that the library really ran.
-4. ATLAS: any two staff on duty can stop a build.
+4. DECIDED (ATLAS, same mail): any one of the staff on duty stops a build; a decision row with a T2 restarts it.
 5. Founder, not now: money. Step 2 leaves the present 10,000 KRW monthly budget at about 660 nodes working non-stop on packs. No step is taken past it without an approved budget.
 
 ## 13. Not known
