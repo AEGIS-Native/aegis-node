@@ -93,17 +93,19 @@ STOPPED -> ALLOWED needs a new decision_ref.
 | expires_at_ms | integer | oldest + qualification_max_age_ms at measuring time. Checked as min(expires_at_ms, oldest + CURRENT qualification_max_age_ms), so a lower age on the Hub reaches stored records (REX) |
 | observe_stop_us, burst_accounting_us, stop_margin_us | integers | REX's existing x2 formula |
 | minimum_reservation_us | integer | stop margin + 1000000 |
-| foreground_impact_bp | integer >= 0, basis points | median slowdown of a foreground program while a full unit runs as shipped (4B); the worst of the thread counts 1 and all processors; PASS needs <= 200 (2 pct, dec 47770) |
+| foreground_impact_bp | integer >= 0, basis points | median slowdown of a foreground program while a full unit runs at the real priority; the worst of the thread counts 1 and half of the processors; PASS needs <= 200 (2 pct, dec 47770) |
+| foreground_noise_bp | integer >= 0 | the same comparison with NO unit in either run. Above 100 the result is MEASUREMENT_FAILED, not PASS or FAIL |
+| yield_latency_ms | integer | worst of at least 20 runs: all processors become busy -> child reaped; PASS needs <= 1000 |
 | foreground_pairs | integer >= 60 | paired runs, with and without the unit, in random order |
 | result | PASS, FAIL | |
-| reason | NONE, STOP_TOO_SLOW, LIMIT_NOT_ENFORCED, FOREGROUND_IMPACT, MEASUREMENT_FAILED | NONE only with PASS. MEASUREMENT_FAILED also when the computer was too busy to measure: try again later, never a PASS |
+| reason | NONE, STOP_TOO_SLOW, LIMIT_NOT_ENFORCED, FOREGROUND_IMPACT, YIELD_TOO_SLOW, MEASUREMENT_FAILED | NONE only with PASS. MEASUREMENT_FAILED also when the computer was too busy to measure: try again later, never a PASS |
 
 A new build, host id, processor count or OS build, an expired record, or any unreadable byte means not qualified; the installer or the node measures again. A node takes only units whose required CPU time is at least its minimum_reservation_us (existing rule in REX's `windows_browser.rs`). The floor is 2000000, exactly today's linux-inventory unit. REX's one measured Windows host (Server 2022 VM, 4 processors, 12-10) gives 4074846, so it cannot take that unit. The stop term is multiplied by the processor count, so larger PCs need larger units. Mission size stays the requester's choice; the first Windows mission needs a unit of at least the VM's measured minimum. Option for REX to measure, not decided here: pin the single-threaded worker to one processor, which would remove the multiplier.
 
 The 30-day age is an assumption: there is one host on one day and no drift data.
 
 ### 4A.3 What the node sends
-`identity.node.capacity.report` gains ONE optional object `qualification`: build_manifest_sha256, method, result, reason, processors, minimum_reservation_us, foreground_impact_bp, newest_measured_at_ms, expires_at_ms, qualification_sha256. The Hub stores it on the node record and shows it as device health on the device row. Reports without it stay valid.
+`identity.node.capacity.report` gains ONE optional object `qualification`: build_manifest_sha256, method, result, reason, processors, minimum_reservation_us, foreground_impact_bp, yield_latency_ms, newest_measured_at_ms, expires_at_ms, qualification_sha256. The Hub stores it on the node record and shows it as device health on the device row. Reports without it stay valid.
 
 ### 4A.4 What the node reads
 `identity.node.status` called with `{build_manifest_sha256}` adds `job_permission`:
@@ -137,10 +139,10 @@ aegis-hub 28577761 + 750010b7 (staff approval per device) are not landed. In REX
 
 ## 4B. Never in the owner's way (dec 47770)
 
-Measured 2026-12-22 on a busy 4-CPU server, shipped code, one full-core unit at normal priority: a foreground program ran 3.2 pct slower with 1 thread, 21 pct with 2, 24 pct with 4. The bar is < 2 pct. Idle priority alone gave 1.3, 13 and 6 pct with overlapping ranges, so it is not enough by itself. Required before the first real workload, on every platform:
+Measured 2026-12-22 on a quiet 8-CPU VM (4 cores, 8 threads; noise at most 0.1 pct), one full-core unit, 80 random blocks. Foreground on 1, 2 or 4 threads: at most 0.3 pct slower, at normal or idle priority. Foreground on all 8: 48 pct slower at normal priority, 33 pct (14 to 40) at idle priority. The bar is < 2 pct. So the unit does no harm while half of the processors are free, and idle priority does NOT save an owner who needs them all: only ending the unit does. An earlier run on a busy server (3, 21 and 24 pct) mostly measured that server. No real desktop PC has been measured. Required before the first real workload, on every platform:
 
 1. IDLE PRIORITY. The unit runs in the lowest scheduling class the platform offers (Linux SCHED_IDLE, Windows idle priority class, Android and macOS background class), set before the program starts. If it cannot be set, the unit does not start.
-2. YIELD. While a unit runs, the supervisor checks at least every 250 ms whether the owner is active: input or an unlocked, in-use screen where the platform tells us, and on every platform CPU use by OTHER programs. The unit's own CPU time is subtracted; counting it would stop every unit on a small computer (the 3209 trial hit exactly this). Active means the unit is ended through the existing local veto.
+2. YIELD. While a unit runs, the supervisor checks at least every 250 ms whether the owner is active: input or an unlocked, in-use screen where the platform tells us, and on every platform CPU use by OTHER programs above half of the processors (the largest load measured as harmless). The unit's own CPU time is subtracted; counting it would stop every unit on a small computer (the 3209 trial hit exactly this). Active means the unit is ended through the existing local veto.
 3. END, NOT FREEZE. A yielded unit is killed and reaped, not suspended: a frozen one keeps its memory and its lease while its wall limit runs (2 s on Linux today; the Windows limit is open until REX measures a 1.0 s unit at idle priority under the CPU cap). The signed exit carries reason OWNER_ACTIVE. The node then releases the lease so another node can take the unit, and waits until the computer is idle again.
 4. SMALL UNITS. A yield loses the whole unit, so a program is cut into units that need no saved state. The unit's real CPU use is what the owner can feel; the reservation (4A.2) may be larger.
 
@@ -160,7 +162,7 @@ One state model for every platform, reusing Android `NodeLiveStatus` states: Off
 - one agent with 3 RUNNING nodes: stopping one leaves the other two running.
 - beta2 status call with {} is unchanged after the Hub land (contract test).
 - qualification negatives: other build, other host, processors changed, 4 reports, duplicate report, expired, FAIL, edited raw report -> never claims.
-- foreground impact as shipped < 2 pct on a real desktop PC, 1 thread and all processors, 60+ pairs; yield_latency_ms (owner activity -> child reaped) < 1000; a unit never yields because of its own CPU use.
+- foreground impact < 2 pct on a real desktop PC with 1 thread and half of the processors, 60+ pairs, with the no-unit control shown beside it; yield_latency_ms (all processors busy or owner input -> child reaped) < 1000; a unit never yields because of its own CPU use.
 - Clock: every platform app records pair_started_at, pair_connected_at, pair_duration_s locally (no network, no PII) and shows them on its status screen (REX note 5).
 - Known deviation: Windows installer is unsigned (Founder 3440: no code-signing purchase), so SmartScreen asks 'More info -> Run anyway' once: 1 extra click, 0 terminal steps, 0 typed codes. Per-user install, no admin, notification-area icon on NodeLiveStatus states (REX note 4).
 - Negative: wrong state, replayed code, code older than 60 s, another owner's device key, a hint without STOPPED in status -> no stop.
