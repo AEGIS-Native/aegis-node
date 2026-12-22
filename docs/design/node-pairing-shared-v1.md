@@ -1,0 +1,168 @@
+# Node pairing + Hub Stop, one path for every platform v1
+
+Status: design source for registration (decision 47519 node.pairing-shared; 47755 node.activation-gate). This file is the ONE text; aegis-hub and aegis-os carry only their own numbered requirements and point here. Owner FORGE (design, Linux), REX (Windows/Android implementation), QUEST (Hub). Due registered 2026-12-23 12:00Z (ATLAS MAIL-40693922). Linux implementation target 2026-12-27.
+
+## 1. Intent and outcome (bar 0b NODE, dec 47517)
+
+Download, double-click, the browser asks "Connect this device?", one click, done; status visible; Hub Stop takes effect in under 5 s; every contribution a signed receipt. Install -> connected median < 2 min, no terminal, no typed codes. Same shape on Windows, macOS, Linux, Android.
+
+## 2. What already exists and is reused
+
+| Need | Reused as is | Where |
+|---|---|---|
+| Owner consent in the browser, agent choice, Allow/Deny | Hub OAuth device pairing (PKCE S256, state, device_public_key, device_label, Google sign-in hop) | aegis-hub `shared/device-clients.mjs`, `worker/features/mcp/routes.mjs`, `src/g2-identity-auth.mjs` pairDevice (dec 29300) |
+| Device proof | Ed25519 signed exchange `aegis-node-enroll/v1|origin|sha256(code)||pubkey|issued_at` | `worker/providers/c05-do/mcp.mjs` |
+| Two credentials (node credential + agent STANDARD key read,claim,write) | unchanged | dec 28952, 29300 |
+| Loopback return (RFC 8252 7.3) | Mac `LoopbackListener.swift`, Windows `windows_loopback.rs` | aegis-node main |
+| Revoke | `identity.node.revoke`, NODE_REVOKED on next call | Hub |
+| Owner Stop of a device | `agent.settings.set` with `device_action: stop|resume` (Commander session only) sets `stop_requested_at_ms` on the node's execution; Hub button "Request stop" | aegis-hub `worker/providers/c05-do/linux-observation.mjs` deviceIntent, `app/features/hub/unit-resources.mjs` |
+| Push hint channel | hibernatable WebSocket `GET /api/v2/hub/stream`, at most 2 sockets per principal, hint = sequence only, ping answered without waking the object | aegis-hub `src/worker.mjs` stream() |
+| Local veto that stops a running unit | Linux `LinuxOwnerControl` stop file (supervisor kill check every poll) | aegis-node `src/device_store.rs`, fixed worker |
+| Signed result per contribution | V2 result + door linux-result signing | 3209 (6e633b93 / 7c4cb4d6) |
+
+Nothing new is invented where a row above exists. Missing: a Linux device client; the node is never TOLD about an owner Stop (deviceIntent hints only the owner's own screen); permission to run jobs (4A).
+
+## 3. Pairing (all platforms, one flow)
+
+1. The installed app (or, on Linux, `aegis-node connect`, started by the desktop launcher the package installs) creates the device Ed25519 key in the platform store (Keychain / DPAPI / Keystore / Linux owner-private vault), binds a loopback listener on 127.0.0.1 with a free port (Android: verified app link), and opens the system browser at `/oauth/authorize?client_id=aegisnode_<platform>&code_challenge=...&state=...&device_public_key=...&device_label=<hostname>`.
+2. The owner signs in if needed, sees "Connect this device?" with the device label and the agent selector, and clicks Allow.
+3. The browser returns to the loopback with the code (TTL 60 s); the app checks state, signs the exchange, receives both credentials, stores them atomically, and shows "Connected" with the agent name.
+4. Headless Linux (no browser) keeps today's owner login + connect code path. A code-free headless path needs a new Hub endpoint and is NOT in this design.
+
+Changes:
+- Hub config row `aegisnode_linux` (platform linux, redirect loopback, return_path /device/return, scopes read,claim,write, code_ttl_ms 60000) and `linux` added to the two platform lists in `assertDeviceClients` (platform, loopback redirect). NODE_PLATFORMS already has linux.
+- Linux node: `aegis-node connect` opens the browser path and writes the setup file from the exchange reply; the desktop launcher calls the same command. Every manual field of today's setup goes; the connect-code path stays for headless only.
+- Linux signer: `linux_node_key.mjs` signProof refuses the browser exchange today, because that message has an EMPTY node id (`aegis-node-enroll/v1|origin|sha256(code)||pubkey|issued_at`) and the signer demands `nod_...`. It must accept exactly that empty form for enroll and nothing wider.
+- Android (landed 8d4a2bf5): each device-client row carries its per-origin app identity (package + cert fingerprint) as config: staging aegis.node.platform.trial 47:03:8C.., LIVE org.aegishome.node.beta 02d61602...; the Hub's assetlinks.json and the /device/return fallback (today hardcoded trial, src/worker.mjs DEVICE_APP_PACKAGE) both read that row (REX note 1, handed to QUEST).
+- Windows: the inactive library modules become the host path with owner/agent chosen on the consent page, not argv; the typed own_/agt_ setup and the PowerShell owner-trial are dropped; the pinned origin (windows_browser.rs, windows_https.rs) becomes the same config row as Linux (REX).
+- macOS: unchanged flow; signing/notarization is a separate release item.
+
+## 4. Hub Stop < 5 s
+
+Reuse the existing owner Stop (`device_action: stop`). No new verb and no second stop state.
+
+Hub changes:
+1. deviceIntent works for every platform's execution record, not only `linuxExecution`, and also when nothing is running (today it refuses until the node has run once).
+2. After its commit it also queues a hint to the node: tag `n:<node_id>`.
+3. `/api/v2/hub/stream` accepts a NODE credential. Such a socket gets tags `n:<node_id>` and, when the node has reported a build, `b:<build_manifest_sha256>`; at most 1 socket per node. Revoking a node closes its socket. The agent key is NOT used: agent sockets are capped at 2 and the oldest is closed, so a third node of one agent would cut off a running one.
+
+Node:
+- While a unit is RUNNING it holds that socket and pings every 2 s (Android 3 s); the platform answers without waking the object.
+- On any hint it re-reads `identity.node.status` (the hint is never trusted) and on a stop request sets the platform's local veto. The supervisor kills the child, the node returns its signed exit.
+- It also re-reads status every 30 s while RUNNING, so a lost hint on a healthy socket is still found.
+- Stop on silence: no pong for 4 s (Android 4.5 s; cell handover, REX note 2) or a closed socket sets the same veto.
+- Idle nodes hold no socket. The Hub refuses RUNNING for a stopped node, so no work can start.
+
+Targets, not yet measured: hint path well under 5 s; a lost hint on a healthy socket is bounded by 30 s, not 5 s, and is reported separately.
+
+Limits: every stream socket lives in ONE Hub object. Cloudflare allows 32,768 per object, fewer under load, and owner screens share it. This design serves about 10,000 RUNNING nodes; 100,000 needs sharding (Shield Architecture v1). Whether auto-answered pings are billed is NOT confirmed: QUEST confirms before land.
+
+## 4A. Permission to run jobs (dec 47755; every platform)
+
+A node runs a job only when ALL hold: its exact build is ALLOWED, this machine passed the qualification for that build and it is current, the owner's consent and limits allow it, and no Stop is set. Otherwise it is "Connected, not yet accepting jobs" with one reason. The Hub can only refuse; it never overrides a local refusal.
+
+### 4A.1 Build policy (Hub)
+Durable row in the Hub object, key `nodebuild:<build_manifest_sha256>`, NOT deployed config: a config change needs land + ship and cannot meet < 1 min. Written by a staff session through one new verb `identity.node_build.set`.
+
+| Field | Type | Rule |
+|---|---|---|
+| build_manifest_sha256 | 64 lowercase hex | sha256 of the exact manifest bytes in the package |
+| platform | linux, macos, android, windows | must equal the node's |
+| state | ALLOWED, STOPPED | no row = refused |
+| decision_ref | 1..128 chars | the ATLAS GO or STOP decision |
+| qualification_max_age_ms | positive integer | proposed 2592000000 (30 days) |
+| seq | positive integer | the writer names the current seq; stale write refused |
+| updated_at_ms, updated_by | set by the Hub | audit |
+
+STOPPED -> ALLOWED needs a new decision_ref.
+
+### 4A.2 Local qualification (one shared module)
+`aegis-node/connect_adapter/src/node_qualification.rs`, extracted from REX's `windows_trial_evidence.rs`, which is deleted in the same land. Shared: shape, limits, hashing of raw bytes, expiry, block rule. Per platform: only the measuring step and the host id derivation.
+
+| Field | Type | Rule |
+|---|---|---|
+| schema | "aegis.node.qualification/v1" | exact; unknown fields refused |
+| platform | as above | |
+| build_manifest_sha256 | 64 hex | equals the running package's own hash |
+| method | string | e.g. windows-job-object/v2, linux-rlimit-reap/v1 |
+| host_id | 64 hex, pseudonymous | equals this machine now; NEVER sent to the Hub |
+| processors | 1..64 | equals this machine now |
+| os_build | string, 1..64 chars | equals this machine now (scheduler and power behaviour change with it; REX) |
+| report_sha256 | 5..64 distinct hashes | raw reports kept locally and re-checked |
+| oldest_measured_at_ms, newest_measured_at_ms | integers | not in the future |
+| expires_at_ms | integer | oldest + qualification_max_age_ms at measuring time. Checked as min(expires_at_ms, oldest + CURRENT qualification_max_age_ms), so a lower age on the Hub reaches stored records (REX) |
+| observe_stop_us, burst_accounting_us, stop_margin_us | integers | REX's existing x2 formula |
+| minimum_reservation_us | integer | stop margin + 1000000 |
+| result | PASS, FAIL | |
+| reason | NONE, STOP_TOO_SLOW, LIMIT_NOT_ENFORCED, MEASUREMENT_FAILED | NONE only with PASS |
+
+A new build, host id, processor count or OS build, an expired record, or any unreadable byte means not qualified; the installer or the node measures again. A node takes only units whose required CPU time is at least its minimum_reservation_us (existing rule in REX's `windows_browser.rs`). The floor is 2000000, exactly today's linux-inventory unit. REX's one measured Windows host (Server 2022 VM, 4 processors, 12-10) gives 4074846, so it cannot take that unit. The stop term is multiplied by the processor count, so larger PCs need larger units. Mission size stays the requester's choice; the first Windows mission needs a unit of at least the VM's measured minimum. Option for REX to measure, not decided here: pin the single-threaded worker to one processor, which would remove the multiplier.
+
+The 30-day age is an assumption: there is one host on one day and no drift data.
+
+### 4A.3 What the node sends
+`identity.node.capacity.report` gains ONE optional object `qualification`: build_manifest_sha256, method, result, reason, processors, minimum_reservation_us, newest_measured_at_ms, expires_at_ms, qualification_sha256. The Hub stores it on the node record and shows it as device health on the device row. Reports without it stay valid.
+
+### 4A.4 What the node reads
+`identity.node.status` called with `{build_manifest_sha256}` adds `job_permission`:
+
+| Field | Values |
+|---|---|
+| build_manifest_sha256 | echo of the asked build |
+| allowed | true, false |
+| reason | NONE, BUILD_UNKNOWN, BUILD_STOPPED, PLATFORM_MISMATCH, QUALIFICATION_MISSING, QUALIFICATION_FAILED, QUALIFICATION_EXPIRED, OWNER_STOP, OWNER_PAUSED |
+| policy_seq | integer or null |
+| qualification_max_age_ms | integer or null |
+| checked_at_ms | integer |
+
+Called with `{}` the answer is unchanged, byte shape included: released nodes (beta2, Android) refuse any unknown field, so an unconditional addition would disconnect them.
+
+### 4A.5 Where it is enforced
+1. Node, before claiming: `allowed` true from status <= 60 s old, AND the local record passes by the node's own check.
+2. Hub, when a node reports RUNNING (`identity.node.state.report`, node credential; both the scoped and the plain path): refused unless `job_permission` is allowed at that moment. The claim itself uses the agent key and names no node, so RUNNING is the first point where the Hub knows the device.
+3. Exits are always accepted, also from a STOPPED build, so no attempt is stranded.
+
+### 4A.6 Kill switch < 1 min
+`identity.node_build.set` STOPPED -> after commit one hint to tag `b:<build_manifest_sha256>` -> running nodes re-read status and set the local veto (section 4). A missed hint is caught by the 30 s re-read; a cut connection by the silence rule. Idle nodes: refused at RUNNING at once. One tag answers the fan-out question: no list of nodes is kept or scanned.
+
+### 4A.7 Limits, stated
+- The build hash is reported by the node, not attested. This stops honest nodes running a bad build; it does not stop a modified node. Fake results are handled by result verification (Shield v1).
+- dec 47755 says "exact SIGNED build"; Windows is unsigned (Founder 3440). Here the binding is the manifest sha256. ATLAS decided (MAIL-8D166424): the GO binds to the manifest sha256 for now; signing the manifest with our own key arrives with auto-update, 2027-01-15.
+- Cut-over: Hub setting `job_permission_enforced` per Hub, default true. A released build without this section (Linux beta2 on staging, any Android beta that runs jobs) reports no build and would be refused. Order: Hub fields, then new node builds, then enforcement on staging. ATLAS decided (MAIL-8D166424): beta2 stays ungated on staging until its gated successor; the real Hub enforces from day one. The Android beta runs no Hub jobs today; the Android trial app on staging would be refused at cut-over (REX MAIL-EC1A52EC).
+
+### 4A.8 Replaced
+aegis-hub 28577761 + 750010b7 (staff approval per device) are not landed. In REX's branch `WindowsActivationEvidence` (approved_by, qualification_aggregate_sha256) is replaced by `job_permission`.
+
+## 5. Status and tray
+
+One state model for every platform, reusing Android `NodeLiveStatus` states: Off, Waiting, Running, Paused, Blocked, plus Connected/Not connected. Windows notification-area icon, macOS menu-bar item, Linux StatusNotifier item (desktop) and `aegis-node status` (headless). Stop button locally = the same local veto. Phase: Linux tray after the browser pairing passes (not in 12-27).
+
+## 6. Acceptance (measured, per platform)
+
+- pair_duration_s (download finished -> "Connected"): median < 120, measured on a fresh account and device.
+- typed_codes_count = 0, terminal_steps_count = 0 (desktop).
+- hub_stop_latency_ms (owner click -> child reaped, measured from the Hub action timestamp and the signed exit): p95 < 5000; silence_stop_ms < 5000 with the network cut.
+- revoke -> next claim refused: 100%.
+- build_stop_latency_ms (policy commit -> child reaped on a RUNNING node): < 60000, also with the hint suppressed; RUNNING from a STOPPED or unknown build refused 100%.
+- one agent with 3 RUNNING nodes: stopping one leaves the other two running.
+- beta2 status call with {} is unchanged after the Hub land (contract test).
+- qualification negatives: other build, other host, processors changed, 4 reports, duplicate report, expired, FAIL, edited raw report -> never claims.
+- Clock: every platform app records pair_started_at, pair_connected_at, pair_duration_s locally (no network, no PII) and shows them on its status screen (REX note 5).
+- Known deviation: Windows installer is unsigned (Founder 3440: no code-signing purchase), so SmartScreen asks 'More info -> Run anyway' once: 1 extra click, 0 terminal steps, 0 typed codes. Per-user install, no admin, notification-area icon on NodeLiveStatus states (REX note 4).
+- Negative: wrong state, replayed code, code older than 60 s, another owner's device key, a hint without STOPPED in status -> no stop.
+
+## 7. Phases
+
+1. 12-23: register this design (scopes pairing-linux, hub-stop, job-permission).
+2. 12-24..12-27: Hub (QUEST): `aegisnode_linux` row, node-credential stream with n:/b: tags, deviceIntent extension, build policy + `job_permission`; Linux (FORGE): `node_setup connect`, stream holder + silence rule in the Linux supervisor; trial with measured numbers.
+3. REX: Windows host on the same flow; Android beta package app-link row.
+4. Later: tray items, macOS notarization, signed auto-update (2027-01-15).
+
+## 8. Requirements of aegis-node (registered items)
+
+PN-LOOP: Every platform app binds a loopback return on 127.0.0.1 with a free port (Android: verified app link), checks state, signs the exchange and stores both credentials atomically; no typed code and no terminal step on a desktop.
+PN-CLOCK: pair_started_at, pair_connected_at and pair_duration_s are recorded locally on every platform and shown on its status screen; never sent.
+HS-NODE: While RUNNING the node holds the node-credential stream, re-reads status on every hint and every 30 s, and sets its local veto on a stop request or on silence (4 s desktop, 4.5 s Android).
+JP-RECORD: One shared module validates `aegis.node.qualification/v1` on every platform with the fields, limits, expiry and re-measure triggers of 4A.2; the host id never leaves the machine.
+JP-CLAIM: A node claims only with fresh allowed permission for its own build AND a valid local PASS; every other state shows "Connected, not yet accepting jobs" with one reason.
+JP-ASK: The node asks status with its own build hash, tolerates `job_permission` only then, and sends the optional qualification object in the capacity report.
