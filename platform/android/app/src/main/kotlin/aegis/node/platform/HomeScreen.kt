@@ -49,7 +49,7 @@ internal object HomeScreen {
         if (requireCharging) "when_charger_only" else "when_any_charger"
 
     /** Short label under the AEGIS shield for the current engine state. */
-    fun stagePillKey(state: NodeUiState): String = when (state) {
+    fun stagePillKey(state: NodeUiState, reason: String? = null): String = if (state == NodeUiState.WAITING && reason == SETTLING) "headline_settling" else when (state) {
         NodeUiState.OFF -> "stage_pill_off"
         NodeUiState.WAITING -> "headline_waiting_more"
         NodeUiState.CHECKING -> "headline_checking"

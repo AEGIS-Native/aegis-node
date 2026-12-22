@@ -438,7 +438,7 @@ class TrialActivity : Activity() {
         runningView.renderHeader(headline, sentence, schedule)
         runningView.renderStage(
             snap.state,
-            getString(homeStringRes(HomeScreen.stagePillKey(snap.state)))
+            getString(homeStringRes(HomeScreen.stagePillKey(snap.state, snap.blockedReason)))
         )
         val monthLine = getString(homeStringRes(copy.monthKey), copy.monthCount)
         runningView.renderContribution(monthLine, copy.lastJobUrl)
