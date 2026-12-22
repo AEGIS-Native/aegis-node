@@ -29,17 +29,22 @@ Calls for one unit today, counted in `linux_node_connect.rs`, `resident.rs` and 
 
 With packs: ask for a pack 1, start 1, send the bundle 1, renew the pass 1 (section 5). Total 4 for up to 10 minutes.
 
-| Always-working nodes | Protocol | Requests/s | Request cost/month | Rows written/month | Per node and day |
-|---|---|---|---|---|---|
-| 200 | today, one unit per 10 s | 340 | 393 USD | not measured | 0.07 USD |
-| 200 | packs | 1.3 | 0.4 USD | 2.6 M | 0.0001 USD |
-| 2,000 | packs | 13 | 12 USD | 26 M | 0.0002 USD |
-| 10,000 | packs | 67 | 75 USD | 130 M (80 USD) | 0.0005 USD |
-| 100,000 | packs, sharded | 667 | 774 USD | 1,296 M (1,246 USD) | 0.0007 USD |
+Today, one unit per 10 s: 200 nodes make 340 requests/s, 393 USD a month, 0.07 USD per node and day.
 
-Prices from Cloudflare's pages: Worker requests 10 M included then 0.30 USD per million; object requests 1 M then 0.15; rows written 50 M then 1.00. Three rows per pack is a design limit, to be measured. Not in the table: object running time, stored data, status re-reads.
+**Corrected 2026-12-22.** The first draft had 3 rows per pack and left out the stored bundles. QUEST estimates 5 to 7 rows on a new lean path (today's path writes 103 rows for one accepted unit, measured on the test storage). Calculated with 7 rows and 70 KiB of results per minute of work; nothing here is measured on Cloudflare. Script: `data/state/forge/shield/cost_model.py`.
 
-**Bound: at most 0.001 USD per working node and day at any scale.** A design that breaks it is sent back. A registered but idle node costs nothing: it holds no socket and asks for work only when it is idle and its owner allows it, with a wait that grows from 1 to 30 minutes.
+| USD per working node and day | 200 nodes | 2,000 | 10,000 | 100,000 |
+|---|---|---|---|---|
+| A. 10-minute packs, every bundle kept a month | 0.0018 | 0.0027 | 0.0035 | 0.0037 |
+| B. A, bundles compressed to 1/4 and kept 7 days | 0.0001 | 0.0011 | 0.0018 | 0.0020 |
+| C. B with 20-minute packs | 0.0001 | 0.0004 | 0.0009 | 0.0010 |
+| D. C with 10 bundles in one file | 0.0001 | 0.0002 | 0.0006 | 0.0008 |
+
+Per month, D costs 11 USD at 2,000 nodes, 173 at 10,000 and 2,251 at 100,000.
+
+Prices, Cloudflare's pages: Worker requests 10 M included then 0.30 USD per million; object requests 1 M then 0.15; rows written 50 M then 1.00; file writes 1 M then 4.50; file storage 10 GB then 0.0185 per GB-month. Not in the table: object running time, reads, status re-reads.
+
+**Bound: at most 0.001 USD per working node and day at any scale.** The first draft's design breaks it at every size. B holds for step 1 (200 nodes). C or D is needed before 2,000. A registered but idle node costs nothing: it holds no socket and asks for work only when it is idle and its owner allows it, with a wait that grows from 1 to 30 minutes.
 
 LOAD line at 10,000 times today's traffic: packs 667 requests/s spread over shards, no object above 100 requests/s.
 
