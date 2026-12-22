@@ -28,7 +28,7 @@ The rules live in one crate without clock, network or files: `node_release`. Lin
 
 ## 2. The rules in order
 1. Ask at start and every 6 hours, spread by chance over one hour. No answer changes nothing.
-2. Check the signature against the keys in the program. There are two: one in use and one in reserve, so that a lost key does not strand the nodes. `seq` must be higher than the stored one, or equal with the same bytes.
+2. Check the signature against the keys in the program. There are two: the primary signs every release, the reserve only replaces a primary that was lost or stolen. The first file signed by the reserve retires the primary on that node for good. It is accepted whatever its number, because a thief may have used up the numbers. The build it brings carries a new primary and a new reserve. `seq` must be higher than the stored one, or equal with the same bytes.
 3. Same build, a stopped build, or a build this computer already went back from: do nothing.
 4. Share: the first 4 bytes of SHA-256(node_id, "/", build_manifest_sha256) modulo 100 must be below `share_percent`. Without a node_id: 100 percent only. An update the owner asks for skips the share and the switch, not the rest.
 5. Load into a new private folder. Stop at `bytes`. Compare size and SHA-256. Only then unpack. A path outside the folder, a link or a special file refuses the archive.
