@@ -55,6 +55,8 @@ class TrialActivity : Activity() {
     private var appVersion: String = "0.1.0"
     private var currentStep: AppStep = AppStep.CONNECT
     private var runningFlow: Boolean = false
+    private var restarting = false
+    private var startWhenAllowed = false
     private var topBarBasePaddingLeft: Int = 0
     private var topBarBasePaddingTop: Int = 0
     private var topBarBasePaddingRight: Int = 0
@@ -65,7 +67,7 @@ class TrialActivity : Activity() {
         override fun run() {
             if (!tickerActive) return
             refresh()
-            if (AndroidBackground.serviceActive) {
+            if (AndroidBackground.serviceActive || restarting) {
                 uiHandler.postDelayed(this, 1000L)
             } else {
                 tickerActive = false
@@ -337,6 +339,15 @@ class TrialActivity : Activity() {
         store.saveDraft(draft, setupConfirmed = true)
         runningFlow = false
         goTo(AppStep.RUNNING)
+        // Limits belong to one start. A node that works now is stopped and starts again by itself with the new ones.
+        val used = AndroidBackground.current(this)
+        val changed = used != null && (used.minimumBattery != draft.ownerBatteryChoice() || used.requireCharging != draft.chargingOnly ||
+            used.allowPowerSaver != draft.allowPowerSaver || used.minimumFreeMemory != draft.memoryMiB * 1048576L ||
+            AndroidBackground.currentCpuMinutes(this) != draft.ownerCpuChoice())
+        if (AndroidBackground.serviceActive && changed) {
+            restarting = AndroidBackground.pause(this)
+            runningView.showMessage(getString(if (restarting) R.string.msg_settings_restart else R.string.msg_stop_not_saved))
+        }
         refresh()
     }
 
@@ -369,6 +380,9 @@ class TrialActivity : Activity() {
         val snap = AndroidBackground.readSnapshot(this)
         val draft = settingsView.currentDraft()
         val isRunning = AndroidBackground.serviceActive
+        if (restarting && !isRunning) {
+            uiHandler.post { if (restarting && !AndroidBackground.serviceActive) startNode() }
+        }
 
         updateTopBar(snap)
 
@@ -378,12 +392,12 @@ class TrialActivity : Activity() {
         val hasAgent = pairing?.hasAgent == true
         val paired = pairing?.paired == true
         val handle = pairing?.handle.orEmpty()
-        val unreadableText = "Local pairing data could not be read. Close and reopen the app."
+        val unreadableText = getString(R.string.msg_unreadable)
         val statusText = when {
             unreadable -> unreadableText
             paired && handle.isNotEmpty() -> getString(R.string.connection_connected_as, handle)
             paired -> getString(R.string.connection_connected)
-            hasNode || hasAgent -> DevicePairing.errorSentence("ALREADY_PAIRED")
+            hasNode || hasAgent -> pairingError(this, "ALREADY_PAIRED")
             else -> getString(R.string.connection_not_connected)
         }
         val pairingBlocked = DevicePairing.pairingBlocked(hasNode, hasAgent)
@@ -515,7 +529,7 @@ class TrialActivity : Activity() {
         )
         runningView.renderTerminal()
 
-        if (isRunning && !tickerActive) {
+        if ((isRunning || restarting) && !tickerActive) {
             tickerActive = true
             uiHandler.postDelayed(tickRunnable, 1000L)
         }
@@ -563,7 +577,7 @@ class TrialActivity : Activity() {
             draft.ownerCpuChoice()
         )
         if (err != null) {
-            runningView.showMessage(err)
+            runningView.showMessage(getString(R.string.msg_limits_invalid))
             refresh()
             return
         }
@@ -571,7 +585,8 @@ class TrialActivity : Activity() {
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4145)
-            runningView.showMessage("Allow notifications for visible operation and Pause, then tap Start.")
+            startWhenAllowed = true
+            runningView.showMessage(getString(R.string.msg_allow_notifications))
             return
         }
         store.saveDraft(draft, setupConfirmed = true)
@@ -584,22 +599,24 @@ class TrialActivity : Activity() {
             bytes,
             draft.ownerCpuChoice()
         )
-        val msg = if (ok) {
-            "Start requested (device protection active, free >= ${draft.memoryMiB} MiB)"
-        } else {
-            "Foreground start refused; check Android settings"
-        }
+        val msg = getString(if (!ok) R.string.msg_start_refused else if (restarting) R.string.msg_new_settings else R.string.msg_started)
+        restarting = false
         runningView.showMessage(msg)
         refresh()
     }
 
+    /** The owner has just said yes to notifications after tapping Start: go on, do not make them tap twice. */
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        val asked = startWhenAllowed
+        startWhenAllowed = false
+        if (requestCode == 4145 && asked && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) startNode()
+    }
+
     private fun stopNode() {
         hideKeyboard(this, rootContainer, currentFocus)
-        val msg = if (AndroidBackground.pause(this)) {
-            "Stopped; claiming stopped immediately"
-        } else {
-            "Stop could not be saved; check settings"
-        }
+        restarting = false
+        val msg = getString(if (AndroidBackground.pause(this)) R.string.msg_stopped else R.string.msg_stop_not_saved)
         runningView.showMessage(msg)
         refresh()
     }
@@ -608,7 +625,7 @@ class TrialActivity : Activity() {
         try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         } catch (_: Exception) {
-            runningView.showMessage("No browser app was found to open AEGIS Hub.")
+            runningView.showMessage(getString(R.string.msg_no_browser))
         }
     }
 
@@ -670,9 +687,11 @@ class TrialActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         when (currentStep) {
-            AppStep.SETTINGS -> {
+            AppStep.SETTINGS -> if (store.setupConfirmed() || store.hasSavedLimits()) {
                 runningFlow = false
                 goTo(AppStep.RUNNING)
+            } else {
+                finish()
             }
             AppStep.CONNECT -> {
                 if (readPairing()?.paired == true) {

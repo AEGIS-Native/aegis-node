@@ -44,7 +44,7 @@
     <string name="connection_not_connected">아직 연결되지 않았어요</string>
     <string name="limits_set_battery">배터리 최소값 설정</string>
     <string name="limits_battery_label">배터리 최소: %1$d%% · 폰: %2$s · 배터리 보호: 20%%에서 멈춤, 30%%에서 다시 시작</string>
-    <string name="limits_battery_label_none">소유자 최소값 없음 · 폰: %1$s · 배터리 보호: 20%%에서 멈춤, 30%%에서 다시 시작</string>
+    <string name="limits_battery_label_none">직접 정한 최소값 없음 · 폰: %1$s · 배터리 보호: 20%%에서 멈춤, 30%%에서 다시 시작</string>
     <string name="limits_memory_label">남겨 둘 여유 메모리: %1$d MiB / %2$d MiB (지금 여유: %3$s)</string>
     <string name="limits_set_cpu">하루 CPU 한도 설정</string>
     <string name="limits_cpu_label">CPU 허용량: 하루 %1$d분</string>
@@ -58,7 +58,7 @@
     <string name="headline_checking">작업을 찾고 있어요</string>
     <string name="sentence_checking">잠시면 돼요.</string>
     <string name="step1_headline">폰을 AEGIS Hub에 연결하세요</string>
-    <string name="step1_subcopy">지휘관 계정과 에이전트에 이 폰을 연결하면, 쉴 때 작은 백그라운드 확인을 해요.</string>
+    <string name="step1_subcopy">폰이 내 에이전트를 위해 작은 계산을 해요. 언제, 얼마나 할지는 직접 정해요.</string>
     <string name="step1_consent_note">기기 동의는 AEGIS Hub에서 직접 확인하고 표시해요.</string>
     <string name="step1_continue">설정으로 계속</string>
     <string name="action_settings">설정</string>
@@ -70,7 +70,7 @@
     <string name="settings_power_note">충전 중이 아닐 때 배터리가 기준 아래로 떨어지면 바로 멈춰요.</string>
     <string name="settings_thermal_guard">발열 보호</string>
     <string name="settings_thermal_standard">표준</string>
-    <string name="settings_thermal_note">폰이 뜨거우면 스스로 멈춰요. 앱은 폰을 쓰고 있는지 알 수 없어서 그렇게 말하지 않아요.</string>
+    <string name="settings_thermal_note">폰이 뜨거워지면 스스로 쉬어요.</string>
     <string name="settings_cpu_title">하루 CPU 허용량</string>
     <string name="settings_cpu_note">하루 동안 백그라운드에서 쓰는 CPU 시간을 제한해요.</string>
     <string name="settings_more_limits">더 많은 제한</string>
@@ -80,7 +80,7 @@
     <string name="settings_power_saver_off">꺼짐</string>
     <string name="settings_power_saver_on">켜짐</string>
     <string name="settings_power_saver_note">기본으로 Android 절전 모드를 존중해요.</string>
-    <string name="settings_save_start">저장하고 시작</string>
+    <string name="settings_save_start">저장하고 계속</string>
     <string name="settings_save_changes">변경 저장</string>
     <string name="stage_pill_off">꺼져 있어요</string>
     <string name="terminal_empty">아직 기록이 없어요.</string>

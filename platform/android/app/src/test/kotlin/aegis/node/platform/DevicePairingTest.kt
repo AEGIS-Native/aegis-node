@@ -248,18 +248,14 @@ class DevicePairingTest {
             "HUB_TIMEOUT",
             "ALREADY_PAIRED"
         )) {
-            val s = DevicePairing.errorSentence(code)
-            assertFalse("Error sentence must not leak raw code $code", s.contains(code))
-            assertTrue(s.endsWith("."))
+            assertEquals("pair_error_" + code.lowercase(), DevicePairing.errorKey(code))
         }
     }
 
     @Test
-    fun pairingFailuresHaveExactPlainSentences() {
-        assertEquals("The return link did not match this AEGIS Hub.", DevicePairing.errorSentence("RETURN_URI_INVALID"))
-        assertEquals("No internet connection. Connect to Wi-Fi or mobile data and tap Connect again.", DevicePairing.errorSentence("NETWORK_UNAVAILABLE"))
-        assertEquals("AEGIS Hub did not answer in time. Check your connection and tap Connect again.", DevicePairing.errorSentence("HUB_TIMEOUT"))
-        assertEquals("This phone is still connected. To connect it again, first remove it in AEGIS Hub, then tap Connect again.", DevicePairing.errorSentence("ALREADY_PAIRED"))
+    fun anUnknownCodeGetsTheGeneralSentence() {
+        assertEquals("pair_error_failed", DevicePairing.errorKey("SOFT_KEY_REFUSED"))
+        assertEquals("pair_error_hub_timeout", DevicePairing.errorKey(" hub_timeout "))
     }
 
     @Test
@@ -281,7 +277,6 @@ class DevicePairingTest {
                 fail("expected HUB_TIMEOUT for $left")
             } catch (e: DevicePairingException) {
                 assertEquals("HUB_TIMEOUT", e.code)
-                assertEquals("AEGIS Hub did not answer in time. Check your connection and tap Connect again.", DevicePairing.errorSentence(e.code))
             }
         }
     }

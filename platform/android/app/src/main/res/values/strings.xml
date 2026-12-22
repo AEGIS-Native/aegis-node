@@ -58,7 +58,7 @@
     <string name="headline_checking">Looking for a job</string>
     <string name="sentence_checking">This takes a moment.</string>
     <string name="step1_headline">Connect your phone to AEGIS Hub</string>
-    <string name="step1_subcopy">Pair this phone with your Commander account and agent so it can run small background checks when idle.</string>
+    <string name="step1_subcopy">Your phone does small calculations for your agent. You decide when and how much.</string>
     <string name="step1_consent_note">You will review and tick the device agreement yourself on AEGIS Hub.</string>
     <string name="step1_continue">Continue to Settings</string>
     <string name="action_settings">Settings</string>
@@ -67,10 +67,10 @@
     <string name="settings_power_mode">Power mode</string>
     <string name="settings_power_allow">Allow unplugged above %1$d%%</string>
     <string name="settings_power_charger_only">Only on the charger</string>
-    <string name="settings_power_note">Phone pauses immediately if unplugged battery drops below limit.</string>
+    <string name="settings_power_note">Without a charger it stops as soon as the battery falls below the limit.</string>
     <string name="settings_thermal_guard">Thermal guard</string>
     <string name="settings_thermal_standard">Standard</string>
-    <string name="settings_thermal_note">Pauses by itself when the phone gets hot. The app does not know whether you are using the phone, so it does not say so.</string>
+    <string name="settings_thermal_note">It rests by itself when the phone gets hot.</string>
     <string name="settings_cpu_title">Daily CPU allowance</string>
     <string name="settings_cpu_note">Caps total background CPU time per day.</string>
     <string name="settings_more_limits">More limits</string>
@@ -80,7 +80,7 @@
     <string name="settings_power_saver_off">Off</string>
     <string name="settings_power_saver_on">On</string>
     <string name="settings_power_saver_note">Respects Android Battery Saver by default.</string>
-    <string name="settings_save_start">Save &amp; Go to Start</string>
+    <string name="settings_save_start">Save and continue</string>
     <string name="settings_save_changes">Save changes</string>
     <string name="stage_pill_off">Off</string>
     <string name="terminal_empty">Nothing yet.</string>

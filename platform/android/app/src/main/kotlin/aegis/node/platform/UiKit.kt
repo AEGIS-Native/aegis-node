@@ -182,3 +182,24 @@ internal fun makeValueRow(context: Context, valueView: TextView, chip: TextView)
         addView(valueView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         addView(chip)
     }
+
+/** The owner's words for a closed pairing code. */
+internal fun pairingError(c: android.content.Context, code: String): String = c.getString(when (DevicePairing.errorKey(code)) {
+    "pair_error_device_code_invalid" -> R.string.pair_error_device_code_invalid
+    "pair_error_device_code_expired" -> R.string.pair_error_device_code_expired
+    "pair_error_device_code_expired_or_used" -> R.string.pair_error_device_code_expired_or_used
+    "pair_error_device_clock_skew" -> R.string.pair_error_device_clock_skew
+    "pair_error_device_proof_invalid" -> R.string.pair_error_device_proof_invalid
+    "pair_error_max_nodes_reached" -> R.string.pair_error_max_nodes_reached
+    "pair_error_agent_not_yours" -> R.string.pair_error_agent_not_yours
+    "pair_error_consent_denied" -> R.string.pair_error_consent_denied
+    "pair_error_state_mismatch" -> R.string.pair_error_state_mismatch
+    "pair_error_missing_verifier" -> R.string.pair_error_missing_verifier
+    "pair_error_return_uri_invalid" -> R.string.pair_error_return_uri_invalid
+    "pair_error_network_unavailable" -> R.string.pair_error_network_unavailable
+    "pair_error_hub_timeout" -> R.string.pair_error_hub_timeout
+    "pair_error_already_paired" -> R.string.pair_error_already_paired
+    "pair_error_stop_first" -> R.string.pair_error_stop_first
+    "pair_error_hub_check_failed" -> R.string.pair_error_hub_check_failed
+    else -> R.string.pair_error_failed
+})

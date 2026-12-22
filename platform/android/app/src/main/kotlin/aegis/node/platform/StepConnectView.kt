@@ -289,7 +289,7 @@ internal class StepConnectView(
     fun onResume() {
         if (!returnInFlight) {
             val text = if (pendingFile.isFile) {
-                "Finish pairing in your browser, or tap Connect to AEGIS Hub to start again."
+                activity.getString(R.string.msg_finish_in_browser)
             } else ""
             enrollFeedback.setTextIfChanged(text)
         }
@@ -315,7 +315,7 @@ internal class StepConnectView(
 
     private fun launchConnect() {
         hideKeyboard(activity, scrollView, activity.currentFocus)
-        enrollFeedback.setTextIfChanged("Asking AEGIS Hub, then opening your browser...")
+        enrollFeedback.setTextIfChanged(activity.getString(R.string.msg_opening_browser))
         ioExecutor.execute {
             val urlOrError = try {
                 fun openVault() = enrollmentStage(EnrollmentStage.SLOT_ACCESS) {
@@ -371,12 +371,12 @@ internal class StepConnectView(
                     try {
                         activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                     } catch (_: Exception) {
-                        setFeedback("No browser app was found to open AEGIS Hub.")
+                        setFeedback(activity.getString(R.string.msg_no_browser))
                     }
                 }.onFailure { e ->
                     // Closed codes only: provider exception text can contain private paths.
-                    val message = (e as? DevicePairingException)?.let { DevicePairing.errorSentence(it.code) }
-                        ?: enrollmentFailureMessage((e as? EnrollmentFailure)?.stage ?: EnrollmentStage.BROWSER_REQUEST)
+                    val message = (e as? DevicePairingException)?.let { pairingError(activity, it.code) }
+                        ?: activity.getString(R.string.msg_connect_failed, ((e as? EnrollmentFailure)?.stage ?: EnrollmentStage.BROWSER_REQUEST).code)
                     setFeedback(message)
                 }
             }
@@ -398,7 +398,7 @@ internal class StepConnectView(
             setFeedback(e.message ?: "Invalid enrollment input")
             return
         }
-        enrollFeedback.setTextIfChanged("Connecting to AEGIS Hub...")
+        enrollFeedback.setTextIfChanged(activity.getString(R.string.msg_connecting))
         ioExecutor.execute {
             val outcome = try {
                 val nodeId = enrollmentStage(EnrollmentStage.NODE_ID) {
@@ -410,7 +410,7 @@ internal class StepConnectView(
                 // DEEP audit: the manual fallback must never overwrite meta.json (the wake gate's owner and agent ids) of a phone that is already paired
                 if (enrollmentStage(EnrollmentStage.SLOT_ACCESS) { vault.hasExistingNode() && vault.hasAgentCredential() }) {
                     activity.runOnUiThread {
-                        setFeedback("This phone is already paired. Revoke its keys in Agents and keys before pairing again.")
+                        setFeedback(pairingError(activity, "ALREADY_PAIRED"))
                         onRefresh()
                     }
                     return@execute
@@ -451,9 +451,9 @@ internal class StepConnectView(
                 }
                 "Enrolled node + sealed STANDARD agent key"
             } catch (e: EnrollmentFailure) {
-                enrollmentFailureMessage(e.stage)
+                activity.getString(R.string.msg_connect_failed, (e.stage).code)
             } catch (_: Exception) {
-                enrollmentFailureMessage(EnrollmentStage.NATIVE_ENROLL)
+                activity.getString(R.string.msg_connect_failed, (EnrollmentStage.NATIVE_ENROLL).code)
             }
             activity.runOnUiThread {
                 nodeCodeInput.text.clear()
@@ -466,7 +466,7 @@ internal class StepConnectView(
 
     fun handleReturnUri(uriString: String) {
         returnInFlight = true
-        enrollFeedback.setTextIfChanged("Completing pairing with AEGIS Hub...")
+        enrollFeedback.setTextIfChanged(activity.getString(R.string.msg_completing))
         ioExecutor.execute {
             val outcome = try {
                 val (pending, ret) = DevicePairing.takeReturn(uriString, ::readPending, { pendingFile.delete() })
@@ -546,11 +546,11 @@ internal class StepConnectView(
                         .toString(),
                     Charsets.UTF_8
                 )
-                "Connected as @${paired.agentHandle}"
+                activity.getString(R.string.connection_connected_as, paired.agentHandle)
             } catch (e: DevicePairingException) {
-                DevicePairing.errorSentence(e.code)
+                pairingError(activity, e.code)
             } catch (_: Exception) {
-                DevicePairing.errorSentence("DEVICE_PAIRING_FAILED")
+                pairingError(activity, "FAILED")
             }
             activity.runOnUiThread {
                 returnInFlight = false
