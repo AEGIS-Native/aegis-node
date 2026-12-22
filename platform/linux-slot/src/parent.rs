@@ -1,4 +1,4 @@
-use crate::{HEAD, READY, UNIT};
+use crate::{group::{GiveWay, Group}, HEAD, READY, UNIT};
 use aegis_node_program_slot::{
     bundle::{End, Status},
     Fail, Manifest, MAX_FAILED_IN_A_ROW, MAX_OUTPUT,
@@ -29,6 +29,8 @@ pub struct PackRun {
     /// Measured by the kernel for the whole child, after it was reaped.
     pub cpu_us: u64,
     pub units: Vec<Status>,
+    /// How strongly this computer let the child give way.
+    pub give_way: GiveWay,
 }
 
 const TICK: Duration = Duration::from_millis(5);
@@ -183,6 +185,8 @@ pub fn run_pack(
         }
     });
     let mut io = Io { child, tx, rx, stop: &mut stop, owner_active: &mut owner_active, until: limits.until, cpu_us_stop: limits.cpu_us_reserved - CPU_MARGIN_US, unit_cpu_stop: u64::MAX };
+    // Before the first byte: the child waits for it and has done nothing yet.
+    let group = Group::of(io.child.id());
     let mut units = Vec::with_capacity(count);
     let mut end = if blocking { Err(End::NodeError) } else { load(&mut io, manifest_raw, wasm) };
     let mut failed = 0;
@@ -232,10 +236,13 @@ pub fn run_pack(
     }
     let Io { child, tx, .. } = io;
     drop(tx);
+    if let Some(g) = &group {
+        g.raise();
+    }
     let cpu_us = reap(child).ok_or("the child could not be reaped")?;
     let end = end.err().unwrap_or(End::Complete);
     units.resize(count, Status::NotStarted);
-    Ok(PackRun { end, cpu_us, units })
+    Ok(PackRun { end, cpu_us, units, give_way: if group.is_some() { GiveWay::Group } else { GiveWay::PriorityOnly } })
 }
 fn load(io: &mut Io<'_>, manifest: &[u8], wasm: &[u8]) -> Result<(), End> {
     let end = Instant::now() + LOAD_WALL;

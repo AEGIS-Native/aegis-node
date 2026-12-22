@@ -1,6 +1,6 @@
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 //! The owner starts to use the whole computer while a unit runs.
-use aegis_node_linux_slot::{owner::OwnerWatch, run_pack, Limits, PackRun, UnitInput};
+use aegis_node_linux_slot::{owner::OwnerWatch, run_pack, GiveWay, Limits, PackRun, UnitInput};
 use aegis_node_program_slot::{bundle::*, *};
 use std::{fs::File, io::Write, sync::{atomic::{AtomicBool, Ordering}, Arc}, time::{Duration, Instant}};
 fn spin(seconds: u64, active: impl FnMut(u64) -> bool, stop: impl FnMut() -> Option<End>) -> (PackRun, Instant) {
@@ -44,4 +44,34 @@ fn a_unit_that_gets_no_cpu_in_its_time_gave_way_to_the_owner() {
     // a very quick machine may still give the unit half of its time: then its own limit ended it
     assert!(r.end == End::OwnerActive || r.cpu_us > 900_000, "{r:?}");
     assert_eq!(r.units[0], Status::Interrupted);
+}
+/// The owner's program runs in ANOTHER group on the only processor both may
+/// use. Idle priority alone gave the unit half of it.
+#[test]
+fn a_program_in_another_group_keeps_its_processor() {
+    // SAFETY: this thread only; the unit and the owner's program inherit it.
+    unsafe {
+        let mut one: libc::cpu_set_t = std::mem::zeroed();
+        assert_eq!(libc::sched_getaffinity(0, std::mem::size_of_val(&one), &mut one), 0);
+        let last = (0..libc::CPU_SETSIZE as usize).rev().find(|&c| libc::CPU_ISSET(c, &one)).unwrap();
+        one = std::mem::zeroed();
+        libc::CPU_SET(last, &mut one);
+        assert_eq!(libc::sched_setaffinity(0, std::mem::size_of_val(&one), &one), 0);
+    }
+    let o = std::io::stdout();
+    let owner = std::process::Command::new("systemd-run").args(["--user", "--scope", "-q", "sh", "-c", "while :; do :; done"]).stderr(std::process::Stdio::null()).spawn();
+    let Ok(mut owner) = owner else { return writeln!(o.lock(), "SLOT group: NOT TESTED, no systemd-run").unwrap() };
+    std::thread::sleep(Duration::from_millis(700));
+    if owner.try_wait().unwrap().is_some() {
+        return writeln!(o.lock(), "SLOT group: NOT TESTED, no user systemd").unwrap();
+    }
+    let (t0, at) = (Instant::now(), std::cell::Cell::new(None::<Instant>));
+    let (r, end) = spin(20, |_| false, || (t0.elapsed() > Duration::from_millis(1500)).then(|| { at.set(at.get().or(Some(Instant::now()))); End::OwnerActive }));
+    let _ = owner.kill();
+    owner.wait().unwrap();
+    let gone = end - at.get().unwrap();
+    writeln!(o.lock(), "SLOT group: {:?}, the unit got {} ms of about 1500 ms, gone {} ms after the stop", r.give_way, r.cpu_us / 1000, gone.as_millis()).unwrap();
+    if r.give_way == GiveWay::Group {
+        assert!(r.cpu_us < 150_000 && gone < Duration::from_millis(500), "{r:?} {gone:?}");
+    }
 }
