@@ -141,7 +141,7 @@ Measured 2026-12-22 on a busy 4-CPU server, shipped code, one full-core unit at 
 
 1. IDLE PRIORITY. The unit runs in the lowest scheduling class the platform offers (Linux SCHED_IDLE, Windows idle priority class, Android and macOS background class), set before the program starts. If it cannot be set, the unit does not start.
 2. YIELD. While a unit runs, the supervisor checks at least every 250 ms whether the owner is active: input or an unlocked, in-use screen where the platform tells us, and on every platform CPU use by OTHER programs. The unit's own CPU time is subtracted; counting it would stop every unit on a small computer (the 3209 trial hit exactly this). Active means the unit is ended through the existing local veto.
-3. END, NOT FREEZE. A yielded unit is killed and reaped, not suspended: a frozen one keeps its memory, its lease and its 2 s wall limit. The signed exit carries reason OWNER_ACTIVE. The node then releases the lease so another node can take the unit, and waits until the computer is idle again.
+3. END, NOT FREEZE. A yielded unit is killed and reaped, not suspended: a frozen one keeps its memory and its lease while its wall limit runs (2 s on Linux today; the Windows limit is open until REX measures a 1.0 s unit at idle priority under the CPU cap). The signed exit carries reason OWNER_ACTIVE. The node then releases the lease so another node can take the unit, and waits until the computer is idle again.
 4. SMALL UNITS. A yield loses the whole unit, so a program is cut into units that need no saved state. The unit's real CPU use is what the owner can feel; the reservation (4A.2) may be larger.
 
 OWNER_ACTIVE is not OWNER_STOP: the owner did not switch the device off, and it takes work again by itself.
