@@ -242,12 +242,56 @@ class DevicePairingTest {
             "DEVICE_PROOF_INVALID",
             "MAX_NODES_REACHED",
             "AGENT_NOT_YOURS",
-            "CONSENT_DENIED"
+            "CONSENT_DENIED",
+            "RETURN_URI_INVALID",
+            "NETWORK_UNAVAILABLE",
+            "HUB_TIMEOUT",
+            "ALREADY_PAIRED"
         )) {
             val s = DevicePairing.errorSentence(code)
             assertFalse("Error sentence must not leak raw code $code", s.contains(code))
             assertTrue(s.endsWith("."))
         }
+    }
+
+    @Test
+    fun pairingFailuresHaveExactPlainSentences() {
+        assertEquals("The return link did not match this AEGIS Hub.", DevicePairing.errorSentence("RETURN_URI_INVALID"))
+        assertEquals("No internet connection. Connect to Wi-Fi or mobile data and tap Connect again.", DevicePairing.errorSentence("NETWORK_UNAVAILABLE"))
+        assertEquals("AEGIS Hub did not answer in time. Check your connection and tap Connect again.", DevicePairing.errorSentence("HUB_TIMEOUT"))
+        assertEquals("This phone is already connected, or only partly connected. Disconnect it in AEGIS Hub before connecting again.", DevicePairing.errorSentence("ALREADY_PAIRED"))
+    }
+
+    @Test
+    fun transportFailuresMapToClosedCodesBeforeTheSentence() {
+        assertEquals("HUB_TIMEOUT", DevicePairing.transportErrorCode(java.net.SocketTimeoutException("read timed out")))
+        assertEquals("NETWORK_UNAVAILABLE", DevicePairing.transportErrorCode(java.net.UnknownHostException("hub")))
+        assertEquals("NETWORK_UNAVAILABLE", DevicePairing.transportErrorCode(java.io.IOException("unreachable")))
+        assertEquals(null, DevicePairing.transportErrorCode(javax.net.ssl.SSLHandshakeException("tls")))
+        assertEquals(null, DevicePairing.transportErrorCode(IllegalStateException("other")))
+    }
+
+    @Test
+    fun exchangeDeadlineIsHubTimeoutOnlyWhenNoTimeIsLeft() {
+        assertEquals(15000, DevicePairing.deadlineMs(15000L))
+        assertEquals(1, DevicePairing.deadlineMs(1L))
+        for (left in listOf(0L, -5L)) {
+            try {
+                DevicePairing.deadlineMs(left)
+                fail("expected HUB_TIMEOUT for $left")
+            } catch (e: DevicePairingException) {
+                assertEquals("HUB_TIMEOUT", e.code)
+                assertEquals("AEGIS Hub did not answer in time. Check your connection and tap Connect again.", DevicePairing.errorSentence(e.code))
+            }
+        }
+    }
+
+    @Test
+    fun partialPairingBlocksConnectTheSameWayTheScreenShowsIt() {
+        assertTrue(DevicePairing.pairingBlocked(hasNode = true, hasAgent = false))
+        assertTrue(DevicePairing.pairingBlocked(hasNode = false, hasAgent = true))
+        assertTrue(DevicePairing.pairingBlocked(hasNode = true, hasAgent = true))
+        assertFalse(DevicePairing.pairingBlocked(hasNode = false, hasAgent = false))
     }
 
     // SHARED TEST VECTOR with the Hub (aegis-hub tests/device-pairing.test.mjs "shared vector"): the same literal on both sides, so a drift in either repo goes red.

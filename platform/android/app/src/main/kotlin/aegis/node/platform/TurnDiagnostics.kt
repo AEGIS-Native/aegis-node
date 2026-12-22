@@ -25,6 +25,7 @@ internal data class WorkerQualificationDiagnostic(val reason:String,val uncertai
     }
 }
 internal object TurnDiagnostics {
+    // TODO(3209): a Hub-side revoke reaches the app as -39 (ExecuteAuthority: verified status invalidated, connect_adapter/src/device_authority.rs invalidate_status), but -39 is also consent expiry and local stop, so no "disconnected in AEGIS Hub" sentence is shown. Add it when the native side returns a distinct rc.
     private val stages=mapOf(
         -10 to "Request validation", -11 to "Local safety / consent",
         -12 to "Enrollment recovery", -13 to "Resource ledger open",
@@ -42,7 +43,7 @@ internal object TurnDiagnostics {
         -34 to "Resource ledger IO (ENOLCK)", -35 to "Resource ledger IO (EBADF)", -36 to "CPU availability report",
         -37 to "Original lease expired; keep app paused",
         -38 to "Original claim or local hold mismatch; reconciliation required",
-        -39 to "Current execution authority denied",
+        -39 to "This phone is not allowed to run work right now; check it in AEGIS Hub",
         -40 to "Worker or resource evidence unavailable",
         -41 to "Execution binding transport unavailable",
         -42 to "Execution binding receipt invalid or mismatched",
@@ -56,7 +57,7 @@ internal object TurnDiagnostics {
     fun failure(rc:Int,callback:String?):String {
         val stage=stages[rc] ?: "Native turn unavailable"
         val detail=callback?.takeIf{it in callbacks}?.let{" ($it)"} ?: ""
-        val code=if(rc in -47..-37) " [$rc]" else ""
-        return "$stage$code$detail; existing data preserved"
+        val code=if(rc in -47..-37) " (code $rc)" else ""
+        return "$stage$detail. Your existing data was kept.$code"
     }
 }

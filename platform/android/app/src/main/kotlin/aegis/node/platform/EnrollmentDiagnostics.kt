@@ -17,7 +17,7 @@ internal inline fun <T> enrollmentStage(stage: EnrollmentStage, block: () -> T):
     catch (e: EnrollmentFailure) { throw e }
     catch (_: Exception) { throw EnrollmentFailure(stage) }
 internal fun enrollmentFailureMessage(stage: EnrollmentStage): String =
-    "Enrollment refused or failed [${stage.code} ${stage.name}]; reconcile before retry"
+    "Could not connect this phone. Try again from AEGIS Hub. (code ${stage.code})"
 
 // JNI may either return a negative status or propagate a Java exception.
 // Preserve only the recorded closed callback stage in both cases.

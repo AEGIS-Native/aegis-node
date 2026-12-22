@@ -390,10 +390,31 @@ internal object DevicePairing {
         "MISSING_VERIFIER" ->
             "No active pairing request was found. Please tap Connect to AEGIS Hub again."
         "RETURN_URI_INVALID" ->
-            "The return link did not match the staging AEGIS Hub."
+            "The return link did not match this AEGIS Hub."
+        "NETWORK_UNAVAILABLE" ->
+            "No internet connection. Connect to Wi-Fi or mobile data and tap Connect again."
+        "HUB_TIMEOUT" ->
+            "AEGIS Hub did not answer in time. Check your connection and tap Connect again."
+        "ALREADY_PAIRED" ->
+            "This phone is already connected, or only partly connected. Disconnect it in AEGIS Hub before connecting again."
         else ->
             "Device pairing could not be completed. Please try again."
     }
+
+    /** Closed code for a failed Hub exchange; null keeps the generic sentence. TLS errors stay generic: they are not a lost connection. */
+    fun transportErrorCode(e: Throwable): String? = when (e) {
+        is java.net.SocketTimeoutException -> "HUB_TIMEOUT"
+        is javax.net.ssl.SSLException -> null
+        is java.io.IOException -> "NETWORK_UNAVAILABLE"
+        else -> null
+    }
+
+    /** The 15 s exchange deadline: no time left means the Hub did not answer in time. */
+    fun deadlineMs(remainingMs: Long): Int =
+        if (remainingMs in 1L..15000L) remainingMs.toInt() else throw DevicePairingException("HUB_TIMEOUT")
+
+    /** Connect is blocked when any local pairing record exists, so the screen and the Connect guard always agree. */
+    fun pairingBlocked(hasNode: Boolean, hasAgent: Boolean): Boolean = hasNode || hasAgent
 
     private fun parseQueryParams(rawQuery: String?): Map<String, String> {
         if (rawQuery.isNullOrEmpty()) return emptyMap()

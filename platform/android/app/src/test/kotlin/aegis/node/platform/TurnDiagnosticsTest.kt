@@ -18,8 +18,8 @@ class TurnDiagnosticsTest {
         assertEquals(11,codes.toSet().size)
         for (code in -47..-37) {
             val message=TurnDiagnostics.failure(code,"raw private path")
-            assertTrue(message.contains("[$code]"))
-            assertTrue(message.contains("existing data preserved"))
+            assertTrue(message.contains("(code $code)"))
+            assertTrue(message.contains("Your existing data was kept."))
             assertFalse(message.contains("raw private path"))
         }
         assertTrue(TurnDiagnostics.failure(-37,null).contains("keep app paused"))
@@ -33,5 +33,10 @@ class TurnDiagnosticsTest {
         assertTrue(TurnDiagnostics.failure(-12,"Hub node status transport").contains("Hub node status transport"))
         assertFalse(TurnDiagnostics.failure(-12,"raw private exception").contains("raw private exception"))
         assertTrue(TurnDiagnostics.failure(-999,null).startsWith("Native turn unavailable"))
+    }
+    @Test fun userSentencesLeadWithPlainTextAndKeepTheCodeLast() {
+        assertEquals("Resource ledger Busy (holder unknown). Your existing data was kept.", TurnDiagnostics.failure(-23,null))
+        assertEquals("This phone is not allowed to run work right now; check it in AEGIS Hub. Your existing data was kept. (code -39)", TurnDiagnostics.failure(-39,null))
+        assertEquals("Original lease expired; keep app paused. Your existing data was kept. (code -37)", TurnDiagnostics.failure(-37,null))
     }
 }

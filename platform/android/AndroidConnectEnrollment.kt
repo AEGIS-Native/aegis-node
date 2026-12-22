@@ -291,11 +291,17 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
         val bytes = formBody.toByteArray(Charsets.UTF_8)
         var raw = ByteArray(0)
         return try {
-            val (status, resp) = postHttpsAllowError(
-                "$origin${DevicePairing.TOKEN_PATH}",
-                bytes,
-                contentType = "application/x-www-form-urlencoded"
-            )
+            val (status, resp) = try {
+                postHttpsAllowError(
+                    "$origin${DevicePairing.TOKEN_PATH}",
+                    bytes,
+                    contentType = "application/x-www-form-urlencoded"
+                )
+            } catch (e: DevicePairingException) {
+                throw e
+            } catch (e: Exception) {
+                throw DevicePairingException(DevicePairing.transportErrorCode(e) ?: "DEVICE_PAIRING_FAILED")
+            }
             raw = resp
             val root = JSONObject(resp.toString(Charsets.UTF_8))
             val errObj = root.optJSONObject("error")
@@ -389,11 +395,7 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
         try {
             require(bytes.size in 1..16384)
             val deadline = SystemClock.elapsedRealtime() + 15000L
-            fun remaining(): Int {
-                val ms = deadline - SystemClock.elapsedRealtime()
-                check(ms in 1..15000)
-                return ms.toInt()
-            }
+            fun remaining(): Int = DevicePairing.deadlineMs(deadline - SystemClock.elapsedRealtime())
             val https = URL(endpoint).openConnection() as HttpsURLConnection
             conn = https
             https.instanceFollowRedirects = false

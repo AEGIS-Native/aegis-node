@@ -294,7 +294,7 @@ class NodeForegroundService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             val notice=Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_notify_sync)
                 .setContentTitle("AEGIS Node").setContentText("Enabled · subject to local safety and mission availability")
-                .setContentIntent(open).setOngoing(true).addAction(Notification.Action.Builder(null,"Pause",stop).build()).build()
+                .setContentIntent(open).setOngoing(true).addAction(Notification.Action.Builder(null,"Stop",stop).build()).build()
             if (Build.VERSION.SDK_INT>=34) startForeground(NOTICE,notice,ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             else startForeground(NOTICE,notice)
             AndroidBackground.confirmForeground()

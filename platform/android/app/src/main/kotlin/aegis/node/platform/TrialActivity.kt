@@ -51,6 +51,7 @@ class TrialActivity : Activity() {
     private var tickerActive = false
     private var refreshUi: (() -> Unit)? = null
     private var handleReturnUri: ((String) -> Unit)? = null
+    private var resumeFeedback: (() -> Unit)? = null
 
     private val tickRunnable = object : Runnable {
         override fun run() {
@@ -321,7 +322,7 @@ class TrialActivity : Activity() {
             }
         }
         val pauseBtn = Button(this).apply {
-            text = "Pause"
+            text = "Stop"
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val limitsFeedback = TextView(this).apply {
@@ -341,7 +342,7 @@ class TrialActivity : Activity() {
         limitsCard.addView(charging)
         limitsCard.addView(saver)
         limitsCard.addView(actionRow)
-        val repairBtn=Button(this).apply { text="Repair node ledger (if initialization failed)" }
+        val repairBtn=Button(this).apply { text="Repair node ledger (if initialization failed)"; visibility=if(BuildConfig.FLAVOR=="trial") View.VISIBLE else View.GONE }
         limitsCard.addView(repairBtn)
         limitsCard.addView(limitsFeedback)
         body.addView(limitsCard)
@@ -535,9 +536,24 @@ class TrialActivity : Activity() {
             repairBtn.isEnabled = !isRunning && !AndroidBackground.ledgerRepairActive && AndroidBackground.current(this)==null
             pauseBtn.isEnabled = isRunning || AndroidBackground.current(this)!=null
 
-            val nodeId = AndroidEnrollmentVault.loadOrCreateNodeId(this)
-            val vault = AndroidEnrollmentVault(this, nodeId)
-            val paired = vault.hasExistingNode() && vault.hasAgentCredential()
+            if (AndroidBackground.serviceActive && !tickerActive) {
+                tickerActive = true
+                uiHandler.postDelayed(tickRunnable, 1000L)
+            }
+            val pairingFlags = runCatching {
+                val vault = AndroidEnrollmentVault(this, AndroidEnrollmentVault.loadOrCreateNodeId(this))
+                vault.hasExistingNode() to vault.hasAgentCredential()
+            }.getOrNull()
+            if (pairingFlags == null) {
+                val unreadable = "Local pairing data could not be read. Close and reopen the app."
+                pairedStatusText.text = unreadable
+                connectBtn.isEnabled = false
+                enableBtn.isEnabled = false
+                deviceStatusText.text = unreadable
+                return
+            }
+            val (hasNode, hasAgent) = pairingFlags
+            val paired = hasNode && hasAgent
             val metaFile = File(noBackupFilesDir, "aegis-enrollment-v1/meta.json")
             val handle = if (paired && metaFile.isFile) {
                 runCatching {
@@ -548,18 +564,14 @@ class TrialActivity : Activity() {
             pairedStatusText.text = when {
                 paired && handle.isNotEmpty() -> "Connected as @$handle"
                 paired -> "Connected"
+                hasNode || hasAgent -> DevicePairing.errorSentence("ALREADY_PAIRED")
                 else -> "Not connected yet"
             }
-            connectBtn.isEnabled = !paired
+            connectBtn.isEnabled = !DevicePairing.pairingBlocked(hasNode, hasAgent)
             connectBtn.text = if (paired) "Connected to AEGIS Hub" else "Connect to AEGIS Hub"
-            val vaultState = "Node vault: " + (if (vault.hasExistingNode()) "enrolled" else "not enrolled") +
-                " | Agent key: " + (if (vault.hasAgentCredential()) "sealed" else "absent")
+            val vaultState = "Node vault: " + (if (hasNode) "enrolled" else "not enrolled") +
+                " | Agent key: " + (if (hasAgent) "sealed" else "absent")
             deviceStatusText.text = trialStatus(loaded, sample, paired, AndroidBackground.foregroundConfirmed, snap.state) + "\n" + vaultState
-
-            if (AndroidBackground.serviceActive && !tickerActive) {
-                tickerActive = true
-                uiHandler.postDelayed(tickRunnable, 1000L)
-            }
         }
         refreshUi = ::refresh
 
@@ -604,9 +616,9 @@ class TrialActivity : Activity() {
         pauseBtn.setOnClickListener {
             hideKeyboard()
             val msg = if (AndroidBackground.pause(this@TrialActivity)) {
-                "Paused; claiming stopped immediately"
+                "Stopped; claiming stopped immediately"
             } else {
-                "Pause persistence failed; check settings"
+                "Stop could not be saved; check settings"
             }
             showResult(limitsFeedback, msg)
             refresh()
@@ -646,7 +658,7 @@ class TrialActivity : Activity() {
                 showResult(enrollFeedback, e.message ?: "Invalid enrollment input")
                 return@setOnClickListener
             }
-            enrollFeedback.text = "Enrolling against staging..."
+            enrollFeedback.text = "Connecting to AEGIS Hub..."
             ioExecutor.execute {
                 val outcome = try {
                     val nodeId = enrollmentStage(EnrollmentStage.NODE_ID) { AndroidEnrollmentVault.loadOrCreateNodeId(this@TrialActivity) }
@@ -741,7 +753,7 @@ class TrialActivity : Activity() {
                 val urlOrError = try {
                     val slotNodeId = enrollmentStage(EnrollmentStage.NODE_ID) { AndroidEnrollmentVault.loadOrCreateNodeId(this@TrialActivity) }
                     val vault = enrollmentStage(EnrollmentStage.SLOT_ACCESS) { AndroidEnrollmentVault(this@TrialActivity, slotNodeId) }
-                    check(!enrollmentStage(EnrollmentStage.SLOT_ACCESS) { vault.hasExistingNode() || vault.hasAgentCredential() }) { "ALREADY_PAIRED" }
+                    if (enrollmentStage(EnrollmentStage.SLOT_ACCESS) { DevicePairing.pairingBlocked(vault.hasExistingNode(), vault.hasAgentCredential()) }) throw DevicePairingException("ALREADY_PAIRED")
                     val pub = enrollmentStage(EnrollmentStage.EXISTING_KEY) { vault.ensureDevicePublicKey() }
                     val pkce = DevicePairing.generatePkceRequest(
                         origin = ConnectCodeParser.HUB_ORIGIN,
@@ -769,15 +781,23 @@ class TrialActivity : Activity() {
                             showResult(enrollFeedback, "No browser app was found to open AEGIS Hub.")
                         }
                     }.onFailure { e ->
-                        // Closed stage only: provider exception text can contain private paths.
-                        val stage = (e as? EnrollmentFailure)?.stage ?: EnrollmentStage.BROWSER_REQUEST
-                        showResult(enrollFeedback, enrollmentFailureMessage(stage))
+                        // Closed codes only: provider exception text can contain private paths.
+                        val message = (e as? DevicePairingException)?.let { DevicePairing.errorSentence(it.code) }
+                            ?: enrollmentFailureMessage((e as? EnrollmentFailure)?.stage ?: EnrollmentStage.BROWSER_REQUEST)
+                        showResult(enrollFeedback, message)
                     }
                 }
             }
         }
 
+        var returnInFlight = false
+        resumeFeedback = {
+            if (!returnInFlight) {
+                enrollFeedback.text = if (pendingFile.isFile) "Finish pairing in your browser, or tap Connect to AEGIS Hub to start again." else ""
+            }
+        }
         handleReturnUri = { uriString ->
+            returnInFlight = true
             enrollFeedback.text = "Completing pairing with AEGIS Hub..."
             ioExecutor.execute {
                 val outcome = try {
@@ -865,6 +885,7 @@ class TrialActivity : Activity() {
                     DevicePairing.errorSentence("DEVICE_PAIRING_FAILED")
                 }
                 runOnUiThread {
+                    returnInFlight = false
                     showResult(enrollFeedback, outcome)
                     refresh()
                 }
@@ -890,6 +911,7 @@ class TrialActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        resumeFeedback?.invoke()
         refreshUi?.invoke()
     }
 
