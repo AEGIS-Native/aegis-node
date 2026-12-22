@@ -91,10 +91,7 @@ pub fn validate_status(raw_data:&[u8],binding:&EnrollmentBinding,request_started
     // cannot extend the freshness window.
     Ok(StatusEvidence{checked_at_ms:request_started_ms,expires_at_ms:r.expires_at})
 }
-/// Largest amount the Hub's clock may run ahead of (or behind) this device's
-/// clock when Hub timestamps are compared with local time. Enrollment -109 on
-/// 2026-12-12 was a Hub `issued_at` later than the device's receipt time.
-pub const HUB_CLOCK_AHEAD_MS:u64=120_000;
+pub use aegis_node_core::hub_binding::HUB_CLOCK_AHEAD_MS;
 pub(super) fn id(s:&str,prefix:&str)->bool{
     s.strip_prefix(prefix).is_some_and(|v|v.len()==16&&v.bytes().all(lower_hex))
 }

@@ -3,6 +3,11 @@
 //! trusted Connect adapter may construct it from a validated response.
 use crate::{Budget,Candidate,Scope};
 use crate::admission::{AdmissionGrant,MissionOffer,JSON_SAFE_MAX};
+/// Largest amount the Hub's clock may run ahead of (or behind) this device's
+/// clock when Hub timestamps are compared with local time. One value for
+/// enrollment and for work. Enrollment -109 on 2026-12-12 and execution -43 on
+/// 2026-12-22 were both a device a fraction of a second behind the Hub.
+pub const HUB_CLOCK_AHEAD_MS:u64=120_000;
 
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct HubBinding {
@@ -13,11 +18,13 @@ pub struct HubBinding {
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum BindingDeny{Stale,Scope,Policy,Resource,LocalPermission,Artifact}
 impl HubBinding {
-    /// The adapter sets a bounded freshness tolerance and uses the same UTC
-    /// millisecond time base as Hub. Unknown clock/network state fails closed.
+    /// The adapter sets a bounded freshness tolerance. `checked_at_ms` is the
+    /// Hub's clock and `now` is this device's: a reply that just arrived can
+    /// carry a later time. That is fresh within the bound, not stale; without
+    /// it a device behind the Hub claims work that it can never start.
     fn check(&self,scope:&Scope,revision:u64,required:Budget,now:u64,max_age_ms:u64)->Result<(),BindingDeny>{
-        if max_age_ms==0||max_age_ms>60_000||self.checked_at_ms>now||
-            now-self.checked_at_ms>=max_age_ms||self.expires_at_ms<=now||
+        if max_age_ms==0||max_age_ms>60_000||self.checked_at_ms>now.saturating_add(HUB_CLOCK_AHEAD_MS)||
+            now.saturating_sub(self.checked_at_ms)>=max_age_ms||self.expires_at_ms<=now||
             self.expires_at_ms<=self.checked_at_ms||scope.expires_at_ms<=now||
             scope.expires_at_ms>self.expires_at_ms{return Err(BindingDeny::Stale)}
         if self.issue_id!=scope.mission||self.agent_id!=scope.agent||self.lease_id!=scope.lease||
@@ -75,7 +82,8 @@ mod tests{
         for case in 0..9{
             let(mut b,g,mut c)=fixture();
             let (now,age,want)=match case{
-                0=>(130,30,BindingDeny::Stale),1=>(99,30,BindingDeny::Stale),
+                0=>(130,30,BindingDeny::Stale),
+                1=>{b.checked_at_ms=101+HUB_CLOCK_AHEAD_MS+1;b.expires_at_ms=JSON_SAFE_MAX;(101,30,BindingDeny::Stale)},
                 2=>{b.lease_id.push('x');(101,30,BindingDeny::Scope)},
                 3=>{b.policy_revision=3;(101,30,BindingDeny::Policy)},
                 4=>{b.required.ai_tokens+=1;(101,30,BindingDeny::Resource)},
@@ -85,6 +93,18 @@ mod tests{
                 _=>(101,60001,BindingDeny::Stale),
             };
             assert_eq!(b.prepare_return(&c,&g,[1;32],now,age),Err(want));
+        }
+    }
+    // DEV-TEST rehearsal 2026-12-22: a phone 0.45 s behind the Hub claimed the
+    // mission and was then refused with -43 at every try.
+    #[test] fn a_device_behind_the_hub_can_run_and_return(){
+        for ahead in [0,1,450,HUB_CLOCK_AHEAD_MS]{
+            let(mut b,mut g,mut c)=fixture();let end=500_000;
+            b.checked_at_ms=101+ahead;b.expires_at_ms=end;g.scope.expires_at_ms=end;g.expires_at_ms=end-1;c.attempt.scope=g.scope.clone();
+            assert!(b.admission(&g,101,30).is_ok(),"{ahead}");
+            assert!(b.prepare_return(&c,&g,[1;32],101,30).is_ok(),"{ahead}");
+            // the lease end still counts by the device's own clock
+            g.scope.expires_at_ms=101;assert!(b.admission(&g,101,30).is_err());
         }
     }
     #[test] fn digest_mismatch_cannot_prepare_return(){
