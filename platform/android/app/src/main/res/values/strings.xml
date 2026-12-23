@@ -22,6 +22,8 @@
     <string name="blocked_memory">The phone is low on memory. It goes on by itself when memory is free.</string>
     <string name="blocked_network">There is no connection right now. It tries again by itself.</string>
     <string name="blocked_permission">A permission is needed. Check it in the phone settings.</string>
+    <string name="blocked_again">It could not go on just now. It tries again by itself in a few minutes.</string>
+    <string name="blocked_start_again">It stopped. Tap Start to go on.</string>
     <string name="blocked_unknown">Something needs a look. Open Details.</string>
     <string name="month_jobs_one">This month: %d job</string>
     <string name="month_jobs_other">This month: %d jobs</string>

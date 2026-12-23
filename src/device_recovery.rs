@@ -1,5 +1,6 @@
 //! What a cut left behind on a computer whose store has one lock and whose
-//! worker dies with its host (Windows). Pure decisions; the store writes them.
+//! worker dies with its host (Windows, a phone). Pure decisions; the store
+//! writes them.
 //! The rule is the shared one of `device_day`: time decides, nothing is
 //! guessed, nothing runs twice, what was reserved stays spent.
 use super::{DeviceWindow,Phase,day::AFTER_LEASE_MS};
@@ -31,6 +32,7 @@ pub(crate) fn cut(w:&DeviceWindow,now:u64)->Cut{
     if now<until{return Cut::Until(until);}
     Cut::Over{units,claim:w.claim_hold.as_ref().map(|h|h.key.clone())}
 }
+#[cfg_attr(not(windows),allow(dead_code))]
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub(crate) enum Closed{Returned,Lost}
 /// How the message that began a job ends.
@@ -46,6 +48,7 @@ pub enum EventEnd{
     Open,
 }
 /// `closed` says how the result of a lease ended.
+#[cfg_attr(not(windows),allow(dead_code))]
 pub(crate) fn event_end(w:&DeviceWindow,mission:&str,returned:bool,given_up:bool,closed:impl Fn(&str)->Option<Closed>)->EventEnd{
     if returned{return EventEnd::Returned;}
     if w.claim_hold.is_some()||w.leases.values().any(|c|c.active.is_some()){return EventEnd::Open;}

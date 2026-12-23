@@ -446,6 +446,9 @@ class TrialActivity : Activity() {
             ?: copy.sentenceText.orEmpty()
         val schedule = getString(homeStringRes(copy.whenKey), copy.whenBatteryPercent)
         runningView.renderHeader(headline, sentence, schedule)
+        if (!HomeScreen.startMessageHolds(snap.state)) {
+            runningView.dropMessage(getString(R.string.msg_started), getString(R.string.msg_new_settings))
+        }
         runningView.renderStage(
             snap.state,
             getString(homeStringRes(HomeScreen.stagePillKey(snap.state, snap.blockedReason)))
@@ -532,7 +535,7 @@ class TrialActivity : Activity() {
             AndroidBackground.current(this) == null && !unreadable
         runningView.renderDetails(
             state = snap.state,
-            blockedReason = snap.blockedReason,
+            blockedReason = if (snap.state == NodeUiState.BLOCKED) HomeScreen.blockedLine(sentence, snap.blockedReason) else snap.blockedReason,
             wakeLine = wakeLine,
             countersLine = countersLine,
             cpuProgress = cpuProgress,

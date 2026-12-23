@@ -343,7 +343,7 @@ internal object AndroidBackground {
     }
 }
 
-internal enum class NativeTurnOutcome { SUBMITTED, IDLE, WAIT_FOR_SAFETY_CHANGE, REFUSED }
+internal enum class NativeTurnOutcome { SUBMITTED, IDLE, WAIT_FOR_SAFETY_CHANGE, LOOK_AGAIN, REFUSED }
 
 /** Single explicitly started, non-exported foreground service. No auto-restart
  * or background-start exemption. Stop keeps the runner slot until native reap. */
@@ -403,6 +403,7 @@ class NodeForegroundService : Service() {
         var lastSafety: BackgroundObservation?=null
         var lastWhy: String?=null
         var waitingForSafetyChange=false
+        var failedLooks=0
         fun active()=!run.get() && AndroidBackground.current(this)==policy
         fun waitWhileActive(ms: Long) {
             val end=SystemClock.elapsedRealtime()+ms
@@ -437,10 +438,17 @@ class NodeForegroundService : Service() {
                 // outcomes still stop the runner and require reconciliation.
                 if(waitingForSafetyChange){waitWhileActive(1000L);continue}
                 AndroidBackground.record(this,policy,sample,run)
-                when(AndroidNativeTurn.runNativeTurnOnce(this,policy,sample,now,run)) {
+                val outcome=AndroidNativeTurn.runNativeTurnOnce(this,policy,sample,now,run)
+                failedLooks=if(outcome==NativeTurnOutcome.LOOK_AGAIN) minOf(failedLooks+1,5) else 0
+                when(outcome) {
                     NativeTurnOutcome.SUBMITTED -> idleMs=60_000L
                     NativeTurnOutcome.IDLE -> {if(active())AndroidBackground.note("resting",NodeTerminalLevel.WAIT,"no job, next look in ${idleMs/60_000L} min");waitWhileActive(idleMs);idleMs=minOf(idleMs*2,300_000L)}
                     NativeTurnOutcome.WAIT_FOR_SAFETY_CHANGE -> {waitingForSafetyChange=true;waitWhileActive(1000L)}
+                    NativeTurnOutcome.LOOK_AGAIN -> {
+                        val pause=TurnDiagnostics.pauseMs(failedLooks)
+                        if(active())AndroidBackground.note("resting",NodeTerminalLevel.WAIT,"next look in ${pause/60_000L} min")
+                        waitWhileActive(pause)
+                    }
                     NativeTurnOutcome.REFUSED -> {failure="Turn refused or uncertain; reconcile before restart";break}
                 }
             }
@@ -627,7 +635,10 @@ internal object AndroidNativeTurn {
                         NativeTurnOutcome.WAIT_FOR_SAFETY_CHANGE
                     } else refuse(message)
                 }
-                else -> refuse((listOf(TurnDiagnostics.failure(rc,host.callbackFailure))+host.eligibilityReasons).distinct().joinToString("; "))
+                else -> {
+                    val refused=refuse((listOf(TurnDiagnostics.failure(rc,host.callbackFailure))+host.eligibilityReasons).distinct().joinToString("; "))
+                    if (TurnDiagnostics.looksAgain(rc)) NativeTurnOutcome.LOOK_AGAIN else refused
+                }
             }
         } catch (_: Exception) {
             return refuse("$stage refused; existing data preserved")

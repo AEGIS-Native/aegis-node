@@ -61,7 +61,15 @@ internal object TurnDiagnostics {
     fun failure(rc:Int,callback:String?):String {
         val stage=stages[rc] ?: "Native turn unavailable"
         val detail=callback?.takeIf{it in callbacks}?.let{" ($it)"} ?: ""
-        val code=if(rc in -47..-37) " (code $rc)" else ""
-        return "$stage$detail. Your existing data was kept.$code"
+        return "$stage$detail. Your existing data was kept. (code $rc)"
     }
+    /** Ends that leave nothing running and nothing half done on this phone: the network, the Hub's answer, a ledger that is busy
+     * for a moment. The next turn begins with what is still open, so looking again is safe, and a phone does not stand still until
+     * somebody opens the app. Every other end stops the runner: a worker may not be proven over, or the store needs a person. */
+    private val again=setOf(-12,-14,-15,-17,-19,-22,-23,-29,-36,-37,-39,-40,-41,-42,-43)
+    fun looksAgain(rc:Int)=rc in again
+    /** The pause before look number [nth] (from 1) after such an end: 1, 2, 5, 15, then 30 minutes. */
+    fun pauseMs(nth:Int):Long=listOf(1L,2L,5L,15L,30L)[(nth-1).coerceIn(0,4)]*60_000L
+    /** The code of a stored reason, kept small beside the sentence for a person. */
+    fun code(reason:String?):Int? = reason?.let{Regex("""\(code (-\d{1,3})\)""").find(it)}?.groupValues?.get(1)?.toIntOrNull()
 }

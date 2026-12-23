@@ -34,8 +34,17 @@ class TurnDiagnosticsTest {
         assertFalse(TurnDiagnostics.failure(-12,"raw private exception").contains("raw private exception"))
         assertTrue(TurnDiagnostics.failure(-999,null).startsWith("Native turn unavailable"))
     }
+    @Test fun aPhoneLooksAgainByItselfUnlessAPersonIsNeeded() {
+        // The network, the Hub, a day that could not be opened: nothing runs, so it looks again.
+        for (rc in listOf(-12,-14,-15,-17,-19,-22,-39,-41)) assertTrue("$rc",TurnDiagnostics.looksAgain(rc))
+        // A worker that may still run, a store that is broken, a request that is wrong: never by itself.
+        for (rc in listOf(-1,-10,-13,-16,-18,-20,-21,-24,-25,-28,-38,-44,-45,-46,-47)) assertFalse("$rc",TurnDiagnostics.looksAgain(rc))
+        assertEquals(listOf(1L,2L,5L,15L,30L,30L),(1..6).map{TurnDiagnostics.pauseMs(it)/60_000L})
+        assertEquals(-15,TurnDiagnostics.code(TurnDiagnostics.failure(-15,null)+"; No matching CPU opportunity"))
+        assertNull(TurnDiagnostics.code("low battery"));assertNull(TurnDiagnostics.code(null))
+    }
     @Test fun userSentencesLeadWithPlainTextAndKeepTheCodeLast() {
-        assertEquals("Resource ledger Busy (holder unknown). Your existing data was kept.", TurnDiagnostics.failure(-23,null))
+        assertEquals("Resource ledger Busy (holder unknown). Your existing data was kept. (code -23)", TurnDiagnostics.failure(-23,null))
         assertEquals("This phone is not allowed to run work right now; check it in AEGIS Hub. Your existing data was kept. (code -39)", TurnDiagnostics.failure(-39,null))
         assertEquals("Original lease expired; keep app paused. Your existing data was kept. (code -37)", TurnDiagnostics.failure(-37,null))
     }

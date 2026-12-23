@@ -8,7 +8,7 @@ mod snapshot;
 #[path = "device_day.rs"]
 pub mod day;
 /// What a cut (power, an ended host) left behind, and how it ends.
-#[cfg(any(windows,test))]
+#[cfg(any(windows,unix,test))]
 #[path = "device_recovery.rs"]
 pub mod recovery;
 #[cfg(any(windows,test))]

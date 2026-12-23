@@ -466,6 +466,11 @@ internal class StepRunningView(
         showResult(activity, feedback, message)
     }
 
+    /** Takes one of these words away when they are what stands there. */
+    fun dropMessage(vararg words: String) {
+        if (feedback.text?.toString() in words) feedback.setTextIfChanged("")
+    }
+
     fun setRepairEnabled(enabled: Boolean) {
         if (repairBtn.isEnabled != enabled) repairBtn.isEnabled = enabled
     }

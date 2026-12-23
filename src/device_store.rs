@@ -694,8 +694,9 @@ impl CpuTimeDevice{
             daily==0||daily>JSON_SAFE_MAX||end<=start||end-start>86_400_000||
             w.remaining.compute_units>daily{return false;}
         match w.compute_sample.last{
-            None=>w.claim_hold.is_none()&&w.remaining.compute_units==daily&&w.leases.values().all(|c|
-                c.scope.expires_at_ms<=start&&Self::reconciled_terminal(c)),
+            // Untouched since it was opened: a job of this day would have left its sample. A lease of a job from before may
+            // reach over midnight into it.
+            None=>w.claim_hold.is_none()&&w.remaining.compute_units==daily&&w.leases.values().all(Self::reconciled_terminal),
             Some(o)=>o.availability==Availability::Available(daily)&&
                 w.compute_sample.remaining.is_some_and(|n|n<=daily),
         }
@@ -773,9 +774,12 @@ impl CpuTimeDevice{
         w.remaining=Budget{compute_units:daily,ai_tokens:0};w.compute_sample=Sample::default();w.max_leases=slots;
         self.0.persist()
     }
-    /// Preserve the exact committed snapshot before a window is replaced.
-    /// Atomic hard link of the committed immutable inode under the same
-    /// exclusive lock. If a crash left the link, only exact bytes may resume.
+    /// Preserve the exact committed snapshot before a window is replaced: a copy
+    /// written beside, brought to the disk and moved into its place. Not a hard
+    /// link: Android lets no installed app make one, and every phone stood still
+    /// on the first day after a job. A cut leaves the old day whole and at most
+    /// a copy beside it that nobody takes for the archive; an archive that is
+    /// there already counts only with exactly these bytes.
     fn archive_window(&mut self)->Result<()>{
         let w=&self.0.window;
         let archive=self.0.dir.join(format!("cpu-window-{}-{}.state",w.starts_at_ms,w.expires_at_ms));
@@ -784,7 +788,13 @@ impl CpuTimeDevice{
         if !private_regular(&state)?{return Err(StoreError::RecoveryRequired);}
         let mut existing=Vec::new();File::open(&state)?.take((MAX_BYTES+1) as u64).read_to_end(&mut existing)?;
         if original!=existing{return Err(StoreError::Corrupt);}
-        if !private_regular(&archive)?{fs::hard_link(&state,&archive)?;}
+        if !private_regular(&archive)?{
+            let beside=self.0.dir.join(format!("cpu-window-{}-{}.state.next",w.starts_at_ms,w.expires_at_ms));
+            if private_regular(&beside)?{fs::remove_file(&beside)?;}
+            let mut f=OpenOptions::new().write(true).create_new(true).mode(0o600).open(&beside)?;
+            f.write_all(&original)?;f.sync_all()?;drop(f);
+            fs::rename(&beside,&archive)?;
+        }
         let mut archived=Vec::new();File::open(&archive)?.take((MAX_BYTES+1) as u64).read_to_end(&mut archived)?;
         if archived!=original{return Err(StoreError::Corrupt);}
         File::open(&archive)?.sync_all()?;File::open(&self.0.dir)?.sync_all()?;
@@ -795,6 +805,39 @@ impl CpuTimeDevice{
     /// result; a unit, a pending claim or an unreturned result holds it back.
     pub fn open_day_allocation(&mut self,now:u64,until:u64,daily:u64,verified:&[Candidate])->Result<DayOutcome>{
         day::open(self,now,until,daily,verified)
+    }
+    /// What a cut (power, an app that the system ended) left behind, by the one
+    /// rule of every platform (`recovery::cut`): the unit or the claim is over
+    /// when its lease can not stand any more, stays spent and never runs again.
+    /// Some(t): a unit's lease may stand until then. None: nothing holds it, or
+    /// only a claim that the Hub can still be asked about.
+    pub fn settle_cut(&mut self,node:&str,agent:&str,now:u64)->Result<Option<u64>>{
+        use super::recovery::{cut,Cut};
+        let w=&self.0.window;
+        if w.node_id()!=node||w.claim_hold.as_ref().is_some_and(|h|h.agent!=agent)||
+            w.leases.values().any(|c|c.scope.agent!=agent||c.scope.node!=node){return Err(StoreError::RecoveryRequired);}
+        if now<w.last_now_ms{return Err(StoreError::Device(DeviceDeny::ClockRegression));}
+        let active=w.leases.values().any(|c|c.active.is_some());
+        match cut(w,now){
+            Cut::Until(t) if active=>Ok(Some(t)),
+            Cut::Nothing|Cut::Until(_)=>Ok(None),
+            Cut::Over{units,claim}=>{
+                for a in &units{self.confirm_stopped(a)?;}
+                if let Some(key)=claim{self.release_proven_unstarted_claim(&key,now)?;}
+                Ok(None)
+            }
+        }
+    }
+    /// The owner's limit that today's window was opened with, and what of it is
+    /// spent. None: this is not the window of that day.
+    pub fn day_limit(&self,start:u64,end:u64)->Option<(u64,u64)>{
+        let w=&self.0.window;
+        if self.0.ready().is_err()||w.starts_at_ms!=start||w.expires_at_ms!=end{return None;}
+        let limit=match w.compute_sample.last{
+            Some(Observation{availability:Availability::Available(n),..})=>n,
+            None=>w.remaining.compute_units,_=>return None,
+        };
+        Some((limit,limit.checked_sub(w.remaining.compute_units)?))
     }
     /// The Hub's receipt for this result lies beside its spool: written by
     /// Connect after the authenticated answer (execution-journal.mjs), and it
@@ -1920,6 +1963,15 @@ mod tests{
         assert_eq!(s.open_day_allocation(DAY10+1,DAY10+DAY,100,&[]).unwrap(),DayOutcome::Open);
         assert_eq!(fs::read(&archive).unwrap(),old);
         assert_eq!(s.0.window.starts_at_ms,DAY10);
+        // Cut in the middle of the copy: half of it lies beside, the old day is whole, and the copy is made anew.
+        let half=Temp::new();
+        let mut s=CpuTimeDevice::create(&half.0,"node".into(),profiled(100),100,old_end,1).unwrap();
+        let old=fs::read(half.0.join("device.state")).unwrap();
+        let beside=half.0.join(format!("cpu-window-100-{old_end}.state.next"));
+        OpenOptions::new().write(true).create_new(true).mode(0o600).open(&beside).unwrap().write_all(&old[..old.len()/2]).unwrap();
+        assert_eq!(s.open_day_allocation(DAY10+1,DAY10+DAY,100,&[]).unwrap(),DayOutcome::Open);
+        assert_eq!(archives(&half.0),vec![format!("cpu-window-100-{old_end}.state")]);
+        assert_eq!(fs::read(half.0.join(format!("cpu-window-100-{old_end}.state"))).unwrap(),old);
         // Different archived bytes are never overwritten or trusted.
         let t2=Temp::new();
         let mut s=CpuTimeDevice::create(&t2.0,"node".into(),profiled(100),100,old_end,1).unwrap();

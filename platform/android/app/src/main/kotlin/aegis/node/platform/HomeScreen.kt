@@ -6,7 +6,7 @@ import java.util.Locale
  * Pure Kotlin so every state and blocked reason is unit tested without Android. */
 internal enum class HomeAction { CONNECT, START, STOP }
 
-internal enum class BlockedKind { BATTERY, CHARGER, HEAT, POWER_SAVER, MEMORY, NETWORK, PERMISSION, UNKNOWN }
+internal enum class BlockedKind { BATTERY, CHARGER, HEAT, POWER_SAVER, MEMORY, NETWORK, PERMISSION, AGAIN, UNKNOWN }
 
 internal data class HomeScreenInput(
     val connected: Boolean,
@@ -69,6 +69,11 @@ internal object HomeScreen {
     fun blockedKind(reason: String?): BlockedKind {
         val r = reason?.lowercase(Locale.ROOT)?.trim().orEmpty()
         if (r.isEmpty()) return BlockedKind.UNKNOWN
+        // The end of a turn is known by its code, not by the words of its stage.
+        TurnDiagnostics.code(r)?.let { rc ->
+            if (!TurnDiagnostics.looksAgain(rc)) return BlockedKind.UNKNOWN
+            return if (r.contains("transport")) BlockedKind.NETWORK else BlockedKind.AGAIN
+        }
         return when {
             r.contains("battery") -> BlockedKind.BATTERY
             r.contains("charger") || r.contains("charging") -> BlockedKind.CHARGER
@@ -96,8 +101,20 @@ internal object HomeScreen {
         BlockedKind.MEMORY -> "blocked_memory"
         BlockedKind.NETWORK -> "blocked_network"
         BlockedKind.PERMISSION -> "blocked_permission"
+        BlockedKind.AGAIN -> "blocked_again"
         BlockedKind.UNKNOWN -> "blocked_unknown"
     }
+
+    /** What a person reads and can do. A runner that has ended does nothing by itself, whatever stopped it: Start goes on. */
+    fun blockedSentenceKey(kind: BlockedKind, serviceActive: Boolean): String =
+        if (serviceActive || kind == BlockedKind.PERMISSION) blockedSentenceKey(kind) else "blocked_start_again"
+
+    /** "Started." is no word to leave standing under a phone that does not work. */
+    fun startMessageHolds(state: NodeUiState): Boolean = state != NodeUiState.BLOCKED
+
+    /** The line in Details: the sentence of the screen, and the code small beside it. */
+    fun blockedLine(sentence: String, reason: String?): String =
+        TurnDiagnostics.code(reason)?.let { "$sentence ($it)" } ?: reason?.takeIf { it.isNotBlank() } ?: sentence
 
     fun decide(input: HomeScreenInput): HomeScreenCopy {
         val action = when {
@@ -118,7 +135,7 @@ internal object HomeScreen {
             input.state == NodeUiState.PAUSED ->
                 Triple("headline_stopped", "sentence_stopped", null)
             input.state == NodeUiState.BLOCKED ->
-                Triple("headline_blocked", blockedSentenceKey(kind ?: BlockedKind.UNKNOWN), null)
+                Triple("headline_blocked", blockedSentenceKey(kind ?: BlockedKind.UNKNOWN, input.serviceActive), null)
             input.state == NodeUiState.RUNNING ->
                 Triple("headline_working", null, input.activeJobTitle?.trim()?.takeIf { it.isNotEmpty() })
             input.state == NodeUiState.SUBMITTED ->
@@ -186,6 +203,8 @@ internal fun homeStringRes(key: String): Int = when (key) {
     "blocked_memory" -> R.string.blocked_memory
     "blocked_network" -> R.string.blocked_network
     "blocked_permission" -> R.string.blocked_permission
+    "blocked_again" -> R.string.blocked_again
+    "blocked_start_again" -> R.string.blocked_start_again
     "blocked_unknown" -> R.string.blocked_unknown
     "month_jobs_one" -> R.string.month_jobs_one
     "month_jobs_other" -> R.string.month_jobs_other

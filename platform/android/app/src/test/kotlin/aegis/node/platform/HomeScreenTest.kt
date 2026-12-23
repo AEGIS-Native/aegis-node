@@ -174,6 +174,25 @@ class HomeScreenTest {
         assertNull(disconnected.blockedKind)
     }
 
+    @Test fun aBlockedPhoneSaysWhatHappensNext() {
+        val day = TurnDiagnostics.failure(-15, null)
+        val active = HomeScreen.decide(input(state = NodeUiState.BLOCKED, blockedReason = day, serviceActive = true))
+        assertEquals("blocked_again", active.sentenceKey)
+        // The runner has ended: nothing goes on by itself, and the button says Start.
+        for (reason in listOf(day, "low battery", "network", TurnDiagnostics.failure(-46, null))) {
+            val ended = HomeScreen.decide(input(state = NodeUiState.BLOCKED, blockedReason = reason, serviceActive = false))
+            assertEquals(reason, "blocked_start_again", ended.sentenceKey)
+            assertEquals(HomeAction.START, ended.action)
+        }
+        assertEquals("blocked_network", HomeScreen.decide(input(state = NodeUiState.BLOCKED, serviceActive = true,
+            blockedReason = TurnDiagnostics.failure(-12, "Hub node status transport"))).sentenceKey)
+        // "Started." does not stand under a phone that does not work, and no English stage name in its line.
+        assertFalse(HomeScreen.startMessageHolds(NodeUiState.BLOCKED))
+        assertTrue(HomeScreen.startMessageHolds(NodeUiState.WAITING))
+        assertEquals("Sentence. (-15)", HomeScreen.blockedLine("Sentence.", day))
+        assertEquals("low battery", HomeScreen.blockedLine("Sentence.", "low battery"))
+    }
+
     @Test fun actionFollowsConnectionAndService() {
         assertEquals(HomeAction.STOP,
             HomeScreen.decide(input(connected = true, state = NodeUiState.WAITING, serviceActive = true)).action)

@@ -13,7 +13,7 @@ use aegis_node_connect_adapter::{
 use aegis_node_core::{
     admission::{AdmissionGrant, ProfiledBudget, CPU_TIME_US_V1},
     cpu_supervisor::CpuProgress,
-    device::store::{CpuTimeDevice,LedgerOpenFailure},
+    device::{store::{CpuTimeDevice,LedgerOpenFailure,StoreError},DeviceDeny},
     Attempt, Budget, Scope,
 };
 use std::{
@@ -126,20 +126,58 @@ fn reconcile_existing_device(
     Ok(PendingOutcome::Clear)
 }
 
+/// Every result of the window that is done with: the Hub's receipt is kept here, or the Hub said after the end of the lease that
+/// it has none, and then that answer is lost by the one rule of every platform (`day::owed`). None: one of them is still open.
 fn reconcile_completed_returns(host:Host,device:&CpuTimeDevice,session:&ConnectSession<Host>,binding:&EnrollmentBinding)
-    ->Result<Vec<aegis_node_core::Candidate>,()>{
+    ->Result<Option<Vec<aegis_node_core::Candidate>>,()>{
+    use aegis_node_core::device::day::{owed,Owed,Word};
+    use aegis_node_connect_adapter::ReturnState;
     let mut verified=Vec::new();
     for candidate in device.recovery_candidates().map_err(|_| ())?{
         if candidate.attempt.scope.expires_at_ms<=device.starts_at_ms(){continue;}
-        let path=device.recovery_path(&candidate).map_err(|_| ())?.ok_or(())?;
-        if !host.has_verified_return(&path,&candidate).map_err(|_| ())?{
-            if !host.stop_clear()||!matches!(personal_receipt_recovery::recover_personal_return(session,device,&candidate,binding),
-                Ok(aegis_node_connect_adapter::ReturnState::SubmittedForReview)){return Err(());}
-            host.record_verified_return(&path,&candidate).map_err(|_| ())?;
+        // Never written down for sending: it can not be sent any more once its lease is over (`day::open` holds the day until then).
+        let Some(path)=device.recovery_path(&candidate).map_err(|_| ())? else{verified.push(candidate);continue;};
+        let word=if host.has_verified_return(&path,&candidate).map_err(|_| ())?{Word::Receipt}else{
+            if !host.stop_clear(){return Err(());}
+            match personal_receipt_recovery::recover_personal_return(session,device,&candidate,binding){
+                Ok(ReturnState::SubmittedForReview)=>{host.record_verified_return(&path,&candidate).map_err(|_| ())?;Word::Receipt}
+                Ok(ReturnState::Unknown)=>Word::NoneKnown,
+                Err(_)=>Word::Silence,
+            }
+        };
+        match owed(candidate.attempt.scope.expires_at_ms,host.clock_ms(),word){
+            Owed::Settled|Owed::Lost=>verified.push(candidate),
+            Owed::Waits=>return Ok(None),
         }
-        verified.push(candidate);
     }
-    Ok(verified)
+    Ok(Some(verified))
+}
+
+/// The day of this turn, by the one rule of every platform (`device::day`).
+#[derive(Debug,PartialEq,Eq)]
+enum Day{
+    /// Today's window stands. `limit`: what it was opened with; `left`: what the owner's limit of now still allows of it.
+    Work{limit:u64,left:u64},
+    /// Nothing is left of today.
+    UsedUp,
+    /// Something of an earlier job, or midnight itself, comes first.
+    Waits,
+}
+fn open_day(device:&mut CpuTimeDevice,r:&TurnRequest,verified:&[aegis_node_core::Candidate],now:u64)->Result<Day,()>{
+    use aegis_node_core::device::day::DayOutcome;
+    // The request names the day in which it was written. Over midnight the next turn asks for the new one.
+    if now>=r.day_end_ms{return Ok(Day::Waits);}
+    if device.day_limit(r.day_start_ms,r.day_end_ms).is_none(){
+        match device.open_day_allocation(now,r.day_end_ms,r.per_day_cpu_us,verified).map_err(|_| ())?{
+            DayOutcome::Open=>{},DayOutcome::UsedUp{..}=>return Ok(Day::UsedUp),
+            DayOutcome::Waiting=>return Ok(Day::Waits),DayOutcome::Refused=>return Err(()),
+        }
+    }
+    // One window a day, never a second one: a limit that the owner changed since it was opened holds at once when it is lower,
+    // and from the next day on when it is higher.
+    let (limit,spent)=device.day_limit(r.day_start_ms,r.day_end_ms).ok_or(())?;
+    let left=limit.min(r.per_day_cpu_us).saturating_sub(spent);
+    Ok(if left==0{Day::UsedUp}else{Day::Work{limit,left}})
 }
 
 fn host_duty(host: Host) -> u8 {
@@ -411,16 +449,41 @@ pub unsafe extern "C" fn aegis_node_android_archive_failed_marker_v1(
         CpuTimeDevice::archive_failed_init_marker(p,node,now).map_err(|e|TurnStage::ledger(LedgerOpenFailure::from_store(&e)))
     })){Ok(Ok(()))=>0,Ok(Err(stage))=>stage as i32,Err(_)=>-1}
 }
+/// How a turn begins: whatever an earlier one left open, then the day.
+enum Morning{Day(Day),Waits}
+fn settle_and_open_at(host:Host,r:&TurnRequest,device:&mut CpuTimeDevice,session:&ConnectSession<Host>,binding:&EnrollmentBinding,
+    stage:&mut TurnStage)->Result<Morning,()>{
+    // Historical positive receipts are checked before any new claim. Never
+    // treat an unpublished or uncertain candidate as a finished turn.
+    *stage=TurnStage::ReturnRecovery;
+    // The system may end an app in the middle of a job, and a phone may lose its power there. That job is over when its lease can
+    // not stand any more; until then the phone waits, and it never stands still for ever.
+    match device.settle_cut(&r.node_id,&r.agent_id,host.clock_ms()){
+        Ok(None)=>{},
+        // A clock that was moved back is waited for, like the lease: no phone ends for it.
+        Ok(Some(_))|Err(StoreError::Device(DeviceDeny::ClockRegression))=>return Ok(Morning::Waits),
+        Err(_)=>return Err(()),
+    }
+    let Some(verified)=reconcile_completed_returns(host,device,session,binding)? else{return Ok(Morning::Waits);};
+    // The original remote lease may still be held. No new claim while
+    // it remains valid; let the service return to its idle/safety loop.
+    if device.has_unexpired_stopped_lease(host.clock_ms()).map_err(|_| ())?{return Ok(Morning::Waits);}
+    // The day opens only after authenticated binding recovery and exact old
+    // returns, never by a new claim or a replacement key.
+    *stage=TurnStage::Allocation;
+    if !host.stop_clear(){return Err(());}
+    open_day(device,r,&verified,host.clock_ms()).map(Morning::Day)
+}
 fn run_turn(host: Host, raw: &[u8], stage: &mut TurnStage) -> Result<i32, ()> {
     *stage=TurnStage::Request;
-    let r = TurnRequest::parse(raw)?;
+    let mut r = TurnRequest::parse(raw)?;
     *stage=TurnStage::Safety;
     if !host.stop_clear() {
         return Err(());
     }
-    let supply = r.supply();
-    let store_path = Path::new(&r.store_dir);
-    let native_dir = Path::new(&r.native_dir);
+    let (store_dir, native) = (r.store_dir.clone(), r.native_dir.clone());
+    let store_path = Path::new(&store_dir);
+    let native_dir = Path::new(&native);
 
     *stage=TurnStage::Binding;
     let (binding, status) = recover_binding(host, &r)?;
@@ -434,32 +497,21 @@ fn run_turn(host: Host, raw: &[u8], stage: &mut TurnStage) -> Result<i32, ()> {
     ).map_err(|e|{*stage=TurnStage::ledger(e);})?;
     let session = ConnectSession::with_transport(host, r.agent_id.clone(), MAX_AGE_MS).map_err(|_| ())?;
 
-    // Historical positive receipts are checked before any new claim. Never
-    // treat an unpublished or uncertain candidate as a finished turn.
-    *stage=TurnStage::ReturnRecovery;
-    let verified=reconcile_completed_returns(host,&device,&session,&binding)?;
-    if device.has_unexpired_stopped_lease(host.clock_ms()).map_err(|_| ())?{
-        // The original remote lease may still be held. No new claim while
-        // it remains valid; let the service return to its idle/safety loop.
-        host.report_eligibility(&[8]);
-        return Ok(2);
-    }
-    // Nonoverlapping rollover only after authenticated binding recovery.
-    // Reconcile exact old returns, not a new claim or a replacement key.
-    *stage=TurnStage::Allocation;
-    if !supply.matches_device(&device) {
-        if !host.stop_clear() || r.day_start_ms < device.expires_at_ms() ||
-            device.pending_claim().is_some() || !device.unresolved().is_empty() { return Err(()); }
-        if device.renew_unused_allocation_policy(&r.node_id, r.day_start_ms, r.day_end_ms,
-            r.per_day_cpu_us, host.clock_ms(),r.owner_policy_generation.is_some()).is_err() {
-            if !host.stop_clear(){return Err(());}
-            device.renew_reconciled_allocation_policy(&r.node_id,r.day_start_ms,r.day_end_ms,
-                r.per_day_cpu_us,host.clock_ms(),&verified,r.owner_policy_generation.is_some()).map_err(|_| ())?;
-        }
-    }
+    let left=match settle_and_open_at(host,&r,&mut device,&session,&binding,stage)?{
+        Morning::Day(Day::Work{limit,left})=>{r.per_day_cpu_us=limit;r.per_wake_cpu_us=r.per_wake_cpu_us.min(limit);left}
+        Morning::Day(Day::UsedUp)=>{host.report_eligibility(&[6]);return Ok(1);}
+        Morning::Day(Day::Waits)|Morning::Waits=>{host.report_eligibility(&[8]);return Ok(2);}
+    };
+    let supply = r.supply();
     *stage=TurnStage::ClaimRecovery;
     let pending = match reconcile_existing_device(&device, supply, &session, &binding) {
         Ok(p) if host.stop_clear() => p,
+        // The Hub does not know (yet) what became of a claim: asked again later, and given up when no lease of it can stand.
+        Err(()) if host.stop_clear() && device.pending_claim().is_some() && device.unresolved().is_empty() => {
+            invalidate_probe();
+            host.report_eligibility(&[8]);
+            return Ok(2);
+        }
         _ => {
             invalidate_probe();
             return Err(());
@@ -530,7 +582,7 @@ fn run_turn(host: Host, raw: &[u8], stage: &mut TurnStage) -> Result<i32, ()> {
     for o in page.opportunities {
         if pinned.is_some_and(|p|p!=o.issue_id()){continue;}
         saw_pinned=true;
-        let reason=cpu_selection_reason(o.parallel(),o.required_cpu_us(),r.per_day_cpu_us,device.remaining_cpu_us());
+        let reason=cpu_selection_reason(o.parallel(),o.required_cpu_us(),r.per_day_cpu_us,left);
         if reason==0{selected=Some(o);break;}
         if !reasons.contains(&reason){reasons.push(reason);}
     }
@@ -1144,5 +1196,277 @@ mod tests {
             _ => panic!("expected ResumeHeld with original lease and key"),
         }
         assert_eq!(host_state.borrow().ops, vec![13]);
+    }
+
+    /// The table of days (ATLAS MAIL-0651D6C9): a phone that worked once works on every day after it.
+    mod days {
+        use super::super::*;
+        use super::{Temp, MAX_AGE_MS, STAGING_ORIGIN};
+        use aegis_node_connect_adapter::{device_authority::DeviceIdentity, node_enrollment::Platform};
+        use aegis_node_core::{
+            admission::{Availability, MissionOffer, Observation, ProfiledResources, Resources},
+            device::ClaimHold, hub_binding::HubBinding, Candidate,
+        };
+        use sha2::{Digest, Sha256};
+        use std::{cell::RefCell, path::PathBuf};
+
+        const D: u64 = 86_400_000;
+        const H: u64 = 3_600_000;
+        /// 2026-12-22, the day of the Founder's first job.
+        const DAY: u64 = 20_809 * D;
+        /// "No limit" of the app: 1440 minutes.
+        const FULL: u64 = 86_400_000_000;
+        const JOB: u64 = 2_000_000;
+        const NODE: &str = "nod_1111111111111111";
+
+        /// What the Hub answers when it is asked for the receipt of a result.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Hub { Has, Knows0, Away }
+        struct Phone { now: u64, hub: Hub, asked: u32 }
+        unsafe extern "C" fn call(ctx: *mut c_void, op: u32, input: *const u8, len: usize, out: *mut u8, cap: usize) -> i32 {
+            let phone = unsafe { &*(ctx as *const RefCell<Phone>) };
+            let mut p = phone.borrow_mut();
+            let bytes = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(input, len) } };
+            let reply: Vec<u8> = match op {
+                2 => Sha256::digest(bytes).to_vec(),
+                7 => p.now.to_le_bytes().to_vec(),
+                17 => vec![],
+                16 => {
+                    p.asked += 1;
+                    if p.hub == Hub::Away { return -1; }
+                    let v: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+                    let c: serde_json::Value = serde_json::from_str(v["candidate"].as_str().unwrap()).unwrap();
+                    let c = &c["candidate"];
+                    let data = if p.hub == Hub::Knows0 { serde_json::json!({"status":"UNKNOWN"}) } else {
+                        serde_json::json!({"status":"SUBMITTED_FOR_REVIEW","issue_id":c["issue_id"],"agent_id":c["agent_id"],
+                            "lease_id":c["lease_id"],"artifact_sha256":c["artifact_sha256"],"criteria_revision":c["policy_revision"],
+                            "resource_profile":"cpu_time_us_v1"})
+                    };
+                    let envelope = serde_json::json!({"ok":true,"contract":1,"command":"execution-return","as":"agt_1","data":data}).to_string();
+                    serde_json::to_vec(&serde_json::json!({"exit":0,"envelope":envelope})).unwrap()
+                }
+                _ => return -1,
+            };
+            if reply.len() > cap { return -1; }
+            unsafe { std::ptr::copy_nonoverlapping(reply.as_ptr(), out, reply.len()) };
+            reply.len() as i32
+        }
+        fn host(p: &RefCell<Phone>) -> Host { Host { context: (p as *const RefCell<Phone>).cast_mut().cast(), call } }
+        fn binding() -> EnrollmentBinding {
+            EnrollmentBinding {
+                identity: DeviceIdentity { origin: STAGING_ORIGIN.into(), owner: "own_1".into(), agent: Some("agt_1".into()),
+                    node: NODE.into(), key_generation: 1, public_key_fingerprint: [1; 32] },
+                platform: Platform::Android, credential_id: "ncr_1".into(),
+                public_key_b64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(), expires_at_ms: DAY + 900 * D,
+            }
+        }
+        fn request(now: u64, daily: u64) -> TurnRequest {
+            let start = now / D * D;
+            TurnRequest::parse(serde_json::json!({"origin":STAGING_ORIGIN,"store_dir":"/s","native_dir":"/n","owner_id":"own_1",
+                "agent_id":"agt_1","node_id":NODE,"pinned_issue":null,"claim_key":"wake_1","consent_age_ms":1,"status_age_ms":1,
+                "memory_bytes":1,"diagnostic_budget_cpu_us":1,"per_wake_cpu_us":daily,"per_day_cpu_us":daily,"day_start_ms":start,
+                "day_end_ms":start+D,"consent_checked_at_ms":now,"consent_expires_at_ms":now+1,"owner_policy_generation":2})
+                .to_string().as_bytes()).unwrap()
+        }
+        fn create(dir: &Temp, daily: u64) -> (PathBuf, CpuTimeDevice) {
+            let store = dir.0.join("cpu-device-v1");
+            let d = open_existing_or_create_uninitialized(&store, NODE, daily, DAY, DAY + D).unwrap();
+            (store, d)
+        }
+        #[derive(Clone, Copy, PartialEq)]
+        enum End { Claimed, Running, Done, Written, Sent }
+        /// One job as the packaged engine does it: claim, start, CPU, result, and how far it came.
+        fn job(d: &mut CpuTimeDevice, n: u32, at: u64, daily: u64, end: End) -> Option<Candidate> {
+            let b = |c| Budget { compute_units: c, ai_tokens: 0 };
+            let p = |c| ProfiledBudget { profile: CPU_TIME_US_V1, budget: b(c) };
+            let day_end = at / D * D + D;
+            let obs = ProfiledResources { profile: CPU_TIME_US_V1, resources: Resources { ai: None, compute: Some(Observation {
+                availability: Availability::Available(daily), observed_at_ms: at, expires_at_ms: day_end }) } };
+            let (lease, mission, key) = (format!("lea_{n}"), format!("iss_{n}"), format!("wake_key_{n}"));
+            let scope = Scope { mission: mission.clone(), agent: "agt_1".into(), node: NODE.into(), lease: lease.clone(), epoch: 1,
+                expires_at_ms: at + H / 2 };
+            d.ensure_cpu_lease_slot(JOB, at).unwrap();
+            d.hold_claim(ClaimHold { key: key.clone(), mission: mission.clone(), agent: "agt_1".into(), policy_revision: 1,
+                required: b(JOB) }, p(JOB), p(daily), obs, obs, at).unwrap();
+            if end == End::Claimed { return None; }
+            let a = Attempt { scope: scope.clone(), id: 1, reservation: b(JOB) };
+            let offer = MissionOffer { mission: mission.clone(), policy_revision: 1, open: true, required: b(JOB) };
+            let grant = AdmissionGrant { scope, policy_revision: 1, required: b(JOB), owner_limit: b(daily), allowed: true,
+                expires_at_ms: day_end.min(at + H / 2) };
+            d.begin_held_claim(&key, a.clone(), &offer, &grant, p(JOB), p(daily), obs, obs, at + 1).unwrap();
+            if end == End::Running { return None; }
+            let content = "result";
+            let sha: [u8; 32] = Sha256::digest(content.as_bytes()).into();
+            let c = d.finish_after_reap(&a, sha, 1_500_000, at + 2).unwrap();
+            if end == End::Done { return Some(c); }
+            let hub = HubBinding { issue_id: mission, agent_id: "agt_1".into(), lease_id: lease.clone(), policy_revision: 1,
+                required: b(JOB), checked_at_ms: at + 2, expires_at_ms: at + H / 2 };
+            let mut looks = 0;
+            let _ = d.dispatch_return_with_uses(&lease, STAGING_ORIGIN, "agt_1", &key, content, sha, 30_000, &[],
+                |_| { looks += 1; (end == End::Sent || looks == 1).then(|| (hub.clone(), grant.clone(), at + 3)) },
+                |path| {
+                    // What Host::submit writes before it sends.
+                    let raw = std::fs::read(path).unwrap();
+                    let hash: String = Sha256::digest(&raw).iter().map(|b| format!("{b:02x}")).collect();
+                    let mut i = path.as_os_str().to_os_string(); i.push(".intent");
+                    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+                    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(i).unwrap()
+                        .write_all(format!("{{\"version\":1,\"candidate_sha256\":\"{hash}\",\"retry_key\":\"{key}\"}}\n").as_bytes()).unwrap();
+                });
+            Some(c)
+        }
+        /// What a turn does before it looks for work, in its order. None: it waits.
+        fn morning(d: &mut CpuTimeDevice, p: &RefCell<Phone>, daily: u64) -> Result<Option<Day>, ()> {
+            let h = host(p);
+            let r = request(p.borrow().now, daily);
+            let session = ConnectSession::with_transport(h, "agt_1".into(), MAX_AGE_MS).unwrap();
+            settle_and_open_at(h, &r, d, &session, &binding(), &mut TurnStage::Request)
+                .map(|m| match m { Morning::Waits | Morning::Day(Day::Waits) => None, Morning::Day(d) => Some(d) })
+        }
+        fn phone(now: u64, hub: Hub) -> RefCell<Phone> { RefCell::new(Phone { now, hub, asked: 0 }) }
+        const OPEN: Result<Option<Day>, ()> = Ok(Some(Day::Work { limit: FULL, left: FULL }));
+
+        /// Android refuses every hard link of an installed app (public SELinux policy, `neverallow all_untrusted_apps file_type:file link`).
+        /// Here the kernel refuses it for this one thread, so the test asks the very step that a phone asks.
+        #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        fn no_links_in_this_thread() {
+            use libc::{sock_filter, sock_fprog};
+            let f = |code: u32, jt, jf, k| sock_filter { code: code as u16, jt, jf, k };
+            #[cfg(target_arch = "x86_64")]
+            let old = libc::SYS_link as u32;
+            #[cfg(target_arch = "aarch64")]
+            let old = libc::SYS_linkat as u32;
+            let mut rules = [
+                f(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0),
+                f(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, 0, libc::SYS_linkat as u32),
+                f(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 0, 1, old),
+                f(libc::BPF_RET | libc::BPF_K, 0, 0, libc::SECCOMP_RET_ERRNO | libc::EACCES as u32),
+                f(libc::BPF_RET | libc::BPF_K, 0, 0, libc::SECCOMP_RET_ALLOW),
+            ];
+            let program = sock_fprog { len: rules.len() as u16, filter: rules.as_mut_ptr() };
+            unsafe {
+                assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+                assert_eq!(libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &program as *const sock_fprog), 0);
+            }
+        }
+        #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        #[test]
+        fn the_day_after_a_job_opens_where_links_are_forbidden() {
+            std::thread::spawn(|| {
+                no_links_in_this_thread();
+                let t = Temp::new();
+                let probe = t.0.join("probe");
+                std::fs::write(&probe, "x").unwrap();
+                assert_eq!(std::fs::hard_link(&probe, t.0.join("linked")).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+                // The Founder's phone: a job on day one, looks without a job, the app replaced over the old one, the next UTC day.
+                let (store, mut d) = create(&t, FULL);
+                job(&mut d, 1, DAY + 11 * H, FULL, End::Sent);
+                assert_eq!(morning(&mut d, &phone(DAY + 12 * H, Hub::Has), FULL),
+                    Ok(Some(Day::Work { limit: FULL, left: FULL - JOB })));
+                let first_day = std::fs::read(store.join("device.state")).unwrap();
+                drop(d);
+                // Day two, three and four, a job on each, the app opened anew each time.
+                for n in 1..4u64 {
+                    let mut d = open_existing_or_create_uninitialized(&store, NODE, FULL, DAY + n * D, DAY + (n + 1) * D).unwrap();
+                    let now = DAY + n * D + 22 * H;
+                    assert_eq!(morning(&mut d, &phone(now, Hub::Has), FULL), OPEN, "day {}", n + 1);
+                    job(&mut d, n as u32 + 1, now + 1, FULL, End::Sent);
+                }
+                assert_eq!(std::fs::read(store.join(format!("cpu-window-{DAY}-{}.state", DAY + D))).unwrap(), first_day);
+            }).join().unwrap();
+        }
+        #[test]
+        fn a_phone_works_on_whatever_day_it_comes_back() {
+            for (name, days, hub) in [("the next day", 1, Hub::Has), ("a day skipped", 2, Hub::Has), ("a week off", 7, Hub::Has),
+                // The Hub forgets its receipts after two days: its word after the lease is enough.
+                ("a week off, no receipt left", 7, Hub::Knows0), ("400 days", 400, Hub::Knows0)] {
+                let t = Temp::new();
+                let (_, mut d) = create(&t, FULL);
+                job(&mut d, 1, DAY + 11 * H, FULL, End::Sent);
+                assert_eq!(morning(&mut d, &phone(DAY + days * D + 1, hub), FULL), OPEN, "{name}");
+            }
+            // Never a job, only looks: as before.
+            let t = Temp::new();
+            let (_, mut d) = create(&t, FULL);
+            assert_eq!(morning(&mut d, &phone(DAY + D, Hub::Away), FULL), OPEN);
+        }
+        #[test]
+        fn a_receipt_that_was_seen_is_not_asked_for_again() {
+            let t = Temp::new();
+            let (_, mut d) = create(&t, FULL);
+            job(&mut d, 1, DAY + 11 * H, FULL, End::Sent);
+            let p = phone(DAY + 12 * H, Hub::Has);
+            assert!(morning(&mut d, &p, FULL).unwrap().is_some());
+            assert_eq!(p.borrow().asked, 1);
+            // The next day without a network at this moment: the kept receipt opens it.
+            assert_eq!(morning(&mut d, &phone(DAY + D + 1, Hub::Away), FULL), OPEN);
+        }
+        #[test]
+        fn a_lost_receipt_waits_for_the_hubs_word_and_never_ends_the_phone() {
+            let t = Temp::new();
+            let (_, mut d) = create(&t, FULL);
+            let at = DAY + D - H / 4; // its lease reaches a quarter of an hour into the next day
+            job(&mut d, 1, at, FULL, End::Sent);
+            let over = at + H / 2 + 120_000;
+            for (now, hub) in [(DAY + D + 1, Hub::Knows0), (over - 1, Hub::Knows0), (over + D, Hub::Away)] {
+                assert_eq!(morning(&mut d, &phone(now, hub), FULL), Ok(None), "{now}");
+            }
+            assert_eq!(morning(&mut d, &phone(over + D, Hub::Knows0), FULL), OPEN);
+            // With its receipt the day opens at once, though the lease reaches into it, and stays open.
+            let t = Temp::new();
+            let (_, mut d) = create(&t, FULL);
+            job(&mut d, 1, at, FULL, End::Sent);
+            for now in [DAY + D, DAY + D + 1, DAY + D + H] { assert_eq!(morning(&mut d, &phone(now, Hub::Has), FULL), OPEN, "{now}"); }
+            job(&mut d, 2, DAY + D + 2 * H, FULL, End::Sent);
+        }
+        #[test]
+        fn a_job_cut_off_at_midnight_holds_the_phone_only_for_its_lease() {
+            for end in [End::Claimed, End::Running, End::Done, End::Written] {
+                let t = Temp::new();
+                let (store, mut d) = create(&t, FULL);
+                let at = DAY + D - 5;
+                job(&mut d, 1, at, FULL, end);
+                drop(d);
+                let mut d = CpuTimeDevice::open(&store).unwrap();
+                assert_eq!(morning(&mut d, &phone(DAY + D + 1, Hub::Knows0), FULL), Ok(None));
+                assert_eq!(morning(&mut d, &phone(at + H / 2 + 120_002, Hub::Knows0), FULL), OPEN);
+                job(&mut d, 2, DAY + D + H, FULL, End::Sent);
+            }
+        }
+        #[test]
+        fn a_request_written_before_midnight_waits_for_the_next_turn() {
+            let t = Temp::new();
+            let (_, mut d) = create(&t, FULL);
+            let r = request(DAY + D - 1, FULL);
+            assert_eq!(open_day(&mut d, &r, &[], DAY + D), Ok(Day::Waits));
+            // A clock that was moved back opens nothing and ends nothing.
+            assert_eq!(morning(&mut d, &phone(DAY + D + 5, Hub::Away), FULL), OPEN);
+            assert_eq!(morning(&mut d, &phone(DAY + D - 5, Hub::Away), FULL), Ok(None));
+            assert_eq!(morning(&mut d, &phone(DAY + D + 6, Hub::Away), FULL), OPEN);
+        }
+        #[test]
+        fn a_changed_limit_holds_at_once_when_it_is_lower_and_never_ends_the_phone() {
+            let t = Temp::new();
+            let (_, mut d) = create(&t, FULL);
+            job(&mut d, 1, DAY + H, FULL, End::Sent);
+            let ten = 600_000_000;
+            let p = phone(DAY + 2 * H, Hub::Has);
+            assert_eq!(morning(&mut d, &p, ten), Ok(Some(Day::Work { limit: FULL, left: ten - JOB })));
+            assert_eq!(morning(&mut d, &p, JOB), Ok(Some(Day::UsedUp)));
+            assert_eq!(morning(&mut d, &p, FULL), Ok(Some(Day::Work { limit: FULL, left: FULL - JOB })));
+            // The next day is opened with the new limit; a higher one holds from the day after.
+            let p = phone(DAY + D + H, Hub::Has);
+            assert_eq!(morning(&mut d, &p, ten), Ok(Some(Day::Work { limit: ten, left: ten })));
+            assert_eq!(morning(&mut d, &p, FULL), Ok(Some(Day::Work { limit: ten, left: ten })));
+            assert_eq!(morning(&mut d, &phone(DAY + 2 * D, Hub::Has), FULL), OPEN);
+        }
+        #[test]
+        fn a_used_up_day_waits_for_the_next_one() {
+            let t = Temp::new();
+            let (_, mut d) = create(&t, JOB);
+            job(&mut d, 1, DAY + H, JOB, End::Sent);
+            assert_eq!(morning(&mut d, &phone(DAY + 2 * H, Hub::Has), JOB), Ok(Some(Day::UsedUp)));
+            assert_eq!(morning(&mut d, &phone(DAY + D, Hub::Has), JOB), Ok(Some(Day::Work { limit: JOB, left: JOB })));
+        }
     }
 }
