@@ -88,7 +88,7 @@ internal class StepSettingsView(
             text = c.getString(R.string.action_settings)
             textSize = 20f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(color("#0F1F3D"))
+            setTextColor(color(Palette.HEADLINE))
             setPadding(0, 0, 0, c.dpInt(10))
         })
 
@@ -98,7 +98,7 @@ internal class StepSettingsView(
             text = c.getString(R.string.settings_battery_title)
             textSize = 15f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(color("#233653"))
+            setTextColor(color(Palette.LABEL))
         }
         batteryCheck = CheckBox(c).apply {
             text = c.getString(R.string.limits_set_battery)
@@ -106,7 +106,7 @@ internal class StepSettingsView(
         }
         batteryLabel = TextView(c).apply {
             textSize = 13f
-            setTextColor(color("#233653"))
+            setTextColor(color(Palette.LABEL))
         }
         batteryChip = makeRecommendedChip(c)
         batterySeek = SeekBar(c).apply {
@@ -118,12 +118,12 @@ internal class StepSettingsView(
             text = c.getString(R.string.settings_power_mode)
             textSize = 15f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(color("#233653"))
+            setTextColor(color(Palette.LABEL))
             setPadding(0, c.dpInt(12), 0, 0)
         }
         powerValue = TextView(c).apply {
             textSize = 13f
-            setTextColor(color("#233653"))
+            setTextColor(color(Palette.LABEL))
         }
         powerChip = makeRecommendedChip(c)
         chargingSwitch = Switch(c).apply {
@@ -134,31 +134,31 @@ internal class StepSettingsView(
         powerNote = TextView(c).apply {
             text = c.getString(R.string.settings_power_note)
             textSize = 12f
-            setTextColor(color("#556781"))
+            setTextColor(color(Palette.NOTE))
         }
         thermalTitle = TextView(c).apply {
             text = c.getString(R.string.settings_thermal_guard)
             textSize = 15f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(color("#233653"))
+            setTextColor(color(Palette.LABEL))
             setPadding(0, c.dpInt(12), 0, 0)
         }
         thermalValue = TextView(c).apply {
             text = c.getString(R.string.settings_thermal_standard)
             textSize = 13f
-            setTextColor(color("#233653"))
+            setTextColor(color(Palette.LABEL))
         }
         thermalChip = makeRecommendedChip(c).apply { visibility = View.VISIBLE }
         thermalNote = TextView(c).apply {
             text = c.getString(R.string.settings_thermal_note)
             textSize = 12f
-            setTextColor(color("#556781"))
+            setTextColor(color(Palette.NOTE))
         }
         cpuTitle = TextView(c).apply {
             text = c.getString(R.string.settings_cpu_title)
             textSize = 15f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(color("#233653"))
+            setTextColor(color(Palette.LABEL))
             setPadding(0, c.dpInt(12), 0, 0)
         }
         cpuCheck = CheckBox(c).apply {
@@ -167,7 +167,7 @@ internal class StepSettingsView(
         }
         cpuLabel = TextView(c).apply {
             textSize = 13f
-            setTextColor(color("#233653"))
+            setTextColor(color(Palette.LABEL))
         }
         cpuChip = makeRecommendedChip(c)
         cpuSeek = SeekBar(c).apply {
@@ -178,7 +178,7 @@ internal class StepSettingsView(
         cpuNote = TextView(c).apply {
             text = c.getString(R.string.settings_cpu_note)
             textSize = 12f
-            setTextColor(color("#556781"))
+            setTextColor(color(Palette.NOTE))
         }
         card.addView(batteryTitle)
         card.addView(batteryCheck)
@@ -202,11 +202,11 @@ internal class StepSettingsView(
             text = c.getString(R.string.settings_memory_title)
             textSize = 15f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(color("#233653"))
+            setTextColor(color(Palette.LABEL))
         }
         memoryLabel = TextView(c).apply {
             textSize = 13f
-            setTextColor(color("#233653"))
+            setTextColor(color(Palette.LABEL))
         }
         memoryChip = makeRecommendedChip(c)
         memorySeek = SeekBar(c).apply {
@@ -216,18 +216,18 @@ internal class StepSettingsView(
         memoryNote = TextView(c).apply {
             text = c.getString(R.string.settings_memory_note)
             textSize = 12f
-            setTextColor(color("#556781"))
+            setTextColor(color(Palette.NOTE))
         }
         saverTitle = TextView(c).apply {
             text = c.getString(R.string.settings_power_saver_title)
             textSize = 15f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(color("#233653"))
+            setTextColor(color(Palette.LABEL))
             setPadding(0, c.dpInt(12), 0, 0)
         }
         saverValue = TextView(c).apply {
             textSize = 13f
-            setTextColor(color("#233653"))
+            setTextColor(color(Palette.LABEL))
         }
         saverChip = makeRecommendedChip(c)
         saverSwitch = Switch(c).apply {
@@ -238,7 +238,7 @@ internal class StepSettingsView(
         saverNote = TextView(c).apply {
             text = c.getString(R.string.settings_power_saver_note)
             textSize = 12f
-            setTextColor(color("#556781"))
+            setTextColor(color(Palette.NOTE))
         }
         moreLimits.content.addView(memoryTitle)
         moreLimits.content.addView(makeValueRow(c, memoryLabel, memoryChip))
@@ -258,11 +258,11 @@ internal class StepSettingsView(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = c.dpInt(4) }
-            stylePrimaryButton(this, "#4B5AE8", "#FFFFFF", c)
+            stylePrimaryButton(this, Palette.PRIMARY, Palette.ON_PRIMARY, c)
         }
         feedback = TextView(c).apply {
             textSize = 12f
-            setTextColor(color("#4C5C77"))
+            setTextColor(color(Palette.SUB))
             setPadding(0, c.dpInt(6), 0, 0)
         }
 
@@ -277,7 +277,7 @@ internal class StepSettingsView(
         card.addView(TextView(c).apply {
             text = c.getString(R.string.start_again_note)
             textSize = 12f
-            setTextColor(color("#556781"))
+            setTextColor(color(Palette.NOTE))
         })
         body.addView(card)
         body.addView(moreLimits.card)

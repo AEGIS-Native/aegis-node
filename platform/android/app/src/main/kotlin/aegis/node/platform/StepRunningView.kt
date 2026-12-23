@@ -83,16 +83,16 @@ internal class StepRunningView(
         headlineText = TextView(c).apply {
             textSize = 18f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(color("#0F1F3D"))
+            setTextColor(color(Palette.HEADLINE))
         }
         sentenceText = TextView(c).apply {
             textSize = 14f
-            setTextColor(color("#4C5C77"))
+            setTextColor(color(Palette.SUB))
             setPadding(0, c.dpInt(4), 0, 0)
         }
         scheduleText = TextView(c).apply {
             textSize = 13f
-            setTextColor(color("#4C5C77"))
+            setTextColor(color(Palette.SUB))
             setPadding(0, c.dpInt(4), 0, 0)
         }
         headlineGroup = LinearLayout(c).apply {
@@ -114,7 +114,7 @@ internal class StepRunningView(
             minimumHeight = c.dpInt(172)
             setPadding(c.dpInt(12), c.dpInt(12), c.dpInt(12), c.dpInt(12))
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(
-                color("#0B1426"), color("#132445")
+                color(Palette.STAGE_TOP), color(Palette.STAGE_BOTTOM)
             )).apply { cornerRadius = c.dpInt(18).toFloat() }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -131,8 +131,8 @@ internal class StepRunningView(
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
             setPadding(c.dpInt(12), c.dpInt(4), c.dpInt(12), c.dpInt(4))
-            background = roundedDrawable("#EEF2F7", 99, context = c)
-            setTextColor(color("#4C5C77"))
+            background = roundedDrawable(Palette.CHIP, 99, context = c)
+            setTextColor(color(Palette.SUB))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -144,13 +144,13 @@ internal class StepRunningView(
         val contributionCard = makeCardBase(c)
         monthText = TextView(c).apply {
             textSize = 14f
-            setTextColor(color("#2C43A8"))
+            setTextColor(color(Palette.ACCENT))
             setPadding(0, 0, 0, c.dpInt(2))
         }
         lastJobLink = TextView(c).apply {
             text = c.getString(R.string.link_last_job)
             textSize = 14f
-            setTextColor(color("#2B59C3"))
+            setTextColor(color(Palette.LINK))
             paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
             minimumHeight = c.dpInt(48)
             gravity = Gravity.CENTER_VERTICAL
@@ -166,8 +166,8 @@ internal class StepRunningView(
             minLines = 5 // the Stop button below does not move while lines arrive
             typeface = Typeface.MONOSPACE
             textSize = 11.5f
-            setTextColor(color("#E2E8F0"))
-            background = roundedDrawable("#0D1628", 12, context = c)
+            setTextColor(color(Palette.TERMINAL_TEXT))
+            background = roundedDrawable(Palette.TERMINAL, 12, context = c)
             setPadding(c.dpInt(12), c.dpInt(12), c.dpInt(12), c.dpInt(12))
             setLineSpacing(0f, 1.15f)
             contentDescription = c.getString(R.string.terminal_content_desc)
@@ -196,7 +196,7 @@ internal class StepRunningView(
         }
         feedback = TextView(c).apply {
             textSize = 12f
-            setTextColor(color("#4C5C77"))
+            setTextColor(color(Palette.SUB))
             setPadding(0, c.dpInt(4), 0, 0)
         }
         val secondaryRow = LinearLayout(c).apply {
@@ -237,7 +237,7 @@ internal class StepRunningView(
             text = BuildConfig.SCOPE_NOTICE
             textSize = 14f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(color("#132238"))
+            setTextColor(color(Palette.TEXT))
             setPadding(0, 0, 0, c.dpInt(8))
         })
         stateBadge = TextView(c).apply {
@@ -251,11 +251,11 @@ internal class StepRunningView(
         }
         wakeSummary = TextView(c).apply {
             textSize = 13f
-            setTextColor(color("#4C5C77"))
+            setTextColor(color(Palette.SUB))
         }
         countersText = TextView(c).apply {
             textSize = 13f
-            setTextColor(color("#233653"))
+            setTextColor(color(Palette.LABEL))
             setPadding(0, c.dpInt(6), 0, c.dpInt(4))
         }
         cpuProgressBar = ProgressBar(c, null, android.R.attr.progressBarStyleHorizontal).apply {
@@ -267,18 +267,18 @@ internal class StepRunningView(
         }
         activeMissionText = TextView(c).apply {
             textSize = 13f
-            setTextColor(color("#2C43A8"))
+            setTextColor(color(Palette.ACCENT))
             visibility = View.GONE
             setPadding(0, 0, 0, c.dpInt(6))
         }
         limitsSummaryText = TextView(c).apply {
             textSize = 12f
-            setTextColor(color("#556781"))
+            setTextColor(color(Palette.NOTE))
             setPadding(0, 0, 0, c.dpInt(4))
         }
         deviceStatusText = TextView(c).apply {
             textSize = 12f
-            setTextColor(color("#556781"))
+            setTextColor(color(Palette.NOTE))
         }
         refreshBtn = Button(c).apply {
             text = c.getString(R.string.details_refresh)
@@ -332,13 +332,7 @@ internal class StepRunningView(
         stagePill.setTextIfChanged(pillText)
         if (lastStageState != state) {
             lastStageState = state
-            val (bg, fg) = when (state) {
-                NodeUiState.OFF, NodeUiState.PAUSED -> "#EEF2F7" to "#4C5C77"
-                NodeUiState.WAITING -> "#E9EFFF" to "#2C43A8"
-                NodeUiState.CHECKING, NodeUiState.RUNNING -> "#DCE8FF" to "#1B368F"
-                NodeUiState.SUBMITTED -> "#E6F6EC" to "#176B3A"
-                NodeUiState.BLOCKED -> "#FDECEC" to "#A62626"
-            }
+            val (bg, fg) = Palette.chipOf(state)
             stagePill.setTextColor(color(fg))
             stagePill.background = roundedDrawable(bg, 99, context = activity)
         }
@@ -357,10 +351,10 @@ internal class StepRunningView(
             val stop = action == HomeAction.STOP
             stylePrimaryButton(
                 actionButton,
-                if (stop) "#FEE2E2" else "#4B5AE8",
-                if (stop) "#DC2626" else "#FFFFFF",
+                if (stop) Palette.STOP else Palette.PRIMARY,
+                if (stop) Palette.STOP_TEXT else Palette.ON_PRIMARY,
                 activity,
-                if (stop) "#DC2626" else null
+                if (stop) Palette.STOP_TEXT else null
             )
         }
         if (lastActionEnabled != enabled) {
@@ -376,7 +370,7 @@ internal class StepRunningView(
         lastTerminalSignature = signature
         if (events.isEmpty()) {
             terminalText.text = activity.getString(R.string.terminal_empty)
-            terminalText.setTextColor(color("#64748B"))
+            terminalText.setTextColor(color(Palette.TERMINAL_DIM))
             return
         }
         val builder = SpannableStringBuilder()
@@ -384,25 +378,19 @@ internal class StepRunningView(
         events.forEachIndexed { index, event ->
             if (index > 0) builder.append('\n')
             val timestamp = format.format(Date(event.timestampMs))
-            appendColor(builder, "$timestamp  ", "#64748B")
-            val levelColor = when (event.level) {
-                NodeTerminalLevel.INFO -> "#93C5FD"
-                NodeTerminalLevel.DONE -> "#34D399"
-                NodeTerminalLevel.WAIT -> "#FBBF24"
-                NodeTerminalLevel.WARN -> "#F87171"
-            }
-            appendColor(builder, event.tag.padEnd(8, ' ') + " ", levelColor)
-            appendColor(builder, event.message, "#E2E8F0")
+            appendColor(builder, "$timestamp  ", color(Palette.TERMINAL_DIM))
+            appendColor(builder, event.tag.padEnd(8, ' ') + " ", event.level.colorHex)
+            appendColor(builder, event.message, color(Palette.TERMINAL_TEXT))
         }
-        terminalText.setTextColor(color("#E2E8F0"))
+        terminalText.setTextColor(color(Palette.TERMINAL_TEXT))
         terminalText.text = builder
     }
 
-    private fun appendColor(builder: SpannableStringBuilder, text: String, hex: String) {
+    private fun appendColor(builder: SpannableStringBuilder, text: String, colorInt: Int) {
         val start = builder.length
         builder.append(text)
         builder.setSpan(
-            ForegroundColorSpan(color(hex)),
+            ForegroundColorSpan(colorInt),
             start,
             builder.length,
             Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
@@ -426,13 +414,7 @@ internal class StepRunningView(
         if (lastBadgeSignature != badgeSignature) {
             lastBadgeSignature = badgeSignature
             stateBadge.setTextIfChanged(badgeText)
-            val (bg, fg) = when (state) {
-                NodeUiState.OFF, NodeUiState.PAUSED -> "#EEF2F7" to "#4C5C77"
-                NodeUiState.WAITING -> "#E9EFFF" to "#2C43A8"
-                NodeUiState.CHECKING, NodeUiState.RUNNING -> "#DCE8FF" to "#1B368F"
-                NodeUiState.SUBMITTED -> "#E6F6EC" to "#176B3A"
-                NodeUiState.BLOCKED -> "#FDECEC" to "#A62626"
-            }
+            val (bg, fg) = Palette.chipOf(state)
             stateBadge.setTextColor(color(fg))
             stateBadge.background = roundedDrawable(bg, 99, context = activity)
         }

@@ -78,14 +78,14 @@ internal class StepConnectView(
             text = c.getString(R.string.step1_headline)
             textSize = 20f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(color("#0F1F3D"))
+            setTextColor(color(Palette.HEADLINE))
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(0, c.dpInt(8), 0, c.dpInt(6))
         }
         subcopyText = TextView(c).apply {
             text = c.getString(R.string.step1_subcopy)
             textSize = 14f
-            setTextColor(color("#4C5C77"))
+            setTextColor(color(Palette.SUB))
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(0, 0, 0, c.dpInt(14))
         }
@@ -97,8 +97,8 @@ internal class StepConnectView(
             text = "${BuildConfig.HUB_LABEL} \u00B7 $host"
             textSize = 13f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(color("#2C43A8"))
-            background = roundedDrawable("#EEF2F7", 99, context = c)
+            setTextColor(color(Palette.ACCENT))
+            background = roundedDrawable(Palette.CHIP, 99, context = c)
             setPadding(c.dpInt(12), c.dpInt(4), c.dpInt(12), c.dpInt(4))
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
@@ -118,26 +118,26 @@ internal class StepConnectView(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
-            stylePrimaryButton(this, "#4B5AE8", "#FFFFFF", c)
+            stylePrimaryButton(this, Palette.PRIMARY, Palette.ON_PRIMARY, c)
         }
         consentNote = TextView(c).apply {
             text = c.getString(R.string.step1_consent_note)
             textSize = 12f
-            setTextColor(color("#556781"))
+            setTextColor(color(Palette.NOTE))
             setPadding(0, c.dpInt(8), 0, 0)
         }
         pairedStatusText = TextView(c).apply {
             textSize = 14f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(color("#132238"))
+            setTextColor(color(Palette.TEXT))
             setPadding(0, c.dpInt(12), 0, c.dpInt(4))
         }
         connectedBadge = TextView(c).apply {
             text = c.getString(R.string.connection_connected)
             textSize = 12f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(color("#176B3A"))
-            background = roundedDrawable("#E6F6EC", 99, context = c)
+            setTextColor(color(Palette.DONE_TEXT))
+            background = roundedDrawable(Palette.DONE, 99, context = c)
             setPadding(c.dpInt(10), c.dpInt(3), c.dpInt(10), c.dpInt(3))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -154,13 +154,13 @@ internal class StepConnectView(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = c.dpInt(8) }
-            stylePrimaryButton(this, "#4B5AE8", "#FFFFFF", c)
+            stylePrimaryButton(this, Palette.PRIMARY, Palette.ON_PRIMARY, c)
             visibility = View.GONE
             setOnClickListener { onContinueToSettings() }
         }
         enrollFeedback = TextView(c).apply {
             textSize = 12f
-            setTextColor(color("#4C5C77"))
+            setTextColor(color(Palette.SUB))
             setPadding(0, c.dpInt(6), 0, 0)
         }
         primaryCard.addView(hubTargetText)
@@ -174,7 +174,7 @@ internal class StepConnectView(
         fallbackToggle = TextView(c).apply {
             text = c.getString(R.string.details_manual_codes)
             textSize = 13f
-            setTextColor(color("#2B59C3"))
+            setTextColor(color(Palette.LINK))
             paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
             minimumHeight = c.dpInt(44)
             gravity = Gravity.CENTER_VERTICAL

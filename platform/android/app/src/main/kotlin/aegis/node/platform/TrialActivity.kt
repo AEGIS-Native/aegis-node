@@ -92,21 +92,21 @@ class TrialActivity : Activity() {
 
         rootContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(color("#1D2644"))
+            setBackgroundColor(color(Palette.BAR))
         }
 
         topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dpInt(44)
-            setBackgroundColor(color("#1D2644"))
+            setBackgroundColor(color(Palette.BAR))
             setPadding(dpInt(12), 0, dpInt(12), 0)
         }
         topStatusIcon = TextView(this).apply {
             text = "\u25CF"
             textSize = 10f
             gravity = Gravity.CENTER
-            setTextColor(color("#A8E7D1"))
+            setTextColor(color(Palette.LAMP_ON))
             layoutParams = LinearLayout.LayoutParams(dpInt(14), dpInt(14)).apply {
                 marginEnd = dpInt(8)
             }
@@ -116,13 +116,13 @@ class TrialActivity : Activity() {
             text = "AEGIS Node"
             textSize = 14f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(Color.WHITE)
+            setTextColor(color(Palette.BAR_TEXT))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         stepIndicator = TextView(this).apply {
             text = "1 / 3"
             textSize = 12f
-            setTextColor(color("#C7CEEF"))
+            setTextColor(color(Palette.BAR_SUB))
             gravity = Gravity.CENTER
             minimumHeight = dpInt(44)
             setPadding(dpInt(8), 0, dpInt(8), 0)
@@ -131,7 +131,7 @@ class TrialActivity : Activity() {
             text = getString(R.string.action_settings)
             textSize = 13f
             setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(Color.WHITE)
+            setTextColor(color(Palette.BAR_TEXT))
             gravity = Gravity.CENTER
             minWidth = dpInt(44)
             minimumHeight = dpInt(44)
@@ -151,7 +151,7 @@ class TrialActivity : Activity() {
         rootContainer.addView(topBar)
 
         contentHolder = FrameLayout(this).apply {
-            setBackgroundColor(color("#1D2644"))
+            setBackgroundColor(color(Palette.BAR))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
@@ -173,9 +173,9 @@ class TrialActivity : Activity() {
             onRepairLedger = { confirmRepairLedger() },
             onOpenLastJob = { url -> openLastJob(url) }
         )
-        connectView.scrollView.setBackgroundColor(color("#F4F7FC"))
-        settingsView.scrollView.setBackgroundColor(color("#F4F7FC"))
-        runningView.scrollView.setBackgroundColor(color("#F4F7FC"))
+        connectView.scrollView.setBackgroundColor(color(Palette.PAGE))
+        settingsView.scrollView.setBackgroundColor(color(Palette.PAGE))
+        runningView.scrollView.setBackgroundColor(color(Palette.PAGE))
         contentHolder.addView(connectView.scrollView)
         contentHolder.addView(settingsView.scrollView)
         contentHolder.addView(runningView.scrollView)
@@ -555,10 +555,10 @@ class TrialActivity : Activity() {
 
     private fun updateTopBar(snap: NodeLiveSnapshot) {
         val dotHex = when (snap.state) {
-            NodeUiState.OFF -> "#94A3B8"
-            NodeUiState.PAUSED, NodeUiState.WAITING -> "#FDE68A"
-            NodeUiState.BLOCKED -> "#FCA5A5"
-            NodeUiState.CHECKING, NodeUiState.RUNNING, NodeUiState.SUBMITTED -> "#A8E7D1"
+            NodeUiState.OFF -> Palette.LAMP_OFF
+            NodeUiState.PAUSED, NodeUiState.WAITING -> Palette.LAMP_WAIT
+            NodeUiState.BLOCKED -> Palette.LAMP_BLOCKED
+            NodeUiState.CHECKING, NodeUiState.RUNNING, NodeUiState.SUBMITTED -> Palette.LAMP_ON
         }
         if (lastDotHex != dotHex) {
             lastDotHex = dotHex

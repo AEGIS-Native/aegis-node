@@ -41,7 +41,7 @@ internal fun roundedDrawable(
 internal fun makeCardBase(context: Context): LinearLayout = LinearLayout(context).apply {
     orientation = LinearLayout.VERTICAL
     setPadding(context.dpInt(16), context.dpInt(14), context.dpInt(16), context.dpInt(14))
-    background = roundedDrawable("#FFFFFF", 14, "#C7D5EF", context = context)
+    background = roundedDrawable(Palette.CARD, 14, Palette.CARD_LINE, context = context)
     layoutParams = LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.MATCH_PARENT,
         LinearLayout.LayoutParams.WRAP_CONTENT
@@ -52,7 +52,7 @@ internal fun makeSectionTitle(context: Context, title: String): TextView = TextV
     text = title
     textSize = 15f
     setTypeface(null, Typeface.BOLD)
-    setTextColor(color("#233653"))
+    setTextColor(color(Palette.LABEL))
     setPadding(0, 0, 0, context.dpInt(8))
 }
 
@@ -60,8 +60,8 @@ internal fun makeRecommendedChip(context: Context): TextView = TextView(context)
     text = context.getString(R.string.recommended_badge)
     textSize = 11f
     setTypeface(null, Typeface.BOLD)
-    setTextColor(color("#2C43A8"))
-    background = roundedDrawable("#E9EFFF", 99, context = context)
+    setTextColor(color(Palette.ACCENT))
+    background = roundedDrawable(Palette.ACCENT_SOFT, 99, context = context)
     setPadding(context.dpInt(8), context.dpInt(2), context.dpInt(8), context.dpInt(2))
     gravity = Gravity.CENTER
     layoutParams = LinearLayout.LayoutParams(
@@ -81,8 +81,8 @@ internal fun stylePrimaryButton(button: Button, fillHex: String, textHex: String
 
 internal fun styleSecondaryButton(button: Button, context: Context) {
     button.isAllCaps = false
-    button.setTextColor(color("#132238"))
-    button.background = roundedDrawable("#FFFFFF", 12, "#C7D5EF", context = context)
+    button.setTextColor(color(Palette.TEXT))
+    button.background = roundedDrawable(Palette.CARD, 12, Palette.CARD_LINE, context = context)
     button.stateListAnimator = null
 }
 
@@ -132,12 +132,12 @@ internal fun makeFold(
         text = title
         textSize = 17f
         setTypeface(null, Typeface.BOLD)
-        setTextColor(color("#132238"))
+        setTextColor(color(Palette.TEXT))
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
     val arrow = TextView(context).apply {
         textSize = 16f
-        setTextColor(color("#4C5C77"))
+        setTextColor(color(Palette.SUB))
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
     val header = LinearLayout(context).apply {
