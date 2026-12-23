@@ -194,11 +194,11 @@ class HomeResourcesTest {
         assertEquals("The phone was restarted. Tap here, then Start.", en["start_again_one_tap_restarted"])
         assertEquals("The app was updated. Tap here, then Start.", en["start_again_one_tap_updated"])
         val koUpdated = ko.getValue("start_again_one_tap_updated")
-        assertTrue(koUpdated, koUpdated.contains("\uC5C5\uB370\uC774\uD2B8")) // 업데이트
-        assertFalse(koUpdated, koUpdated.contains("\uD3F0\uC774 \uB2E4\uC2DC")) // 폰이 다시
+        assertTrue(koUpdated, koUpdated.contains("\uC5C5\uB370\uC774\uD2B8"))
+        assertFalse(koUpdated, koUpdated.contains("\uD3F0\uC774 \uB2E4\uC2DC"))
         val koRestarted = ko.getValue("start_again_one_tap_restarted")
-        assertTrue(koRestarted, koRestarted.contains("\uD3F0\uC774 \uB2E4\uC2DC")) // 폰이 다시
-        assertFalse(koRestarted, koRestarted.contains("\uC5C5\uB370\uC774\uD2B8")) // 업데이트
+        assertTrue(koRestarted, koRestarted.contains("\uD3F0\uC774 \uB2E4\uC2DC"))
+        assertFalse(koRestarted, koRestarted.contains("\uC5C5\uB370\uC774\uD2B8"))
     }
 
     @Test fun noForbiddenWordsInNewScreenWords() {
