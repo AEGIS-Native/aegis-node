@@ -72,6 +72,39 @@ pub(crate) fn plan(v:&DayView,now:u64,until:u64,daily:u64)->DayPlan{
     if cpu_us==0{return UsedUp{retry_at_ms:next_day(now).unwrap_or_else(|| now.saturating_add(DAY_MS))};}
     Open{start_ms:start,end_ms:end,cpu_us,slots:v.max_leases.max(v.leases.saturating_add(1))}
 }
+/// What is known of a result that this computer sent, or meant to send.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum Word{
+    /// The Hub's receipt. Seen once it is kept here and never asked for again:
+    /// the Hub forgets it after 48 hours, a computer may be off for longer.
+    Receipt,
+    /// The Hub was asked and knows no receipt.
+    NoneKnown,
+    /// Nobody answered.
+    Silence,
+}
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum Owed{
+    /// Done, with its receipt.
+    Settled,
+    /// Its answer is lost: never counted as done, its time stays spent, it can
+    /// not run or be sent again, and it holds the computer no longer.
+    Lost,
+    /// Ask again later.
+    Waits,
+}
+/// How long after a lease nothing about it can still be on its way.
+pub const AFTER_LEASE_MS:u64=120_000;
+/// The one rule for a job of an earlier day, on every platform (ATLAS
+/// MAIL-12898048). Only the Hub's own word after the end of the lease makes a
+/// result lost: before that it may still arrive, and silence is no word.
+pub fn owed(lease_end_ms:u64,now:u64,word:Word)->Owed{
+    match word{
+        Word::Receipt=>Owed::Settled,
+        Word::NoneKnown if now>=lease_end_ms.saturating_add(AFTER_LEASE_MS)=>Owed::Lost,
+        _=>Owed::Waits,
+    }
+}
 /// What the run host says about the day.
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum DayOutcome{
@@ -119,13 +152,17 @@ pub(crate) trait DayLedger{
     fn day_archive(&mut self)->Result<()>;
     fn day_persist(&mut self)->Result<()>;
 }
+/// `verified` holds every result the Hub has a receipt for, and every one it
+/// says it has none for after the lease is over: that one is lost, not owed.
 /// Open (or adopt) the UTC day's window, under the store's exclusive lock.
 /// The old snapshot is archived and read back before the new one is written,
 /// so a crash between the two resumes with the old debit still committed.
 pub(crate) fn open<L:DayLedger>(l:&mut L,now:u64,until:u64,daily:u64,verified:&[Candidate])->Result<DayOutcome>{
     let current=l.day_candidates_since_start()?;
     let mut staged=true;
-    for c in &current{if !l.day_staged(c)?{staged=false;}}
+    // A result that was never written down for sending, and whose lease is over,
+    // can never be sent: it is lost, its time stays spent, and it holds no day.
+    for c in &current{if c.attempt.scope.expires_at_ms>now&&!l.day_staged(c)?{staged=false;}}
     let view={
         let w=l.day_window();
         DayView{start_ms:w.starts_at_ms,end_ms:w.expires_at_ms,remaining:w.remaining.compute_units,
@@ -234,6 +271,16 @@ mod tests{
         assert_eq!(plan(&v,DAY10+1,DAY10+D,3600),DayPlan::Waiting);
         let mut v=view(DAY10-D,DAY10,100);v.settled=false;
         assert_eq!(plan(&v,DAY10+1,DAY10+D,3600),DayPlan::Waiting);
+    }
+    #[test]
+    fn only_the_hubs_word_after_the_lease_makes_a_result_lost(){
+        let end=1000;let after=end+AFTER_LEASE_MS;
+        for now in [0,end,after-1,after,after+49*3_600_000,u64::MAX]{
+            assert_eq!(owed(end,now,Word::Receipt),Owed::Settled);
+            assert_eq!(owed(end,now,Word::Silence),Owed::Waits);
+            assert_eq!(owed(end,now,Word::NoneKnown),if now>=after{Owed::Lost}else{Owed::Waits},"{now}");
+        }
+        assert_eq!(owed(u64::MAX,u64::MAX-1,Word::NoneKnown),Owed::Waits);
     }
     #[test]
     fn exact_candidates_are_matched_by_all_fields(){

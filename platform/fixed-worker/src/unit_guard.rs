@@ -37,6 +37,17 @@ impl Guard {
         self.group.is_some()
     }
 }
+/// No fixed worker of this user lives, whoever started it. In doubt: one does.
+pub fn no_worker_lives() -> bool {
+    // SAFETY: no arguments, can not fail.
+    let me = unsafe { libc::geteuid() };
+    let Ok(all) = std::fs::read_dir("/proc") else { return false };
+    all.flatten().filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit())).all(|e| {
+        use std::os::unix::fs::MetadataExt;
+        if !e.metadata().is_ok_and(|m| m.uid() == me) { return true; }
+        std::fs::read_link(e.path().join("exe")).map_or(true, |p| !p.to_string_lossy().contains("aegis-node-cpu-worker"))
+    })
+}
 /// CPU time so far of our own living child.
 fn cpu_us(pid: u32) -> Option<u64> {
     // SAFETY: both calls write into valid values; the child is not reaped yet.

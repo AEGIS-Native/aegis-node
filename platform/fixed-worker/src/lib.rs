@@ -128,6 +128,8 @@ mod owner_watch;
 #[cfg(all(target_os="linux",target_arch="x86_64"))]
 mod unit_guard;
 #[cfg(all(target_os="linux",target_arch="x86_64"))]
+pub use unit_guard::no_worker_lives;
+#[cfg(all(target_os="linux",target_arch="x86_64"))]
 pub mod linux_qualification;
 #[cfg(all(target_os="linux",target_arch="x86_64"))]
 pub mod linux_qualify;

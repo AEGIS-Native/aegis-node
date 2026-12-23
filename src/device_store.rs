@@ -787,6 +787,61 @@ impl CpuTimeDevice{
     pub fn open_day_allocation(&mut self,now:u64,until:u64,daily:u64,verified:&[Candidate])->Result<DayOutcome>{
         day::open(self,now,until,daily,verified)
     }
+    /// The Hub's receipt for this result lies beside its spool: written by
+    /// Connect after the authenticated answer (execution-journal.mjs), and it
+    /// names these exact bytes and this exact result. No network is used.
+    pub fn has_receipt(&self,c:&Candidate,sha256:impl Fn(&[u8])->[u8;32])->Result<bool>{
+        let Some(path)=self.recovery_path(c)? else{return Ok(false);};
+        let read=|p:&Path|->Result<Option<Vec<u8>>>{
+            // recovery_path has just seen both as plain private files in our own folder.
+            match File::open(p){
+                Ok(f)=>{let mut b=Vec::new();f.take(262_145).read_to_end(&mut b)?;if b.len()>262_144{return corrupt();}Ok(Some(b))}
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(None),
+                Err(e)=>Err(e.into()),
+            }
+        };
+        let mut r=path.as_os_str().to_os_string();r.push(".receipt");
+        let(Some(raw),Some(got))=(read(&path)?,read(Path::new(&r))?) else{return Ok(false);};
+        let hex=|b:&[u8]|b.iter().map(|v|format!("{v:02x}")).collect::<String>();
+        let a=&c.attempt.scope;
+        // Field order and form are the writer's own; a name with anything to escape is no name of ours.
+        let want=format!("{{\"version\":1,\"candidate_sha256\":\"{}\",\"receipt\":{{\"status\":\"SUBMITTED_FOR_REVIEW\",\"issue_id\":\"{}\",\"agent_id\":\"{}\",\"lease_id\":\"{}\",\"artifact_sha256\":\"{}\",\"criteria_revision\":{}",
+            hex(&sha256(&raw)),a.mission,a.agent,a.lease,hex(&c.artifact_sha256),c.policy_revision.unwrap_or(0));
+        if [&a.mission,&a.agent,&a.lease].iter().any(|v|v.contains(['"','\\'])||v.chars().any(char::is_control)){return Ok(false);}
+        Ok(got.starts_with(want.as_bytes())&&matches!(got.get(want.len()),Some(b',')|Some(b'}')))
+    }
+    /// The latest time this ledger has seen.
+    pub fn last_used_ms(&self)->u64{self.0.window.last_now_ms}
+    /// A cut (power, a killed process, an answer that never came) can leave a
+    /// claim or a begun unit behind. Neither may hold the computer for ever,
+    /// and neither may ever run twice. Time decides, nothing is guessed:
+    /// - A claim that is only held was never begun: begin_held_claim is durable
+    ///   BEFORE a child exists. The Hub may have given a lease for it; after
+    ///   the longest lease it is over there too, and the hold is let go.
+    /// - A begun unit is over when its own lease is and no worker of ours lives
+    ///   (`worker_gone`). It counts as stopped: all it reserved stays spent.
+    /// The key stays used, so this device never takes that claim up again.
+    /// `now` is the Hub's time. `closed` hears each mission that is given up.
+    /// Returns when to come back, or None: free.
+    pub fn settle_lost(&mut self,now:u64,worker_gone:impl FnOnce()->bool,mut closed:impl FnMut(&str))->Result<Option<u64>>{
+        const LONGEST_LEASE_MS:u64=30*60_000;
+        const MARGIN_MS:u64=day::AFTER_LEASE_MS;
+        let last=self.0.window.last_now_ms;
+        if now<last{return Err(StoreError::Device(DeviceDeny::ClockRegression));}
+        let begun=self.unresolved();
+        if let Some(end)=begun.iter().map(|a|a.scope.expires_at_ms).max(){
+            let until=end.saturating_add(MARGIN_MS);
+            if now<until{return Ok(Some(until));}
+            if !worker_gone(){return Ok(Some(now.saturating_add(MARGIN_MS)));}
+            for a in &begun{self.confirm_stopped(a)?;closed(&a.scope.mission);}
+        }
+        if let Some(h)=self.pending_claim().cloned(){
+            let until=last.saturating_add(LONGEST_LEASE_MS+MARGIN_MS);
+            if now<until{return Ok(Some(until));}
+            self.release_proven_unstarted_claim(&h.key,now)?;closed(&h.mission);
+        }
+        Ok(None)
+    }
     pub fn node_id(&self)->&str{self.0.node_id()}
     pub fn expires_at_ms(&self)->u64{self.0.expires_at_ms()}
     pub fn new_lease_slots(&self,now:u64)->Result<usize>{self.0.new_lease_slots(now)}
@@ -1913,6 +1968,82 @@ mod tests{
             }
             assert_eq!(done,jobs,"samples of {sample_shows}");
             if jobs==10{assert_eq!(s.open_day_allocation(103,DAY*400,200,&[]).unwrap(),DayOutcome::UsedUp{retry_at_ms:DAY});}
+        }
+    }
+    // Every place where the light can go out between the claim and the receipt. The computer works again, and nothing runs twice.
+    #[test] fn a_cut_holds_the_computer_only_until_the_lease_is_over(){
+        const MIN:u64=60_000;
+        // As the host does it: the results of the present window, each with the Hub's word.
+        let owed=|s:&CpuTimeDevice|{let mut v=s.recovery_candidates().unwrap();v.retain(|c|c.attempt.scope.expires_at_ms>s.starts_at_ms());v};
+        for place in ["held","begun","finished"]{
+            let t=Temp::new();let(mut a,mut o,mut g,mut r)=fixture();
+            a.reservation=b(20,0);o.required=a.reservation;g.required=a.reservation;g.owner_limit=b(200,0);r.ai=None;
+            r.compute.as_mut().unwrap().availability=Availability::Available(200);
+            let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:r};
+            let mut s=CpuTimeDevice::create(&t.0,"node".into(),profiled(200),1,DAY,1).unwrap();
+            s.hold_claim(ClaimHold{key:"k".into(),mission:"m".into(),agent:"a".into(),policy_revision:1,required:a.reservation},profiled(20),profiled(200),sample,sample,101).unwrap();
+            if place!="held"{s.begin_held_claim("k",a.clone(),&o,&g,profiled(20),profiled(200),sample,sample,102).unwrap();}
+            if place=="finished"{s.finish_after_reap(&a,[1;32],7,103).unwrap();}
+            drop(s); // the light goes out
+            let mut given:Vec<String>=vec![];
+            let mut s=CpuTimeDevice::open(&t.0).unwrap();let over=a.scope.expires_at_ms+2*MIN;
+            match place{
+                "held"=>{
+                    assert_eq!(s.settle_lost(5*MIN,||panic!("no unit began"),|_|panic!("nothing is given up yet")).unwrap(),Some(101+32*MIN));
+                    assert!(s.pending_claim().is_some());
+                    assert_eq!(s.settle_lost(101+32*MIN,||panic!("no unit began"),|m|given.push(m.into())).unwrap(),None);
+                    assert_eq!(s.remaining_cpu_us(),200,"nothing ran, nothing is spent");
+                }
+                "begun"=>{
+                    assert_eq!(s.settle_lost(over-1,||true,|_|panic!("not yet")).unwrap(),Some(over));
+                    assert!(s.settle_lost(over,||false,|_|panic!("it lives")).unwrap()>Some(over),"a worker still lives");
+                    assert!(s.has_unresolved());
+                    assert_eq!(s.settle_lost(over,||true,|m|given.push(m.into())).unwrap(),None);
+                    assert_eq!(s.remaining_cpu_us(),180,"what it reserved stays spent");
+                    assert_eq!(s.candidate("l").unwrap(),None);
+                }
+                _=>{
+                    assert_eq!(s.settle_lost(over,||true,|m|given.push(m.into())).unwrap(),None);
+                    // Never written down for sending: the next day opens without it, once its lease is over.
+                    assert_eq!({let v=owed(&s);s.open_day_allocation(DAY+1,DAY*9,200,&v)}.unwrap(),DayOutcome::Open);
+                    assert_eq!(s.remaining_cpu_us(),200);
+                }
+            }
+            assert!(s.pending_claim().is_none()&&!s.has_unresolved());
+            assert_eq!(given,if place=="finished"{vec![]}else{vec!["m".to_string()]},"named once");
+            assert!(matches!(s.settle_lost(1,||true,|_|()),Err(StoreError::Device(DeviceDeny::ClockRegression))));
+            let now=2*DAY+5;
+            assert_eq!({let v=owed(&s);s.open_day_allocation(now,DAY*9,200,&v)}.unwrap(),DayOutcome::Open);
+            s.ensure_cpu_lease_slot(20,now).unwrap();
+            // The old unit can not begin again: its lease is known.
+            if place!="held"{assert!(s.begin_held_claim("k",a.clone(),&o,&g,profiled(20),profiled(200),sample,sample,now).is_err());}
+        }
+    }
+    // Off for 49 hours: the Hub has forgotten the receipt, this computer has not. Twice in a row.
+    #[test] fn a_receipt_seen_once_counts_after_the_hub_forgot_it(){
+        let hash=|b:&[u8]|{let mut h=[0u8;32];for (i,v) in b.iter().enumerate(){h[i%32]=h[i%32].wrapping_mul(31).wrapping_add(*v);}h};
+        let hex=|b:&[u8]|b.iter().map(|v|format!("{v:02x}")).collect::<String>();
+        let t=Temp::new();let(mut a,mut o,mut g,mut r)=fixture();
+        a.reservation=b(20,0);o.required=a.reservation;g.required=a.reservation;g.owner_limit=b(100,0);r.ai=None;
+        let sample=ProfiledResources{profile:CPU_TIME_US_V1,resources:r};
+        let mut s=CpuTimeDevice::create(&t.0,"node".into(),profiled(100),1,DAY,1).unwrap();
+        let c=one_returned_unit(&mut s,&a,&o,&g,sample,"k");
+        assert!(!s.has_receipt(&c,hash).unwrap(),"sent, no answer seen");
+        let path=s.recovery_path(&c).unwrap().unwrap();let raw=fs::read(&path).unwrap();
+        let mut file=path.as_os_str().to_os_string();file.push(".receipt");let file=PathBuf::from(file);
+        // As execution-journal.mjs writes it.
+        let good=format!("{{\"version\":1,\"candidate_sha256\":\"{}\",\"receipt\":{{\"status\":\"SUBMITTED_FOR_REVIEW\",\"issue_id\":\"m\",\"agent_id\":\"a\",\"lease_id\":\"l\",\"artifact_sha256\":\"{}\",\"criteria_revision\":1,\"verified_node\":{{\"node_id\":\"node\"}}}}}}\n",hex(&hash(&raw)),hex(&[1;32]));
+        let put=|text:&str|{let _=fs::remove_file(&file);OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file).unwrap().write_all(text.as_bytes()).unwrap();};
+        for bad in [good.replace("SUBMITTED_FOR_REVIEW","UNKNOWN"),good.replace("\"l\"","\"other\""),good.replace(&hex(&[1;32]),&hex(&[2;32])),good.replace("revision\":1","revision\":12"),good.replace(&hex(&hash(&raw)),&hex(&[3;32])),String::new()]{
+            put(&bad);assert!(!s.has_receipt(&c,hash).unwrap(),"{bad}");
+        }
+        put(&good);assert!(s.has_receipt(&c,hash).unwrap());
+        for hours in [49u64,98]{
+            let now=hours*3_600_000;
+            let mut seen=s.recovery_candidates().unwrap();seen.retain(|c|c.attempt.scope.expires_at_ms>s.starts_at_ms());
+            assert!(seen.iter().all(|c|s.has_receipt(c,hash).unwrap()));
+            assert_eq!(s.open_day_allocation(now,DAY*9,100,&seen).unwrap(),DayOutcome::Open,"{hours}");
+            assert_eq!(s.remaining_cpu_us(),100);
         }
     }
 }
