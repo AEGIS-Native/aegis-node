@@ -102,10 +102,7 @@ pub enum FixedTurnResult{Disabled,SubmittedForReview,Interrupted,ReconcileRequir
     /// It ended before the claim was sent, and the ledger holds nothing for it. The step before says why
     /// (`stage`, behind NOT_BEGUN). Its message is to be read again.
     NotBegun}
-/// How a claim ended when it did not succeed. Only an answered refusal proves
-/// that no lease exists; silence, a cut or a server error prove nothing.
-#[derive(Debug,Clone,Copy,PartialEq,Eq)]
-pub enum ClaimFailure{Refused,Unknown}
+pub use super::claim_step::{ClaimFailure,Mark};
 impl InstallationGuard{
     /// Recheck the original allocation under its exclusive ledger lock,
     /// retaining the lock until the new owner policy is durably published.
@@ -130,16 +127,16 @@ impl InstallationGuard{
     /// Trusted native Connect adapter, with fresh authenticated per-node
     /// approval, exact local qualification and protected consent. No global
     /// flag, no new worker engine, no override of the original ledger.
-    /// `begin` writes down that the message is being worked on. It is called once, when the claim is the very next step:
-    /// whatever ends the turn before that leaves the message as it was, and there is nothing to take back.
+    /// `mark` writes down that the message is being worked on, when the claim is the very next step: whatever ends the
+    /// turn before that leaves the message as it was.
     pub fn approved_fixed_turn(&self,id:FixedTurnIdentity<'_>,limits:&FixedTurnLimits,
         hold:super::ClaimHold,return_key:&str,wire:&mut impl FirstFixedTurnWire,
         mut clock:impl FnMut()->u64,mut safe:impl FnMut()->bool,
-        begin:impl FnOnce()->bool,owner:&mut dyn FnMut(u64)->bool)->FixedTurnResult{
+        mark:impl FnMut(Mark)->bool,owner:&mut dyn FnMut(u64)->bool)->FixedTurnResult{
         let now=clock();
         if now!=0&&(now>=id.authority_deadline||!safe()){return Self::not_begun(crate::stage::last());}
         if now==0||!wire.activation_matches(&id,limits,&self.release_sha256,now){crate::stage::at("turn.not_cleared");return FixedTurnResult::Disabled;}
-        self.first_fixed_turn_inner(id,limits,hold,return_key,wire,clock,safe,begin,owner)
+        self.first_fixed_turn_inner(id,limits,hold,return_key,wire,clock,safe,mark,owner)
             .unwrap_or(FixedTurnResult::ReconcileRequired)
     }
     /// Said only before the claim is sent and when nothing is held any more.
@@ -147,8 +144,9 @@ impl InstallationGuard{
     fn first_fixed_turn_inner(&self,id:FixedTurnIdentity<'_>,limits:&FixedTurnLimits,
         hold:super::ClaimHold,return_key:&str,wire:&mut impl FirstFixedTurnWire,
         mut clock:impl FnMut()->u64,mut safe:impl FnMut()->bool,
-        begin:impl FnOnce()->bool,owner_active:&mut dyn FnMut(u64)->bool)->super::snapshot::Result<FixedTurnResult>{
+        mut mark:impl FnMut(Mark)->bool,owner_active:&mut dyn FnMut(u64)->bool)->super::snapshot::Result<FixedTurnResult>{
         use crate::{Attempt,Scope,Budget,worker_contract::CpuProgress};
+        use super::claim_step::{claim_step,ClaimStep};
         use crate::admission::{ProfiledBudget,ProfiledResources,Resources,Observation,Availability,AdmissionGrant,CPU_TIME_US_V1};
         let deny=||StoreError::RecoveryRequired;
         let not_begun=|why:String|Ok(Self::not_begun(why));
@@ -190,22 +188,20 @@ impl InstallationGuard{
             // The ledger itself said no, for example because the computer is busy, and it was written: nothing is held.
             return if matches!(e,StoreError::Device(_))&&!d.claim_held(){not_begun(crate::stage::last())}else{Err(e)};
         }
-        let at=clock();
-        // No first mutation on stale sample or after local stop. Nothing was sent for this hold yet, so it goes back;
-        // when that can not be written it stays for explicit reconciliation.
-        if at>=authority||!observed.valid_at(at)||!safe(){
-            let why=crate::stage::last();d.release_proven_unstarted_claim(&hold.key,clock())?;
-            return not_begun(why);
-        }
-        crate::stage::at("turn.begin");
-        if !begin(){d.release_proven_unstarted_claim(&hold.key,clock())?;return Err(deny());}
-        crate::stage::at("turn.claim");match wire.claim_once(&hold){
-            Ok(())=>{},
-            Err(ClaimFailure::Refused)=>{
-                d.release_proven_unstarted_claim(&hold.key,clock())?;
-                return Ok(FixedTurnResult::Refused);
-            }
-            Err(ClaimFailure::Unknown)=>return Err(deny()),
+        // From here to the claim the order is `claim_step`'s: what allowed it is looked at before and after the mark is written.
+        struct Way<'a,W,C,S,M>{d:&'a mut WindowsCpuDevice,wire:&'a mut W,clock:&'a mut C,safe:&'a mut S,mark:&'a mut M,why:String}
+        let mut way=Way{d:&mut d,wire:&mut *wire,clock:&mut clock,safe:&mut safe,mark:&mut mark,why:String::new()};
+        let step=claim_step(&mut way,
+            |w|{let at=(w.clock)();let good=at<authority&&observed.valid_at(at)&&(w.safe)();if !good{w.why=crate::stage::last();}good},
+            |w,m|{let written=(w.mark)(m);if !written{crate::stage::at("turn.mark");}written},
+            |w|{crate::stage::at("turn.claim");w.wire.claim_once(&hold).inspect_err(|_|w.why=crate::stage::last())},
+            |w|{let at=(w.clock)();let written=w.d.release_proven_unstarted_claim(&hold.key,at).is_ok();if !written{crate::stage::at("turn.release");}written});
+        let why=way.why;
+        match step{
+            ClaimStep::Claimed=>{},
+            ClaimStep::Refused=>return Ok(FixedTurnResult::Refused),
+            ClaimStep::NotBegun=>return not_begun(why),
+            ClaimStep::Open=>return Err(deny()),
         }
         crate::stage::at("turn.binding");let binding=wire.current_binding().map_err(|_|deny())?;
         let at=clock();

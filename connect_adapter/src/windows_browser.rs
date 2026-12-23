@@ -250,7 +250,9 @@ mod native{
                     }
                 }){
                 Ok(true)=>Ok(()),
-                _=>Err(failed),
+                Ok(false)=>Err(failed),
+                // The gate never opened: nothing left this computer, and the reason has a name.
+                Err(blocked)=>{aegis_node_core::stage::at(blocked.code());Err(ClaimFailure::NotSent)},
             }
         }
         fn current_binding(&mut self)->Result<aegis_node_core::hub_binding::HubBinding,()>{
@@ -334,7 +336,7 @@ mod native{
         power:&mut aegis_node_core::windows_power::PowerRecovery,
         source:&mut S,clock:T,fence:&crate::windows_https::RequestFence<'_>,
         owner:&mut dyn FnMut(u64)->bool,
-        mut stop_clear:impl FnMut()->bool,begin:impl FnOnce()->bool,
+        mut stop_clear:impl FnMut()->bool,mark:impl FnMut(aegis_node_core::device::windows_runtime::Mark)->bool,
     )->Result<Turn,EnrollError>
     where T:Fn()->u64+Copy,S:crate::device_authority::DeviceConsentSource{
         use aegis_node_core::{Budget,device::{ClaimHold,windows_runtime::{FixedTurnResult,FixedTurnIdentity}}};
@@ -404,7 +406,7 @@ mod native{
                 (finished>=at&&finished<deadline&&finished<limits.consent_expires_at_ms&&
                 check_consent(identity,selection.agent,&consent,finished,20_000).is_some_and(|c|c.allows(required))&&
                 wire_fence.clear()&&stop_clear())||no("safe.after_the_read")
-            },begin,owner);
+            },mark,owner);
         Ok(Turn::Ran(result))
     }
     /// Open the socket inside the existing sealed receipt callback and read
@@ -616,7 +618,9 @@ mod native{
                     let (claim,returned)=event_keys(slot_tag,&expected.node,event,issue);
                     match execute_approved_turn(&selection,r,status,permission,node_bearer,bearer,handle,crypto,installation,
                         issue,&claim,&returned,limits,stored,power_policy,power,source,clock,fence,owner,&mut stop_clear,
-                        ||cursor.borrow_mut().begin(event)){
+                        |m|{let mut c=cursor.borrow_mut();match m{
+                            aegis_node_core::device::windows_runtime::Mark::Begin=>c.begin(event),
+                            aegis_node_core::device::windows_runtime::Mark::TakeBack=>c.abandon()}}){
                         Ok(Turn::Ran(FixedTurnResult::SubmittedForReview))=>EventDisposition::Confirmed,
                         // Taken by someone else, or no longer open: the next one, please.
                         Ok(Turn::Ran(FixedTurnResult::Refused))=>{end.set(End::Over);EventDisposition::Confirmed},

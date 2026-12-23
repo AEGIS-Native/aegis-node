@@ -11,6 +11,9 @@ pub mod day;
 #[cfg(any(windows,test))]
 #[path = "device_recovery.rs"]
 pub mod recovery;
+#[cfg(any(windows,test))]
+#[path = "device_claim_step.rs"]
+pub mod claim_step;
 #[cfg(any(unix,windows,test))]
 #[path = "return_journal.rs"]
 mod return_journal;

@@ -78,7 +78,9 @@ pub enum ReportEnd{Taken,Refused,Unreachable,Removed}
 pub fn unsettled(stage:&str)->StreamEnd{
     // Nothing was sent and nothing is held. What the next question will name is asked at once, all else is a busy moment.
     if let Some(why)=stage.strip_prefix(aegis_node_core::stage::NOT_BEGUN){
-        return if matches!(why.trim_start(),"safe.power"|"safe.consent"|"safe.consent_window"|"safe.stopped"){StreamEnd::Changed}else{StreamEnd::OwnerActive};
+        let why=why.trim_start();
+        return if matches!(why,"safe.power"|"safe.consent"|"safe.consent_window"|"safe.stopped"|"no_permission"|"not_measured")||
+            why.starts_with("hub_")||why.starts_with("qualification_"){StreamEnd::Changed}else{StreamEnd::OwnerActive};
     }
     match stage{"turn.idle_sample"=>StreamEnd::OwnerActive,"turn.power"=>StreamEnd::Changed,
         s if s.starts_with("hub_")=>StreamEnd::Changed,_=>StreamEnd::Unsettled}
@@ -711,7 +713,8 @@ mod tests{
     #[test]fn a_job_that_finds_the_person_at_the_computer_is_no_unfinished_job(){
         for (stage,end) in [("turn.idle_sample",StreamEnd::OwnerActive),("turn.power",StreamEnd::Changed),("hub_owner_paused",StreamEnd::Changed),
             ("turn.not_begun turn.hold",StreamEnd::OwnerActive),("turn.not_begun turn.idle_sample",StreamEnd::OwnerActive),("turn.not_begun safe.status_too_old",StreamEnd::OwnerActive),
-            ("turn.not_begun safe.power",StreamEnd::Changed),("turn.not_begun safe.consent",StreamEnd::Changed),("safe.power",StreamEnd::Unsettled),
+            ("turn.not_begun safe.power",StreamEnd::Changed),("turn.not_begun safe.consent",StreamEnd::Changed),("turn.not_begun qualification_expired",StreamEnd::Changed),("turn.not_begun hub_build_stopped",StreamEnd::Changed),
+            ("turn.not_begun turn.begin",StreamEnd::OwnerActive),("turn.not_begun unit_below_measured_minimum",StreamEnd::OwnerActive),("turn.mark",StreamEnd::Unsettled),("safe.power",StreamEnd::Unsettled),
             ("turn.idle_sample_2",StreamEnd::Unsettled),("turn.hold",StreamEnd::Unsettled),("turn.claim",StreamEnd::Unsettled),("",StreamEnd::Unsettled)]{
             assert_eq!(unsettled(stage),end,"{stage}");
         }
