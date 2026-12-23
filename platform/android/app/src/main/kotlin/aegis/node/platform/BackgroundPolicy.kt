@@ -24,3 +24,24 @@ internal fun observeBackground(policy: BackgroundPolicy, sample: AndroidResource
         policy.permits(sample, now) -> BackgroundObservation.SAFE_OBSERVED
         else -> BackgroundObservation.RESTRICTED
     }
+/** Closed display label for a restricted observation; same checks as permitsPowerThermal. */
+/** The first minute after a start or after heat: the temperature is watched before any work. */
+internal const val SETTLING = "settling"
+internal fun safetyRestrictionReason(policy: BackgroundPolicy, sample: AndroidResourceSample?, now: Long): String {
+    if (sample == null || now <= 0 || sample.observedAtMs !in 1..now ||
+        now - sample.observedAtMs >= 5000) return "unavailable"
+    if (policy.generation <= 0 || !validOwnerBatteryLimit(policy.minimumBattery) ||
+        policy.minimumFreeMemory <= 0L) return "unavailable"
+    if (policy.permits(sample, now)) return ""
+    return when {
+        sample.batteryPercent !in 0..100 -> "unavailable"
+        !sample.batterySafe || (!sample.charging && sample.batteryPercent <= 20) -> "battery"
+        policy.minimumBattery != NO_OWNER_BATTERY_LIMIT &&
+            sample.batteryPercent < policy.minimumBattery -> "battery"
+        policy.requireCharging && !sample.charging -> "charger"
+        !sample.thermalSafe -> if (sample.thermalSettling) SETTLING else "heat"
+        sample.powerSaveMode && !policy.allowPowerSaver -> "power saver"
+        sample.lowMemory || sample.availableMemoryBytes < policy.minimumFreeMemory -> "memory"
+        else -> "unavailable"
+    }
+}

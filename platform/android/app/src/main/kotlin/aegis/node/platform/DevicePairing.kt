@@ -368,42 +368,26 @@ internal object DevicePairing {
         Files.move(src.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
     }
 
-    fun errorSentence(code: String): String = when (code.trim().uppercase()) {
-        "DEVICE_CODE_INVALID" ->
-            "The pairing code was invalid. Please tap Connect to AEGIS Hub to try again."
-        "DEVICE_CODE_EXPIRED" ->
-            "The pairing code expired before it could be used. Please tap Connect to AEGIS Hub again."
-        "DEVICE_CODE_EXPIRED_OR_USED" ->
-            "The pairing code expired, was already used, or belongs to another device. Please tap Connect to AEGIS Hub again, and finish within a minute."
-        "DEVICE_CLOCK_SKEW" ->
-            "This phone's clock is more than five minutes off. Set the date and time to automatic, then tap Connect to AEGIS Hub again."
-        "DEVICE_PROOF_INVALID" ->
-            "Device key verification failed. Please tap Connect to AEGIS Hub to try again."
-        "MAX_NODES_REACHED" ->
-            "This account has reached its maximum number of connected devices."
-        "AGENT_NOT_YOURS" ->
-            "The selected agent does not belong to your account."
-        "CONSENT_DENIED" ->
-            "Device pairing was cancelled."
-        "STATE_MISMATCH" ->
-            "Pairing session did not match this request. Please tap Connect to AEGIS Hub again."
-        "MISSING_VERIFIER" ->
-            "No active pairing request was found. Please tap Connect to AEGIS Hub again."
-        "RETURN_URI_INVALID" ->
-            "The return link did not match this AEGIS Hub."
-        "NETWORK_UNAVAILABLE" ->
-            "No internet connection. Connect to Wi-Fi or mobile data and tap Connect again."
-        "HUB_TIMEOUT" ->
-            "AEGIS Hub did not answer in time. Check your connection and tap Connect again."
-        "ALREADY_PAIRED" ->
-            "This phone is still connected. To connect it again, first remove it in AEGIS Hub, then tap Connect again."
-        "STOP_FIRST" ->
-            "Tap Stop first, then Connect again."
-        "HUB_CHECK_FAILED" ->
-            "AEGIS Hub did not confirm the state of this phone. Nothing was changed. Please try again."
-        else ->
-            "Device pairing could not be completed. Please try again."
-    }
+    /** Every closed code the owner can meet. The words are in res/values and values-ko: pair_error_<code>. */
+    val ERROR_CODES = setOf(
+        "DEVICE_CODE_INVALID",
+        "DEVICE_CODE_EXPIRED",
+        "DEVICE_CODE_EXPIRED_OR_USED",
+        "DEVICE_CLOCK_SKEW",
+        "DEVICE_PROOF_INVALID",
+        "MAX_NODES_REACHED",
+        "AGENT_NOT_YOURS",
+        "CONSENT_DENIED",
+        "STATE_MISMATCH",
+        "MISSING_VERIFIER",
+        "RETURN_URI_INVALID",
+        "NETWORK_UNAVAILABLE",
+        "HUB_TIMEOUT",
+        "ALREADY_PAIRED",
+        "STOP_FIRST",
+        "HUB_CHECK_FAILED",
+    )
+    fun errorKey(code: String): String = code.trim().uppercase().let { if (it in ERROR_CODES) "pair_error_" + it.lowercase() else "pair_error_failed" }
 
     /** Closed code for a failed Hub exchange; null keeps the generic sentence. TLS errors stay generic: they are not a lost connection. */
     fun transportErrorCode(e: Throwable): String? = when (e) {

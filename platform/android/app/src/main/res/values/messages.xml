@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="service_notice">Your phone helps when it can.</string>
+    <string name="service_stop">Stop</string>
+    <string name="msg_allow_notifications">Allow notifications: they show that AEGIS works, and you can stop it there.</string>
+    <string name="msg_started">Started.</string>
+    <string name="msg_start_refused">Android did not allow the start. Check the app\'s settings.</string>
+    <string name="msg_stopped">Stopped. It takes no new job.</string>
+    <string name="msg_stop_not_saved">Stop could not be saved. Tap Stop again.</string>
+    <string name="msg_new_settings">Your new settings are in use from now on.</string>
+    <string name="msg_settings_restart">Starting again with your new settings.</string>
+    <string name="msg_restart_not_saved">The restart could not be saved. Tap Start again.</string>
+    <string name="msg_limits_invalid">One of the limits does not fit this phone. Open Settings.</string>
+    <string name="msg_no_browser">No browser was found to open AEGIS Hub.</string>
+    <string name="msg_unreadable">The connection data could not be read. Close the app and open it again.</string>
+    <string name="msg_finish_in_browser">Finish in your browser, or tap Connect to AEGIS Hub to start over.</string>
+    <string name="msg_opening_browser">Asking AEGIS Hub, then your browser opens...</string>
+    <string name="msg_connecting">Connecting to AEGIS Hub...</string>
+    <string name="msg_completing">Finishing the connection...</string>
+    <string name="pair_error_device_code_invalid">The connection code was not valid. Tap Connect to AEGIS Hub to try again.</string>
+    <string name="pair_error_device_code_expired">The connection code ran out of time. Tap Connect to AEGIS Hub again.</string>
+    <string name="pair_error_device_code_expired_or_used">The connection code ran out of time or was used already. Tap Connect to AEGIS Hub again and finish within a minute.</string>
+    <string name="pair_error_device_clock_skew">This phone\'s clock is more than five minutes off. Set date and time to automatic, then connect again.</string>
+    <string name="pair_error_device_proof_invalid">The phone\'s key could not be checked. Tap Connect to AEGIS Hub to try again.</string>
+    <string name="pair_error_max_nodes_reached">Your account has as many devices as its plan allows. Remove one in AEGIS Hub first.</string>
+    <string name="pair_error_agent_not_yours">That agent does not belong to your account.</string>
+    <string name="pair_error_consent_denied">You did not allow the connection, so nothing was connected.</string>
+    <string name="pair_error_state_mismatch">The answer did not belong to this request. Tap Connect to AEGIS Hub again.</string>
+    <string name="pair_error_missing_verifier">There was no open request. Tap Connect to AEGIS Hub again.</string>
+    <string name="pair_error_return_uri_invalid">The return link did not match this AEGIS Hub.</string>
+    <string name="pair_error_network_unavailable">No internet connection. Connect to Wi-Fi or mobile data and try again.</string>
+    <string name="pair_error_hub_timeout">AEGIS Hub did not answer in time. Check your connection and try again.</string>
+    <string name="pair_error_already_paired">This phone is still connected. To connect it anew, first remove it in AEGIS Hub, then tap Connect again.</string>
+    <string name="pair_error_stop_first">Tap Stop first, then Connect again.</string>
+    <string name="pair_error_hub_check_failed">AEGIS Hub did not confirm the state of this phone. Nothing was changed. Please try again.</string>
+    <string name="pair_error_failed">The connection could not be completed. Please try again.</string>
+    <string name="msg_connect_failed">Could not connect this phone. Try again from AEGIS Hub. (code %1$d)</string>
+    <string name="app_words_name">AEGIS Node</string>
+    <string name="start_again_title">Start again after a restart</string>
+    <string name="start_again_note">When the phone was restarted or the app was updated, it goes on by itself. If you tapped Stop, it stays off.</string>
+    <string name="start_again_one_tap_restarted">The phone was restarted. Tap here, then Start.</string>
+    <string name="start_again_one_tap_updated">The app was updated. Tap here, then Start.</string>
+</resources>

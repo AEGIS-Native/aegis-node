@@ -1,0 +1,203 @@
+package aegis.node.platform
+
+import java.util.Locale
+
+/** Plain-word home screen decisions: which words and action follow from local state.
+ * Pure Kotlin so every state and blocked reason is unit tested without Android. */
+internal enum class HomeAction { CONNECT, START, STOP }
+
+internal enum class BlockedKind { BATTERY, CHARGER, HEAT, POWER_SAVER, MEMORY, NETWORK, PERMISSION, UNKNOWN }
+
+internal data class HomeScreenInput(
+    val connected: Boolean,
+    val state: NodeUiState,
+    val serviceActive: Boolean,
+    val blockedReason: String?,
+    val totalJobs: Long,
+    val monthJobs: Long,
+    val legacyJobDone: Boolean,
+    val activeJobTitle: String?,
+    val lastJobId: String?,
+    val lastJobTitle: String?,
+    val ownerBatteryPercent: Int,
+    val requireCharging: Boolean,
+    val hubOrigin: String
+)
+
+internal data class HomeScreenCopy(
+    val headlineKey: String,
+    val sentenceKey: String?,
+    val sentenceText: String?,
+    val monthKey: String,
+    val monthCount: Long,
+    val lastJobUrl: String?,
+    val action: HomeAction,
+    val actionKey: String,
+    val whenKey: String,
+    val whenBatteryPercent: Int,
+    val blockedKind: BlockedKind?
+)
+
+internal object HomeScreen {
+    const val DEFAULT_BATTERY_PERCENT = 30
+
+    fun effectiveBatteryPercent(ownerBatteryPercent: Int): Int =
+        if (ownerBatteryPercent == NO_OWNER_BATTERY_LIMIT) DEFAULT_BATTERY_PERCENT
+        else ownerBatteryPercent.coerceIn(0, 100)
+
+    fun whenKey(requireCharging: Boolean): String =
+        if (requireCharging) "when_charger_only" else "when_any_charger"
+
+    /** Short label under the AEGIS shield for the current engine state. */
+    fun stagePillKey(state: NodeUiState, reason: String? = null): String = if (state == NodeUiState.WAITING && reason == SETTLING) "headline_settling" else when (state) {
+        NodeUiState.OFF -> "stage_pill_off"
+        NodeUiState.WAITING -> "headline_waiting_more"
+        NodeUiState.CHECKING -> "headline_checking"
+        NodeUiState.RUNNING -> "headline_working"
+        NodeUiState.SUBMITTED -> "headline_submitted"
+        NodeUiState.PAUSED -> "headline_stopped"
+        NodeUiState.BLOCKED -> "headline_blocked"
+    }
+
+    fun actionKey(action: HomeAction): String = when (action) {
+        HomeAction.CONNECT -> "action_connect"
+        HomeAction.START -> "action_start"
+        HomeAction.STOP -> "action_stop"
+    }
+
+    /** Closed classification of the blocked reasons stored by the service. */
+    fun blockedKind(reason: String?): BlockedKind {
+        val r = reason?.lowercase(Locale.ROOT)?.trim().orEmpty()
+        if (r.isEmpty()) return BlockedKind.UNKNOWN
+        return when {
+            r.contains("battery") -> BlockedKind.BATTERY
+            r.contains("charger") || r.contains("charging") -> BlockedKind.CHARGER
+            r.contains("heat") || r.contains("thermal") || r.contains("hot") -> BlockedKind.HEAT
+            r.contains("power saver") || r.contains("power_saver") ||
+                r.contains("powersave") || r.contains("saver") -> BlockedKind.POWER_SAVER
+            r.contains("memory") -> BlockedKind.MEMORY
+            r.contains("permission") || r.contains("notification") ||
+                r.contains("foreground") || r.contains("not allowed") ||
+                r.contains("authority") || r.contains("revoked") ||
+                r.contains("consent") -> BlockedKind.PERMISSION
+            r.contains("network") || r.contains("transport") ||
+                r.contains("connect") || r.contains("offline") ||
+                r.contains("timeout") || r.contains("internet") ||
+                r.contains("hub") -> BlockedKind.NETWORK
+            else -> BlockedKind.UNKNOWN
+        }
+    }
+
+    fun blockedSentenceKey(kind: BlockedKind): String = when (kind) {
+        BlockedKind.BATTERY -> "blocked_battery"
+        BlockedKind.CHARGER -> "blocked_charger"
+        BlockedKind.HEAT -> "blocked_heat"
+        BlockedKind.POWER_SAVER -> "blocked_power_saver"
+        BlockedKind.MEMORY -> "blocked_memory"
+        BlockedKind.NETWORK -> "blocked_network"
+        BlockedKind.PERMISSION -> "blocked_permission"
+        BlockedKind.UNKNOWN -> "blocked_unknown"
+    }
+
+    fun decide(input: HomeScreenInput): HomeScreenCopy {
+        val action = when {
+            !input.connected -> HomeAction.CONNECT
+            input.serviceActive -> HomeAction.STOP
+            else -> HomeAction.START
+        }
+        val lastId = input.lastJobId?.trim()?.takeIf { it.isNotEmpty() }
+        val lastUrl = lastId?.let { input.hubOrigin.trimEnd('/') + "/missions/" + it }
+        val month = input.monthJobs.coerceAtLeast(0L)
+        val monthKey = if (month == 1L) "month_jobs_one" else "month_jobs_other"
+        val kind = if (input.state == NodeUiState.BLOCKED && input.connected) {
+            blockedKind(input.blockedReason)
+        } else null
+        val decision: Triple<String, String?, String?> = when {
+            !input.connected ->
+                Triple("headline_not_connected", "sentence_not_connected", null)
+            input.state == NodeUiState.PAUSED ->
+                Triple("headline_stopped", "sentence_stopped", null)
+            input.state == NodeUiState.BLOCKED ->
+                Triple("headline_blocked", blockedSentenceKey(kind ?: BlockedKind.UNKNOWN), null)
+            input.state == NodeUiState.RUNNING ->
+                Triple("headline_working", null, input.activeJobTitle?.trim()?.takeIf { it.isNotEmpty() })
+            input.state == NodeUiState.SUBMITTED ->
+                Triple("headline_submitted", "sentence_submitted", null)
+            input.state == NodeUiState.OFF ->
+                Triple("headline_ready", "sentence_ready", null)
+            input.state == NodeUiState.CHECKING ->
+                Triple("headline_checking", "sentence_checking", null)
+            input.state == NodeUiState.WAITING && input.blockedReason == SETTLING ->
+                Triple("headline_settling", "sentence_settling", null)
+            input.state == NodeUiState.WAITING -> {
+                val total = input.totalJobs.coerceAtLeast(0L)
+                val firstEver = total == 0L && !input.legacyJobDone
+                val exactlyOne = total == 1L && !input.legacyJobDone
+                when {
+                    firstEver -> Triple("headline_waiting_first", "sentence_waiting_first", null)
+                    exactlyOne -> Triple("headline_waiting_one", "sentence_waiting_again", null)
+                    else -> Triple("headline_waiting_more", "sentence_waiting_again", null)
+                }
+            }
+            else -> Triple("headline_waiting_more", "sentence_waiting_again", null)
+        }
+        return HomeScreenCopy(
+            headlineKey = decision.first,
+            sentenceKey = decision.second,
+            sentenceText = decision.third,
+            monthKey = monthKey,
+            monthCount = month,
+            lastJobUrl = lastUrl,
+            action = action,
+            actionKey = actionKey(action),
+            whenKey = whenKey(input.requireCharging),
+            whenBatteryPercent = effectiveBatteryPercent(input.ownerBatteryPercent),
+            blockedKind = kind
+        )
+    }
+}
+
+/** Resource lookup keeps the pure keys and the two language files in lockstep at compile time. */
+internal fun homeStringRes(key: String): Int = when (key) {
+    "headline_not_connected" -> R.string.headline_not_connected
+    "sentence_not_connected" -> R.string.sentence_not_connected
+    "headline_ready" -> R.string.headline_ready
+    "sentence_ready" -> R.string.sentence_ready
+    "headline_waiting_first" -> R.string.headline_waiting_first
+    "sentence_waiting_first" -> R.string.sentence_waiting_first
+    "headline_waiting_one" -> R.string.headline_waiting_one
+    "headline_waiting_more" -> R.string.headline_waiting_more
+    "sentence_waiting_again" -> R.string.sentence_waiting_again
+    "headline_checking" -> R.string.headline_checking
+    "headline_settling" -> R.string.headline_settling
+    "sentence_settling" -> R.string.sentence_settling
+    "sentence_checking" -> R.string.sentence_checking
+    "stage_pill_off" -> R.string.stage_pill_off
+    "headline_working" -> R.string.headline_working
+    "headline_submitted" -> R.string.headline_submitted
+    "sentence_submitted" -> R.string.sentence_submitted
+    "headline_stopped" -> R.string.headline_stopped
+    "sentence_stopped" -> R.string.sentence_stopped
+    "headline_blocked" -> R.string.headline_blocked
+    "blocked_battery" -> R.string.blocked_battery
+    "blocked_charger" -> R.string.blocked_charger
+    "blocked_heat" -> R.string.blocked_heat
+    "blocked_power_saver" -> R.string.blocked_power_saver
+    "blocked_memory" -> R.string.blocked_memory
+    "blocked_network" -> R.string.blocked_network
+    "blocked_permission" -> R.string.blocked_permission
+    "blocked_unknown" -> R.string.blocked_unknown
+    "month_jobs_one" -> R.string.month_jobs_one
+    "month_jobs_other" -> R.string.month_jobs_other
+    "link_last_job" -> R.string.link_last_job
+    "when_any_charger" -> R.string.when_any_charger
+    "when_charger_only" -> R.string.when_charger_only
+    "title_when" -> R.string.title_when
+    "title_limits" -> R.string.title_limits
+    "title_connection" -> R.string.title_connection
+    "title_details" -> R.string.title_details
+    "action_connect" -> R.string.action_connect
+    "action_start" -> R.string.action_start
+    "action_stop" -> R.string.action_stop
+    else -> throw IllegalArgumentException("Unknown home string key: $key")
+}

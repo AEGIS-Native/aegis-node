@@ -8,7 +8,7 @@ import java.net.URLEncoder
 
 /** Verifies single per-flavor BuildConfig origin binding across pairing, callback, and resume. */
 class FlavorOriginBindingTest {
-    private val staging = "https://ai-agent-world-staging.tradefabric-ops.workers.dev"
+    private val staging = "https://staging.aegishome.org"
     private val prodHub = "https://hub.aegishome.org"
     private val pub32 = ByteArray(32) { (it + 1).toByte() }
 
@@ -36,7 +36,7 @@ class FlavorOriginBindingTest {
         }
         assertEquals(own, BuildConfig.HUB_ORIGIN)
         AndroidConnectEnrollment(own)
-        for (other in listOf(otherOrigin(), "https://staging.aegishome.org", "https://evil.example", "$own/", "$own:443")) {
+        for (other in listOf(otherOrigin(), "https://ai-agent-world-staging.tradefabric-ops.workers.dev", "https://evil.example", "$own/", "$own:443")) {
             assertThrows(IllegalArgumentException::class.java) { AndroidConnectEnrollment(other) }
         }
     }

@@ -248,18 +248,14 @@ class DevicePairingTest {
             "HUB_TIMEOUT",
             "ALREADY_PAIRED"
         )) {
-            val s = DevicePairing.errorSentence(code)
-            assertFalse("Error sentence must not leak raw code $code", s.contains(code))
-            assertTrue(s.endsWith("."))
+            assertEquals("pair_error_" + code.lowercase(), DevicePairing.errorKey(code))
         }
     }
 
     @Test
-    fun pairingFailuresHaveExactPlainSentences() {
-        assertEquals("The return link did not match this AEGIS Hub.", DevicePairing.errorSentence("RETURN_URI_INVALID"))
-        assertEquals("No internet connection. Connect to Wi-Fi or mobile data and tap Connect again.", DevicePairing.errorSentence("NETWORK_UNAVAILABLE"))
-        assertEquals("AEGIS Hub did not answer in time. Check your connection and tap Connect again.", DevicePairing.errorSentence("HUB_TIMEOUT"))
-        assertEquals("This phone is still connected. To connect it again, first remove it in AEGIS Hub, then tap Connect again.", DevicePairing.errorSentence("ALREADY_PAIRED"))
+    fun anUnknownCodeGetsTheGeneralSentence() {
+        assertEquals("pair_error_failed", DevicePairing.errorKey("SOFT_KEY_REFUSED"))
+        assertEquals("pair_error_hub_timeout", DevicePairing.errorKey(" hub_timeout "))
     }
 
     @Test
@@ -281,7 +277,6 @@ class DevicePairingTest {
                 fail("expected HUB_TIMEOUT for $left")
             } catch (e: DevicePairingException) {
                 assertEquals("HUB_TIMEOUT", e.code)
-                assertEquals("AEGIS Hub did not answer in time. Check your connection and tap Connect again.", DevicePairing.errorSentence(e.code))
             }
         }
     }
@@ -304,7 +299,7 @@ class DevicePairingTest {
         val expectedEnroll = if (BuildConfig.HUB_ORIGIN == "https://hub.aegishome.org") {
             "aegis-node-enroll/v1|https://hub.aegishome.org|937cb2f2d19f598a073f4d4eabd2f5aa2b44b803ae647b9ea2d5530fca8834de||AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=|1796738000000"
         } else {
-            "aegis-node-enroll/v1|https://ai-agent-world-staging.tradefabric-ops.workers.dev|937cb2f2d19f598a073f4d4eabd2f5aa2b44b803ae647b9ea2d5530fca8834de||AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=|1796738000000"
+            "aegis-node-enroll/v1|https://staging.aegishome.org|937cb2f2d19f598a073f4d4eabd2f5aa2b44b803ae647b9ea2d5530fca8834de||AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=|1796738000000"
         }
         assertEquals(
             expectedEnroll,

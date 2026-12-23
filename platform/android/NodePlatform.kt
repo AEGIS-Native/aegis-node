@@ -31,6 +31,8 @@ internal class ThermalRecovery(private val limits: ThermalLimits = ThermalLimits
     private var stopped = true
     private var coolSince: Long? = null
     private var last: Long? = null
+    /** Cool now, but not watched for long enough. It is not heat, and the owner is not told so. */
+    val settling: Boolean get() = stopped && coolSince != null
     fun update(os: Int?, temp: Int?, overheat: Boolean, elapsedMs: Long): ThermalMode {
         val raw = thermalMode(os, temp, overheat, limits)
         val previous = last
@@ -76,7 +78,8 @@ data class AndroidResourceSample(
     val lowMemory: Boolean,
     val thermalMode: ThermalMode = if (thermalSafe) ThermalMode.NORMAL else ThermalMode.STOP,
     val thermalDuty: Int = if (thermalSafe) 100 else 0,
-    val batterySafe: Boolean = charging || batteryPercent >= 30
+    val batterySafe: Boolean = charging || batteryPercent >= 30,
+    val thermalSettling: Boolean = false
 ) {
     // Explicit installer limits only. Memory availability is advisory,
     // never an enforced limit or a CPU-time observation.
@@ -94,6 +97,8 @@ data class AndroidResourceSample(
         !lowMemory && availableMemoryBytes >= requiredFreeMemoryBytes
 }
 
+internal fun onCharger(charging: Boolean, plugged: Int): Boolean = charging || plugged > 0
+
 object AndroidResources {
     private val recovery = ThermalRecovery()
     private val batteryRecovery = BatteryRecovery()
@@ -106,10 +111,12 @@ object AndroidResources {
             val activity = context.getSystemService(ActivityManager::class.java) ?: return null
             val percent = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
             if (percent !in 0..100) { batteryRecovery.update(null,false); return null }
-            val charging = battery.isCharging
+            val batteryIntent = runCatching { context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }.getOrNull()
+            // A phone that holds its charge at 80 percent is plugged in and "not charging" at the same time.
+            // What the owner means by "on the charger" is the cable.
+            val charging = onCharger(battery.isCharging, batteryIntent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0)
             val batterySafe = batteryRecovery.update(percent,charging)
             val osStatus = if (Build.VERSION.SDK_INT >= 29) runCatching { power.currentThermalStatus }.getOrNull() else null
-            val batteryIntent = runCatching { context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }.getOrNull()
             val batteryTenths = batteryIntent?.takeIf { it.hasExtra(BatteryManager.EXTRA_TEMPERATURE) }
                 ?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
             val overheat = batteryIntent?.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN) == BatteryManager.BATTERY_HEALTH_OVERHEAT
@@ -124,7 +131,7 @@ object AndroidResources {
             activity.getMemoryInfo(mem)
             if (mem.availMem < 0 || mem.totalMem <= 0 || mem.availMem > mem.totalMem) return null
             AndroidResourceSample(now, percent, charging, thermal,
-                power.isPowerSaveMode, mem.availMem, mem.lowMemory, mode, duty, batterySafe)
+                power.isPowerSaveMode, mem.availMem, mem.lowMemory, mode, duty, batterySafe, recovery.settling)
         } catch (_: Exception) { null }
     }
 }
