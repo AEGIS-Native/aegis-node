@@ -63,8 +63,16 @@ pub(super) fn absent(p:&Path)->Result<bool>{
     }
 }
 pub(super) fn file(p:&Path,new:bool,write:bool,volume:u32)->Result<File>{
-    let f=OpenOptions::new().read(true).write(write).create_new(new)
-        .share_mode(0).custom_flags(OPEN_REPARSE|if write{WRITE_THROUGH}else{0}).open(p)?;
+    let flags=OPEN_REPARSE|if write{WRITE_THROUGH}else{0};
+    let f=if new{super::windows_acl::create_private_file(p,write,flags)?}
+        else{OpenOptions::new().read(true).write(write).share_mode(0).custom_flags(flags).open(p)?};
+    inspect(&f,false,Some(volume))?;
+    verify_private_acl(&f,false)?;
+    Ok(f)
+}
+// Loader-compatible read sharing only; refuse concurrent writes/deletes.
+pub(super) fn pin_read_only_file(p:&Path,volume:u32)->Result<File>{
+    let f=OpenOptions::new().read(true).share_mode(1).custom_flags(OPEN_REPARSE).open(p)?;
     inspect(&f,false,Some(volume))?;
     verify_private_acl(&f,false)?;
     Ok(f)
@@ -90,6 +98,14 @@ fn read_bytes(f:&mut File)->Result<Vec<u8>>{
 // by ordinary file operations. The private installer ACL is still mandatory;
 // this is NOT a sandbox for adversarial same-user processes.
 pub(super) fn directory_chain(path:&Path)->Result<(Vec<File>,u32)>{
+    directory_chain_inner(path,true)
+}
+/// Only for provisioning a new protected child, not for opening data.
+/// Still pin the full non-reparse, fixed local NTFS ancestor chain.
+pub(super) fn provisioning_parent(path:&Path)->Result<(Vec<File>,u32)>{
+    directory_chain_inner(path,false)
+}
+fn directory_chain_inner(path:&Path,private_root:bool)->Result<(Vec<File>,u32)>{
     if !path.is_absolute(){return Err(StoreError::UntrustedDirectory);}
     let mut components=path.components();
     if !matches!(components.next(),Some(Component::Prefix(p))
@@ -111,7 +127,7 @@ pub(super) fn directory_chain(path:&Path)->Result<(Vec<File>,u32)>{
         volume=Some(info.volume);handles.push(f);
     }
     let dir=handles.last().ok_or(StoreError::UntrustedDirectory)?;
-    verify_private_acl(dir,true)?;
+    if private_root{verify_private_acl(dir,true)?;}
     let mut fs_name=[0u16;32];let mut flags=0;
     if unsafe{GetVolumeInformationByHandleW(dir.as_raw_handle(),std::ptr::null_mut(),0,
         std::ptr::null_mut(),std::ptr::null_mut(),&mut flags,fs_name.as_mut_ptr(),fs_name.len() as u32)}==0||
@@ -119,6 +135,66 @@ pub(super) fn directory_chain(path:&Path)->Result<(Vec<File>,u32)>{
     Ok((handles,volume.ok_or(StoreError::UntrustedDirectory)?))
 }
 
+// Compare physical directory identities, not case-sensitive path strings.
+ // Hold each verified chain for the complete host session. The final ID of
+ // each root must not occur in another root's ancestor chain (aliases,
+ // case variations and alternate short names cannot hide overlap).
+pub(super) fn distinct_private_roots(paths:&[&Path])->Result<Vec<Vec<File>>>{
+    if paths.len()!=4{return Err(StoreError::UntrustedDirectory);}
+    distinct_private_chains(paths)
+}
+fn distinct_private_chains(paths:&[&Path])->Result<Vec<Vec<File>>>{
+    let mut chains=Vec::new();let mut ids=Vec::new();
+    for path in paths{
+        let (chain,_)=directory_chain(path)?;
+        let mut current=Vec::new();
+        for f in &chain{
+            let i=inspect(f,true,None)?;
+            if i.index_high==0&&i.index_low==0{return Err(StoreError::UntrustedDirectory);}
+            current.push((i.volume,i.index_high,i.index_low));
+        }
+        ids.push(current);chains.push(chain);
+    }
+    for (n,id) in ids.iter().enumerate(){
+        let final_id=id.last().ok_or(StoreError::UntrustedDirectory)?;
+        if ids.iter().enumerate().any(|(other,chain)|other!=n&&chain.contains(final_id)){
+            return Err(StoreError::UntrustedDirectory);
+        }
+    }
+    Ok(chains)
+}
+
+/// Keep the private qualification directory and its record and raw reports
+/// pinned for the whole turn. Same NTFS/ACL/reparse/hardlink rules as the
+/// existing worker and ledger; no arbitrary remote file reader.
+pub struct PinnedQualification{
+    _directories:Vec<Vec<File>>,_files:Vec<File>,
+    pub record:Vec<u8>,pub reports:Vec<Vec<u8>>,
+}
+// `count` reads the number of raw reports named by the record; the record
+// itself is judged later by the caller, which re-derives it from these bytes.
+pub(super) fn pin_qualification(qualification:&Path,count:impl Fn(&[u8])->Option<usize>)->Result<PinnedQualification>{
+    let chains=distinct_private_chains(&[qualification])?;
+    let volume=inspect(chains[0].last().ok_or(StoreError::UntrustedDirectory)?,true,None)?.volume;
+    let mut pins=Vec::new();
+    let mut read=|path:&Path,max:u64|->Result<Vec<u8>>{
+        let mut f=pin_read_only_file(path,volume)?;
+        let len=f.metadata()?.len();
+        if len>max||len==0{return Err(StoreError::Corrupt);}
+        let mut bytes=Vec::new();
+        (&mut f).take(max+1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64!=len{return Err(StoreError::Corrupt);}
+        pins.push(f);Ok(bytes)
+    };
+    let record=read(&qualification.join("record.json"),16384)?;
+    let n=count(&record).filter(|n|(5..=64).contains(n)).ok_or(StoreError::Corrupt)?;
+    let mut reports=Vec::new();
+    for i in 1..=n{
+        reports.push(read(&qualification.join(format!("report-{i}.json")),65536)?);
+    }
+    drop(read);
+    Ok(PinnedQualification{_directories:chains,_files:pins,record,reports})
+}
 /// Exclusive lifetime lock via a non-sharing handle to the permanent marker.
 /// No fallback to device.next, no auto-deletion or reset after ambiguity.
 /// Caller must retain this guard until reconciliation is complete.
@@ -151,19 +227,183 @@ impl SnapshotFiles {
         Ok(Self{dir:dir.to_owned(),_directories:directories,_lock:lock,volume,
             published:!fresh,loaded:false,poisoned:false})
     }
-    pub(super) fn load(&mut self,expected_cpu:bool)->Result<(DeviceWindow,BTreeMap<String,u64>)>{
+    // No-clobber journal publication under the original exclusive lock.
+    // A partial staging record is fenced, never overwritten or deleted.
+    // Idempotent readback is allowed only for identical canonical bytes.
+    pub(super) fn publish_return_record(&self,name:&str,bytes:&[u8])->Result<()>{
+        if self.poisoned||!self.published||name.is_empty()||name.len()>256||
+            !name.starts_with("return-")||!name.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'))||
+            bytes.is_empty()||bytes.len()>262144{return Err(StoreError::ReturnDenied);}
+        let path=self.dir.join(name);
+        let next=self.dir.join(format!("{name}.next"));
+        if !absent(&next)?{return Err(StoreError::RecoveryRequired);}
+        let exact=|p:&Path|->Result<()>{
+            let mut f=pin_read_only_file(p,self.volume)?;
+            let mut raw=Vec::new();(&mut f).take(262145).read_to_end(&mut raw)?;
+            if raw!=bytes{return Err(StoreError::ReturnDenied);}Ok(())
+        };
+        if !absent(&path)?{return exact(&path);}
+        let mut f=file(&next,true,true,self.volume)?;
+        f.write_all(bytes)?;f.sync_all()?;drop(f);
+        publish_new(&next,&path)?;
+        exact(&path)
+    }
+    // First-submission storage primitive. Still not an authorization or
+    // dispatch. No production caller until independent Windows gates.
+    pub(super) fn stage_return(&self,c:&crate::Candidate,bytes:&[u8])->Result<()>{
+        let name=super::return_journal::return_name(c)?;
+        if !self.loaded||!absent(&self.dir.join(format!("{name}.intent")))?||
+            !absent(&self.dir.join(format!("{name}.receipt")))?{
+            return Err(StoreError::RecoveryRequired);
+        }
+        self.publish_return_record(&name,bytes)
+    }
+    // Reserve the one original send before a future network mutation.
+    // Source fixture only; no caller can dispatch review.submit yet.
+    pub(super) fn reserve_fixed_send(&self,c:&crate::Candidate,raw:&[u8],retry_key:&str)->Result<()>{
+        let name=super::return_journal::return_name(c)?;
+        if !self.loaded||!absent(&self.dir.join(format!("{name}.receipt")))?||
+            !absent(&self.dir.join(format!("{name}.intent")))?{
+            return Err(StoreError::RecoveryRequired);
+        }
+        let mut spool=pin_read_only_file(&self.dir.join(&name),self.volume)?;
+        let mut existing=Vec::new();(&mut spool).take(262145).read_to_end(&mut existing)?;
+        if existing!=raw{return Err(StoreError::ReturnDenied);}
+        let marker=super::return_journal::encode_send_intent(raw,retry_key)?;
+        self.publish_return_record(&format!("{name}.intent"),marker.as_bytes())
+    }
+    // Exact canonical spool/intent under the original lock. Never create,
+    // repair, read a caller path, or follow a reparse/hardlink.
+    pub(super) fn with_return_spool<T>(&self,c:&crate::Candidate,
+        read:impl FnOnce(&[u8],&[u8])->T)->Result<Option<T>>{
+        if self.poisoned||!self.published{return Err(StoreError::ReturnDenied);}
+        let name=super::return_journal::return_name(c)?;
+        let spool=self.dir.join(&name);let intent=self.dir.join(format!("{name}.intent"));
+        let receipt=self.dir.join(format!("{name}.receipt"));
+        // A partially published record is uncertainty, never UNKNOWN.
+        for suffix in [".next",".intent.next",".receipt.next"]{
+            if !absent(&self.dir.join(format!("{name}{suffix}")))?{return Err(StoreError::RecoveryRequired);}
+        }
+        if absent(&intent)?{
+            if !absent(&receipt)?{return Err(StoreError::RecoveryRequired);}
+            return Ok(None);
+        }
+        if absent(&spool)?{return Err(StoreError::RecoveryRequired);}
+        let mut s=pin_read_only_file(&spool,self.volume)?;
+        let mut i=pin_read_only_file(&intent,self.volume)?;
+        let mut raw=Vec::new();let mut marker=Vec::new();
+        (&mut s).take(262145).read_to_end(&mut raw)?;
+        (&mut i).take(4097).read_to_end(&mut marker)?;
+        if raw.is_empty()||raw.len()>262144||marker.is_empty()||marker.len()>4096{
+            return Err(StoreError::ReturnDenied);
+        }
+        // Keep both pinned handles until the authenticated read returns.
+        Ok(Some(read(&raw,&marker)))
+    }
+    // Read only the exact canonical receipt written after authenticated
+    // reconciliation. Existing spool and intent stay pinned during the check.
+    // This is a private durable completion marker, not a new grant.
+    pub(super) fn has_verified_return(&self,c:&crate::Candidate)->Result<bool>{
+        self.has_verified_return_for_key(c,None)
+    }
+    pub(super) fn has_verified_return_for_key(&self,c:&crate::Candidate,expected_key:Option<&str>)->Result<bool>{
+        let name=super::return_journal::return_name(c)?;
+        let path=self.dir.join(format!("{name}.receipt"));
+        let checked=self.with_return_spool(c,|raw,intent|->Result<bool>{
+            if absent(&path)?{return Ok(false);}
+            // Reuse canonical send encoding: the original key stands at its
+            // exact place. No loose JSON or arbitrary marker trust.
+            let text=std::str::from_utf8(intent).map_err(|_|StoreError::ReturnDenied)?;
+            let key=text.strip_suffix("\"}\n").and_then(|s|s.rsplit_once("\"retry_key\":\"").map(|(_,k)|k))
+                .ok_or(StoreError::ReturnDenied)?;
+            if expected_key.is_some_and(|expected|expected!=key){return Ok(false);}
+            let marker=super::return_journal::encode_send_intent(raw,key)?;
+            if marker.as_bytes()!=intent||!super::return_journal::names_retry_key(raw,key){
+                return Err(StoreError::ReturnDenied);
+            }
+            let expected=super::return_journal::encode_verified_receipt(c,super::ed25519_seed::sha256(raw))?;
+            let mut f=pin_read_only_file(&path,self.volume)?;
+            let mut bytes=Vec::new();(&mut f).take(4097).read_to_end(&mut bytes)?;
+            if bytes!=expected.as_bytes(){return Err(StoreError::ReturnDenied);}
+            Ok(true)
+        })?;
+        checked.unwrap_or(Ok(false))
+    }
+    /// The Hub has no receipt for this result and its lease is over (the shared
+    /// rule `day::owed`): closed here as lost, never counted as done.
+    pub(super) fn record_lost(&self,c:&crate::Candidate)->Result<()>{
+        self.publish_return_record(&format!("{}.lost",super::return_journal::return_name(c)?),Self::lost_text(c).as_bytes())
+    }
+    fn lost_text(c:&crate::Candidate)->String{
+        let hex:String=c.artifact_sha256.iter().map(|b|format!("{b:02x}")).collect();
+        format!("{{\"version\":1,\"answer\":\"lost\",\"artifact_sha256\":\"{hex}\"}}\n")
+    }
+    pub(super) fn is_lost(&self,c:&crate::Candidate)->Result<bool>{
+        self.has_exact(&format!("{}.lost",super::return_journal::return_name(c)?),Self::lost_text(c).as_bytes())
+    }
+    /// Done with its receipt, or closed as lost: it holds the computer no longer.
+    pub(super) fn is_closed(&self,c:&crate::Candidate)->Result<bool>{
+        Ok(self.is_lost(c)?||self.has_verified_return(c)?)
+    }
+    /// A claim whose outcome nobody will ever know, by its own key.
+    pub(super) fn record_given_up(&self,key:&str)->Result<()>{
+        self.publish_return_record(&format!("return-given-up-{key}"),b"given up\n")
+    }
+    pub(super) fn is_given_up(&self,key:&str)->Result<bool>{
+        self.has_exact(&format!("return-given-up-{key}"),b"given up\n")
+    }
+    fn has_exact(&self,name:&str,want:&[u8])->Result<bool>{
+        let path=self.dir.join(name);
+        if absent(&path)?{return Ok(false);}
+        let mut f=pin_read_only_file(&path,self.volume)?;
+        let mut raw=Vec::new();(&mut f).take(4097).read_to_end(&mut raw)?;
+        if raw!=want{return Err(StoreError::ReturnDenied);}
+        Ok(true)
+    }
+    /// Open a ledger with a cut unit or claim in it, only to settle that.
+    pub(super) fn load_to_settle(&mut self)->Result<(DeviceWindow,BTreeMap<String,u64>)>{
+        let result=self.inspect_recovery(true);
+        if result.is_ok(){self.loaded=true;}else{self.poisoned=true;}
+        result
+    }
+    // Preserve the committed previous window before publishing a new one.
+    // NTFS private-file checks forbid hardlinks; use the existing create-new,
+    // sync, no-replace publication and exact readback pattern instead.
+    pub(super) fn archive_window(&self,w:&DeviceWindow,usage:&BTreeMap<String,u64>)->Result<()>{
+        if self.poisoned||!self.published||!self.loaded{return Err(StoreError::RecoveryRequired);}
+        let bytes=snapshot::encode(w,true,usage)?;
+        let mut state=file(&self.dir.join("device.state"),false,false,self.volume)?;
+        if read_bytes(&mut state)?!=bytes{return Err(StoreError::Corrupt);}
+        drop(state);
+        let archive=self.dir.join(format!("cpu-window-{}-{}.state",w.starts_at_ms,w.expires_at_ms));
+        let next=archive.with_extension("state.next");
+        if !absent(&next)?{return Err(StoreError::RecoveryRequired);}
+        if absent(&archive)?{
+            let mut f=file(&next,true,true,self.volume)?;
+            f.write_all(&bytes)?;f.sync_all()?;drop(f);
+            publish_new(&next,&archive)?;
+        }
+        let mut f=file(&archive,false,true,self.volume)?;
+        f.sync_all()?;
+        if read_bytes(&mut f)?!=bytes{return Err(StoreError::Corrupt);}
+        Ok(())
+    }
+    // Read-only recovery view while holding the original exclusive lock.
+    // Never sets loaded, never authorizes persist or clears an ambiguity.
+    pub(super) fn inspect_recovery(&self,expected_cpu:bool)->Result<(DeviceWindow,BTreeMap<String,u64>)>{
         if self.poisoned{return Err(StoreError::Poisoned);}
-        let result=(||{
-            if !self.published{return Err(StoreError::Missing);}
-            if !absent(&self.dir.join("device.next"))?{return Err(StoreError::RecoveryRequired);}
-            let mut f=file(&self.dir.join("device.state"),false,false,self.volume)?;
-            let (window,cpu,usage)=snapshot::decode(&read_bytes(&mut f)?)?;
-            if cpu!=expected_cpu{return Err(StoreError::Corrupt);}
-            // An unresolved hold or worker cannot be replayed or cleared by
-            // this lower I/O layer. The shared reconciliation path must own it.
+        if !self.published{return Err(StoreError::Missing);}
+        if !absent(&self.dir.join("device.next"))?{return Err(StoreError::RecoveryRequired);}
+        let mut f=file(&self.dir.join("device.state"),false,false,self.volume)?;
+        let (window,cpu,usage)=snapshot::decode(&read_bytes(&mut f)?)?;
+        if cpu!=expected_cpu{return Err(StoreError::Corrupt);}
+        Ok((window,usage))
+    }
+    pub(super) fn load(&mut self,expected_cpu:bool)->Result<(DeviceWindow,BTreeMap<String,u64>)>{
+        let result=self.inspect_recovery(expected_cpu).and_then(|(window,usage)|{
             if snapshot::requires_reconciliation(&window){return Err(StoreError::RecoveryRequired);}
             Ok((window,usage))
-        })();
+        });
         if result.is_ok(){self.loaded=true;}else{self.poisoned=true;}
         result
     }
@@ -202,6 +442,106 @@ impl SnapshotFiles {
         result
     }
 }
+/// Separate lifetime event lock in the original private ledger directory.
+/// This lock is never the CPU ledger lock, so a serial turn can use the
+/// existing engine. A permanent marker and staged write fence ambiguity.
+/// A cursor is not a lease, proof of settlement or work grant.
+pub struct EventCursor{
+    dir:PathBuf,_directories:Vec<File>,_lock:File,volume:u32,
+    tag:[u8;32],after:u64,pending:u64,poisoned:bool,
+}
+impl EventCursor{
+    const MAGIC:&'static [u8;8]=b"AEGEVT01";
+    fn encode(tag:[u8;32],after:u64,pending:u64)->Vec<u8>{
+        let mut b=Self::MAGIC.to_vec();
+        b.extend_from_slice(&tag);b.extend_from_slice(&after.to_le_bytes());
+        b.extend_from_slice(&pending.to_le_bytes());
+        b.extend_from_slice(&super::ed25519_seed::sha256(&b));
+        b
+    }
+    fn decode(b:&[u8],tag:[u8;32])->Result<(u64,u64)>{
+        if b.len()!=88||b.get(..8)!=Some(Self::MAGIC.as_slice())||
+            b[8..40]!=tag||b[56..]!=super::ed25519_seed::sha256(&b[..56]){
+            return Err(StoreError::Corrupt);
+        }
+        let after=u64::from_le_bytes(b[40..48].try_into().map_err(|_|StoreError::Corrupt)?);
+        let pending=u64::from_le_bytes(b[48..56].try_into().map_err(|_|StoreError::Corrupt)?);
+        if after>crate::admission::JSON_SAFE_MAX||pending>crate::admission::JSON_SAFE_MAX||
+            (pending!=0&&after.checked_add(1)!=Some(pending)){return Err(StoreError::Corrupt);}
+        Ok((after,pending))
+    }
+    pub(super) fn acquire(dir:&Path,tag:[u8;32],fresh:bool)->Result<Self>{
+        if tag==[0;32]{return Err(StoreError::Corrupt);}
+        let (directories,volume)=directory_chain(dir)?;
+        let state=dir.join("event.state");let next=dir.join("event.next");
+        if fresh&&(!absent(&state)?||!absent(&next)?){return Err(StoreError::Exists);}
+        let lock=file(&dir.join("event.lock"),fresh,true,volume)?;
+        let mut cursor=Self{dir:dir.to_owned(),_directories:directories,_lock:lock,volume,tag,after:0,pending:0,poisoned:false};
+        if fresh{
+            cursor._lock.sync_all()?;
+            cursor.write(0,0,false)?;
+        }else{
+            if !absent(&next)?||absent(&state)?{return Err(StoreError::RecoveryRequired);}
+            let mut f=file(&state,false,false,volume)?;
+            let (after,pending)=Self::decode(&read_bytes(&mut f)?,tag)?;
+            cursor.after=after;cursor.pending=pending;
+        }
+        Ok(cursor)
+    }
+    fn write(&mut self,after:u64,pending:u64,replace:bool)->Result<()>{
+        if self.poisoned{return Err(StoreError::Poisoned);}
+        let result=(||{
+            let state=self.dir.join("event.state");let next=self.dir.join("event.next");
+            if !absent(&next)?{return Err(StoreError::RecoveryRequired);}
+            if replace{
+                let mut old=file(&state,false,false,self.volume)?;
+                if Self::decode(&read_bytes(&mut old)?,self.tag)?!=(self.after,self.pending){
+                    return Err(StoreError::RecoveryRequired);
+                }
+            }else if !absent(&state)?{return Err(StoreError::Exists);}
+            let bytes=Self::encode(self.tag,after,pending);
+            let mut f=file(&next,true,true,self.volume)?;
+            f.write_all(&bytes)?;f.sync_all()?;drop(f);
+            let flags=MOVE_WRITE_THROUGH|if replace{MOVE_REPLACE}else{0};
+            if unsafe{MoveFileExW(wide(&next)?.as_ptr(),wide(&state)?.as_ptr(),flags)}==0{
+                return Err(std::io::Error::last_os_error().into());
+            }
+            let mut f=file(&state,false,true,self.volume)?;
+            f.sync_all()?;
+            if read_bytes(&mut f)?!=bytes{return Err(StoreError::Corrupt);}
+            Ok(())
+        })();
+        if result.is_err(){self.poisoned=true;}else{self.after=after;self.pending=pending;}
+        result
+    }
+    pub fn confirmed(&self)->Option<u64>{(!self.poisoned&&self.pending==0).then_some(self.after)}
+    pub fn pending(&self)->Option<u64>{(self.pending!=0).then_some(self.pending)}
+    /// Persist uncertainty BEFORE entering the existing claim/return engine.
+    /// A restart with a pending event must reconcile, never retry it.
+    pub fn begin(&mut self,seq:u64)->bool{
+        if self.confirmed().and_then(|v|v.checked_add(1))!=Some(seq)||seq>crate::admission::JSON_SAFE_MAX{return false;}
+        self.write(self.after,seq,true).is_ok()
+    }
+    /// Step over events that are no work for this device (messages, reviews,
+    /// missions it cannot run, history the Hub no longer keeps). Never while
+    /// an event is pending: an unknown outcome is not stepped over.
+    pub fn skip(&mut self,old:u64,to:u64)->bool{
+        if self.confirmed()!=Some(old)||to<=old||to>crate::admission::JSON_SAFE_MAX{return false;}
+        self.write(to,0,true).is_ok()
+    }
+    /// The pending event was begun but the ledger proves nothing ran for it:
+    /// it is read again. The cursor does not move.
+    pub fn abandon(&mut self)->bool{
+        if self.poisoned||self.pending==0{return false;}
+        self.write(self.after,0,true).is_ok()
+    }
+    /// Trusted adapter only, after the original durable verified return or
+    /// explicit non-work handling. No pending sequence can be skipped.
+    pub fn confirm(&mut self,old:u64,seq:u64)->bool{
+        if self.poisoned||self.after!=old||self.pending!=seq||seq==0||old.checked_add(1)!=Some(seq){return false;}
+        self.write(seq,0,true).is_ok()
+    }
+}
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -215,6 +555,41 @@ mod tests{
         super::super::windows_acl::create_test_directory(&p,false);Self(p)
     }}
     impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    #[test]
+    fn new_private_file_keeps_exact_owner_and_never_replaces_existing(){
+        let t=Temp::new();
+        let (_dirs,volume)=directory_chain(&t.0).unwrap();
+        let p=t.0.join("explicit-owner");
+        let mut f=file(&p,true,true,volume).unwrap();
+        f.write_all(b"original").unwrap();f.sync_all().unwrap();drop(f);
+        assert!(file(&p,true,true,volume).is_err());
+        let mut f=file(&p,false,false,volume).unwrap();
+        assert_eq!(read_bytes(&mut f).unwrap(),b"original");
+    }
+    #[test]
+    fn event_cursor_durable_pending_and_exact_confirmation(){
+        let temp=Temp::new();let tag=[7;32];
+        let mut c=EventCursor::acquire(&temp.0,tag,true).unwrap();
+        assert_eq!(c.confirmed(),Some(0));assert!(!c.begin(2));
+        assert!(c.begin(1));assert_eq!(c.confirmed(),None);
+        assert!(EventCursor::acquire(&temp.0,tag,false).is_err());
+        drop(c);
+        let mut c=EventCursor::acquire(&temp.0,tag,false).unwrap();
+        assert_eq!(c.pending(),Some(1));assert!(!c.begin(1));
+        assert!(!c.confirm(0,2));assert!(c.confirm(0,1));
+        drop(c);
+        assert!(EventCursor::acquire(&temp.0,[8;32],false).is_err());
+        assert!(EventCursor::acquire(&temp.0,tag,true).is_err());
+        let c=EventCursor::acquire(&temp.0,tag,false).unwrap();
+        assert_eq!(c.confirmed(),Some(1));drop(c);
+        let mut c=EventCursor::acquire(&temp.0,tag,false).unwrap();
+        assert!(!c.skip(0,5)&&!c.skip(1,1)&&!c.skip(1,0));assert!(c.skip(1,5));
+        assert!(!c.abandon());assert!(c.begin(6));assert!(c.abandon());assert_eq!(c.confirmed(),Some(5));
+        assert!(c.begin(6));assert!(!c.skip(5,7)&&!c.skip(6,7));assert!(c.confirm(5,6));
+        drop(c);
+        fs::write(temp.0.join("event.next"),b"interrupted").unwrap();
+        assert!(EventCursor::acquire(&temp.0,tag,false).is_err());
+    }
     fn window()->DeviceWindow{
         DeviceWindow::new("node".into(),Budget{compute_units:100,ai_tokens:0},100,1000,10).unwrap()
     }

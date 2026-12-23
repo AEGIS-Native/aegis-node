@@ -121,6 +121,17 @@ impl CredentialVault{
         self.read_allowed=true;
         Ok(())
     }
+    // Trusted in-process adapter only: reopen under the same lock, decrypt
+    // for the duration of the callback, and wipe the backing record on drop.
+    // No file, FFI, command, or network export is added. The caller must
+    // independently validate binding and current remote status before use.
+    pub fn inspect_existing<T>(dir:&Path,tag:&[u8;32],inspect:impl FnOnce(&[u8])->T)
+        ->std::result::Result<T,StoreError>{
+        let vault=Self::reopen(dir,tag)?;
+        let record=vault.read_existing()?;
+        Ok(inspect(record.bytes()))
+    }
+
     // Does not certify the credential or a recovered binding. Caller must
     // use the existing authenticated receipt/status verifier and pinned key.
     pub(super) fn read_existing(&self)->Result<SecretRecord>{
@@ -165,6 +176,9 @@ mod tests{
         assert!(CredentialVault::reopen(&t.0,&[8;32]).is_err());
         let v=CredentialVault::reopen(&t.0,&TAG).unwrap();
         assert_eq!(v.read_existing().unwrap().bytes(),FIXTURE);
+        drop(v);
+        assert!(CredentialVault::inspect_existing(&t.0,&[8;32],|_|panic!("wrong intent")).is_err());
+        assert!(CredentialVault::inspect_existing(&t.0,&TAG,|r|r==FIXTURE).unwrap());
     }
     #[test]fn failed_publish_denies_live_read_and_retry(){
         let t=Temp::new();

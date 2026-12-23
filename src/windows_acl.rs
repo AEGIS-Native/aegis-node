@@ -1,8 +1,8 @@
-//! Handle-based private Windows storage ACL validation. No production ACL
-//! mutation, privilege elevation, or weakening of existing permissions.
+//! Handle-based private Windows storage ACL validation and create-new.
+//! No existing ACL mutation, privilege elevation or permission weakening.
 //! Same-account code, SYSTEM and privileged administrators remain trusted.
 use super::snapshot::{Result,StoreError};
-use std::{ffi::c_void,fs::File,mem::size_of,os::windows::io::{AsRawHandle,FromRawHandle,OwnedHandle},ptr};
+use std::{ffi::c_void,fs::File,mem::size_of,os::windows::{ffi::OsStrExt,io::{AsRawHandle,FromRawHandle,OwnedHandle}},ptr};
 
 type P=*mut c_void;
 const OWNER_AND_DACL:u32=5;
@@ -108,32 +108,71 @@ pub(super) fn verify_private_acl(f:&File,root:bool)->Result<()>{
     Ok(())
 }
 
-#[cfg(test)]
-pub(super) fn create_test_directory(path:&std::path::Path,broad:bool){
-    use std::os::windows::ffi::OsStrExt;
-    #[repr(C)]
-    struct Attributes{len:u32,descriptor:P,inherit:i32}
-    #[link(name="advapi32")]
-    extern "system"{
-        fn ConvertSidToStringSidW(sid:P,text:*mut *mut u16)->i32;
-        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(text:*const u16,rev:u32,sd:*mut P,len:*mut u32)->i32;
-    }
-    #[link(name="kernel32")]
-    extern "system"{fn CreateDirectoryW(path:*const u16,attr:*const Attributes)->i32;}
-    let user=UserSid::current().unwrap();
+#[repr(C)]
+struct Attributes{len:u32,descriptor:P,inherit:i32}
+#[link(name="advapi32")]
+extern "system"{
+    fn ConvertSidToStringSidW(sid:P,text:*mut *mut u16)->i32;
+    fn ConvertStringSecurityDescriptorToSecurityDescriptorW(text:*const u16,rev:u32,sd:*mut P,len:*mut u32)->i32;
+}
+#[link(name="kernel32")]
+extern "system"{
+    fn CreateDirectoryW(path:*const u16,attr:*const Attributes)->i32;
+    fn CreateFileW(path:*const u16,access:u32,share:u32,attr:*const Attributes,
+        disposition:u32,flags:u32,template:P)->P;
+}
+// A child inherits its DACL but NOT its owner's SID. Elevated tokens can
+// default to Administrators, so explicitly bind every new private object.
+fn private_descriptor(directory:bool,broad:bool)->Result<Local>{
+    if broad&&!cfg!(test){return denied();}
+    let user=UserSid::current()?;
     let mut sid=ptr::null_mut();
-    assert_ne!(unsafe{ConvertSidToStringSidW(user.sid(),&mut sid)},0);
+    if unsafe{ConvertSidToStringSidW(user.sid(),&mut sid)}==0||sid.is_null(){return denied();}
     let sid_mem=Local(sid.cast());
-    let n=(0..256).find(|n|unsafe{*sid.add(*n)}==0).unwrap();
-    let text=String::from_utf16(unsafe{std::slice::from_raw_parts(sid,n)}).unwrap();
+    let n=(0..256).find(|n|unsafe{*sid.add(*n)}==0).ok_or(StoreError::UntrustedDirectory)?;
+    let text=String::from_utf16(unsafe{std::slice::from_raw_parts(sid,n)}).map_err(|_|StoreError::UntrustedDirectory)?;
     drop(sid_mem);
-    let sddl=format!("O:{text}D:P(A;OICI;FA;;;{text})(A;OICI;FA;;;SY){}",
-        if broad{"(A;OICI;FR;;;WD)"}else{""});
+    let inherit=if directory{"OICI"}else{""};
+    let extra=if broad{"(A;OICI;FR;;;WD)"}else{""};
+    let sddl=format!("O:{text}D:P(A;{inherit};FA;;;{text})(A;{inherit};FA;;;SY){extra}");
     let sddl=sddl.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
     let mut sd=ptr::null_mut();
-    assert_ne!(unsafe{ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(),1,&mut sd,ptr::null_mut())},0);
-    let sd=Local(sd);
-    let attr=Attributes{len:size_of::<Attributes>() as u32,descriptor:sd.0,inherit:0};
-    let path=path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
-    assert_ne!(unsafe{CreateDirectoryW(path.as_ptr(),&attr)},0);
+    if unsafe{ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(),1,&mut sd,ptr::null_mut())}==0||sd.is_null(){return denied();}
+    Ok(Local(sd))
+}
+fn attributes(sd:&Local)->Attributes{
+    Attributes{len:size_of::<Attributes>() as u32,descriptor:sd.0,inherit:0}
+}
+fn wide_path(path:&std::path::Path)->Result<Vec<u16>>{
+    let mut w=path.as_os_str().encode_wide().collect::<Vec<_>>();
+    if !path.is_absolute()||w.contains(&0){return denied();}
+    w.push(0);Ok(w)
+}
+// Create only a new directory; never change an existing ACL.
+fn create_directory_with_acl(path:&std::path::Path,broad:bool)->Result<()>{
+    let sd=private_descriptor(true,broad)?;
+    let attr=attributes(&sd);
+    let path=wide_path(path)?;
+    if unsafe{CreateDirectoryW(path.as_ptr(),&attr)}==0{
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+/// Create-new atomically supplies the explicit owner and private DACL.
+/// No ACL repair, truncation, handle inheritance or permission broadening.
+pub(super) fn create_private_file(path:&std::path::Path,write:bool,flags:u32)->Result<File>{
+    let sd=private_descriptor(false,false)?;
+    let attr=attributes(&sd);
+    let path=wide_path(path)?;
+    let access=0x80000000|if write{0x40000000}else{0};
+    let raw=unsafe{CreateFileW(path.as_ptr(),access,0,&attr,1,flags,ptr::null_mut())};
+    if raw as usize==usize::MAX{return Err(std::io::Error::last_os_error().into());}
+    Ok(unsafe{File::from_raw_handle(raw)})
+}
+pub(super) fn create_private_directory(path:&std::path::Path)->Result<()>{
+    create_directory_with_acl(path,false)
+}
+#[cfg(test)]
+pub(super) fn create_test_directory(path:&std::path::Path,broad:bool){
+    create_directory_with_acl(path,broad).unwrap();
 }

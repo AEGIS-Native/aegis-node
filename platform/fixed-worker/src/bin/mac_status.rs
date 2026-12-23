@@ -1,3 +1,6 @@
+// Windows package builds must not import the Unix-only device store.
+#[cfg(unix)]
+mod unix_status {
 //! Local terminal status of the original CPU ledger. No new ledger, grant,
 //! claim, worker spawn, credential handling or network. Opening takes the
 //! existing exclusive lock and performs the core's abandoned-next cleanup.
@@ -30,7 +33,7 @@ fn status(dir:&Path,node:&str,now:u64)->Result<String,&'static str>{
     Ok(format!("state={:?} remaining_cpu_us={} window_start_ms={} window_end_ms={} unresolved_workers={} pending_claim={} durable_candidates={} execution_enabled=false",
         state,device.remaining_cpu_us(),device.starts_at_ms(),device.expires_at_ms(),unresolved,pending,candidates))
 }
-fn main(){
+pub fn main(){
     let mut args=std::env::args_os().skip(1);
     let Some(cmd)=args.next()else{eprintln!("usage: aegis-node-mac-status status <existing-store-dir> <expected-node-id>");std::process::exit(2);};
     let (Some(dir),Some(node))=(args.next(),args.next())else{std::process::exit(2);};
@@ -69,4 +72,13 @@ mod tests{
         assert!(!dir.exists());
         std::fs::remove_dir(&root).unwrap();
     }
+}
+
+}
+#[cfg(unix)]
+fn main(){unix_status::main();}
+#[cfg(not(unix))]
+fn main(){
+    eprintln!("mac-status is not available on this platform");
+    std::process::exit(2);
 }

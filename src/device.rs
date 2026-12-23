@@ -7,6 +7,10 @@ mod snapshot;
 #[cfg(any(unix, windows, test))]
 #[path = "device_day.rs"]
 pub mod day;
+/// What a cut (power, an ended host) left behind, and how it ends.
+#[cfg(any(windows,test))]
+#[path = "device_recovery.rs"]
+pub mod recovery;
 #[cfg(any(unix,windows,test))]
 #[path = "return_journal.rs"]
 mod return_journal;
@@ -23,11 +27,23 @@ mod windows_acl;
 #[path = "windows_credential.rs"]
 pub mod windows_credential;
 #[cfg(windows)]
+#[path = "windows_owner_consent.rs"]
+pub mod windows_owner_consent;
+#[cfg(any(windows, test))]
+#[path = "ed25519_seed.rs"]
+pub(crate) mod ed25519_seed;
+#[cfg(windows)]
 #[path = "windows_key.rs"]
 pub mod windows_key;
 #[cfg(windows)]
 #[path = "windows_cpu_device.rs"]
 mod windows_cpu_device;
+#[cfg(windows)]
+#[path = "windows_fixed_image.rs"]
+pub(crate) mod windows_fixed_image;
+#[cfg(windows)]
+#[path = "windows_runtime.rs"]
+pub mod windows_runtime;
 #[cfg(unix)]
 #[path = "device_store.rs"]
 pub mod store;
@@ -53,7 +69,6 @@ pub(super) fn cpu_projection(required:ProfiledBudget<'_>,owner:ProfiledBudget<'_
         Ok(Resources{compute:Some(Observation{availability:Availability::Available(n),
             observed_at_ms:a.observed_at_ms.min(b.observed_at_ms),expires_at_ms:a.expires_at_ms.min(b.expires_at_ms)}),ai:None})
     }
-
 /// One more lease slot for a new locally admissible unit, on the SAME rule
 /// for every store: slots are never deleted and the existing snapshot byte
 /// limit is the real storage guard (scope strings are <= 256 bytes each).

@@ -1,5 +1,7 @@
 //! Windows job containment primitive for the existing fixed worker contract.
-//! Not a launcher, scheduler, grant or hard cumulative CPU-time enforcement.
+//! Contains an internal guarded execution candidate, not a scheduler or grant.
+//! Windows Job time limits cover user-mode only; combined kernel+user
+//! monitoring is supplemental and cannot certify a strict hard CPU cap.
 //! No named/shared job; no breakaway; the sole job handle is non-inheritable.
 //! Future trusted host must use PROC_THREAD_ATTRIBUTE_JOB_LIST at creation,
 //! not spawn-then-attach, and retain its exact process handle. No worker is
@@ -24,13 +26,13 @@ fn complete(a: Accounting, exact_stopped: bool, exit_ok: bool,
         a.user_100ns < 0 || a.kernel_100ns < 0 {
         return CpuWorkerResult::Uncertain;
     }
-    let Some(ticks) = (a.user_100ns as u64).checked_add(a.kernel_100ns as u64) else {
+    let Some(used)=combined_cpu_us(a) else{return CpuWorkerResult::Uncertain;};
+    // A cap breach is not an ordinary stopped result: retain the durable
+    // execution fence for reconciliation. Do not silently settle an overrun.
+    if reserved_cpu_us==0||reserved_cpu_us>JSON_SAFE_MAX||used>reserved_cpu_us{
         return CpuWorkerResult::Uncertain;
-    };
-    // Round up, never underreport measured consumption. Zero usage is not a
-    // valid candidate. An invalid result does not refund the durable charge.
-    let used = ticks / 10 + u64::from(ticks % 10 != 0);
-    if exit_ok && used > 0 && used <= reserved_cpu_us && reserved_cpu_us <= JSON_SAFE_MAX {
+    }
+    if exit_ok && used > 0 {
         if let Some(digest) = digest.filter(|d| *d != [0;32]) {
             return CpuWorkerResult::Completed { digest, used_cpu_us: used };
         }
@@ -38,11 +40,57 @@ fn complete(a: Accounting, exact_stopped: bool, exit_ok: bool,
     CpuWorkerResult::ProvenStopped
 }
 
+fn combined_cpu_us(a:Accounting)->Option<u64>{
+    let ticks=u64::try_from(a.user_100ns).ok()?.checked_add(u64::try_from(a.kernel_100ns).ok()?)?;
+    Some(ticks/10+u64::from(ticks%10!=0))
+}
+
+// Leave a whole second of the existing fixed-worker reservation unused
+// before requesting stop. This is a conservative diagnostic guard, NOT
+// a bound on OS scheduling or termination latency.
+fn stop_at_cpu_us(reserved:u64)->Option<u64>{
+    if reserved>JSON_SAFE_MAX{return None;}
+    reserved.checked_sub(1_000_000).filter(|n|*n>=1_000_000)
+}
+
+// Conditional engineering envelope, from the approved real-runner
+// qualification. NOT a strict hard combined cap or an advertised capability.
+// The full processor count (not rate * nominal poll) is the conservative
+// latency multiplier. Additional burst/accounting margin is separately
+// qualified. No runtime can mint this record from a mission or local budget.
+#[derive(Clone,Copy,Debug)]
+pub(crate) struct CpuQualification{
+    pub(crate) rate_basis_points:u32,
+    pub(crate) processors:u32,
+    pub(crate) observe_stop_us:u64,
+    pub(crate) burst_accounting_us:u64,
+    pub(crate) measured_at_ms:u64,
+    pub(crate) expires_at_ms:u64,
+}
+impl CpuQualification{
+    pub(crate) fn valid_at(self,now:u64)->bool{
+        (1..=10_000).contains(&self.rate_basis_points)&&
+        (1..=64).contains(&self.processors)&&self.observe_stop_us>0&&
+        self.burst_accounting_us>0&&self.measured_at_ms>0&&
+        self.measured_at_ms<=now&&now<self.expires_at_ms&&self.expires_at_ms<=JSON_SAFE_MAX&&
+        self.margin_us().is_some()
+    }
+    pub(crate) fn margin_us(self)->Option<u64>{
+        let m=self.observe_stop_us.checked_mul(u64::from(self.processors))?
+            .checked_add(self.burst_accounting_us)?.max(1_000_000);
+        (m<=JSON_SAFE_MAX).then_some(m)
+    }
+    pub(crate) fn stop_at(self,reserved:u64,now:u64)->Option<u64>{
+        if !self.valid_at(now)||reserved>JSON_SAFE_MAX{return None;}
+        reserved.checked_sub(self.margin_us()?).filter(|n|*n>=1_000_000)
+    }
+}
 #[cfg(windows)]
 pub(crate) mod native {
     use super::*;
     use std::{ffi::c_void, io, mem::size_of, os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle}, ptr};
     type Handle = *mut c_void;
+    const JOB_TIME: u32 = 0x00000004;
     const ACTIVE_PROCESS: u32 = 0x00000008;
     const PROCESS_MEMORY: u32 = 0x00000100;
     const JOB_MEMORY: u32 = 0x00000200;
@@ -50,6 +98,25 @@ pub(crate) mod native {
     const FLAGS: u32 = ACTIVE_PROCESS | PROCESS_MEMORY | JOB_MEMORY | KILL_ON_JOB_CLOSE;
     const BASIC_ACCOUNTING: i32 = 1;
     const EXTENDED_LIMIT: i32 = 9;
+    const CPU_RATE_CONTROL:i32=15;
+    const CPU_RATE_ENABLE_HARD_CAP:u32=0x1|0x4;
+    #[repr(C)]
+    #[derive(Default)]
+    struct CpuRate{flags:u32,rate:u32}
+    #[link(name="kernel32")]
+    extern "system"{
+        fn GetActiveProcessorGroupCount()->u16;
+        fn GetActiveProcessorCount(group:u16)->u32;
+        fn GetCurrentProcess()->Handle;
+    }
+    fn matches_topology(q:CpuQualification)->bool{
+        unsafe{GetActiveProcessorGroupCount()==1&&GetActiveProcessorCount(0)==q.processors}
+    }
+    // Do not claim a rate bound under an unqualified enclosing job.
+    fn unnested()->bool{
+        let mut member=0;
+        unsafe{IsProcessInJob(GetCurrentProcess(),ptr::null_mut(),&mut member)!=0&&member==0}
+    }
 
     #[repr(C)]
     #[derive(Default)]
@@ -109,20 +176,49 @@ pub(crate) mod native {
     pub(crate) struct JobGuard(OwnedHandle);
     impl JobGuard {
         pub(crate) fn new(memory_bytes: u64) -> io::Result<Self> {
+            Self::with_user_limit(memory_bytes,None)
+        }
+        fn guarded(memory_bytes:u64,reserved:u64)->io::Result<Self>{
+            let stop=stop_at_cpu_us(reserved).ok_or_else(invalid)?;
+            let ticks=stop.checked_mul(10).and_then(|v|i64::try_from(v).ok()).ok_or_else(invalid)?;
+            Self::with_user_limit(memory_bytes,Some(ticks))
+        }
+        fn qualified(memory_bytes:u64,stop:u64,q:CpuQualification)->io::Result<Self>{
+            if !matches_topology(q)||!unnested(){return Err(invalid());}
+            let ticks=stop.checked_mul(10).and_then(|v|i64::try_from(v).ok()).ok_or_else(invalid)?;
+            let job=Self::with_user_limit(memory_bytes,Some(ticks))?;
+            let wanted=CpuRate{flags:CPU_RATE_ENABLE_HARD_CAP,rate:q.rate_basis_points};
+            if unsafe{SetInformationJobObject(job.0.as_raw_handle(),CPU_RATE_CONTROL,
+                (&wanted as *const CpuRate).cast(),size_of::<CpuRate>() as u32)}==0{
+                return Err(io::Error::last_os_error());
+            }
+            if !job.rate_matches(q){return Err(invalid());}
+            Ok(job)
+        }
+        fn rate_matches(&self,q:CpuQualification)->bool{
+            self.query::<CpuRate>(CPU_RATE_CONTROL).is_ok_and(|v|
+                v.flags==CPU_RATE_ENABLE_HARD_CAP&&v.rate==q.rate_basis_points)&&matches_topology(q)&&unnested()
+        }
+        fn with_user_limit(memory_bytes:u64,user_limit:Option<i64>)->io::Result<Self>{
             let memory = usize::try_from(memory_bytes).map_err(|_|invalid())?;
             if memory == 0 || memory_bytes > JSON_SAFE_MAX { return Err(invalid()); }
             // Null security attributes -> non-inheritable, null name -> new anonymous job.
             let raw = unsafe { CreateJobObjectW(ptr::null_mut(),ptr::null()) };
             if raw.is_null() { return Err(io::Error::last_os_error()); }
             let job = Self(unsafe { OwnedHandle::from_raw_handle(raw) });
-            let limit = ExtendedLimit { basic: BasicLimit { flags: FLAGS, active_process_limit: 1, ..Default::default() },
+            // Set before assignment: changing a job time limit after birth
+            // resets the accounting baseline. Never refresh the budget.
+            let flags=FLAGS|if user_limit.is_some(){JOB_TIME}else{0};
+            let limit = ExtendedLimit { basic: BasicLimit { flags, active_process_limit: 1,
+                per_job_user_time:user_limit.unwrap_or(0), ..Default::default() },
                 process_memory_limit: memory, job_memory_limit: memory, ..Default::default() };
             if unsafe { SetInformationJobObject(job.0.as_raw_handle(),EXTENDED_LIMIT,
                 (&limit as *const ExtendedLimit).cast(),size_of::<ExtendedLimit>() as u32) } == 0 {
                 return Err(io::Error::last_os_error());
             }
             let actual: ExtendedLimit = job.query(EXTENDED_LIMIT)?;
-            if actual.basic.flags != FLAGS || actual.basic.active_process_limit != 1 ||
+            if actual.basic.flags != flags || actual.basic.active_process_limit != 1 ||
+                user_limit.is_some_and(|v|actual.basic.per_job_user_time!=v) ||
                 actual.process_memory_limit != memory || actual.job_memory_limit != memory { return Err(invalid()); }
             Ok(job)
         }
@@ -200,7 +296,21 @@ pub(crate) mod native {
             directory:*const u16,startup:*mut StartupInfo,info:*mut ProcessInfo)->i32;
         fn ResumeThread(thread:Handle)->u32;
         fn TerminateProcess(process:Handle,exit:u32)->i32;
+        fn GetPriorityClass(process:Handle)->u32;
+        fn SetPriorityClass(process:Handle,class:u32)->i32;
     }
+    #[link(name="kernel32")]
+    extern "system"{fn GetCurrentThread()->Handle;fn SetThreadPriority(thread:Handle,priority:i32)->i32;}
+    // The supervising thread while a unit runs: it only looks and sleeps. As an ordinary thread on a busy
+    // computer it waited whole time slices, and the unit ran past its limit (measured 2026-12-22: looks up to
+    // 209 ms apart instead of 10, and 1.0 to 1.6 s to give way instead of 0.5).
+    struct Watching;
+    impl Watching{
+        fn start()->Option<Self>{(unsafe{SetThreadPriority(GetCurrentThread(),15)}!=0).then_some(Self)}
+    }
+    impl Drop for Watching{fn drop(&mut self){unsafe{SetThreadPriority(GetCurrentThread(),0);}}}
+    const IDLE_CLASS:u32=0x0000_0040;
+    const HIGH_CLASS:u32=0x0000_0080;
     struct Attributes(Vec<usize>);
     impl Attributes {
         fn ptr(&mut self)->*mut c_void { self.0.as_mut_ptr().cast() }
@@ -236,6 +346,11 @@ pub(crate) mod native {
                 environment.len()<2||environment[environment.len()-2..]!=[0,0]{
                 return Err(invalid());
             }
+            // Inherited by the child: a program that cannot be loaded ends at
+            // once instead of waiting behind a system message box nobody sees.
+            #[link(name="kernel32")]
+            extern "system"{fn SetErrorMode(mode:u32)->u32;}
+            unsafe{SetErrorMode(0x8003);}
             let app=wide(image.as_os_str())?;
             let cwd=wide(image.parent().ok_or_else(invalid)?.as_os_str())?;
             let mut attrs=Attributes::new()?;
@@ -254,7 +369,8 @@ pub(crate) mod native {
             // CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS.
             // Avoid a new console/console host at worker startup; do not
             // combine DETACHED_PROCESS and CREATE_NO_WINDOW.
-            let flags=0x00080000|0x00000004|0x00000400|0x00000008;
+            // IDLE_PRIORITY_CLASS from birth: the unit never competes with the owner (design 4B.1).
+            let flags=0x00080000|0x00000004|0x00000400|0x00000008|IDLE_CLASS;
             if unsafe{CreateProcessW(app.as_ptr(),command.as_mut_ptr(),ptr::null_mut(),ptr::null_mut(),0,
                 flags,environment.as_mut_ptr().cast(),cwd.as_ptr(),&mut startup.base,&mut info)}==0{
                 return Err(io::Error::last_os_error());
@@ -262,9 +378,10 @@ pub(crate) mod native {
             let process=unsafe{OwnedHandle::from_raw_handle(info.process)};
             let thread=unsafe{OwnedHandle::from_raw_handle(info.thread)};
             let mut member=0;
-            let checked=unsafe{IsProcessInJob(process.as_raw_handle(),job.0.as_raw_handle(),&mut member)}!=0&&member!=0;
+            let checked=unsafe{IsProcessInJob(process.as_raw_handle(),job.0.as_raw_handle(),&mut member)}!=0&&member!=0&&
+                unsafe{GetPriorityClass(process.as_raw_handle())}==IDLE_CLASS;
             if !checked {
-                // Never resume a process without verified birth containment.
+                // Never resume a process without verified birth containment and idle priority.
                 unsafe{TerminateProcess(process.as_raw_handle(),1);}
                 return Err(invalid());
             }
@@ -276,9 +393,95 @@ pub(crate) mod native {
             if unsafe{ResumeThread(self.thread.as_raw_handle())}!=1{return Err(invalid());}
             Ok(())
         }
+        // A thread ends itself when it is next scheduled. At idle priority, with every processor busy, that turn
+        // may not come for seconds: the unit gets one just before it is told to stop. A failed raise changes
+        // nothing: the stop still goes out and the caller still needs the reap as proof.
+        fn request_stop(&self)->io::Result<()>{
+            unsafe{SetPriorityClass(self.process.as_raw_handle(),HIGH_CLASS);}
+            self.job.request_stop()
+        }
         fn wait(&self,ms:u32)->io::Result<bool>{
             match unsafe{WaitForSingleObject(self.process.as_raw_handle(),ms)}{
                 0=>Ok(true),258=>Ok(false),_=>Err(io::Error::last_os_error()),
+            }
+        }
+        // Internal bounded execution of an already-contained, suspended
+        // trusted fixed image. No caller may infer enforced capacity from
+        // this monitor. A missed observation or failed stop is uncertain.
+        fn run_guarded(self,reserved:u64,wall_ms:u64,digest:[u8;32],
+            mut safe:impl FnMut()->bool)->CpuWorkerResult{
+            let Some(stop)=stop_at_cpu_us(reserved)else{return CpuWorkerResult::Uncertain;};
+            self.run_with_envelope(reserved,stop,wall_ms,digest,None,|_,_|safe())
+        }
+        // The qualified path checks actual elapsed time including accounting
+        // read and exact reap. Any exceeded envelope is fenced even when the
+        // worker exited. No unconditional overshoot guarantee. `safe` also
+        // receives the job's CPU time so far, where the owner watch looks.
+        fn run_with_envelope(self,reserved:u64,stop:u64,wall_ms:u64,digest:[u8;32],
+            qualification:Option<CpuQualification>,mut safe:impl FnMut(bool,u64)->bool)->CpuWorkerResult{
+            if stop>=reserved||stop==0{return CpuWorkerResult::Uncertain;}
+            let within=|since:std::time::Instant|qualification.map_or(true,|q|
+                since.elapsed().as_micros()<=u128::from(q.observe_stop_us));
+            let rate_ok=|job:&JobGuard|qualification.map_or(true,|q|job.rate_matches(q));
+            if !(1..=60_000).contains(&wall_ms)||digest==[0;32]{return CpuWorkerResult::Uncertain;}
+            let limit:ExtendedLimit=match self.job.query(EXTENDED_LIMIT){
+                Ok(v)=>v,Err(_)=>return CpuWorkerResult::Uncertain
+            };
+            if limit.basic.flags!=(FLAGS|JOB_TIME)||limit.basic.per_job_user_time!=stop as i64*10{
+                return CpuWorkerResult::Uncertain;
+            }
+            let end=std::time::Instant::now()+std::time::Duration::from_millis(wall_ms);
+            if !rate_ok(&self.job){return CpuWorkerResult::Uncertain;}
+            // true is exclusively the pre-resume launch gate.
+            if !safe(true,0){
+                crate::stage::at("job.not_permitted_to_start");
+                if self.request_stop().is_err()||!matches!(self.wait(2000),Ok(true)){
+                    return CpuWorkerResult::Uncertain;
+                }
+                return self.finish(None,reserved);
+            }
+            // Not raised = not started: the limits were measured with it.
+            let Some(_watching)=Watching::start()else{return CpuWorkerResult::Uncertain;};
+            let mut last_observed=std::time::Instant::now();
+            if self.resume().is_err(){return CpuWorkerResult::Uncertain;}
+            let resumed=std::time::Instant::now();
+            let mut last_used=0;
+            loop{
+                if !within(last_observed)||!rate_ok(&self.job){
+                    let _=self.request_stop();return CpuWorkerResult::Uncertain;
+                }
+                match self.wait(0){
+                    Ok(true)=>{
+                        let in_time=std::time::Instant::now()<end;
+                        let accepted=in_time&&safe(false,last_used);
+                        if !accepted{crate::stage::at(if in_time{"job.done_but_no_longer_permitted"}else{"job.done_too_late"});}
+                        let result=self.finish(accepted.then_some(digest),reserved);
+                        return if within(last_observed){result}else{CpuWorkerResult::Uncertain};
+                    }
+                    Ok(false)=>{},
+                    Err(_)=>return CpuWorkerResult::Uncertain,
+                }
+                let sampled_at=std::time::Instant::now();
+                let a=match self.job.accounting(){Ok(a)=>a,Err(_)=>return CpuWorkerResult::Uncertain};
+                if a.total_processes!=1||a.active_processes>1{return CpuWorkerResult::Uncertain;}
+                let Some(used)=combined_cpu_us(a)else{return CpuWorkerResult::Uncertain;};
+                if used<last_used||!within(last_observed){
+                    let _=self.request_stop();return CpuWorkerResult::Uncertain;
+                }
+                last_used=used;
+                let why=if used>=stop{Some("cpu_limit")}else if std::time::Instant::now()>=end{Some("wall_limit")}
+                    else if !safe(false,used){Some("no_longer_permitted")}else{None};
+                if let Some(why)=why{
+                    crate::stage::at(&format!("job.stopped {why} used_us={used} ran_ms={} active={} rate={:?} by {}",resumed.elapsed().as_millis(),a.active_processes,qualification.map(|q|q.rate_basis_points),crate::stage::last()));
+                    if self.request_stop().is_err()&&!matches!(self.wait(0),Ok(true)){
+                        return CpuWorkerResult::Uncertain;
+                    }
+                    if !matches!(self.wait(2000),Ok(true)){return CpuWorkerResult::Uncertain;}
+                    let result=self.finish(None,reserved);
+                    return if within(last_observed){result}else{CpuWorkerResult::Uncertain};
+                }
+                last_observed=sampled_at;
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
         }
         // Consume the original process/thread handles only after verified
@@ -300,10 +503,49 @@ pub(crate) mod native {
                 }
             };
             #[cfg(test)] eprintln!("job drained: total={} active={}",a.total_processes,a.active_processes);
+            if exit!=0&&digest.is_some(){crate::stage::at(&format!("job.exit code={exit} used_100ns={}",a.user_100ns+a.kernel_100ns));}
             // Deliberately retain the single-process invariant. If an
             // unexpected or rejected child ever joined, no completion proof.
             complete(a,true,exit==0,digest,reserved_cpu_us)
         }
+    }
+
+    // Check actual topology, unnested host, empty Job and configured limits
+    // before any remote claim. This is not a new qualification measurement.
+    pub(crate) fn preflight_qualified(memory:u64,reserved:u64,q:CpuQualification,now:u64)->bool{
+        let Some(stop)=q.stop_at(reserved,now)else{return false;};
+        let Ok(job)=JobGuard::qualified(memory,stop,q)else{return false;};
+        job.rate_matches(q)&&job.accounting().is_ok_and(|a|a.total_processes==0&&a.active_processes==0)
+    }
+    // A pinned release image and its directory handles stay alive for the
+    // entire invocation. Numeric arguments only; no mission text, shell,
+    // inherited handles or environment. Candidate path, NOT hard-cap proof.
+    pub(crate) fn run_fixed_candidate(image:crate::device::windows_fixed_image::PinnedFixedImage,
+        reserved:u64,wall_ms:u64,memory:u64,q:CpuQualification,now:u64,mut safe:impl FnMut(bool,u64)->bool)->CpuWorkerResult{
+        use std::os::windows::ffi::OsStrExt;
+        let Some(stop)=q.stop_at(reserved,now)else{return CpuWorkerResult::ProvenStopped;};
+        if !(1..=60_000).contains(&wall_ms)||!safe(true,0){return CpuWorkerResult::ProvenStopped;}
+        let path=image.path().as_os_str().encode_wide().collect::<Vec<_>>();
+        if path.is_empty()||path.contains(&0)||path.contains(&34){crate::stage::at("job.path");return CpuWorkerResult::ProvenStopped;}
+        let mut command=vec![34u16];command.extend(path);
+        command.extend(format!("\" --aegis-fixed-v1 {stop} {wall_ms}").encode_utf16());command.push(0);
+        // SystemRoot is obtained from the OS, not inherited from the agent.
+        #[link(name="kernel32")]
+        extern "system"{fn GetSystemWindowsDirectoryW(buffer:*mut u16,size:u32)->u32;}
+        let mut root=[0u16;32768];
+        let n=unsafe{GetSystemWindowsDirectoryW(root.as_mut_ptr(),root.len() as u32)} as usize;
+        if n==0||n>=root.len()||root[..n].contains(&0){return CpuWorkerResult::ProvenStopped;}
+        let mut env="SystemRoot=".encode_utf16().collect::<Vec<_>>();env.extend_from_slice(&root[..n]);env.extend([0,0]);
+        let digest=match crate::device::windows_fixed_image::sha256(crate::worker_contract::fixed_artifact().as_bytes()){
+            Ok(v)=>v,Err(_)=>return CpuWorkerResult::ProvenStopped
+        };
+        let job=match JobGuard::qualified(memory,stop,q){Ok(v)=>v,Err(e)=>{crate::stage::at(&format!("job.limits {:?}",e.raw_os_error()));return CpuWorkerResult::ProvenStopped}};
+        let worker=match SuspendedWorker::create(job,image.path(),command,env){
+            Ok(v)=>v,Err(_)=>return CpuWorkerResult::Uncertain
+        };
+        let result=worker.run_with_envelope(reserved,stop,wall_ms,digest,Some(q),safe);
+        drop(image);
+        result
     }
 
     #[cfg(test)]
@@ -315,6 +557,9 @@ pub(crate) mod native {
             assert_eq!(std::hint::black_box(20u64)+22,42);
         }
         fn fixture()->SuspendedWorker{
+            fixture_in(JobGuard::new(128*1024*1024).unwrap())
+        }
+        fn fixture_in(job:JobGuard)->SuspendedWorker{
             use std::os::windows::ffi::OsStrExt;
             let image=std::env::current_exe().unwrap();
             let path=image.as_os_str().encode_wide().collect::<Vec<_>>();
@@ -326,7 +571,7 @@ pub(crate) mod native {
             let root=std::env::var_os("SystemRoot").unwrap();
             let mut env="SystemRoot=".encode_utf16().collect::<Vec<_>>();
             env.extend(root.encode_wide());env.extend([0,0]);
-            SuspendedWorker::create(JobGuard::new(128*1024*1024).unwrap(),&image,command,env).unwrap()
+            SuspendedWorker::create(job,&image,command,env).unwrap()
         }
         #[test] fn actual_process_born_in_job_and_drained(){
             let child=fixture();
@@ -344,6 +589,24 @@ pub(crate) mod native {
             child.job.request_stop().unwrap();
             assert!(child.wait(10_000).unwrap());
             assert!(matches!(child.finish(None,1_000_000),CpuWorkerResult::ProvenStopped));
+        }
+        #[test] fn guarded_monitor_denies_before_resume_and_proves_stop(){
+            let worker=fixture_in(JobGuard::guarded(128*1024*1024,2_000_000).unwrap());
+            assert!(matches!(worker.run_guarded(2_000_000,5000,[1;32],||false),
+                CpuWorkerResult::ProvenStopped));
+        }
+        #[test] fn guarded_monitor_runs_only_contained_fixture(){
+            let worker=fixture_in(JobGuard::guarded(128*1024*1024,2_000_000).unwrap());
+            let result=worker.run_guarded(2_000_000,5000,[1;32],||true);
+            assert!(matches!(result,CpuWorkerResult::Completed{..}|CpuWorkerResult::ProvenStopped));
+        }
+        #[test] fn guarded_job_has_user_time_limit_before_birth(){
+            assert!(JobGuard::guarded(128*1024*1024,1_999_999).is_err());
+            let job=JobGuard::guarded(128*1024*1024,2_000_000).unwrap();
+            let limit:ExtendedLimit=job.query(EXTENDED_LIMIT).unwrap();
+            assert_eq!(limit.basic.flags,FLAGS|JOB_TIME);
+            assert_eq!(limit.basic.per_job_user_time,10_000_000);
+            assert_eq!(job.accounting().unwrap().total_processes,0);
         }
         #[test] fn empty_job_has_verified_limits_and_no_execution() {
             assert!(JobGuard::new(0).is_err());
@@ -371,9 +634,28 @@ mod tests {
         }
         assert!(matches!(complete(drained(),false,true,Some([1;32]),3),CpuWorkerResult::Uncertain));
     }
+    #[test] fn qualification_margin_uses_full_cpu_count_not_nominal_poll(){
+        let q=CpuQualification{rate_basis_points:1000,processors:8,observe_stop_us:200_000,
+            burst_accounting_us:300_000,measured_at_ms:100,expires_at_ms:200};
+        assert_eq!(q.margin_us(),Some(1_900_000));
+        assert_eq!(q.stop_at(3_000_000,150),Some(1_100_000));
+        assert_eq!(q.stop_at(2_000_000,150),None);
+        assert_eq!(q.stop_at(3_000_000,200),None);
+        assert_eq!(CpuQualification{processors:0,..q}.stop_at(3_000_000,150),None);
+        assert_eq!(CpuQualification{rate_basis_points:0,..q}.stop_at(3_000_000,150),None);
+        assert_eq!(CpuQualification{observe_stop_us:u64::MAX,..q}.stop_at(3_000_000,150),None);
+    }
+    #[test] fn over_budget_even_after_reap_requires_reconciliation(){
+        for cap in [0,2,JSON_SAFE_MAX+1]{
+            assert!(matches!(complete(drained(),true,true,Some([1;32]),cap),CpuWorkerResult::Uncertain));
+        }
+        assert_eq!(stop_at_cpu_us(1_999_999),None);
+        assert_eq!(stop_at_cpu_us(2_000_000),Some(1_000_000));
+        assert_eq!(stop_at_cpu_us(JSON_SAFE_MAX+1),None);
+    }
     #[test] fn stopped_without_valid_result_does_not_return_candidate(){
         for (exit,digest,cap) in [(false,Some([1;32]),3),(true,None,3),
-            (true,Some([0;32]),3),(true,Some([1;32]),2),(true,Some([1;32]),JSON_SAFE_MAX+1)] {
+            (true,Some([0;32]),3)] {
             assert!(matches!(complete(drained(),true,exit,digest,cap),CpuWorkerResult::ProvenStopped));
         }
         assert!(matches!(complete(Accounting{user_100ns:0,kernel_100ns:0,..drained()},true,true,Some([1;32]),3),

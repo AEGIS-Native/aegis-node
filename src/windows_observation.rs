@@ -44,6 +44,16 @@ fn project(a: Sample, b: Sample) -> Option<Observation> {
         observed_at_ms: b.wall_ms, expires_at_ms: b.wall_ms + 1000 })
 }
 
+// The final safety callback can block on the OS. Use both clocks at
+// completion; never renew the original sample's validity window.
+fn completion_is_fresh(b: Sample, o: Observation, wall_ms: u64, mono_ms: u64) -> bool {
+    let Some(wall_age) = wall_ms.checked_sub(b.wall_ms) else { return false; };
+    let Some(mono_age) = mono_ms.checked_sub(b.mono_ms) else { return false; };
+    let Some(ttl) = o.expires_at_ms.checked_sub(b.wall_ms) else { return false; };
+    o.observed_at_ms == b.wall_ms && ttl == 1000 &&
+        mono_age < ttl && wall_age.abs_diff(mono_age) <= 100 && o.valid_at(wall_ms)
+}
+
 #[cfg(windows)]
 mod native {
     use super::*;
@@ -69,13 +79,15 @@ mod native {
         Some((groups,cpus))
     }
     fn sample(start: Instant) -> Option<Sample> {
+        let before = start.elapsed();
         let (groups,cpus) = topology()?;
         let (mut idle,mut kernel,mut user) = (FileTime::default(),FileTime::default(),FileTime::default());
-        let before = start.elapsed();
         if unsafe { GetSystemTimes(&mut idle,&mut kernel,&mut user) } == 0 { return None; }
-        let after = start.elapsed();
-        if topology()? != (groups,cpus) || after.checked_sub(before)? > Duration::from_millis(20) { return None; }
+        if topology()? != (groups,cpus) { return None; }
         let wall_ms = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_millis()).ok()?;
+        let after = start.elapsed();
+        // The old bound covered only GetSystemTimes, not topology or clock reads.
+        if after.checked_sub(before)? > Duration::from_millis(20) { return None; }
         let mono_ms = u64::try_from(after.as_millis()).ok()?;
         Some(Sample { idle:idle.ticks(), kernel:kernel.ticks(), user:user.ticks(), groups,cpus,wall_ms,mono_ms })
     }
@@ -93,7 +105,8 @@ mod native {
         if !safe() { return None; }
         let observation = project(a,b)?;
         let now = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_millis()).ok()?;
-        if !observation.valid_at(now) { return None; }
+        let mono_now = u64::try_from(start.elapsed().as_millis()).ok()?;
+        if !completion_is_fresh(b, observation, now, mono_now) { return None; }
         Some(observation)
     }
 }
@@ -140,6 +153,21 @@ mod tests {
             Sample{kernel:a.kernel,user:a.user,idle:a.idle,..b},
             Sample{kernel:a.kernel+1,user:u64::MAX,..b},
         ] { assert!(project(a,bad).is_none(),"{bad:?}"); }
+    }
+    #[test] fn completion_never_renews_sample_or_ignores_monotonic_expiry() {
+        let (a,b)=pair();
+        let o=project(a,b).unwrap();
+        for (wall,mono,expected) in [
+            (2500,1600,true), (3499,2599,true), (2600,1800,true),
+            (2599,1800,false), (3500,2600,false),
+            (3400,2600,false), (2500,2600,false),
+            (2499,1600,false), (2500,1599,false),
+            (2601,1600,false), (u64::MAX,2600,false),
+        ] {
+            assert_eq!(completion_is_fresh(b,o,wall,mono),expected,"wall={wall} mono={mono}");
+        }
+        assert!(!completion_is_fresh(b,Observation{expires_at_ms:3501,..o},2500,1600));
+        assert!(!completion_is_fresh(b,Observation{observed_at_ms:2499,..o},2500,1600));
     }
     #[cfg(windows)]
     #[test] fn native_stop_refuses_before_sampling() {

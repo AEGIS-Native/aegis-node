@@ -1,10 +1,13 @@
 //! Local execution lifecycle. This module is not an authentication authority.
 //! An authenticated adapter must provide current scope, resource caps and time.
 pub mod admission;
+pub mod stage;
 pub mod storage_policy;
 pub mod storage_writer;
 #[cfg(any(windows, test))]
 pub mod windows_observation;
+#[cfg(any(windows, test))]
+pub mod windows_power;
 pub mod hub_binding;
 pub mod device;
 pub mod worker_contract;
