@@ -994,6 +994,48 @@ mod tests{
                 task:bytes(&r.task_sha256),program:bytes(&r.program_sha256),input:bytes(&r.input_sha256),
                 schema:bytes(&r.output_schema_sha256),criteria:bytes(&r.criteria_sha256)}
         }
+    struct Names(String);
+    impl crate::session_transport::SessionTransport for Names{
+        fn cpu_time_brief_bound(&self,_:&str,_:&str,_:&str)->Result<ConnectReply,TransportError>{
+            Ok(ConnectReply{exit:0,envelope:self.0.clone()})
+        }
+    }
+    /// The Hub names a mission; what it asks for is whole and rightly signed for
+    /// itself. The program takes it only when it is the one of its own package.
+    #[test]
+    fn a_named_mission_of_anyone_else_is_refused_by_the_program(){
+        let own=serde_json::json!({"requester_id":"own_1111111111111111","request_id":"LNX-1","program":"linux-inventory",
+            "program_version":"1","program_sha256":"11".repeat(32),"input_sha256":"22".repeat(32),"criteria_sha256":"33".repeat(32),
+            "output_schema_sha256":"44".repeat(32),"memory_bytes":67108864,"wall_ms":2000,"output_bytes":1024,"purpose":"audit"});
+        let selected=CpuTimeOpportunity::restore_cpu_time_intent("m-1".into(),"p".into(),1,2_000_000,"cpu_time_us_v1").unwrap();
+        let taken=|request:&serde_json::Value,units:u64|{
+            let mut r=request.clone();let f=|k:&str|r[k].clone();
+            let task=serde_json::json!(["aegis-linux-request/v1",f("requester_id"),"m-1",1,f("request_id"),f("program"),
+                f("program_version"),f("program_sha256"),f("input_sha256"),f("criteria_sha256"),f("output_schema_sha256"),
+                f("memory_bytes"),f("wall_ms"),f("output_bytes"),f("purpose"),"cpu_time_us_v1",units,0]).to_string();
+            r["task_sha256"]=crate::node_pop::hex(&hash(task.as_bytes()).unwrap()).into();
+            let reply=serde_json::json!({"ok":true,"contract":1,"command":"issue","as":"agent","notice":"untrusted","data":{"issue_id":"m-1",
+                "untrusted":{"brief":{"issue_id":"m-1","project_id":"p","policy_revision":1,"mode":"ARTIFACT_NATIVE","state":"OPEN",
+                "visibility":"public","operation_scope":"alliance_public","criteria_hash":r["criteria_sha256"],"execution_request":r,
+                "needs":{"resources":{"compute_units":units,"ai_tokens":0,"profile":"cpu_time_us_v1"}}}}}});
+            ConnectSession::with_transport(Names(reply.to_string()),"agent".into(),30000).unwrap()
+                .open_linux_request(&selected,"agt_a","https://hub.example",|task|LinuxRequestPins{
+                    requester:"own_1111111111111111".into(),selection:selected.clone(),request_id:"LNX-1".into(),
+                    program_name:"linux-inventory".into(),program_version:"1".into(),purpose:"audit".into(),
+                    memory_bytes:67108864,wall_ms:2000,output_bytes:1024,task,
+                    program:[0x11;32],input:[0x22;32],criteria:[0x33;32],schema:[0x44;32]},hash).is_ok()
+        };
+        assert!(taken(&own,2_000_000));
+        assert!(!taken(&own,4_000_000),"more processor time");
+        let other="55".repeat(32);
+        for (field,value) in [("requester_id",serde_json::json!("own_2222222222222222")),("request_id","LNX-2".into()),
+            ("program","linux-other".into()),("program_version","2".into()),("program_sha256",other.clone().into()),
+            ("input_sha256",other.clone().into()),("criteria_sha256",other.clone().into()),("output_schema_sha256",other.into()),
+            ("memory_bytes",134217728.into()),("wall_ms",4000.into()),("output_bytes",2048.into()),("purpose","another".into())]{
+            let mut named=own.clone();named[field]=value;
+            assert!(!taken(&named,2_000_000),"{field}");
+        }
+    }
     #[test]
     #[ignore="requires pinned CLI and protected-pipe synthetic data via LINUX_CONSUMER"]
     fn linux_consumer(){
