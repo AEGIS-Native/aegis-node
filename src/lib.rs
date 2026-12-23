@@ -10,6 +10,7 @@ pub mod windows_observation;
 pub mod windows_power;
 pub mod hub_binding;
 pub mod hub_clock;
+pub mod next_look;
 pub mod device;
 pub mod worker_contract;
 #[cfg(any(windows, test))]
