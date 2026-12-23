@@ -7,6 +7,7 @@ name = "aegis-node-connect-adapter"
 version = "0.1.0"
 dependencies = [
  "aegis-node-core",
+ "aegis-node-program-slot",
  "serde",
  "serde_json",
 ]

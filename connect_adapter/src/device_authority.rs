@@ -66,6 +66,13 @@ pub fn check_consent(expected:&DeviceIdentity,agent:&str,c:&DeviceConsent,now:u6
     if now>=fresh_until_ms{return None;}
     Some(ConsentWindow{limit:c.limit,expires_at_ms:c.expires_at_ms,fresh_until_ms})
 }
+/// The owner's agreement as it stands now. The clock is read after the source, which stamps the time of its own look:
+/// read before it, one tick between the two made the agreement one "from the future", and a computer that was ready
+/// said that its last job was unfinished, or that the Hub was away (seen 2026-12-23).
+pub fn agreed(source:&mut (impl DeviceConsentSource+?Sized),clock:impl FnOnce()->u64,identity:&DeviceIdentity,agent:&str)->Option<ConsentWindow>{
+    let consent=source.current_cpu_time(agent)?;
+    check_consent(identity,agent,&consent,clock(),20_000)
+}
 /// Must read current trusted local policy, not mission text or cached Hub data.
 /// Missing/unverifiable enrollment, key, owner membership or agent-specific
 /// local delegation returns None. The agent argument is a lookup key only.
@@ -234,6 +241,24 @@ mod tests{
             credential_id:"fixture-record".into(),public_key_b64:"fixture-public".into(),expires_at_ms:900};
         let authority=DeviceAuthority::new_enrolled(old.local,old.source,binding.clone(),60,60).unwrap();
         (authority,a,binding)
+    }
+    #[test]
+    fn an_agreement_read_a_moment_ago_is_never_from_the_future(){
+        // A source that stamps its own look, and a clock that ticks at every look.
+        struct Live<'a>(DeviceConsent,&'a std::cell::Cell<u64>);
+        impl DeviceConsentSource for Live<'_>{
+            fn current(&mut self,_:&str)->Option<DeviceConsent>{None}
+            fn current_cpu_time(&mut self,_:&str)->Option<DeviceConsent>{
+                self.1.set(self.1.get()+1);Some(DeviceConsent{checked_at_ms:self.1.get(),..self.0.clone()})
+            }
+        }
+        let c=fixture().0.source.0.unwrap();let id=c.identity.clone();let at=std::cell::Cell::new(100u64);
+        let tick=||{at.set(at.get()+1);at.get()};
+        let before=tick();let mut live=Live(c,&at);let read=live.current_cpu_time("agent").unwrap();
+        assert!(check_consent(&id,"agent",&read,before,20_000).is_none(),"the clock first: refused");
+        for _ in 0..5{assert!(agreed(&mut live,tick,&id,"agent").is_some());}
+        assert!(agreed(&mut live,tick,&id,"other").is_none());
+        at.set(800);assert!(agreed(&mut live,tick,&id,"agent").is_none(),"over");
     }
     #[test]
     fn profiled_device_authority_never_borrows_legacy_permission(){

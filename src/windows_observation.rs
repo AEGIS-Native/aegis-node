@@ -57,7 +57,8 @@ fn completion_is_fresh(b: Sample, o: Observation, wall_ms: u64, mono_ms: u64) ->
 #[cfg(windows)]
 mod native {
     use super::*;
-    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant};
+    use crate::hub_clock::now_ms;
 
     #[repr(C)]
     #[derive(Default)]
@@ -84,7 +85,7 @@ mod native {
         let (mut idle,mut kernel,mut user) = (FileTime::default(),FileTime::default(),FileTime::default());
         if unsafe { GetSystemTimes(&mut idle,&mut kernel,&mut user) } == 0 { return None; }
         if topology()? != (groups,cpus) { return None; }
-        let wall_ms = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_millis()).ok()?;
+        let wall_ms = Some(now_ms()).filter(|t|*t>0)?;
         let after = start.elapsed();
         // The old bound covered only GetSystemTimes, not topology or clock reads.
         if after.checked_sub(before)? > Duration::from_millis(20) { return None; }
@@ -104,7 +105,7 @@ mod native {
         let b = sample(start)?;
         if !safe() { return None; }
         let observation = project(a,b)?;
-        let now = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_millis()).ok()?;
+        let now = now_ms();
         let mono_now = u64::try_from(start.elapsed().as_millis()).ok()?;
         if !completion_is_fresh(b, observation, now, mono_now) { return None; }
         Some(observation)

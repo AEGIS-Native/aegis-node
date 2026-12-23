@@ -19,48 +19,6 @@ pub struct FreshRuntimeRoots{
     pub receipt:PathBuf,
     pub ledger:PathBuf,
 }
-pub fn create_fresh_runtime_roots(parent:&Path)->Option<FreshRuntimeRoots>{
-    let (_parent,volume)=super::windows_snapshot::directory_chain(parent).ok()?;
-    let roots=FreshRuntimeRoots{device:parent.join("device"),receipt:parent.join("receipt"),
-        ledger:parent.join("ledger")};
-    let dirs=[&roots.device,&roots.receipt,&roots.ledger];
-    if dirs.iter().any(|dir|!super::windows_snapshot::absent(dir).unwrap_or(false)){return None;}
-    for dir in dirs{
-        super::windows_acl::create_private_directory(dir).ok()?;
-        let (_verified,actual)=super::windows_snapshot::directory_chain(dir).ok()?;
-        if actual!=volume{return None;}
-    }
-    // Partial failure is preserved; never delete or automatically retry.
-    Some(roots)
-}
-
-
-/// Explicit fresh workspace provisioning. Only new directories are created;
-/// no existing ACL is changed and partial failure is never auto-cleaned.
-pub fn prepare_owner_trial_workspace(root:&Path)->bool{
-    let result=(||{
-        let parent=root.parent()?;
-        let name=root.file_name()?;
-        if name.is_empty()||!matches!(root.components().last(),Some(std::path::Component::Normal(_))){
-            return None;
-        }
-        let (_parents,volume)=super::windows_snapshot::provisioning_parent(parent).ok()?;
-        if !super::windows_snapshot::absent(root).ok()?{return None;}
-        super::windows_acl::create_private_directory(root).ok()?;
-        let (_root,actual)=super::windows_snapshot::directory_chain(root).ok()?;
-        if actual!=volume{return None;}
-        for name in ["data","package","evidence"]{
-            let child=root.join(name);
-            super::windows_acl::create_private_directory(&child).ok()?;
-            let (_child,actual)=super::windows_snapshot::directory_chain(&child).ok()?;
-            if actual!=volume{return None;}
-        }
-        create_fresh_runtime_roots(&root.join("data"))?;
-        Some(())
-    })();
-    result.is_some()
-}
-
 /// Holds validated owner-private roots and the expected Worker image.
 /// This is inspection, not signed package provenance or launch authority.
 pub struct InstallationGuard{
@@ -165,14 +123,6 @@ impl InstallationGuard{
     }
     pub fn open_event_cursor(&self,tag:[u8;32])->Option<EventCursor>{
         EventCursor::acquire(&self.ledger,tag,false).ok()
-    }
-    pub fn first_fixed_turn(&self,id:FixedTurnIdentity<'_>,limits:&FixedTurnLimits,
-        hold:super::ClaimHold,return_key:&str,wire:&mut impl FirstFixedTurnWire,
-        clock:impl FnMut()->u64,safe:impl FnMut()->bool)->FixedTurnResult{
-        // Legacy entry is deliberately disabled forever. Only the
-        // separately validated per-host path can enter the same engine.
-        let _=(id,limits,hold,return_key,wire,clock,safe);
-        FixedTurnResult::Disabled
     }
     /// Trusted native Connect adapter, with fresh authenticated per-node
     /// approval, exact local qualification and protected consent. No global
@@ -373,28 +323,6 @@ pub struct RecoveryInspection{
     pub stopped_leases_pending:usize,
 }
 impl InstallationGuard{
-    /// Run one read-only historical lookup against the original hold under
-    /// the exclusive device lock. No mutation, retry, charge or refund.
-    /// The callback is the trusted native Connect adapter.
-    pub fn with_original_claim<R>(&self,node:&str,agent:&str,
-        read:impl FnOnce(&super::ClaimHold)->R)->Option<R>{
-        if node.is_empty()||agent.is_empty(){return None;}
-        let files=super::windows_snapshot::SnapshotFiles::acquire_private_installer_directory(&self.ledger,false).ok()?;
-        let (window,usage)=files.inspect_recovery(true).ok()?;
-        if window.node_id()!=node||window.leases.values().any(|c|
-            c.active.is_some()||c.scope.agent!=agent||c.scope.node!=node){
-            return None;
-        }
-        // Historical completed candidates remain in the ledger. Only
-        // an unverified return, not an exact positive durable receipt,
-        // prevents recovery of the next original claim.
-        for candidate in super::snapshot::cpu_recovery_candidates(&window,&usage,None).ok()?{
-            if !files.is_closed(&candidate).ok()?{return None;}
-        }
-        let hold=window.pending_claim()?;
-        if hold.agent!=agent||hold.required.ai_tokens!=0||hold.required.compute_units==0{return None;}
-        Some(read(hold))
-    }
     /// Recover only a pending event whose original immutable return key
     /// and verified receipt identify exactly one candidate in this ledger.
     /// A terminal-looking ledger, an unrelated receipt or missing intent
@@ -489,17 +417,6 @@ impl InstallationGuard{
         })();
         result.is_some()
     }
-    /// Explicit local allocation renewal only. Trusted owner host verifies
-    /// fresh consent and sealed node/agent status before calling. Reopen the
-    /// original locked ledger, never initialize or repair on failure.
-    /// No capacity report, lease, launch permission or remote mutation.
-    pub fn renew_original_allocation(&self,node:&str,agent:&str,cpu_us:u64,
-        expires:u64,new_slots:usize,authority_deadline:u64,mut clock:impl FnMut()->u64)->bool{
-        let Ok(mut device)=WindowsCpuDevice::open(&self.ledger)else{return false;};
-        let now=clock();
-        if now==0||now>=authority_deadline||expires<=now{return false;}
-        device.renew_reconciled_allocation(node,agent,now,expires,cpu_us,new_slots,now).is_ok()
-    }
     /// Open (or adopt) the UTC day's window before a unit through the one
     /// shared day rule. One window per day, never more than the agreement's
     /// CPU, never past its end, and only with every earlier result receipted.
@@ -507,6 +424,11 @@ impl InstallationGuard{
         if node.is_empty()||agent.is_empty()||now==0{return None;}
         let mut device=WindowsCpuDevice::open(&self.ledger).ok()?;
         device.open_day_allocation(node,agent,now,until,daily).ok()
+    }
+    /// When the ledger was written last. None: there is none yet, or it cannot be read.
+    pub fn ledger_last_ms(&self)->Option<u64>{
+        let files=super::windows_snapshot::SnapshotFiles::acquire_private_installer_directory(&self.ledger,false).ok()?;
+        files.inspect_recovery(true).ok().map(|(window,_)|window.last_now_ms)
     }
     pub fn inspect_original_recovery(&self,node:&str,agent:&str,now:u64)->Option<RecoveryInspection>{
         if node.is_empty()||agent.is_empty(){return None;}

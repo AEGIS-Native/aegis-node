@@ -199,6 +199,13 @@ impl Stored{
             newest_measured_at_ms:r.newest_measured_at_ms,expires_at_ms:r.expires_at_ms,qualification_sha256:self.sha256.clone()}
     }
     pub fn record(&self)->&Record{&self.record}
+    /// The measurement is written in this computer's own time, and the hash stays the one of what was written. A host
+    /// that lives in another clock's time reads its times in that clock.
+    pub fn in_the_time_of(mut self,clock:impl Fn(u64)->u64)->Self{
+        let r=&mut self.record;
+        for t in [&mut r.oldest_measured_at_ms,&mut r.newest_measured_at_ms,&mut r.expires_at_ms]{*t=clock(*t);}
+        self
+    }
     /// The computer's own check. A lower age on the Hub reaches stored records.
     fn local(&self,now:u64,hub_max_age_ms:Option<u64>)->Result<u64,Blocked>{
         let r=&self.record;
@@ -306,6 +313,15 @@ mod tests{
     }
     fn permission()->JobPermission{JobPermission{build_manifest_sha256:"a".repeat(64),allowed:true,reason:HubReason::None,
         policy_seq:Some(1),qualification_max_age_ms:Some(10_000),checked_at_ms:1}}
+    #[test]fn a_computer_whose_clock_is_ahead_can_use_its_measurement_at_once(){
+        // Measured 1000..1004 by its own clock, which is 900 ahead of the Hub's; now it is 110 there.
+        let s=stored(&reports(|_,_|{}));let sha=s.health().qualification_sha256;
+        assert_eq!(may_run(Some(&s),Some(&permission()),100,110),Err(Blocked::Expired),"in two clocks");
+        let s=s.in_the_time_of(|t|t-900);
+        assert!(may_run(Some(&s),Some(&permission()),100,110).is_ok());
+        let h=s.health();assert_eq!((h.oldest_measured_at_ms,h.newest_measured_at_ms,h.expires_at_ms),(100,104,10_100));
+        assert_eq!(h.qualification_sha256,sha,"still the same record");
+    }
     #[test]fn a_good_measurement_gives_the_existing_reservation_formula(){
         let r=derive(&reports(|_,_|{}),&here(),2000,10_000,d).unwrap();
         assert_eq!((r.result,r.reason),(Verdict::PASS,Reason::None));

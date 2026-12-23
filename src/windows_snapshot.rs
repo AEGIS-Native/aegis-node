@@ -111,11 +111,6 @@ fn read_bytes(f:&mut File)->Result<Vec<u8>>{
 pub(super) fn directory_chain(path:&Path)->Result<(Vec<File>,u32)>{
     directory_chain_inner(path,true)
 }
-/// Only for provisioning a new protected child, not for opening data.
-/// Still pin the full non-reparse, fixed local NTFS ancestor chain.
-pub(super) fn provisioning_parent(path:&Path)->Result<(Vec<File>,u32)>{
-    directory_chain_inner(path,false)
-}
 fn directory_chain_inner(path:&Path,private_root:bool)->Result<(Vec<File>,u32)>{
     if !path.is_absolute(){return Err(StoreError::UntrustedDirectory);}
     let mut components=path.components();

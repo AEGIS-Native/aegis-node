@@ -30,7 +30,25 @@ mod windows_loopback;
 #[cfg(any(windows,test))]
 mod windows_browser;
 #[cfg(any(windows,test))]
+mod windows_cancel;
+#[cfg(any(windows,test))]
+pub mod windows_connect;
+#[cfg(any(windows,test))]
 mod windows_https;
+#[cfg(any(windows,test))]
+mod windows_origin;
+#[cfg(windows)]
+mod windows_stream_signal;
+#[cfg(any(windows,test))]
+pub mod windows_run;
+#[cfg(windows)]
+pub mod windows_host;
+#[cfg(windows)]
+mod windows_owner_consent;
+#[cfg(windows)]
+mod windows_qualification;
+#[cfg(any(windows,test))]
+mod windows_event_turn;
 
 #[cfg(unix)]
 pub mod personal_cpu;
