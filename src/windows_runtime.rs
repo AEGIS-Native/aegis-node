@@ -146,7 +146,7 @@ impl InstallationGuard{
         mut clock:impl FnMut()->u64,mut safe:impl FnMut()->bool,
         mut mark:impl FnMut(Mark)->bool,owner_active:&mut dyn FnMut(u64)->bool)->super::snapshot::Result<FixedTurnResult>{
         use crate::{Attempt,Scope,Budget,worker_contract::CpuProgress};
-        use super::claim_step::{claim_step,ClaimStep};
+        use super::claim_step::{claim_step,look,ClaimStep};
         use crate::admission::{ProfiledBudget,ProfiledResources,Resources,Observation,Availability,AdmissionGrant,CPU_TIME_US_V1};
         let deny=||StoreError::RecoveryRequired;
         let not_begun=|why:String|Ok(Self::not_begun(why));
@@ -192,7 +192,7 @@ impl InstallationGuard{
         struct Way<'a,W,C,S,M>{d:&'a mut WindowsCpuDevice,wire:&'a mut W,clock:&'a mut C,safe:&'a mut S,mark:&'a mut M,why:String}
         let mut way=Way{d:&mut d,wire:&mut *wire,clock:&mut clock,safe:&mut safe,mark:&mut mark,why:String::new()};
         let step=claim_step(&mut way,
-            |w|{let at=(w.clock)();let good=at<authority&&observed.valid_at(at)&&(w.safe)();if !good{w.why=crate::stage::last();}good},
+            |w|{let good=look(&mut *w.clock,&mut *w.safe,|t|t<authority&&observed.valid_at(t));if !good{w.why=crate::stage::last();}good},
             |w,m|{let written=(w.mark)(m);if !written{crate::stage::at("turn.mark");}written},
             |w|{crate::stage::at("turn.claim");w.wire.claim_once(&hold).inspect_err(|_|w.why=crate::stage::last())},
             |w|{let at=(w.clock)();let written=w.d.release_proven_unstarted_claim(&hold.key,at).is_ok();if !written{crate::stage::at("turn.release");}written});

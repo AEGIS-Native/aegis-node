@@ -26,6 +26,12 @@ pub enum ClaimStep{
     /// Something could not be written, or the answer is unknown: left as it is for reconciliation.
     Open,
 }
+/// One look at what allows the claim. `safe` reads the consent and the power and takes its own time, so what ends by the
+/// clock has to hold before it and after it.
+pub(crate) fn look(mut clock:impl FnMut()->u64,safe:impl FnOnce()->bool,holds:impl Fn(u64)->bool)->bool{
+    let at=clock();
+    holds(at)&&safe()&&{let end=clock();end>=at&&holds(end)}
+}
 /// `good`, `mark` and `release` answer true only for what is so, or is written.
 pub(crate) fn claim_step<S>(s:&mut S,mut good:impl FnMut(&mut S)->bool,mut mark:impl FnMut(&mut S,Mark)->bool,
     send:impl FnOnce(&mut S)->Result<(),ClaimFailure>,mut release:impl FnMut(&mut S)->bool)->ClaimStep{
@@ -54,6 +60,26 @@ mod tests{
                 if w.answer!=Err(ClaimFailure::NotSent){w.sent+=1;w.log.push("send");}w.answer},
             |w|{w.log.push("release");if w.fails.contains("release"){return false;}w.held=false;true});
         (end,w)
+    }
+    #[test]fn a_look_holds_at_its_end_too(){
+        use std::cell::Cell;
+        // (the look begins, safe() takes, its answer) with a sample that holds before 3000
+        for (begin,takes,safe,good) in [(2_998u64,1u64,true,true),(2_998,2,true,false),(2_998,3,true,false),(3_000,0,true,false),(2_000,5,false,false),(2_000,0,true,true)]{
+            let now=Cell::new(begin);let asked=Cell::new(false);
+            assert_eq!(look(||now.get(),||{asked.set(true);now.set(now.get()+takes);safe},|t|t<3_000),good,"{begin} {takes} {safe}");
+            assert_eq!(asked.get(),begin<3_000,"what is over is not asked for");
+        }
+        let mut times=[2_000u64,1_999].into_iter();
+        assert!(!look(||times.next().unwrap(),||true,|t|t<3_000),"a clock that went back proves nothing");
+        // The whole way: the mark ends at 2998, the second look needs 3 ms.
+        for (takes,end) in [(1u64,ClaimStep::Claimed),(3,ClaimStep::NotBegun)]{
+            struct T{now:u64,looks:u32,sent:u32,marked:bool,held:bool}
+            let mut t=T{now:2_100,looks:0,sent:0,marked:false,held:true};
+            let got=claim_step(&mut t,|t|{t.looks+=1;let now=Cell::new(t.now);let took=if t.looks==2{takes}else{0};
+                    let good=look(||now.get(),||{now.set(now.get()+took);true},|t|t<3_000);t.now=now.get();good},
+                |t,m|{t.marked=m==Mark::Begin;if t.marked{t.now=2_998;}true},|t|{t.sent+=1;Ok(())},|t|{t.held=false;true});
+            assert_eq!((got,t.sent,t.marked,t.held),if end==ClaimStep::Claimed{(end,1,true,true)}else{(end,0,false,false)});
+        }
     }
     #[test]fn every_way_from_the_hold_to_the_claim(){
         use ClaimFailure::*;
