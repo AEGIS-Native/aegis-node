@@ -98,7 +98,10 @@ pub trait FirstFixedTurnWire{
 pub enum FixedTurnResult{Disabled,SubmittedForReview,Interrupted,ReconcileRequired,
     /// The Hub answered the claim with a clear no. Nothing was leased, nothing
     /// ran, and the hold is released.
-    Refused}
+    Refused,
+    /// It ended before the claim was sent, and the ledger holds nothing for it. The step before says why
+    /// (`stage`, behind NOT_BEGUN). Its message is to be read again.
+    NotBegun}
 /// How a claim ended when it did not succeed. Only an answered refusal proves
 /// that no lease exists; silence, a cut or a server error prove nothing.
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
@@ -144,8 +147,8 @@ impl InstallationGuard{
         use crate::{Attempt,Scope,Budget,worker_contract::CpuProgress};
         use crate::admission::{ProfiledBudget,ProfiledResources,Resources,Observation,Availability,AdmissionGrant,CPU_TIME_US_V1};
         let deny=||StoreError::RecoveryRequired;
-        // Said only before the claim is sent and with nothing held: the job was not begun, and why.
-        let not_begun=||{crate::stage::at(&format!("{} {}",crate::stage::NOT_BEGUN,crate::stage::last()));StoreError::RecoveryRequired};
+        // Said only before the claim is sent and when nothing is held any more.
+        let not_begun=|why:String|{crate::stage::at(&format!("{} {why}",crate::stage::NOT_BEGUN));Ok(FixedTurnResult::NotBegun)};
         let required=hold.required;
         let valid_key=|k:&str|(8..=80).contains(&k.len())&&k.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'));
         if id.node.is_empty()||id.agent!=hold.agent||id.epoch==0||id.handle.is_empty()||
@@ -170,24 +173,24 @@ impl InstallationGuard{
         crate::stage::at("turn.idle_sample");
         // The next job right after one: wait the short moment the ledger asks
         // for instead of offering a sample it must refuse.
-        while clock()<d.sample_from_ms(){if !safe(){return Err(not_begun());}std::thread::sleep(std::time::Duration::from_millis(50));}
-        let observed=crate::windows_observation::observe(&mut safe).ok_or_else(not_begun)?;
+        while clock()<d.sample_from_ms(){if !safe(){return not_begun(crate::stage::last());}std::thread::sleep(std::time::Duration::from_millis(50));}
+        let Some(observed)=crate::windows_observation::observe(&mut safe)else{return not_begun(crate::stage::last());};
         let at=clock();
-        if at>=authority||!observed.valid_at(at)||q.stop_at(cpu,at).is_none()||!safe(){return Err(not_begun());}
+        if at>=authority||!observed.valid_at(at)||q.stop_at(cpu,at).is_none()||!safe(){return not_begun(crate::stage::last());}
         // One more lease slot for this unit when the table is full; slots are
         // never deleted and the snapshot size limit stays the guard.
         crate::stage::at("turn.lease_slot");d.ensure_cpu_lease_slot(cpu,at)?;
         crate::stage::at("turn.hold");
         if let Err(e)=d.hold_claim(hold.clone(),p(required),p(owner),resources(observed),enforced(observed),at){
             // The ledger itself said no, for example because the computer is busy, and it was written: nothing is held.
-            return Err(if matches!(e,StoreError::Device(_))&&!d.claim_held(){not_begun()}else{e});
+            return if matches!(e,StoreError::Device(_))&&!d.claim_held(){not_begun(crate::stage::last())}else{Err(e)};
         }
         let at=clock();
         // No first mutation on stale sample or after local stop. Nothing was sent for this hold yet, so it goes back;
         // when that can not be written it stays for explicit reconciliation.
         if at>=authority||!observed.valid_at(at)||!safe(){
-            let why=not_begun();d.release_proven_unstarted_claim(&hold.key,clock()).inspect_err(|_|crate::stage::at("turn.hold"))?;
-            return Err(why);
+            let why=crate::stage::last();d.release_proven_unstarted_claim(&hold.key,clock())?;
+            return not_begun(why);
         }
         crate::stage::at("turn.claim");match wire.claim_once(&hold){
             Ok(())=>{},

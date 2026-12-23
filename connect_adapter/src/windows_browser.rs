@@ -630,6 +630,11 @@ mod native{
                                 installation.lease_given_back(&l,clock()));
                             eprintln!("stage {}",if back{"given_back"}else{"not_given_back"});
                             end.set(End::Over);EventDisposition::Confirmed},
+                        // Known here and now, so it is written here and now: later the ledger could only guess from an earlier
+                        // lease of the same mission. When it can not be written, the message stays begun and is judged later.
+                        Ok(Turn::Ran(FixedTurnResult::NotBegun))=>{
+                            if !cursor.borrow_mut().abandon(){aegis_node_core::stage::at("event.abandon");}
+                            EventDisposition::ReconcileRequired},
                         Ok(Turn::NotForThisDevice)=>{end.set(End::Skip);EventDisposition::Confirmed},
                         Ok(Turn::NoRoomToday{retry_at_ms})=>{full.set(Some(retry_at_ms));EventDisposition::ReconcileRequired},
                         _=>EventDisposition::ReconcileRequired,
