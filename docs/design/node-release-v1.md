@@ -1,6 +1,6 @@
 # Node release and auto-update, v1 (every platform)
 
-Founder 3484, decision 48240. Linux (FORGE) builds it first; Windows and Android (REX) use the same manifest and the same rules. A store build of Android updates through the store and skips this.
+Founder 3484, decision 48240. Linux built it first; Windows and Android use the same manifest and the same rules. A store build of Android updates through the store and skips this.
 
 NR-MANIFEST: One signed file names the newest build of a platform. A node accepts it only when the signature fits a public key built into the node, its number is higher than the last one accepted, and it has not expired.
 NR-UPDATE: The node loads a new build in the background, checks size and SHA-256 before anything of it is opened, and switches only when no unit runs. The build before it stays on the disk.
@@ -30,7 +30,7 @@ The rules live in one crate without clock, network or files: `node_release`. Lin
 1. Ask at start and every 6 hours, spread by chance over one hour. No answer changes nothing.
 2. Check the signature against the keys in the program. There are two: the primary signs every release, the reserve only replaces a primary that was lost or stolen. The first file signed by the reserve retires the primary on that node for good. It is accepted whatever its number, because a thief may have used up the numbers. The build it brings carries a new primary and a new reserve. `seq` must be higher than the stored one, or equal with the same bytes.
 3. Same build, a stopped build, or a build this computer already went back from: do nothing.
-4. Share: the first 4 bytes of SHA-256(node_id, "/", build_manifest_sha256) modulo 100 must be below `share_percent`. Without a node_id: 100 percent only. An update the owner asks for skips the share and the switch, not the rest.
+4. Share: the first 4 bytes of SHA-256(node_id, "/", build_manifest_sha256) modulo 100 must be below `share_percent`. Without a node_id: 100 percent only. Windows takes its device slot instead, 32 random bytes of the installation. An update the owner asks for skips the share and the switch, not the rest.
 5. Load into a new private folder. Stop at `bytes`. Compare size and SHA-256. Only then unpack. A path outside the folder, a link or a special file refuses the archive.
 6. Compare every unpacked file with the package manifest; its hash must be `build_manifest_sha256`.
 7. Wait until no unit runs and no result waits to be sent. Take the node's lock. Write "trying BUILD, before it OLD". Move the link in one step.
