@@ -275,6 +275,7 @@ impl WindowsCpuDevice{
         self.settle_after_job(&a,result,start,deadline,finished)
     }
     // Exact external reconciliation only. No implicit release at expiry.
+    pub(super) fn claim_held(&self)->bool{self.window.pending_claim().is_some()}
     pub(super) fn release_proven_unstarted_claim(&mut self,key:&str,now:u64)->Result<()>{
         self.ready()?;let r=self.window.release_proven_unstarted_claim(key,now);self.commit(r)
     }

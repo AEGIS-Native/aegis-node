@@ -144,6 +144,8 @@ impl InstallationGuard{
         use crate::{Attempt,Scope,Budget,worker_contract::CpuProgress};
         use crate::admission::{ProfiledBudget,ProfiledResources,Resources,Observation,Availability,AdmissionGrant,CPU_TIME_US_V1};
         let deny=||StoreError::RecoveryRequired;
+        // Said only before the claim is sent and with nothing held: the job was not begun, and why.
+        let not_begun=||{crate::stage::at(&format!("{} {}",crate::stage::NOT_BEGUN,crate::stage::last()));StoreError::RecoveryRequired};
         let required=hold.required;
         let valid_key=|k:&str|(8..=80).contains(&k.len())&&k.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'));
         if id.node.is_empty()||id.agent!=hold.agent||id.epoch==0||id.handle.is_empty()||
@@ -168,18 +170,25 @@ impl InstallationGuard{
         crate::stage::at("turn.idle_sample");
         // The next job right after one: wait the short moment the ledger asks
         // for instead of offering a sample it must refuse.
-        while clock()<d.sample_from_ms(){if !safe(){return Err(deny());}std::thread::sleep(std::time::Duration::from_millis(50));}
-        let observed=crate::windows_observation::observe(&mut safe).ok_or_else(deny)?;
+        while clock()<d.sample_from_ms(){if !safe(){return Err(not_begun());}std::thread::sleep(std::time::Duration::from_millis(50));}
+        let observed=crate::windows_observation::observe(&mut safe).ok_or_else(not_begun)?;
         let at=clock();
-        if at>=authority||!observed.valid_at(at)||q.stop_at(cpu,at).is_none()||!safe(){return Err(deny());}
+        if at>=authority||!observed.valid_at(at)||q.stop_at(cpu,at).is_none()||!safe(){return Err(not_begun());}
         // One more lease slot for this unit when the table is full; slots are
         // never deleted and the snapshot size limit stays the guard.
         crate::stage::at("turn.lease_slot");d.ensure_cpu_lease_slot(cpu,at)?;
-        crate::stage::at("turn.hold");d.hold_claim(hold.clone(),p(required),p(owner),resources(observed),enforced(observed),at)?;
+        crate::stage::at("turn.hold");
+        if let Err(e)=d.hold_claim(hold.clone(),p(required),p(owner),resources(observed),enforced(observed),at){
+            // The ledger itself said no, for example because the computer is busy, and it was written: nothing is held.
+            return Err(if matches!(e,StoreError::Device(_))&&!d.claim_held(){not_begun()}else{e});
+        }
         let at=clock();
-        // No first mutation on stale sample or after local stop. The original
-        // hold remains for explicit reconciliation; no automatic retry.
-        if at>=authority||!observed.valid_at(at)||!safe(){return Err(deny());}
+        // No first mutation on stale sample or after local stop. Nothing was sent for this hold yet, so it goes back;
+        // when that can not be written it stays for explicit reconciliation.
+        if at>=authority||!observed.valid_at(at)||!safe(){
+            let why=not_begun();d.release_proven_unstarted_claim(&hold.key,clock()).inspect_err(|_|crate::stage::at("turn.hold"))?;
+            return Err(why);
+        }
         crate::stage::at("turn.claim");match wire.claim_once(&hold){
             Ok(())=>{},
             Err(ClaimFailure::Refused)=>{
