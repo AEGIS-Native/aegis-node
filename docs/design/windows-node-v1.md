@@ -29,6 +29,7 @@ WN-MEASURE: This computer measures itself five times in a row in the background 
 ## Shell (slice 4)
 
 WN-SHELL: One window and one icon beside the clock; every state has one plain sentence, no word from the machine room, no terminal, no administrator. It decides nothing: it starts the host and shows what the host says. Refuses: a code it does not know becomes "uncertain", never "connected". Files: `platform/windows/desktop/`. Target: 0 typed codes, 0 terminal steps. Known: not signed (Founder 3440), so Windows asks once whether to run it. Open: seen by a person on a home PC.
+WN-REMOVE: Remove takes everything away that the app put on this PC. On a PC that is connected, or where a connection was begun, it says first that the key and the records go too and that an unsent result is lost; then it names the one step left, removing the PC on the Hub. Refuses: a delete without that yes, a file or a link that is not the app's, and a folder others can use; everything is checked before anything changes, so a refusal leaves the installation whole; each file is deleted through the open handle that was checked. An interrupted Remove goes on where it stopped. Files: `platform/windows/desktop/Node.cs`, `Desktop.cs`. Target: 0 files left. Known: the app does not bring itself up to date; a new version is installed after a Remove.
 
 ## Order
 

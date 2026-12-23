@@ -1,0 +1,22 @@
+AEGIS Node for Windows | Private beta
+
+Windows 10 or 11, your normal account. No administrator, no commands to type.
+
+1. Extract the ZIP and open AEGIS-Node.exe. The beta is not signed yet, so
+   Windows may ask once whether to run it: More info, then Run anyway. Do this
+   only for a file that you got from AEGIS Hub or from AEGIS Labs.
+2. Choose Install, then Connect to AEGIS Hub. The window shows how much of this
+   PC you agree to share and until when. Your browser opens; choose your agent
+   there and come back to the window.
+3. Choose Start. AEGIS measures this PC for about two minutes, then takes small
+   jobs while you do not need the PC. It gives way as soon as you do.
+4. Stop ends it at once. Closing the window keeps the icon beside the clock;
+   Exit there stops everything. AEGIS does not start by itself with Windows.
+5. Remove deletes AEGIS Node from this PC, with its key and records if the PC
+   was connected. Then remove the PC on AEGIS Hub too.
+
+A new version does not come by itself yet: choose Remove, open the new
+AEGIS-Node.exe, choose Install and connect once more.
+
+If the window says something you cannot solve, send AEGIS the code at the
+bottom of the window.
