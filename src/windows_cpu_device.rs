@@ -486,10 +486,10 @@ mod tests{
         assert_eq!(d.usage_evidence(&c).unwrap().used_cpu_us(),7);
         let mut other=c.clone();other.artifact_sha256=[2;32];assert!(d.usage_evidence(&other).is_err());
         let p=signed(&c,7,104);
-        // another CPU figure, another node or an old signature is not returned
+        // another CPU figure, another node, or a time the Hub's clock cannot have is not returned
         assert!(d.stage_fixed_return(&b,&g,origin,handle,key,&signed(&c,8,104),104,30).is_err());
         assert!(d.stage_fixed_return(&b,&g,origin,handle,key,&super::super::return_journal::NodeExecutionProof{node_id:"other".into(),..signed(&c,7,104)},104,30).is_err());
-        assert!(d.stage_fixed_return(&b,&g,origin,handle,key,&signed(&c,7,105),104,30).is_err());
+        assert!(d.stage_fixed_return(&b,&g,origin,handle,key,&signed(&c,7,104+crate::hub_binding::HUB_CLOCK_AHEAD_MS+1),104,30).is_err());
         g.allowed=false;
         assert!(d.stage_fixed_return(&b,&g,origin,handle,key,&p,104,30).is_err());
         g.allowed=true;

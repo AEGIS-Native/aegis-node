@@ -87,6 +87,17 @@ pub(super) fn publish_new(from:&Path,to:&Path)->Result<()>{
     }
     Ok(())
 }
+/// What a cut left beside its place: written, never moved there, so never
+/// published. Only under the lock of its owner and only when the caller has
+/// checked that nothing depends on it. A name that is not a plain private file
+/// of ours is left alone and refused.
+fn clear_unpublished(next:&Path,volume:u32)->Result<()>{
+    if absent(next)?{return Ok(());}
+    drop(file(next,false,true,volume)?);
+    fs::remove_file(next)?;
+    if !absent(next)?{return Err(StoreError::RecoveryRequired);}
+    Ok(())
+}
 fn read_bytes(f:&mut File)->Result<Vec<u8>>{
     let mut bytes=Vec::new();
     f.take((MAX_BYTES+1) as u64).read_to_end(&mut bytes)?;
@@ -196,7 +207,11 @@ pub(super) fn pin_qualification(qualification:&Path,count:impl Fn(&[u8])->Option
     Ok(PinnedQualification{_directories:chains,_files:pins,record,reports})
 }
 /// Exclusive lifetime lock via a non-sharing handle to the permanent marker.
-/// No fallback to device.next, no auto-deletion or reset after ambiguity.
+/// No fallback to device.next and no reset. A cut may leave files that were
+/// written and never published; they are cleared here, under the lock, when the
+/// published ledger is whole (the Unix store does the same). Whoever publishes
+/// does so before it acts, so the older state still says what is open and the
+/// rule of the lease ends it.
 /// Caller must retain this guard until reconciliation is complete.
 pub(super) struct SnapshotFiles {
     dir:PathBuf,_directories:Vec<File>,_lock:File,volume:u32,
@@ -222,7 +237,16 @@ impl SnapshotFiles {
             if !absent(&state)?||!absent(&next)?{return Err(StoreError::Exists);}
         } else {
             if absent(&state)?{return Err(StoreError::Missing);}
-            if !absent(&next)?{return Err(StoreError::RecoveryRequired);}
+            let mut left=Vec::new();
+            if !absent(&next)?{left.push(next.clone());}
+            for entry in fs::read_dir(dir)?{
+                let name=entry?.file_name();let Some(name)=name.to_str() else{continue;};
+                if name.ends_with(".next")&&(name.starts_with("return-")||name.starts_with("cpu-window-")){left.push(dir.join(name));}
+            }
+            if !left.is_empty(){
+                snapshot::decode(&read_bytes(&mut file(&state,false,false,volume)?)?)?;
+                for p in left{clear_unpublished(&p,volume)?;}
+            }
         }
         Ok(Self{dir:dir.to_owned(),_directories:directories,_lock:lock,volume,
             published:!fresh,loaded:false,poisoned:false})
@@ -481,9 +505,10 @@ impl EventCursor{
             cursor._lock.sync_all()?;
             cursor.write(0,0,false)?;
         }else{
-            if !absent(&next)?||absent(&state)?{return Err(StoreError::RecoveryRequired);}
+            if absent(&state)?{return Err(StoreError::RecoveryRequired);}
             let mut f=file(&state,false,false,volume)?;
-            let (after,pending)=Self::decode(&read_bytes(&mut f)?,tag)?;
+            let (after,pending)=Self::decode(&read_bytes(&mut f)?,tag)?;drop(f);
+            clear_unpublished(&next,volume)?;
             cursor.after=after;cursor.pending=pending;
         }
         Ok(cursor)
@@ -588,7 +613,15 @@ mod tests{
         assert!(c.begin(6));assert!(!c.skip(5,7)&&!c.skip(6,7));assert!(c.confirm(5,6));
         drop(c);
         fs::write(temp.0.join("event.next"),b"interrupted").unwrap();
+        // A cut before the move: the published cursor counts, the other is cleared.
+        let mut c=EventCursor::acquire(&temp.0,tag,false).unwrap();
+        assert_eq!(c.confirmed(),Some(6));assert!(!temp.0.join("event.next").exists());
+        assert!(c.begin(7));drop(c);
+        // Without a whole cursor nothing is cleared and nothing is guessed.
+        fs::write(temp.0.join("event.next"),b"interrupted").unwrap();
+        fs::write(temp.0.join("event.state"),b"torn").unwrap();
         assert!(EventCursor::acquire(&temp.0,tag,false).is_err());
+        assert!(temp.0.join("event.next").exists());
     }
     fn window()->DeviceWindow{
         DeviceWindow::new("node".into(),Budget{compute_units:100,ai_tokens:0},100,1000,10).unwrap()
@@ -613,8 +646,26 @@ mod tests{
         let mut s=SnapshotFiles::acquire_private_installer_directory(&t.0,true).unwrap();
         s.persist(&window(),true,&BTreeMap::new()).unwrap();drop(s);
         fs::write(t.0.join("device.next"),b"unfinished").unwrap();
-        assert!(matches!(SnapshotFiles::acquire_private_installer_directory(&t.0,false),Err(StoreError::RecoveryRequired)));
+        // A torn ledger: the file beside it is not touched, nothing starts.
+        let whole=fs::read(t.0.join("device.state")).unwrap();
+        fs::write(t.0.join("device.state"),b"torn").unwrap();
+        assert!(SnapshotFiles::acquire_private_installer_directory(&t.0,false).is_err());
         assert!(t.0.join("device.next").exists());
+        fs::write(t.0.join("device.state"),&whole).unwrap();
+        // A whole one: what was never published goes, all three kinds; the rest stays.
+        for n in ["return-a.next","return-a.receipt.next","cpu-window-1-2.state.next"]{fs::write(t.0.join(n),b"cut").unwrap();}
+        for n in ["return-a","event.next"]{fs::write(t.0.join(n),b"kept").unwrap();}
+        let mut s=SnapshotFiles::acquire_private_installer_directory(&t.0,false).unwrap();
+        for n in ["device.next","return-a.next","return-a.receipt.next","cpu-window-1-2.state.next"]{assert!(!t.0.join(n).exists(),"{n}");}
+        for n in ["return-a","event.next"]{assert!(t.0.join(n).exists(),"{n}");}
+        assert_eq!(fs::read(t.0.join("device.state")).unwrap(),whole);
+        let (w,usage)=s.load(true).unwrap();s.persist(&w,true,&usage).unwrap();
+        s.publish_return_record("return-b",b"one").unwrap();drop(s);
+        // The same record again after a cut before its move.
+        fs::write(t.0.join("return-c.next"),b"on").unwrap();
+        let s=SnapshotFiles::acquire_private_installer_directory(&t.0,false).unwrap();
+        s.publish_return_record("return-c",b"one").unwrap();drop(s);
+        fs::write(t.0.join("device.next"),b"unfinished").unwrap();
         fs::remove_file(t.0.join("device.state")).unwrap();
         assert!(matches!(SnapshotFiles::acquire_private_installer_directory(&t.0,false),Err(StoreError::Missing)));
         assert!(matches!(SnapshotFiles::acquire_private_installer_directory(&t.0,true),Err(StoreError::Exists)));

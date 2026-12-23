@@ -32,11 +32,20 @@ impl SelectionRoot{
         let dir=receipt.join(POLICY_DIR);
         if absent(&dir)?{
             if !initialize{return Err(StoreError::RecoveryRequired);}
-            // No retries, no repair of a partly created policy root.
             super::windows_acl::create_private_directory(&dir)?;
             let (_chain,actual)=directory_chain(&dir)?;
             if actual!=volume{return Err(StoreError::UntrustedDirectory);}
             let mut f=file(&dir.join(IDENTITY),true,true,volume)?;
+            f.write_all(tag)?;f.sync_all()?;drop(f);
+            let f=file(&dir.join(CONTROL),true,true,volume)?;
+            f.sync_all()?;drop(f);
+        }else if initialize&&absent(&dir.join(CONTROL))?{
+            // The control file is made last: without it the first start was cut
+            // before any agreement could exist. Only the tag may stand here.
+            for entry in std::fs::read_dir(&dir)?{if entry?.file_name()!=IDENTITY{return Err(StoreError::RecoveryRequired);}}
+            let p=dir.join(IDENTITY);
+            if !absent(&p)?{drop(file(&p,false,true,volume)?);std::fs::remove_file(&p)?;}
+            let mut f=file(&p,true,true,volume)?;
             f.write_all(tag)?;f.sync_all()?;drop(f);
             let f=file(&dir.join(CONTROL),true,true,volume)?;
             f.sync_all()?;drop(f);
@@ -65,6 +74,17 @@ impl SelectionRoot{
         if count!=largest{return Err(StoreError::RecoveryRequired);}
         Ok(largest)
     }
+    /// The newest generation with a sealed record. One that was cut before that
+    /// is no grant and can not become one: a generation is only ever written
+    /// into an empty folder, under the control lock held here.
+    fn latest_whole(&self,mut n:u64)->Result<u64>{
+        while n>0{
+            directory_chain(&self.path(n))?;
+            if !absent(&self.path(n).join("enrollment.sealed"))?{break;}
+            n-=1;
+        }
+        Ok(n)
+    }
     fn generation(&self,n:u64)->Result<ConsentRoot>{
         if n==0{return Err(StoreError::RecoveryRequired);}
         let path=self.path(n);let (chain,volume)=directory_chain(&path)?;
@@ -80,8 +100,9 @@ pub fn create_installation_consent(receipt:&Path,tag:&[u8;32],record:&[u8],
     reauthorize:bool)->Result<()>{
     let root=SelectionRoot::open(receipt,tag,!reauthorize)?;
     let n=root.latest()?;
-    let prior=if reauthorize{
-        let prior=root.generation(n)?;
+    let whole=root.latest_whole(n)?;
+    let prior=if reauthorize&&whole!=0{
+        let prior=root.generation(whole)?;
         if prior.stop_clear(){return Err(StoreError::RecoveryRequired);}
         // A durable stop must exist, not merely a failed read.
         let _stop=pin_read_only_file(&prior.dir.join(STOP),prior.volume)?;
@@ -89,7 +110,7 @@ pub fn create_installation_consent(receipt:&Path,tag:&[u8;32],record:&[u8],
         let _record=vault.read_existing()?;
         Some((prior,vault,_stop))
     }else{
-        if n!=0{return Err(StoreError::Exists);}None
+        if whole!=0{return Err(StoreError::Exists);}None
     };
     let next=n.checked_add(1).ok_or(StoreError::Corrupt)?;
     let path=root.path(next);
@@ -194,7 +215,7 @@ mod tests{
         stop_installation_consent(&dir,&tag).unwrap();assert!(!guard.stop_clear());drop(guard);
         std::fs::remove_dir_all(&dir).unwrap();
     }
-    #[test]fn incomplete_newest_generation_never_falls_back(){
+    #[test]fn incomplete_newest_generation_never_falls_back_and_never_blocks(){
         let dir=std::env::temp_dir().join(format!("aegis-owner-incomplete-{}",std::process::id()));
         super::super::windows_acl::create_test_directory(&dir,false);
         let tag=[45;32];
@@ -205,9 +226,39 @@ mod tests{
         drop(root);
         assert!(read_installation_consent(&dir,&tag,|_|Some(())).is_err());
         assert!(create_installation_consent(&dir,&tag,b"retry",false).is_err());
-        assert!(create_installation_consent(&dir,&tag,b"repair",true).is_err());
+        // What the host does at the next Start: stop what is there, agree anew.
         stop_installation_consent(&dir,&tag).unwrap();
-        assert!(create_installation_consent(&dir,&tag,b"repair",true).is_err());
+        create_installation_consent(&dir,&tag,b"third",true).unwrap();
+        let (guard,value)=read_installation_consent(&dir,&tag,|v|Some(v.to_vec())).unwrap();
+        assert_eq!(value,b"third");drop(guard);
+        assert!(dir.join(POLICY_DIR).join(format!("{GEN_PREFIX}{:020}",3)).is_dir(),"the cut number is not used again");
+        // The last whole one still counts: not stopped, no new one, also over a cut one.
+        let root=SelectionRoot::open(&dir,&tag,false).unwrap();
+        super::super::windows_acl::create_private_directory(&root.path(4)).unwrap();drop(root);
+        assert!(create_installation_consent(&dir,&tag,b"early",true).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]fn a_first_start_that_was_cut_can_be_repeated(){
+        let dir=std::env::temp_dir().join(format!("aegis-owner-first-{}",std::process::id()));
+        super::super::windows_acl::create_test_directory(&dir,false);
+        let tag=[46;32];let policy=dir.join(POLICY_DIR);
+        super::super::windows_acl::create_private_directory(&policy).unwrap();
+        std::fs::write(policy.join(IDENTITY),b"torn").unwrap();
+        assert!(stop_installation_consent(&dir,&tag).is_err());
+        create_installation_consent(&dir,&tag,b"first",false).unwrap();
+        stop_installation_consent(&dir,&tag).unwrap();
+        // Something unknown in it: hands off.
+        std::fs::remove_file(policy.join(CONTROL)).unwrap();
+        assert!(create_installation_consent(&dir,&tag,b"again",false).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+        // A first generation cut before its record: the first start again.
+        super::super::windows_acl::create_test_directory(&dir,false);
+        create_installation_consent(&dir,&tag,b"x",false).unwrap();
+        std::fs::remove_file(policy.join(format!("{GEN_PREFIX}{:020}",1)).join("enrollment.sealed")).unwrap();
+        assert!(read_installation_consent(&dir,&tag,|_|Some(())).is_err());
+        stop_installation_consent(&dir,&tag).unwrap();
+        create_installation_consent(&dir,&tag,b"second",true).unwrap();
+        assert!(read_installation_consent(&dir,&tag,|_|Some(())).is_ok());
         std::fs::remove_dir_all(&dir).unwrap();
     }
     #[test]fn permanent_stop_denies_reopen_without_touching_enrollment(){
