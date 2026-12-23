@@ -126,13 +126,12 @@ mod windows{
             aegis_node_core::stage::at("consent");
             match self.host.follow_hub(){
                 Ok(())=>{},Err(HostError::ClockWrong)=>return run_contract::Consent::ClockWrong,
-                Err(_) if removed()=>return run_contract::Consent::Removed,
-                Err(_) if run_contract::says_no(&aegis_node_core::stage::last())=>return run_contract::Consent::Refused,
-                Err(_)=>return run_contract::Consent::HubUnreachable,
+                Err(_)=>return run_contract::no_consent(&aegis_node_core::stage::last()),
             }
+            aegis_node_core::stage::at("consent");
             match self.host.ensure_owner_consent(self.cpu,self.expiry,now){
                 Ok(())=>run_contract::Consent::Given,
-                Err(HostError::StatusUnverified)=>run_contract::Consent::HubUnreachable,
+                Err(HostError::StatusUnverified)=>run_contract::no_consent(&aegis_node_core::stage::last()),
                 Err(_)=>run_contract::Consent::Unusable,
             }
         }

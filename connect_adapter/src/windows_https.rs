@@ -102,12 +102,14 @@ fn hub_order(v:&serde_json::Value,out:&mut String)->Result<(),()>{
 fn observed_ok(stored:u64,sent:u64)->bool{stored<=sent&&sent-stored<=aegis_node_core::hub_binding::HUB_CLOCK_AHEAD_MS}
 /// A clear no to this mission. Not a key problem (401), a timeout (408), a rate limit (429) or a server's bad moment.
 fn is_refusal(status:u32)->bool{(400..500).contains(&status)&&!matches!(status,401|408|425|429)}
-/// "hub 403 CAPABILITY_DENIED": the status and the Hub's own code word, only
-/// capital letters and underscores of it.
+/// The most of a refusal that is read. A longer one, or one that does not end, has no code word.
+const REFUSAL_MAX:usize=4096;
+/// "hub 403 CAPABILITY_DENIED": the status and the Hub's own code word, read from the whole answer or not at all. What the
+/// person is told hangs on it, so a word that is only alike, or half an answer, is none.
 fn refusal(status:u32,body:&[u8])->String{
-    let text=String::from_utf8_lossy(body);
-    let code:String=text.split("\"code\":\"").nth(1).unwrap_or("").chars()
-        .take_while(|c|c.is_ascii_uppercase()||*c=='_').take(40).collect();
+    let code=serde_json::from_slice::<serde_json::Value>(body).ok()
+        .and_then(|v|v["error"]["code"].as_str().filter(|c|(1..=40).contains(&c.len())&&c.bytes().all(|b|b.is_ascii_uppercase()||b==b'_')).map(str::to_owned))
+        .unwrap_or_default();
     format!("hub {status} {code}").trim_end().to_owned()
 }
 /// The Hub's one stream route (aegis-hub src/worker.mjs STREAM_PATH). It keeps
@@ -599,9 +601,14 @@ mod native{
         if status!=200{
             // Keep the Hub's short code word for support, never its text.
             let mut text=Vec::new();
-            if fence.left(start)>0&&unsafe{WinHttpReadData(request.0,state.buffer.get().cast(),2048,ptr::null_mut())}!=0{
-                if let Ok(Completion::Read(n,0))=fence.wait(&state,start){
-                    text.extend_from_slice(unsafe{&(&*state.buffer.get())[..(n as usize).min(2048)]});
+            loop{
+                let read=if fence.left(start)>0&&unsafe{WinHttpReadData(request.0,state.buffer.get().cast(),2048,ptr::null_mut())}!=0{
+                    fence.wait(&state,start).ok()}else{None};
+                match read{
+                    Some(Completion::Read(0,0))=>break,
+                    Some(Completion::Read(n,0)) if n as usize<=2048&&text.len()+n as usize<=super::REFUSAL_MAX=>
+                        text.extend_from_slice(unsafe{&(&*state.buffer.get())[..n as usize]}),
+                    _=>{text.clear();break;}
                 }
             }
             aegis_node_core::stage::at(&format!("{} {}",endpoint.path().rsplit('/').next().unwrap_or(""),super::refusal(status,&text)));
@@ -762,9 +769,15 @@ mod native{
         if n!=4{return Err(());}
         if status!=200{
             // The Hub answered no: keep its short code for support, never its text.
-            let mut b=[0u8;1024];let mut got=0u32;
-            let code=if unsafe{WinHttpReadData(request.0,b.as_mut_ptr().cast(),1024,&mut got)}!=0{super::refusal(status,&b[..(got as usize).min(1024)])}
-                else{super::refusal(status,&[])};
+            let mut text=Vec::new();let mut b=[0u8;1024];
+            loop{
+                let mut got=0u32;
+                if deadline(start).is_err()||unsafe{WinHttpReadData(request.0,b.as_mut_ptr().cast(),1024,&mut got)}==0||
+                    text.len()+(got as usize).min(1024)>super::REFUSAL_MAX{text.clear();break;}
+                if got==0{break;}
+                text.extend_from_slice(&b[..(got as usize).min(1024)]);
+            }
+            let code=super::refusal(status,&text);
             aegis_node_core::stage::at(&format!("{} {code}",endpoint.path().rsplit('/').next().unwrap_or("")));
             return Err(());
         }
@@ -792,6 +805,10 @@ mod tests{
         assert_eq!(refusal(503,b"<html>"),"hub 503");
         for (s,no) in [(409,true),(403,true),(404,true),(401,false),(200,false),(408,false),(429,false),(500,false),(503,false)]{assert_eq!(is_refusal(s),no,"{s}");}
         assert_eq!(refusal(400,br#"{"code":"lower case"}"#),"hub 400");
+        assert_eq!(refusal(401,br#"{"error": {"code": "UNAUTHENTICATED_CLAIM"}}"#),"hub 401 UNAUTHENTICATED_CLAIM","a space changes nothing");
+        for (body,why) in [(&br#"{"error":{"code":"UNAUTHENTICATED_CLAIM2"}}"#[..],"alike"),(br#"{"error":{"code":"UNAUTHENTICATED_CLAIM""#,"half an answer"),
+            (br#"{"code":"UNAUTHENTICATED_CLAIM"}"#,"another place"),(br#"{"message":"\"code\":\"UNAUTHENTICATED_CLAIM\""}"#,"in a text"),(br#"{"error":"UNAUTHENTICATED_CLAIM"}"#,"another form"),
+            (br#"{"error":{"code":""}}"#,"empty"),(b"","nothing")]{assert_eq!(refusal(401,body),"hub 401","{why}");}
     }
     #[test]fn origin_host_port_from_config_only(){
         assert_eq!(host_port("https://hub.aegishome.org"),Some(("hub.aegishome.org",443)));

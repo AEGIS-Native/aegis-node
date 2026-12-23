@@ -91,6 +91,10 @@ pub fn says_no(stage:&str)->bool{
     let mut words=stage.split_ascii_whitespace().skip_while(|w|*w!="hub").skip(1);
     words.next().is_some_and(|n|n.len()==3&&n.starts_with('4')&&!matches!(n,"408"|"425"|"429"))
 }
+/// The same three answers when the owner's yes is made ready, whichever of its two looks at the Hub was refused.
+pub fn no_consent(stage:&str)->Consent{
+    match unanswered(stage){Permission::HubUnreachable=>Consent::HubUnreachable,Permission::Blocked(REMOVED)=>Consent::Removed,_=>Consent::Refused}
+}
 /// What to say when a question brought no permission: the Hub's own no is not a Hub that can not be reached.
 pub fn unanswered(stage:&str)->Permission{
     if says_removed(stage){Permission::Blocked(REMOVED)}else if says_no(stage){Permission::Blocked("hub_refused")}else{Permission::HubUnreachable}
@@ -683,7 +687,10 @@ mod tests{
             ("identity.node.capacity.report hub 503",false),("report",false),("",false),("winhttp 4xx",false)]{assert_eq!(says_no(stage),no,"{stage}");}
         for (stage,answer) in [("identity.node.status hub 401 UNAUTHENTICATED_CLAIM",Permission::Blocked(REMOVED)),("identity.node.status hub 403 CAPABILITY_DENIED",Permission::Blocked("hub_refused")),
             ("agent.settings.get hub 401 UNAUTHENTICATED_CLAIM",Permission::Blocked("hub_refused")),("identity.node.status hub 503",Permission::HubUnreachable),("identity.node.status hub 429",Permission::HubUnreachable),
-            ("permission",Permission::HubUnreachable)]{assert_eq!(unanswered(stage),answer,"{stage}");}
+            ("permission",Permission::HubUnreachable)]{
+            assert_eq!(unanswered(stage),answer,"{stage}");
+            assert_eq!(no_consent(stage),match answer{Permission::Blocked(REMOVED)=>Consent::Removed,Permission::Blocked(_)=>Consent::Refused,_=>Consent::HubUnreachable},"{stage}");
+        }
         let mut m=Machine::new(NODE);
         assert_eq!(m.step(Input::Consent(Consent::Refused),5),(vec![Line::NotAccepting("hub_refused")],Act::Wait(Some(look(5,0)))));
         assert_eq!(m.wake(look(5,0)),Act::Consent);
