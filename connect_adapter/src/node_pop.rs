@@ -127,7 +127,7 @@ pub fn execution_result<C:DeviceCrypto>(
     grant:&aegis_node_core::admission::AdmissionGrant,profile:Option<&str>,
     retry_key:&str,uses:&[(&str,&str)],now:u64,max_age_ms:u64,
 )->Result<ExecutionNodeProof,ProofError>{
-    execution_result_inner(crypto,enrolled,status,binding,candidate,grant,profile,retry_key,uses,now,max_age_ms,None)
+    execution_result_inner(crypto,enrolled,status,binding,candidate,grant,profile,retry_key,uses,now,now,max_age_ms,None)
 }
 /// R4-C v2 signing uses the actual candidate and measured usage from the
 /// existing locked CPU ledger. No caller-supplied measurement.
@@ -139,20 +139,35 @@ pub fn execution_result_with_usage<C:DeviceCrypto>(
     retry_key:&str,uses:&[(&str,&str)],now:u64,max_age_ms:u64,
 )->Result<ExecutionNodeProof,ProofError>{
     execution_result_inner(crypto,enrolled,status,binding,evidence.candidate(),grant,Some("cpu_time_us_v1"),
-        retry_key,uses,now,max_age_ms,Some(evidence.used_cpu_us()))
+        retry_key,uses,now,now,max_age_ms,Some(evidence.used_cpu_us()))
+}
+/// The same, with another clock's time in the signature: Windows gives the
+/// Hub's own, read with the lease just before (`binding.checked_at_ms`). The
+/// Hub refuses a time from its future or from before the start it granted, and
+/// a Windows computer's clock may be up to two minutes off. The Linux signer
+/// compares with its own record instead, so Linux signs its `now`.
+pub fn execution_result_with_usage_at<C:DeviceCrypto>(
+    crypto:&mut C,enrolled:&EnrollmentBinding,status:&super::node_enrollment::StatusEvidence,
+    binding:&aegis_node_core::hub_binding::HubBinding,
+    evidence:&aegis_node_core::device::execution_proof::CpuUsageEvidence,
+    grant:&aegis_node_core::admission::AdmissionGrant,
+    retry_key:&str,uses:&[(&str,&str)],now:u64,issued:u64,max_age_ms:u64,
+)->Result<ExecutionNodeProof,ProofError>{
+    execution_result_inner(crypto,enrolled,status,binding,evidence.candidate(),grant,Some("cpu_time_us_v1"),
+        retry_key,uses,now,issued,max_age_ms,Some(evidence.used_cpu_us()))
 }
 fn execution_result_inner<C:DeviceCrypto>(
     crypto:&mut C,enrolled:&EnrollmentBinding,status:&super::node_enrollment::StatusEvidence,
     binding:&aegis_node_core::hub_binding::HubBinding,candidate:&aegis_node_core::Candidate,
     grant:&aegis_node_core::admission::AdmissionGrant,profile:Option<&str>,
-    retry_key:&str,uses:&[(&str,&str)],now:u64,max_age_ms:u64,measured:Option<u64>,
+    retry_key:&str,uses:&[(&str,&str)],now:u64,issued:u64,max_age_ms:u64,measured:Option<u64>,
 )->Result<ExecutionNodeProof,ProofError>{
     let x=&enrolled.identity;
     let valid_id=|s:&str|!s.is_empty()&&s.len()<=256&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b"._:-".contains(&b));
     if !origin_ok(&x.origin)||!id(&x.node,"nod_")||!id(&x.owner,"own_")||
         x.agent.as_deref()!=Some(binding.agent_id.as_str())||candidate.attempt.scope.node!=x.node||
         !valid_id(&binding.agent_id)||!valid_id(&binding.issue_id)||!valid_id(&binding.lease_id)||
-        !time_ok(x.key_generation)||!time_ok(now)||!matches!(profile,None|Some("cpu_time_us_v1"))||
+        !time_ok(x.key_generation)||!time_ok(now)||!time_ok(issued)||!matches!(profile,None|Some("cpu_time_us_v1"))||
         !(8..=80).contains(&retry_key.len())||!retry_key.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-')||
         uses.len()>5||uses.iter().any(|(a,h)|!valid_id(a)||h.len()!=64||!h.bytes().all(lower_hex))||
         super::device_authority::verified_status_deadline(enrolled,status,max_age_ms,now).is_none(){
@@ -165,10 +180,6 @@ fn execution_result_inner<C:DeviceCrypto>(
     let refs=if uses.is_empty(){serde_json::Value::Null}else{
         serde_json::Value::Array(uses.iter().map(|(a,h)|serde_json::json!({"artifact_id":a,"sha256":h})).collect())
     };
-    // The Hub refuses a signature from its future and one from before the start
-    // it granted. Both are its own clock, so the signature carries the Hub's
-    // time, read with the lease just before; the computer's clock is not asked.
-    let issued=binding.checked_at_ms;
     let domain=if measured.is_some(){"aegis-node-execution-result/v2"}else{"aegis-node-execution-result/v1"};
     let mut fields=serde_json::json!([
         domain,x.origin,x.owner,binding.agent_id,binding.issue_id,binding.lease_id,
@@ -230,25 +241,23 @@ mod tests{
         let binding=HubBinding{issue_id:"issue".into(),agent_id:"agt_fixture".into(),lease_id:"lease".into(),policy_revision:1,required:budget,checked_at_ms:990,expires_at_ms:1500};
         let status=super::super::node_enrollment::StatusEvidence{checked_at_ms:990,expires_at_ms:2000};
         let proof=execution_result(&mut c,&e,&status,&binding,&candidate,&grant,None,"retry_key",&[],1000,30).unwrap();
-        let expected=format!(r#"["aegis-node-execution-result/v1","https://hub.example","{}","agt_fixture","issue","lease",1,"{}",null,"retry_key",null,"{}",1,990]"#,e.identity.owner,"07".repeat(32),e.identity.node);
-        assert_eq!(proof.issued_at_ms,990,"the time the Hub gave with the lease");
-        // A computer 5 s behind: the Hub's time is ahead of its own and is signed all the same.
-        let mut behind=binding.clone();behind.checked_at_ms=1005;
-        let late=execution_result(&mut c,&e,&status,&behind,&candidate,&grant,None,"retry_key",&[],1000,30).unwrap();
-        assert_eq!(late.issued_at_ms,1005);
-        let proof=execution_result(&mut c,&e,&status,&binding,&candidate,&grant,None,"retry_key",&[],1000,30).unwrap();
+        let expected=format!(r#"["aegis-node-execution-result/v1","https://hub.example","{}","agt_fixture","issue","lease",1,"{}",null,"retry_key",null,"{}",1,1000]"#,e.identity.owner,"07".repeat(32),e.identity.node);
         assert_eq!(c.signed,expected.as_bytes());assert_eq!(proof.signature_b64,base64(&[2;64]));
         let v2=execution_result_inner(&mut c,&e,&status,&binding,&candidate,&grant,Some("cpu_time_us_v1"),
-            "retry_key",&[],1000,30,Some(1)).unwrap();
-        let expected_v2=format!(r#"["aegis-node-execution-result/v2","https://hub.example","{}","agt_fixture","issue","lease",1,"{}","cpu_time_us_v1","retry_key",null,"{}",1,990,[1,1,1]]"#,
+            "retry_key",&[],1000,1000,30,Some(1)).unwrap();
+        let expected_v2=format!(r#"["aegis-node-execution-result/v2","https://hub.example","{}","agt_fixture","issue","lease",1,"{}","cpu_time_us_v1","retry_key",null,"{}",1,1000,[1,1,1]]"#,
             e.identity.owner,"07".repeat(32),e.identity.node);
         assert_eq!(c.signed,expected_v2.as_bytes());assert_eq!(v2.signature_b64,base64(&[2;64]));
+        // Another clock's time is what is signed, and nothing else changes.
+        let hub=execution_result_inner(&mut c,&e,&status,&binding,&candidate,&grant,Some("cpu_time_us_v1"),
+            "retry_key",&[],1000,1005,30,Some(1)).unwrap();
+        assert_eq!((hub.issued_at_ms,c.signed.clone()),(1005,expected_v2.replace(",1,1000,[",",1,1005,[").into_bytes()));
         c.signed.clear();
         for used in [0,2]{
-            assert!(execution_result_inner(&mut c,&e,&status,&binding,&candidate,&grant,Some("cpu_time_us_v1"),"retry_key",&[],1000,30,Some(used)).is_err());
+            assert!(execution_result_inner(&mut c,&e,&status,&binding,&candidate,&grant,Some("cpu_time_us_v1"),"retry_key",&[],1000,1000,30,Some(used)).is_err());
             assert!(c.signed.is_empty());
         }
-        assert!(execution_result_inner(&mut c,&e,&status,&binding,&candidate,&grant,None,"retry_key",&[],1000,30,Some(1)).is_err());
+        assert!(execution_result_inner(&mut c,&e,&status,&binding,&candidate,&grant,None,"retry_key",&[],1000,1000,30,Some(1)).is_err());
         assert!(c.signed.is_empty());
         grant.allowed=false;
         assert!(execution_result(&mut c,&e,&status,&binding,&candidate,&grant,None,"retry_key",&[],1000,30).is_err());
