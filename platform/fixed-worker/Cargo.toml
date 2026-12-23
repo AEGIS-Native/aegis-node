@@ -11,10 +11,19 @@ aegis-node-core = { path = "../.." }
 aegis-node-connect-adapter = { path = "../../connect_adapter" }
 libc = "=0.2.186"
 sha2 = "=0.10.9"
+serde_json = "=1.0.149"
+
+# The one owner watch rule, shared with the slot runner (design 4B.2).
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+aegis-node-program-slot = { path = "../../program_slot" }
 
 [[bin]]
 name = "aegis-node-cpu-worker"
 path = "src/main.rs"
+
+[[bin]]
+name = "aegis-node-qualify"
+path = "src/bin/qualify.rs"
 
 [[bin]]
 name = "aegis-node-mac-status"

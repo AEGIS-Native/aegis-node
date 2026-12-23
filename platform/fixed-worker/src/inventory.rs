@@ -380,7 +380,7 @@ fn supervise_inventory(
     let mut tx = child.stdin.take();
     let rx = child.stdout.take();
     // The child waits for its input, so it has not computed anything yet.
-    let (idle, group) = give_way(child.id());
+    let guard = std::cell::RefCell::new(super::unit_guard::Guard::of(child.id()));
     let mut pos = 0;
     super::wait_bounded(
         child,
@@ -388,12 +388,12 @@ fn supervise_inventory(
         end,
         memory,
         &mut || {
-            if let Some(g) = &group {
-                g.raise();
+            if let Some(g) = guard.borrow().as_ref() {
+                g.before_kill();
             }
         },
         || {
-            if !idle || !safe() {
+            if guard.borrow_mut().as_mut().is_none_or(|g| g.owner_active()) || !safe() {
                 return false;
             }
             if let Some(pipe) = tx.as_mut() {
@@ -430,34 +430,6 @@ fn supervise_inventory(
             Some(hash)
         },
     )
-}
-
-/// The owner's programs come first: idle priority, which must be set, and a
-/// group of its own with the lowest weight where the system offers one.
-#[cfg(target_os = "linux")]
-fn give_way(pid: u32) -> (bool, Option<super::group::Group>) {
-    let p = libc::sched_param { sched_priority: 0 };
-    // SAFETY: our own child, not reaped yet, so the number is still its own.
-    let idle = unsafe { libc::sched_setscheduler(pid as libc::pid_t, libc::SCHED_IDLE, &p) } == 0;
-    (idle, if idle { super::group::Group::of(pid) } else { None })
-}
-#[cfg(all(test, target_os = "linux"))]
-#[test]
-fn a_unit_gives_way_and_still_ends_at_once() {
-    let mut child = std::process::Command::new("/bin/sh").args(["-c", "while :; do :; done"]).spawn().unwrap();
-    let (idle, group) = give_way(child.id());
-    // SAFETY: reads the policy of our own living child.
-    assert!(idle && unsafe { libc::sched_getscheduler(child.id() as libc::pid_t) } == libc::SCHED_IDLE);
-    println!("own group: {}", group.is_some());
-    if let Some(g) = &group {
-        let at = std::fs::read_to_string(format!("/proc/{}/cgroup", child.id())).unwrap();
-        assert!(at.contains("aegis-node-unit-"), "{at}");
-        g.raise();
-    }
-    let t = std::time::Instant::now();
-    child.kill().unwrap();
-    child.wait().unwrap();
-    assert!(t.elapsed() < std::time::Duration::from_secs(1), "{:?}", t.elapsed());
 }
 
 fn expected_output(id: &str) -> Option<&'static str> {

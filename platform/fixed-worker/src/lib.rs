@@ -123,6 +123,15 @@ mod inventory;
 #[allow(dead_code)] // GiveWay is the slot's own report
 mod group;
 #[cfg(all(target_os="linux",target_arch="x86_64"))]
+#[path="../../linux-slot/src/owner.rs"]
+mod owner_watch;
+#[cfg(all(target_os="linux",target_arch="x86_64"))]
+mod unit_guard;
+#[cfg(all(target_os="linux",target_arch="x86_64"))]
+pub mod linux_qualification;
+#[cfg(all(target_os="linux",target_arch="x86_64"))]
+pub mod linux_qualify;
+#[cfg(all(target_os="linux",target_arch="x86_64"))]
 pub use inventory::{inventory_child,owner_cli,INVENTORY,LinuxInventory,LinuxInventoryExit};
 fn child_limits(parent:u32,guard:u32,memory:u64,wall_ms:u64)->i32{
     if parent<2||guard==0||memory==0||wall_ms==0||wall_ms>60_000||
