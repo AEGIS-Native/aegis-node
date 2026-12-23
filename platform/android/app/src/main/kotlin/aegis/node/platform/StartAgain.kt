@@ -18,20 +18,24 @@ internal object StartAgain {
         active -> Answer.WORKS_ALREADY
         else -> Answer.START
     }
-    fun after(c: Context, tag: String) {
+    fun after(c: Context, cause: StartCause) {
         val policy = AndroidBackground.current(c)
         if (decide(SettingsStore(c).startAfterRestart(), policy != null, AndroidBackground.serviceActive) != Answer.START || policy == null) return
-        AndroidBackground.note("restart", NodeTerminalLevel.INFO, tag)
         // The same limits as before; Android may refuse a start nobody touched, then one tap is needed.
         if (!AndroidBackground.enable(c, policy.minimumBattery, policy.requireCharging, policy.allowPowerSaver,
-                policy.minimumFreeMemory, AndroidBackground.currentCpuMinutes(c))) oneTap(c)
+                policy.minimumFreeMemory, AndroidBackground.currentCpuMinutes(c), cause)) {
+            oneTap(c, appUpdated = cause == StartCause.AFTER_UPDATE)
+        }
     }
-    private fun oneTap(c: Context) {
+    /** The notice names the event that happened: an update is not a restart. */
+    fun oneTapTextKey(appUpdated: Boolean): Int =
+        if (appUpdated) R.string.start_again_one_tap_updated else R.string.start_again_one_tap_restarted
+    private fun oneTap(c: Context, appUpdated: Boolean) {
         runCatching {
             val m = c.getSystemService(NotificationManager::class.java)
             m.createNotificationChannel(NotificationChannel(CHANNEL, c.getString(R.string.start_again_title), NotificationManager.IMPORTANCE_DEFAULT))
             m.notify(NOTICE, Notification.Builder(c, CHANNEL).setSmallIcon(android.R.drawable.stat_notify_sync)
-                .setContentTitle(c.getString(R.string.app_words_name)).setContentText(c.getString(R.string.start_again_one_tap)).setAutoCancel(true)
+                .setContentTitle(c.getString(R.string.app_words_name)).setContentText(c.getString(oneTapTextKey(appUpdated))).setAutoCancel(true)
                 .setContentIntent(PendingIntent.getActivity(c, NOTICE, Intent(c, TrialActivity::class.java),
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)).build())
         }
@@ -43,8 +47,8 @@ internal object StartAgain {
 class StartAgainReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         when (intent?.action) {
-            Intent.ACTION_BOOT_COMPLETED -> StartAgain.after(context, "the phone was restarted")
-            Intent.ACTION_MY_PACKAGE_REPLACED -> StartAgain.after(context, "the app was updated")
+            Intent.ACTION_BOOT_COMPLETED -> StartAgain.after(context, StartCause.AFTER_RESTART)
+            Intent.ACTION_MY_PACKAGE_REPLACED -> StartAgain.after(context, StartCause.AFTER_UPDATE)
         }
     }
 }

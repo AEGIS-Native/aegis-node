@@ -299,6 +299,10 @@ class TrialActivity : Activity() {
     private fun goTo(step: AppStep) {
         if (step == currentStep) return
         rememberScroll()
+        if (currentStep == AppStep.SETTINGS) {
+            // A draft is editor state, not a limit: leaving Settings shows the saved values again.
+            settingsView.setDraft(SettingsResolver.resolve(store.readSavedOwnerLimits(), totalRamMiB))
+        }
         if (step == AppStep.SETTINGS) {
             if (currentStep == AppStep.RUNNING) runningFlow = true
             settingsView.setFromRunning(runningFlow)
@@ -347,8 +351,8 @@ class TrialActivity : Activity() {
             used.allowPowerSaver != draft.allowPowerSaver || used.minimumFreeMemory != draft.memoryMiB * 1048576L ||
             AndroidBackground.currentCpuMinutes(this) != draft.ownerCpuChoice())
         if (AndroidBackground.serviceActive && changed) {
-            restarting = AndroidBackground.pause(this)
-            runningView.showMessage(getString(if (restarting) R.string.msg_settings_restart else R.string.msg_stop_not_saved))
+            restarting = AndroidBackground.pause(this, StopCause.SETTINGS_CHANGED)
+            runningView.showMessage(getString(if (restarting) R.string.msg_settings_restart else R.string.msg_restart_not_saved))
         }
         refresh()
     }
@@ -380,7 +384,13 @@ class TrialActivity : Activity() {
         }
         val sample = AndroidResources.read(this)
         val snap = AndroidBackground.readSnapshot(this)
-        val draft = settingsView.currentDraft()
+        // What the node enforces now, for the Running screen and Details; never the Settings draft.
+        val limits = SettingsResolver.inForce(
+            AndroidBackground.current(this),
+            AndroidBackground.currentCpuMinutes(this),
+            store.readSavedOwnerLimits(),
+            totalRamMiB
+        )
         val isRunning = AndroidBackground.serviceActive
         if (restarting && !isRunning) {
             uiHandler.post { if (restarting && !AndroidBackground.serviceActive) startNode() }
@@ -426,8 +436,8 @@ class TrialActivity : Activity() {
                 activeJobTitle = snap.activeJobTitle,
                 lastJobId = snap.lastJobId,
                 lastJobTitle = snap.lastJobTitle,
-                ownerBatteryPercent = draft.ownerBatteryChoice(),
-                requireCharging = draft.chargingOnly,
+                ownerBatteryPercent = limits.ownerBatteryChoice(),
+                requireCharging = limits.chargingOnly,
                 hubOrigin = ConnectCodeParser.HUB_ORIGIN
             )
         )
@@ -458,8 +468,11 @@ class TrialActivity : Activity() {
         } else {
             "never"
         }
-        val wakeLine = "Last check: $lastWakeStr \u00B7 " +
-            if (isRunning) "Foreground runtime" else "Stopped"
+        val wakeLine = "Last check: $lastWakeStr \u00B7 " + when {
+            !isRunning -> "Stopped"
+            AndroidBackground.foregroundConfirmed -> "Foreground runtime"
+            else -> "Starting"
+        }
         val usedSec = snap.cpuUsedUsToday / 1_000_000.0
         val limitLabel = if (snap.cpuLimitUsToday < 0) {
             "no owner cap"
@@ -484,14 +497,14 @@ class TrialActivity : Activity() {
         } else {
             null
         }
-        val batterySummary = if (draft.batteryCap) {
-            getString(R.string.settings_battery_value, draft.batteryPercent)
+        val batterySummary = if (limits.batteryCap) {
+            getString(R.string.settings_battery_value, limits.batteryPercent)
         } else {
             getString(R.string.settings_value_none)
         }
-        val memorySummary = getString(R.string.settings_memory_value, draft.memoryMiB)
-        val cpuSummary = if (draft.cpuCap) {
-            getString(R.string.settings_cpu_value, draft.cpuMinutes)
+        val memorySummary = getString(R.string.settings_memory_value, limits.memoryMiB)
+        val cpuSummary = if (limits.cpuCap) {
+            getString(R.string.settings_cpu_value, limits.cpuMinutes)
         } else {
             getString(R.string.settings_value_none)
         }
@@ -502,8 +515,8 @@ class TrialActivity : Activity() {
             batterySummary,
             memorySummary,
             cpuSummary,
-            if (draft.chargingOnly) yes else no,
-            if (draft.allowPowerSaver) yes else no
+            if (limits.chargingOnly) yes else no,
+            if (limits.allowPowerSaver) yes else no
         )
         val vaultState = "Node vault: " + (if (hasNode) "enrolled" else "not enrolled") +
             " | Agent key: " + (if (hasAgent) "sealed" else "absent")
@@ -599,7 +612,8 @@ class TrialActivity : Activity() {
             draft.chargingOnly,
             draft.allowPowerSaver,
             bytes,
-            draft.ownerCpuChoice()
+            draft.ownerCpuChoice(),
+            if (restarting) StartCause.NEW_SETTINGS else StartCause.TAPPED_START
         )
         val msg = getString(if (!ok) R.string.msg_start_refused else if (restarting) R.string.msg_new_settings else R.string.msg_started)
         restarting = false
@@ -618,7 +632,7 @@ class TrialActivity : Activity() {
     private fun stopNode() {
         hideKeyboard(this, rootContainer, currentFocus)
         restarting = false
-        val msg = getString(if (AndroidBackground.pause(this)) R.string.msg_stopped else R.string.msg_stop_not_saved)
+        val msg = getString(if (AndroidBackground.pause(this, StopCause.TAPPED_STOP)) R.string.msg_stopped else R.string.msg_stop_not_saved)
         runningView.showMessage(msg)
         refresh()
     }

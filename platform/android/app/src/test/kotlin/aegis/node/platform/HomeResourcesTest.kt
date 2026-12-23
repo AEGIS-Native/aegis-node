@@ -40,8 +40,8 @@ class HomeResourcesTest {
         error("Could not find Android module with src/main/res")
     }
 
-    private fun load(languageDir: String): Map<String, String> {
-        val file = File(File(moduleDir(), "src/main/res"), "$languageDir/strings.xml")
+    private fun load(languageDir: String, fileName: String = "strings.xml"): Map<String, String> {
+        val file = File(File(moduleDir(), "src/main/res"), "$languageDir/$fileName")
         assertTrue("Missing $file", file.isFile)
         val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
         val nodes = doc.getElementsByTagName("string")
@@ -185,6 +185,20 @@ class HomeResourcesTest {
             String.format(Locale.KOREA, ko.getValue("month_jobs_other"), 2L))
         assertEquals("\uBC30\uD130\uB9AC\uAC00 30% \uC774\uC0C1\uC774\uACE0 \uD3F0\uC774 \uB728\uAC81\uC9C0 \uC54A\uC744 \uB54C \uC77C\uD574\uC694. \uCDA9\uC804 \uC911\uC5D0\uB9CC \uC77C\uD574\uC694.",
             String.format(Locale.KOREA, ko.getValue("when_charger_only"), 30))
+    }
+
+    @Test fun oneTapNoticeNamesTheUpdateWhenTheAppWasUpdated() {
+        val en = load("values", "messages.xml")
+        val ko = load("values-ko", "messages.xml")
+        assertEquals(en.keys, ko.keys)
+        assertEquals("The phone was restarted. Tap here, then Start.", en["start_again_one_tap_restarted"])
+        assertEquals("The app was updated. Tap here, then Start.", en["start_again_one_tap_updated"])
+        val koUpdated = ko.getValue("start_again_one_tap_updated")
+        assertTrue(koUpdated, koUpdated.contains("\uC5C5\uB370\uC774\uD2B8")) // 업데이트
+        assertFalse(koUpdated, koUpdated.contains("\uD3F0\uC774 \uB2E4\uC2DC")) // 폰이 다시
+        val koRestarted = ko.getValue("start_again_one_tap_restarted")
+        assertTrue(koRestarted, koRestarted.contains("\uD3F0\uC774 \uB2E4\uC2DC")) // 폰이 다시
+        assertFalse(koRestarted, koRestarted.contains("\uC5C5\uB370\uC774\uD2B8")) // 업데이트
     }
 
     @Test fun noForbiddenWordsInNewScreenWords() {

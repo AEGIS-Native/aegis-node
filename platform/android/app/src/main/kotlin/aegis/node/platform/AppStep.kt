@@ -78,6 +78,31 @@ internal data class SettingsDraft(
 
 /** Recommended values fill only fields the owner never set; saved owner choices stay. */
 internal object SettingsResolver {
+    /** What the node enforces now: the running service's policy when there is one, else the saved
+     * Settings. A Settings draft is editor state only and is never an input here. */
+    fun inForce(
+        policy: BackgroundPolicy?,
+        cpuMinutes: Int?,
+        saved: OwnerSavedLimits,
+        totalRamMiB: Long
+    ): SettingsDraft {
+        val savedDraft = resolve(saved, totalRamMiB)
+        if (policy == null) return savedDraft
+        val cpu = cpuMinutes?.takeIf { ContinuousAllocation.valid(it) }
+            ?: ContinuousAllocation.NO_OWNER_CAP
+        return savedDraft.copy(
+            batteryCap = policy.minimumBattery != NO_OWNER_BATTERY_LIMIT,
+            batteryPercent = if (policy.minimumBattery == NO_OWNER_BATTERY_LIMIT) savedDraft.batteryPercent
+                else policy.minimumBattery.coerceIn(0, 100),
+            chargingOnly = policy.requireCharging,
+            memoryMiB = (policy.minimumFreeMemory / 1048576L).coerceAtLeast(1L),
+            cpuCap = cpu != ContinuousAllocation.NO_OWNER_CAP,
+            cpuMinutes = if (cpu == ContinuousAllocation.NO_OWNER_CAP) savedDraft.cpuMinutes
+                else cpu.coerceIn(0, ContinuousAllocation.MAX_SERIAL_MINUTES),
+            allowPowerSaver = policy.allowPowerSaver
+        )
+    }
+
     fun resolve(owner: OwnerSavedLimits, totalRamMiB: Long): SettingsDraft {
         val recommended = SettingsDraft.recommended(totalRamMiB)
         val battery = owner.batteryPercent?.takeIf { validOwnerBatteryLimit(it) }

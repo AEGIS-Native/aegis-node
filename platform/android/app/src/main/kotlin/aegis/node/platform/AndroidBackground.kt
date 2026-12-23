@@ -64,7 +64,8 @@ internal object AndroidBackground {
         charging: Boolean,
         saver: Boolean,
         memory: Long,
-        cpuMinutes: Int = DEFAULT_CPU_MINUTES_PER_DAY
+        cpuMinutes: Int = DEFAULT_CPU_MINUTES_PER_DAY,
+        cause: StartCause
     ): Boolean = synchronized(lock) {
         val p = prefs(c)
         val old = p.getLong("generation",0)
@@ -91,10 +92,10 @@ internal object AndroidBackground {
             p.edit().putBoolean("enabled",false).putString("ui_state",NodeUiState.BLOCKED.name)
                 .putString("blocked_reason","Foreground start refused by Android").commit()
             note("blocked", NodeTerminalLevel.WARN, "Android refused the start")
-        } else note("started", NodeTerminalLevel.INFO, "you tapped Start")
+        } else note("started", NodeTerminalLevel.INFO, cause.words)
         started
     }
-    fun pause(c: Context): Boolean = synchronized(lock) {
+    fun pause(c: Context, cause: StopCause): Boolean = synchronized(lock) {
         if (!turns.stopCurrent()) serviceActive=false
         val committed = prefs(c).edit().putBoolean("enabled",false)
             .putString("ui_state", NodeUiState.PAUSED.name)
@@ -103,7 +104,7 @@ internal object AndroidBackground {
             .commit()
         scheduler(c)?.cancel(JOB)
         c.stopService(Intent(c,NodeForegroundService::class.java))
-        note("stopped", NodeTerminalLevel.WAIT, "you tapped Stop")
+        note("stopped", NodeTerminalLevel.WAIT, cause.words)
         committed
     }
     /** One stopped, explicitly requested trial repair. The
@@ -357,7 +358,7 @@ class NodeForegroundService : Service() {
     override fun onStartCommand(intent: Intent?,flags: Int,startId: Int): Int {
         val policy=AndroidBackground.current(this)
         if (intent?.action==STOP) {
-            if (policy!=null && intent.getLongExtra("generation",-1)==policy.generation) AndroidBackground.pause(this)
+            if (policy!=null && intent.getLongExtra("generation",-1)==policy.generation) AndroidBackground.pause(this, StopCause.TAPPED_STOP)
             return START_NOT_STICKY
         }
         if (token!=null) return START_NOT_STICKY

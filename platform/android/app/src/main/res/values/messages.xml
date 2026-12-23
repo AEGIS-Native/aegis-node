@@ -9,6 +9,7 @@
     <string name="msg_stop_not_saved">Stop could not be saved. Tap Stop again.</string>
     <string name="msg_new_settings">Your new settings are in use from now on.</string>
     <string name="msg_settings_restart">Starting again with your new settings.</string>
+    <string name="msg_restart_not_saved">The restart could not be saved. Tap Start again.</string>
     <string name="msg_limits_invalid">One of the limits does not fit this phone. Open Settings.</string>
     <string name="msg_no_browser">No browser was found to open AEGIS Hub.</string>
     <string name="msg_unreadable">The connection data could not be read. Close the app and open it again.</string>
@@ -37,5 +38,6 @@
     <string name="app_words_name">AEGIS Node</string>
     <string name="start_again_title">Start again after a restart</string>
     <string name="start_again_note">When the phone was restarted or the app was updated, it goes on by itself. If you tapped Stop, it stays off.</string>
-    <string name="start_again_one_tap">The phone was restarted. Tap here, then Start.</string>
+    <string name="start_again_one_tap_restarted">The phone was restarted. Tap here, then Start.</string>
+    <string name="start_again_one_tap_updated">The app was updated. Tap here, then Start.</string>
 </resources>
