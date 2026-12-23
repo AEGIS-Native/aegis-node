@@ -13,7 +13,7 @@ pub enum TransportError{Configuration,Unavailable,Uncertain,OutputLimit,InvalidE
 /// Raw bounded CLI envelope; even exit 0 is NOT proof of a current grant or
 /// accepted contribution. The trusted caller must decode and validate it.
 pub struct ConnectReply{pub exit:i32,pub envelope:String}
-pub struct ConnectTransport{runtime:PathBuf,script:PathBuf,credential:PathBuf,handle:String,timeout:Duration,expected_origin:Option<String>,attempt_observer:Option<fn(&str)>}
+pub struct ConnectTransport{runtime:PathBuf,script:PathBuf,credential:PathBuf,handle:String,timeout:Duration,expected_origin:Option<String>,attempt_observer:Option<fn(&str)>,labs:bool}
 
 fn trusted_file(p:&Path,private:bool)->bool{
     // These paths come from the owner runtime's trusted installation config.
@@ -38,7 +38,7 @@ impl ConnectTransport{
         ->Result<Self,TransportError>{
         if !trusted_file(&runtime,false)||!trusted_file(&script,false)||!trusted_file(&credential,true)||
             !identifier(&handle)||timeout.is_zero()||timeout>MAX_WAIT{return Err(TransportError::Configuration)}
-        Ok(Self{runtime,script,credential,handle,timeout,expected_origin:None,attempt_observer:None})
+        Ok(Self{runtime,script,credential,handle,timeout,expected_origin:None,attempt_observer:None,labs:false})
     }
     /// Optional trusted host telemetry. Called once per attempted fixed-command
     /// spawn, after configuration checks. Not an HTTP count or a receipt:
@@ -48,6 +48,10 @@ impl ConnectTransport{
     pub fn with_attempt_observer(mut self,observe:fn(&str))->Self{
         self.attempt_observer=Some(observe);self
     }
+    /// Discovery asks only for open missions of the account that the Hub has
+    /// configured as AEGIS Labs'. The answer proves nothing: the caller still
+    /// compares the requester with its own signed pin.
+    pub fn with_labs_missions(mut self)->Self{self.labs=true;self}
     /// Pin owner configuration for every subsequent command; never read the
     /// expected origin from the credential, mission, or discovered data.
     pub fn with_expected_origin(mut self,origin:String)->Result<Self,TransportError>{
@@ -61,6 +65,7 @@ impl ConnectTransport{
         if !(1..=20).contains(&limit)||cursor.is_some_and(|s|!identifier(s)||s.len()<3||s.len()>64){return Err(TransportError::Configuration)}
         let n=limit.to_string();
         let mut args=vec!["resources","--limit",&n];
+        if self.labs{args.push("--labs");}
         if let Some(c)=cursor{args.extend(["--cursor",c]);}
         self.run_words(&args,None)
     }
@@ -236,6 +241,15 @@ mod tests{
         fs::write(&script,body).unwrap();fs::write(&credential,b"fixture-only").unwrap();
         fs::set_permissions(&credential,fs::Permissions::from_mode(0o600)).unwrap();
         ConnectTransport::new(fs::canonicalize("/bin/sh").unwrap(),script,credential,"fixture-agent".into(),timeout).unwrap()
+    }
+    #[test]fn only_a_caller_who_asked_for_it_gets_the_labs_list(){
+        let t=Temp::new();
+        let args=|c:&ConnectTransport,cursor|c.resources(20,cursor).unwrap().envelope.trim().to_string();
+        let c=fixture(&t,"printf '%s ' \"$@\"",Duration::from_secs(2));
+        assert!(args(&c,None).starts_with("resources --limit 20 --as "));
+        let c=c.with_labs_missions();
+        assert!(args(&c,None).starts_with("resources --limit 20 --labs --as "));
+        assert!(args(&c,Some("m-20")).starts_with("resources --limit 20 --labs --cursor m-20 --as "));
     }
     #[test]fn exact_cpu_brief_is_read_only_and_bound(){
         let t=Temp::new();
