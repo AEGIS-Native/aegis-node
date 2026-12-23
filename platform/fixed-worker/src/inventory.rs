@@ -443,7 +443,8 @@ fn expected_output(id: &str) -> Option<&'static str> {
 use aegis_node_connect_adapter::{device_authority::DeviceIdentity, LinuxRequestPins, LinuxStart};
 use aegis_node_core::{device::store::LinuxOwnerControl, Attempt};
 
-/// The only constructor is the reaper below. No deserialization, manual
+/// Two constructors: the reaper below, and `never_ran`, which takes the only
+/// value that could have started the program. No deserialization, manual
 /// success flag or caller-supplied measurement crosses into the signer.
 pub struct LinuxInventoryExit {
     start: LinuxStart,
@@ -579,6 +580,27 @@ impl LinuxInventory {
     pub fn pins(&self) -> &LinuxRequestPins {
         &self.pins
     }
+    /// The end of a start under which nothing was run and, because this takes
+    /// the prepared program away, nothing can be run any more. No time used and
+    /// never a success; the code is the signal of a polite stop, no child's.
+    pub fn never_ran(
+        self,
+        start: &LinuxStart,
+        identity: &DeviceIdentity,
+        attempt: &Attempt,
+        control: &LinuxOwnerControl,
+    ) -> Option<LinuxInventoryExit> {
+        start
+            .matches_attempt(identity, attempt, &self.pins)
+            .then(|| LinuxInventoryExit {
+                start: start.clone(),
+                attempt: attempt.clone(),
+                code: -15,
+                used: 0,
+                reason: if control.enabled() { "NODE_ERROR" } else { "OWNER_STOP" },
+                output: Vec::new(),
+            })
+    }
     pub fn execute(
         self,
         start: &LinuxStart,
@@ -588,8 +610,11 @@ impl LinuxInventory {
         mut safe: impl FnMut() -> bool,
     ) -> Option<LinuxInventoryExit> {
         let p = &self.pins;
-        if !start.matches_attempt(identity, attempt, p) || !control.enabled() || !safe() {
+        if !start.matches_attempt(identity, attempt, p) {
             return None;
+        }
+        if !control.enabled() || !safe() {
+            return self.never_ran(start, identity, attempt, control);
         }
         // The child must end, and its exit be issued, before the lease
         // expires; otherwise a charged attempt could never carry evidence.
@@ -601,7 +626,7 @@ impl LinuxInventory {
             .saturating_sub(EXIT_MARGIN_MS)
             .min(p.wall_ms);
         if wall == 0 {
-            return None;
+            return self.never_ran(start, identity, attempt, control);
         }
         let mut diag = super::ProbeDiagnostic::new();
         let mut output = Vec::new();
