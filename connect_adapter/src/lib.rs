@@ -15,6 +15,13 @@ pub mod native_ffi;
 pub mod personal_enrollment;
 pub mod personal_recovery;
 pub mod macos_observation;
+// One reader of the Hub's claims, contracts and receipts for every platform.
+#[cfg(any(unix,windows,test))]
+mod exact_cpu_contract;
+#[cfg(any(unix,windows,test))]
+mod claim_receipt;
+#[cfg(any(unix,windows,test))]
+mod return_receipt;
 // Internal only: no app, live transport, authority or worker activation.
 #[cfg(any(windows,test))]
 mod windows_pairing;

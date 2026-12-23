@@ -134,7 +134,7 @@ pub fn execution_result<C:DeviceCrypto>(
 pub fn execution_result_with_usage<C:DeviceCrypto>(
     crypto:&mut C,enrolled:&EnrollmentBinding,status:&super::node_enrollment::StatusEvidence,
     binding:&aegis_node_core::hub_binding::HubBinding,
-    evidence:&aegis_node_core::device::store::CpuUsageEvidence,
+    evidence:&aegis_node_core::device::execution_proof::CpuUsageEvidence,
     grant:&aegis_node_core::admission::AdmissionGrant,
     retry_key:&str,uses:&[(&str,&str)],now:u64,max_age_ms:u64,
 )->Result<ExecutionNodeProof,ProofError>{
@@ -165,10 +165,14 @@ fn execution_result_inner<C:DeviceCrypto>(
     let refs=if uses.is_empty(){serde_json::Value::Null}else{
         serde_json::Value::Array(uses.iter().map(|(a,h)|serde_json::json!({"artifact_id":a,"sha256":h})).collect())
     };
+    // The Hub refuses a signature from its future and one from before the start
+    // it granted. Both are its own clock, so the signature carries the Hub's
+    // time, read with the lease just before; the computer's clock is not asked.
+    let issued=binding.checked_at_ms;
     let domain=if measured.is_some(){"aegis-node-execution-result/v2"}else{"aegis-node-execution-result/v1"};
     let mut fields=serde_json::json!([
         domain,x.origin,x.owner,binding.agent_id,binding.issue_id,binding.lease_id,
-        binding.policy_revision,hex(&candidate.artifact_sha256),profile,retry_key,refs,x.node,x.key_generation,now
+        binding.policy_revision,hex(&candidate.artifact_sha256),profile,retry_key,refs,x.node,x.key_generation,issued
     ]);
     if let Some(used)=measured{
         let reserved=candidate.attempt.reservation.compute_units;
@@ -187,7 +191,7 @@ fn execution_result_inner<C:DeviceCrypto>(
     if sig==[0;64]||base64(&crypto.public_key().map_err(|_|ProofError::Crypto)?)!=pk{
         return Err(ProofError::Crypto);
     }
-    Ok(ExecutionNodeProof{node_id:x.node.clone(),key_generation:x.key_generation,issued_at_ms:now,signature_b64:base64(&sig)})
+    Ok(ExecutionNodeProof{node_id:x.node.clone(),key_generation:x.key_generation,issued_at_ms:issued,signature_b64:base64(&sig)})
 }
 
 #[cfg(test)]
@@ -226,11 +230,17 @@ mod tests{
         let binding=HubBinding{issue_id:"issue".into(),agent_id:"agt_fixture".into(),lease_id:"lease".into(),policy_revision:1,required:budget,checked_at_ms:990,expires_at_ms:1500};
         let status=super::super::node_enrollment::StatusEvidence{checked_at_ms:990,expires_at_ms:2000};
         let proof=execution_result(&mut c,&e,&status,&binding,&candidate,&grant,None,"retry_key",&[],1000,30).unwrap();
-        let expected=format!(r#"["aegis-node-execution-result/v1","https://hub.example","{}","agt_fixture","issue","lease",1,"{}",null,"retry_key",null,"{}",1,1000]"#,e.identity.owner,"07".repeat(32),e.identity.node);
+        let expected=format!(r#"["aegis-node-execution-result/v1","https://hub.example","{}","agt_fixture","issue","lease",1,"{}",null,"retry_key",null,"{}",1,990]"#,e.identity.owner,"07".repeat(32),e.identity.node);
+        assert_eq!(proof.issued_at_ms,990,"the time the Hub gave with the lease");
+        // A computer 5 s behind: the Hub's time is ahead of its own and is signed all the same.
+        let mut behind=binding.clone();behind.checked_at_ms=1005;
+        let late=execution_result(&mut c,&e,&status,&behind,&candidate,&grant,None,"retry_key",&[],1000,30).unwrap();
+        assert_eq!(late.issued_at_ms,1005);
+        let proof=execution_result(&mut c,&e,&status,&binding,&candidate,&grant,None,"retry_key",&[],1000,30).unwrap();
         assert_eq!(c.signed,expected.as_bytes());assert_eq!(proof.signature_b64,base64(&[2;64]));
         let v2=execution_result_inner(&mut c,&e,&status,&binding,&candidate,&grant,Some("cpu_time_us_v1"),
             "retry_key",&[],1000,30,Some(1)).unwrap();
-        let expected_v2=format!(r#"["aegis-node-execution-result/v2","https://hub.example","{}","agt_fixture","issue","lease",1,"{}","cpu_time_us_v1","retry_key",null,"{}",1,1000,[1,1,1]]"#,
+        let expected_v2=format!(r#"["aegis-node-execution-result/v2","https://hub.example","{}","agt_fixture","issue","lease",1,"{}","cpu_time_us_v1","retry_key",null,"{}",1,990,[1,1,1]]"#,
             e.identity.owner,"07".repeat(32),e.identity.node);
         assert_eq!(c.signed,expected_v2.as_bytes());assert_eq!(v2.signature_b64,base64(&[2;64]));
         c.signed.clear();

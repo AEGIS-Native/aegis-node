@@ -26,69 +26,20 @@ impl From<RunError> for BridgeError{fn from(e:RunError)->Self{Self::Runtime(e)}}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Envelope<T>{ok:bool,contract:u64,command:String,#[serde(rename="as")]handle:String,data:T}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WireBudget{compute_units:u64,ai_tokens:u64,
-    #[serde(default,deserialize_with="present_profile")] profile:Option<String>}
-fn present_profile<'de,D:serde::Deserializer<'de>>(d:D)->Result<Option<String>,D::Error>{
-    let p=String::deserialize(d)?;
-    if p.is_empty()||p.len()>64||!p.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'_'){
-        return Err(serde::de::Error::custom("invalid resource profile"));
-    }
-    Ok(Some(p))
-}
-impl WireBudget{
-    fn valid_profile(&self)->bool{
-        // Unknown versioned profiles remain unselectable; only the known
-        // CPU-only profile has local semantics here. Never strip its tag.
-        self.profile.as_deref()!=Some(aegis_node_core::admission::CPU_TIME_US_V1)||
-            (self.compute_units>0&&self.ai_tokens==0)
-    }
-}
+use crate::exact_cpu_contract::{WireBudget,WireRequest,R4_MODE,present_mode,present_profile,present_request,safe_id,ExactCpuContract,validate_exact_cpu_contract};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WireBinding{issue_id:String,agent_id:String,lease_id:String,policy_revision:u64,
     required:WireBudget,checked_at:u64,expires_at:u64,
     #[serde(default,deserialize_with="present_request")] execution_request:Option<WireRequest>,
     #[serde(default,deserialize_with="present_mode")] execution_mode:Option<String>}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct VerifiedNode{node_id:String,key_generation:u64,verified_at:u64}
-#[derive(Deserialize)]
-#[serde(tag="status",deny_unknown_fields)]
-enum WireReceipt{
-    // Internally tagged unit variants discard extra map fields in Serde.
-    // An empty struct variant applies deny_unknown_fields to UNKNOWN too.
-    #[serde(rename="UNKNOWN")] Unknown{},
-    #[serde(rename="SUBMITTED_FOR_REVIEW")] Submitted{issue_id:String,agent_id:String,lease_id:String,
-        artifact_sha256:String,criteria_revision:u64,#[serde(default,deserialize_with="present_uses")] uses:Option<Vec<WireUse>>,
-        #[serde(default,deserialize_with="present_profile")] resource_profile:Option<String>,
-        #[serde(default)] verified_node:Option<VerifiedNode>,
-        #[serde(default,deserialize_with="present_cpu_usage")] cpu_usage:Option<WireCpuUsage>}
-}
-#[derive(Deserialize,Debug,PartialEq,Eq)]
-#[serde(deny_unknown_fields)]
-struct WireCpuUsage{attempt_id:u64,reserved_cpu_us:u64,used_cpu_us:u64}
-fn present_cpu_usage<'de,D:serde::Deserializer<'de>>(d:D)->Result<Option<WireCpuUsage>,D::Error>{
-    Ok(Some(WireCpuUsage::deserialize(d)?))
-}
-#[derive(Deserialize,Debug,PartialEq,Eq)]
-#[serde(deny_unknown_fields)]
-struct WireUse{artifact_id:String,sha256:String}
-// Missing means legacy. A present field must be a real, nonempty list;
- // null or [] cannot impersonate an omitted declaration.
-fn present_uses<'de,D:serde::Deserializer<'de>>(d:D)->Result<Option<Vec<WireUse>>,D::Error>{
-    let raw=Vec::<WireUse>::deserialize(d)?;
-    if raw.is_empty(){return Err(serde::de::Error::custom("empty uses field"))}
-    Ok(Some(raw))
-}
+use crate::return_receipt::{WireCpuUsage,WireReceipt,WireUse,validate_receipt};
 fn declared_uses(raw:Vec<WireUse>)->Result<Vec<ArtifactUse>,BridgeError>{
     let uses=raw.into_iter().map(|u|ArtifactUse{artifact_id:u.artifact_id,sha256:u.sha256}).collect::<Vec<_>>();
     if !valid_artifact_uses(&uses){return Err(BridgeError::Envelope)}
     Ok(uses)
 }
-#[derive(Debug,PartialEq,Eq)]
-pub enum ReturnState{Unknown,SubmittedForReview}
+pub use crate::return_receipt::ReturnState;
 fn decode<T:serde::de::DeserializeOwned>(reply:ConnectReply,command:&str,handle:&str)->Result<T,BridgeError>{
     if reply.exit!=0{return Err(BridgeError::Envelope)}
     let e:Envelope<T>=serde_json::from_str(&reply.envelope).map_err(|_|BridgeError::Envelope)?;
@@ -110,8 +61,6 @@ fn transient_binding(reply:&Result<ConnectReply,TransportError>,handle:&str)->bo
         _=>false,
     }
 }
-const R4_MODE:&str="NODE_VERIFIED_V2";
-
 // Only an answered, terminal refusal on this first synchronous join can
 // release an unspent hold. A later receipt lookup never proves refusal.
 #[cfg(target_os="linux")]
@@ -120,19 +69,6 @@ fn definitive_join_refusal(reply:&ConnectReply,handle:&str)->bool{
     reply.exit==1 && serde_json::from_str::<FailureEnvelope>(&reply.envelope).is_ok_and(|r|
         !r.ok && r.contract==1 && r.command=="join" && r.handle==handle &&
         !r.error.retryable && matches!(r.error.code.as_str(),"CAPABILITY_DENIED"|"LEASE_CONFLICT"))
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WireRequest {
-    requester_id:String, request_id:String, program:String, program_version:String,
-    program_sha256:String, input_sha256:String, criteria_sha256:String,
-    output_schema_sha256:String, memory_bytes:u64, wall_ms:u64, output_bytes:u64,
-    purpose:String, task_sha256:String,
-}
-// An explicit null means no request, exactly as an absent field did before
-// this field was read; any present object must be a complete request.
-fn present_request<'de,D:serde::Deserializer<'de>>(d:D)->Result<Option<WireRequest>,D::Error>{
-    Option::<WireRequest>::deserialize(d)
 }
 #[cfg(target_os="linux")]
 impl WireRequest {
@@ -156,12 +92,6 @@ impl WireRequest {
         hash(bytes.as_bytes())==Some(p.task)
     }
 }
-fn present_mode<'de,D:serde::Deserializer<'de>>(d:D)->Result<Option<String>,D::Error>{
-    let s=String::deserialize(d)?;
-    if s!=R4_MODE{return Err(serde::de::Error::custom("unknown execution mode"));}
-    Ok(Some(s))
-}
-fn safe_id(s:&str)->bool{!s.is_empty()&&s.len()<=256&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'|b':'))}
 fn binding(reply:ConnectReply,handle:&str,a:&Attempt,revision:u64)->Result<HubBinding,BridgeError>{
     binding_for_profile(reply,handle,a,revision,None)
 }
@@ -197,31 +127,10 @@ fn receipt_for_profile(reply:ConnectReply,handle:&str,c:&Candidate,expected:&[Ar
     receipt_with_node(reply,handle,c,expected,profile,None)
 }
 fn receipt_with_node(reply:ConnectReply,handle:&str,c:&Candidate,expected:&[ArtifactUse],profile:Option<&str>,proof:Option<&NodeExecutionProof>)->Result<ReturnState,BridgeError>{
-    match decode::<WireReceipt>(reply,"execution-return",handle)?{
-        WireReceipt::Unknown{}=>Ok(ReturnState::Unknown),
-        WireReceipt::Submitted{issue_id,agent_id,lease_id,artifact_sha256,criteria_revision,uses,resource_profile,verified_node,cpu_usage}=>{
-            let digest=c.artifact_sha256.iter().map(|b|format!("{b:02x}")).collect::<String>();
-            if issue_id!=c.attempt.scope.mission||agent_id!=c.attempt.scope.agent||lease_id!=c.attempt.scope.lease||
-                c.policy_revision!=Some(criteria_revision)||artifact_sha256!=digest||resource_profile.as_deref()!=profile{return Err(BridgeError::Envelope)}
-            match (proof,verified_node){
-                (None,None)=>{},
-                (Some(p),Some(v)) if v.node_id==p.node_id&&v.key_generation==p.key_generation&&v.verified_at>=p.issued_at_ms&&v.verified_at<=JSON_SAFE_MAX=>{},
-                _=>return Err(BridgeError::Envelope),
-            }
-            match (proof.and_then(|p|p.cpu_usage.as_ref()),cpu_usage){
-                (None,None)=>{},
-                (Some(p),Some(u)) if p.attempt_id==u.attempt_id&&p.reserved_cpu_us==u.reserved_cpu_us&&p.used_cpu_us==u.used_cpu_us=>{},
-                _=>return Err(BridgeError::Envelope),
-            }
-            let actual=match uses{
-                None if expected.is_empty()=>vec![],
-                Some(raw) if !expected.is_empty()=>declared_uses(raw)?,
-                _=>return Err(BridgeError::Envelope),
-            };
-            if actual.as_slice()!=expected{return Err(BridgeError::Envelope)}
-            Ok(ReturnState::SubmittedForReview)
-        }
-    }
+    if !valid_artifact_uses(expected){return Err(BridgeError::Envelope);}
+    let wire=expected.iter().map(|u|WireUse{artifact_id:u.artifact_id.clone(),sha256:u.sha256.clone()}).collect::<Vec<_>>();
+    validate_receipt(decode::<WireReceipt>(reply,"execution-return",handle)?,c,&wire,profile,proof)
+        .map_err(|_|BridgeError::Envelope)
 }
 fn fresh_at(g:&AdmissionGrant,sampled_at:u64,now:u64,valid_until:Option<u64>)->bool{
     sampled_at>0&&now>=sampled_at&&now<=JSON_SAFE_MAX&&now<g.expires_at_ms&&
@@ -532,36 +441,15 @@ struct DiscoveryNeeds{resources:WireBudget}
 #[derive(Deserialize)]
 struct DiscoveryEnvelope{ok:bool,contract:u64,command:String,#[serde(rename="as")]handle:String,
     notice:Option<String>,data:DiscoveryData,#[serde(default)] _unused:Option<serde::de::IgnoredAny>}
-#[derive(Debug,Clone,PartialEq,Eq)]
-pub struct ClaimedLease{pub issue_id:String,pub agent_id:String,pub lease_id:String,pub expires_at_ms:u64}
+pub use crate::claim_receipt::{ClaimedLease,ClaimReceipt};
+use crate::claim_receipt::{answers_selected,WireClaimReceipt,validate_claim_receipt};
 #[derive(Deserialize)]
 struct ClaimData{issue_id:String,holder:String,holder_handle:String,lease_id:String,expires_at:u64,
     #[serde(default)] mission_id:Option<String>,#[serde(default)] candidate:Option<bool>,
     #[serde(default,deserialize_with="present_profile")] resource_profile:Option<String>,
     #[serde(default,deserialize_with="present_mode")] execution_mode:Option<String>}
-/// NI13 s7: a PARALLEL mission answers a claim with the agent's own ATTEMPT: the issue id "<mission>:<16 lowercase hex>", the mission id and candidate:true,
-/// all three together or none. A legacy answer must name exactly the selected id and carry neither field.
-fn answers_selected(selected:&str,issue_id:&str,mission_id:Option<&str>,candidate:Option<bool>)->bool{
-    match (mission_id,candidate){
-        (None,None)=>issue_id==selected,
-        (Some(m),Some(true))=>m==selected&&issue_id.strip_prefix(selected).and_then(|r|r.strip_prefix(':'))
-            .is_some_and(|hex|hex.len()==16&&hex.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))),
-        _=>false,
-    }
-}
 #[derive(Deserialize)]
 struct ClaimEnvelope{ok:bool,contract:u64,command:String,#[serde(rename="as")]handle:String,data:ClaimData}
-#[derive(Debug,PartialEq,Eq)]
-pub enum ClaimReceipt{Unknown,Claimed(ClaimedLease)}
-#[derive(Deserialize)]
-#[serde(tag="status",deny_unknown_fields)]
-enum WireClaimReceipt{
-    #[serde(rename="UNKNOWN")] Unknown,
-    #[serde(rename="CLAIMED")] Claimed{issue_id:String,agent_id:String,lease_id:String,expires_at:u64,
-        #[serde(default)] mission_id:Option<String>,#[serde(default)] candidate:Option<bool>,
-        #[serde(default,deserialize_with="present_profile")] resource_profile:Option<String>,
-        #[serde(default,deserialize_with="present_mode")] execution_mode:Option<String>},
-}
 fn parse_claim_receipt(reply:ConnectReply,handle:&str,selected:&Opportunity,agent:&str)->Result<ClaimReceipt,BridgeError>{
     parse_claim_receipt_for_profile(reply,handle,selected,agent,None)
 }
@@ -569,15 +457,8 @@ fn parse_claim_receipt_for_profile(reply:ConnectReply,handle:&str,selected:&Oppo
     parse_claim_receipt_for_mode(reply,handle,selected,agent,profile,None)
 }
 fn parse_claim_receipt_for_mode(reply:ConnectReply,handle:&str,selected:&Opportunity,agent:&str,profile:Option<&str>,mode:Option<&str>)->Result<ClaimReceipt,BridgeError>{
-    match decode::<WireClaimReceipt>(reply,"claim-receipt",handle)?{
-        WireClaimReceipt::Unknown=>Ok(ClaimReceipt::Unknown),
-        WireClaimReceipt::Claimed{issue_id,agent_id,lease_id,expires_at,mission_id,candidate,resource_profile,execution_mode}=>{
-            if execution_mode.as_deref()!=mode||resource_profile.as_deref()!=profile||!answers_selected(&selected.issue_id,&issue_id,mission_id.as_deref(),candidate)||agent_id!=agent||!safe_id(&agent_id)||!safe_id(&lease_id)||expires_at==0||expires_at>JSON_SAFE_MAX{
-                return Err(BridgeError::Envelope)
-            }
-            Ok(ClaimReceipt::Claimed(ClaimedLease{issue_id,agent_id,lease_id,expires_at_ms:expires_at}))
-        }
-    }
+    validate_claim_receipt(decode::<WireClaimReceipt>(reply,"claim-receipt",handle)?,&selected.issue_id,agent,profile,mode,false)
+        .map_err(|_|BridgeError::Envelope)
 }
 fn parse_page(reply:ConnectReply,handle:&str,limit:u8,cursor:Option<&str>)->Result<ResourcePage,BridgeError>{
     parse_page_for_profile(reply,handle,limit,cursor,None)
@@ -637,14 +518,6 @@ struct ExactCpuEnvelope{ok:bool,contract:u64,command:String,#[serde(rename="as")
 struct ExactCpuData{issue_id:String,untrusted:ExactCpuUntrusted}
 #[derive(Deserialize)]
 struct ExactCpuUntrusted{brief:ExactCpuContract}
-#[derive(Deserialize)]
-struct ExactCpuContract{issue_id:String,project_id:String,policy_revision:u64,mode:String,state:String,
-    #[serde(default,deserialize_with="present_request")] execution_request:Option<WireRequest>,
-    #[serde(default)] operation_scope:Option<String>,#[serde(default)] criteria_hash:Option<String>,
-    visibility:String,needs:ExactCpuNeeds,#[serde(default)]parallel:bool,#[serde(default)]hidden:bool,
-    #[serde(default)]blocked:bool,#[serde(default)]candidate_of:Option<String>}
-#[derive(Deserialize)]
-struct ExactCpuNeeds{resources:WireBudget}
 fn parse_exact_cpu_brief(reply:ConnectReply,handle:&str,issue:&str)->Result<CpuTimeOpportunity,BridgeError>{
     let (selected,request)=exact_record(reply,handle,issue)?;
     if request.is_some(){return Err(BridgeError::Envelope);}
@@ -654,19 +527,12 @@ fn exact_record(reply:ConnectReply,handle:&str,issue:&str)->Result<(CpuTimeOppor
     if reply.exit!=0{return Err(BridgeError::Envelope);}
     let e:ExactCpuEnvelope=serde_json::from_str(&reply.envelope).map_err(|_|BridgeError::Envelope)?;
     let b=e.data.untrusted.brief;
-    if !e.ok||e.contract!=1||e.command!="issue"||e.handle!=handle||e.notice.is_none()||
-        e.data.issue_id!=issue||b.issue_id!=issue||!safe_id(issue)||!safe_id(&b.project_id)||
-        b.mode!="ARTIFACT_NATIVE"||b.state!="OPEN"||!matches!(b.visibility.as_str(),"private"|"public")||
-        b.execution_request.as_ref().is_some_and(|r|b.visibility!="public" ||
-            b.operation_scope.as_deref()!=Some("alliance_public") || b.criteria_hash.as_ref()!=Some(&r.criteria_sha256))||
-        b.parallel||b.hidden||b.blocked||b.candidate_of.is_some()||
-        b.policy_revision==0||b.policy_revision>JSON_SAFE_MAX||
-        b.needs.resources.profile.as_deref()!=Some(aegis_node_core::admission::CPU_TIME_US_V1)||
-        !b.needs.resources.valid_profile()||b.needs.resources.compute_units>JSON_SAFE_MAX{
+    if !e.ok||e.contract!=1||e.command!="issue"||e.handle!=handle||e.notice.is_none()||e.data.issue_id!=issue{
         return Err(BridgeError::Envelope);
     }
+    let (b,request)=validate_exact_cpu_contract(b,issue).map_err(|_|BridgeError::Envelope)?;
     Ok((CpuTimeOpportunity(Opportunity{issue_id:b.issue_id,project_id:b.project_id,
-        policy_revision:b.policy_revision,required:Budget{compute_units:b.needs.resources.compute_units,ai_tokens:0},parallel:false}),b.execution_request))
+        policy_revision:b.policy_revision,required:Budget{compute_units:b.required_cpu_us,ai_tokens:0},parallel:false}),request))
 }
 /// Typed CPU-time discovery, separate from the legacy Opportunity path.
 /// Private field prevents a legacy opportunity being relabeled by callers.

@@ -15,7 +15,9 @@ pub struct NodeExecutionProof{
 impl NodeExecutionProof{
     pub(super) fn valid_for(&self,c:&Candidate,now:u64)->bool{
         self.node_id==c.attempt.scope.node&&self.key_generation>0&&self.key_generation<=crate::admission::JSON_SAFE_MAX&&
-        self.issued_at_ms>0&&self.issued_at_ms<=now&&now-self.issued_at_ms<=300_000&&
+        // Signed with the Hub's time, which may be ahead of a computer that runs behind.
+        self.issued_at_ms>0&&self.issued_at_ms<=now.saturating_add(crate::hub_binding::HUB_CLOCK_AHEAD_MS)&&
+        now.saturating_sub(self.issued_at_ms)<=300_000&&
         self.signature_b64.len()==88&&self.signature_b64.ends_with("==")&&
         self.signature_b64.as_bytes()[..86].iter().all(|b|b.is_ascii_alphanumeric()||*b==b'+'||*b==b'/')
     }
@@ -122,6 +124,14 @@ pub(super) fn encode_return(binding:&HubBinding,origin:&str,handle:&str,retry_ke
     Ok(bytes)
 }
 
+/// Does this record of `encode_return` carry this retry key at its exact place?
+/// After it come only what a node signs (proof, usage) or the end. Text of the
+/// result can not imitate it: its quotes are escaped.
+#[cfg(any(windows,test))]
+pub(super) fn names_retry_key(raw:&[u8],key:&str)->bool{
+    std::str::from_utf8(raw).ok().and_then(|s|s.rsplit_once(&format!(",\"retry_key\":\"{key}\",\"local_allowed\":true")))
+        .is_some_and(|(_,rest)|rest=="}}\n"||(rest.starts_with(",\"node_proof\":{")&&rest.ends_with("}}}\n")))
+}
 /// Exact existing Connect journal formats. A marker does not grant a
 /// retry or reward; the caller must authenticate the original operation.
 #[cfg(windows)]
@@ -151,4 +161,22 @@ pub(super) fn encode_verified_receipt(c:&Candidate,raw_sha:[u8;32])->Result<Stri
         "\"status\":\"SUBMITTED_FOR_REVIEW\",\"issue_id\":\"{}\",\"agent_id\":\"{}\",",
         "\"lease_id\":\"{}\",\"artifact_sha256\":\"{}\",\"criteria_revision\":{}}}}}\n"),
         hex(&raw_sha),a.scope.mission,a.scope.agent,a.scope.lease,hex(&c.artifact_sha256),revision))
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn a_written_record_names_its_own_key_signed_or_not(){
+        let b=HubBinding{issue_id:"m".into(),agent_id:"a".into(),lease_id:"l".into(),policy_revision:1,
+            required:crate::Budget{compute_units:20,ai_tokens:0},checked_at_ms:1,expires_at_ms:9};
+        let signed=|cpu_usage|NodeExecutionProof{node_id:"n".into(),key_generation:1,issued_at_ms:5,signature_b64:"s".into(),cpu_usage};
+        let (proof,bare)=(signed(Some(CpuUsageClaim{attempt_id:1,reserved_cpu_us:20,used_cpu_us:7})),signed(None));
+        // The text tries to look like the place of another key.
+        let content="x\",\"retry_key\":\"return_other\",\"local_allowed\":true}}";
+        for p in [None,Some(&proof),Some(&bare)]{
+            let raw=encode_return(&b,"https://h","@a","return_mine",content,[1;32],true,&[],p).unwrap();
+            assert!(names_retry_key(raw.as_bytes(),"return_mine"),"{raw}");
+            assert!(!names_retry_key(raw.as_bytes(),"return_other")&&!names_retry_key(raw.as_bytes(),"mine"));
+            assert!(!names_retry_key(raw.trim_end().as_bytes(),"return_mine"));
+        }
+    }
 }

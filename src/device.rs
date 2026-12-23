@@ -290,6 +290,15 @@ impl DeviceWindow {
         self.leases.get_mut(&attempt.scope.lease).ok_or(DeviceDeny::UnknownLease)?
             .interrupted(attempt).map_err(DeviceDeny::Core)
     }
+    /// The Hub took this lease back (its own answer), and the unit under it is
+    /// proven stopped: it fences no new claim any longer. Nothing is refunded.
+    pub fn lease_given_back(&mut self,lease:&str,now:u64)->Result<(),DeviceDeny>{
+        if now==0||now<self.last_now_ms{return Err(DeviceDeny::ClockRegression);}
+        let c=self.leases.get_mut(lease).ok_or(DeviceDeny::UnknownLease)?;
+        if c.phase!=Phase::Ready||c.last_id==0||c.active.is_some()||c.candidate.is_some(){return Err(DeviceDeny::ClaimMismatch);}
+        c.scope.expires_at_ms=c.scope.expires_at_ms.min(now);
+        self.last_now_ms=now;Ok(())
+    }
     /// Stop/reap the actual worker in the supervisor; this fences admission
     /// and completion only. No budget is restored on revoke.
     pub fn revoke(&mut self,lease:&str)->Result<(),DeviceDeny>{
@@ -300,6 +309,19 @@ impl DeviceWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn a_lease_given_back_fences_nothing_and_refunds_nothing(){
+        let mut w=DeviceWindow::new("n".into(),Budget{compute_units:100,ai_tokens:0},100,9_000,9).unwrap();
+        let scope=Scope{mission:"m".into(),agent:"a".into(),node:"n".into(),lease:"l".into(),epoch:1,expires_at_ms:5_000};
+        let a=Attempt{scope:scope.clone(),id:1,reservation:Budget{compute_units:20,ai_tokens:0}};
+        let mut c=Core::new(scope,a.reservation).unwrap();c.last_id=1;c.active=Some(a);c.phase=Phase::Running;
+        w.leases.insert("l".into(),c);
+        assert!(w.lease_given_back("l",200).is_err(),"its unit still runs");
+        let c=w.leases.get_mut("l").unwrap();c.active=None;c.phase=Phase::Ready;let left=w.remaining();
+        assert!(w.lease_given_back("other",200).is_err()&&w.lease_given_back("l",0).is_err());
+        w.lease_given_back("l",200).unwrap();
+        assert_eq!((w.leases["l"].scope.expires_at_ms,w.remaining(),w.last_now_ms),(200,left,200));
+        assert!(w.lease_given_back("l",199).is_err(),"a clock that went back");
+    }
     fn b(c:u64,a:u64)->Budget{Budget{compute_units:c,ai_tokens:a}}
     fn window(cap:Budget,max:usize)->DeviceWindow {
         DeviceWindow::new("node".into(),cap,100,1000,max).unwrap()
