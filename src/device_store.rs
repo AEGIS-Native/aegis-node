@@ -455,6 +455,12 @@ impl DurableDevice {
         self.recovering=self.window.leases.values().any(|c|c.active.is_some())&&self.recovering;
         Ok(())
     }
+    /// The Hub's own answer took this lease back and its unit is proven
+    /// stopped: the next claim is free, what was reserved stays spent.
+    pub fn lease_given_back(&mut self,lease:&str,now:u64)->Result<()>{
+        self.ready()?;
+        let r=self.window.lease_given_back(lease,now);self.commit(r)
+    }
     /// Caller must stop/reap any active worker before revocation. During
     /// recovery, use confirm_stopped first to keep unresolved attempts visible.
     pub fn revoke(&mut self,lease:&str)->Result<()>{
@@ -995,6 +1001,8 @@ impl CpuTimeDevice{
     }
     /// Exact proven stopped recovery; budget remains charged.
     pub fn confirm_stopped(&mut self,a:&Attempt)->Result<()>{self.0.confirm_stopped(a)}
+    /// See `DeviceStore::lease_given_back`; only after the Hub's yes.
+    pub fn lease_given_back(&mut self,lease:&str,now:u64)->Result<()>{self.0.lease_given_back(lease,now)}
     /// Exact proof of unstarted terminal disposition, never mere expiry.
     pub fn release_proven_unstarted_claim(&mut self,key:&str,now:u64)->Result<()>{
         self.0.release_proven_unstarted_claim(key,now)
@@ -1365,6 +1373,13 @@ mod tests{
         assert!(s.renew_reconciled_allocation("node",1000,2000,100,1000,&[]).is_err());
         s.confirm_stopped(&a).unwrap();
         assert!(s.has_unexpired_stopped_lease(103).unwrap());
+        // The other end: the Hub takes the lease back. Free at once, durable, nothing refunded.
+        {let u=Temp::new();for f in fs::read_dir(&t.0).unwrap(){let f=f.unwrap();fs::copy(f.path(),u.0.join(f.file_name())).unwrap();}
+         let mut g=CpuTimeDevice::open(&u.0).unwrap();
+         assert!(g.lease_given_back("other",103).is_err()&&g.lease_given_back("l",1).is_err()&&g.has_unexpired_stopped_lease(103).unwrap());
+         g.lease_given_back("l",103).unwrap();drop(g);let mut g=CpuTimeDevice::open(&u.0).unwrap();
+         assert!(!g.has_unexpired_stopped_lease(103).unwrap()&&g.ensure_cpu_lease_slot(20,103).is_ok());
+         assert_eq!(g.remaining_cpu_us(),80);assert!(g.0.window.leases.contains_key("l"),"it can not run again under this lease");}
         assert!(s.ensure_cpu_lease_slot(20,103).is_err());
         assert_eq!(s.remaining_cpu_us(),80);
         drop(s);let mut s=CpuTimeDevice::open(&t.0).unwrap();
