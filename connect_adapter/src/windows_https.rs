@@ -765,7 +765,7 @@ mod native{
             let mut b=[0u8;1024];let mut got=0u32;
             let code=if unsafe{WinHttpReadData(request.0,b.as_mut_ptr().cast(),1024,&mut got)}!=0{super::refusal(status,&b[..(got as usize).min(1024)])}
                 else{super::refusal(status,&[])};
-            aegis_node_core::stage::at(&code);
+            aegis_node_core::stage::at(&format!("{} {code}",endpoint.path().rsplit('/').next().unwrap_or("")));
             return Err(());
         }
         let mut response=Body(Vec::new());

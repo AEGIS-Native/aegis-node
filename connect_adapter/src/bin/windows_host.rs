@@ -127,6 +127,7 @@ mod windows{
             match self.host.follow_hub(){
                 Ok(())=>{},Err(HostError::ClockWrong)=>return run_contract::Consent::ClockWrong,
                 Err(_) if removed()=>return run_contract::Consent::Removed,
+                Err(_) if run_contract::says_no(&aegis_node_core::stage::last())=>return run_contract::Consent::Refused,
                 Err(_)=>return run_contract::Consent::HubUnreachable,
             }
             match self.host.ensure_owner_consent(self.cpu,self.expiry,now){
@@ -148,12 +149,12 @@ mod windows{
             let step=aegis_node_core::stage::last();eprintln!("stage {step}");
             if removed(){return ReportEnd::Removed;}
             // 429 and 5xx are the Hub's bad moment, not a no to this report.
-            if step.starts_with("hub 4")&&!step.starts_with("hub 429"){ReportEnd::Refused}else{ReportEnd::Unreachable}
+            if run_contract::says_no(&step){ReportEnd::Refused}else{ReportEnd::Unreachable}
         }
         fn permission(&mut self)->Permission{
             aegis_node_core::stage::at("permission");
             let p=self.host.permission(&self.qualification,self.cpu,self.expiry,now);
-            if p==Permission::HubUnreachable&&removed(){return Permission::Blocked(run_contract::REMOVED);}
+            if p==Permission::HubUnreachable{let step=aegis_node_core::stage::last();eprintln!("stage {step}");return run_contract::unanswered(&step);}
             if matches!(p,Permission::LastJobOpen{..}|Permission::Blocked("recovery_required")){eprintln!("stage {}",aegis_node_core::stage::last());}
             p
         }

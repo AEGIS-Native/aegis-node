@@ -44,6 +44,8 @@ pub enum Permission{Allowed,Blocked(&'static str),HubUnreachable,OnBattery,Conse
 pub enum Consent{Given,HubUnreachable,Unusable,
     /// The Hub does not know this computer's key any more: removed or replaced there.
     Removed,
+    /// The Hub answered and said no: a paused or stopped account, an agent key that ended alone.
+    Refused,
     /// This computer's clock is more than two minutes off; asked again by itself.
     ClockWrong}
 /// A stored qualification record is either used or measured again.
@@ -77,10 +79,21 @@ pub fn unsettled(stage:&str)->StreamEnd{
     match stage{"turn.idle_sample"=>StreamEnd::OwnerActive,"turn.power"=>StreamEnd::Changed,
         s if s.starts_with("hub_")=>StreamEnd::Changed,_=>StreamEnd::Unsettled}
 }
-/// Only the Hub's own 401 says that this computer was removed or replaced there; nothing else may be read as that.
+/// Only the Hub's own 401 to this computer's own key says that it was removed or replaced there. The agent's key is asked in the
+/// same look, and it gets the same 401 when it was ended alone or its account is paused: that is no removed computer.
 pub const REMOVED:&str="hub_device_removed";
 pub fn says_removed(stage:&str)->bool{
-    let words:Vec<&str>=stage.split_ascii_whitespace().collect();words.windows(2).any(|w|w==["hub","401"])
+    let words:Vec<&str>=stage.split_ascii_whitespace().collect();
+    matches!(words[..],["identity.node.status"|"identity.node.capacity.report","hub","401","UNAUTHENTICATED_CLAIM"])
+}
+/// The Hub answered and said no: a 4xx. A timeout, "too early", "too many" or a 5xx is its bad moment.
+pub fn says_no(stage:&str)->bool{
+    let mut words=stage.split_ascii_whitespace().skip_while(|w|*w!="hub").skip(1);
+    words.next().is_some_and(|n|n.len()==3&&n.starts_with('4')&&!matches!(n,"408"|"425"|"429"))
+}
+/// What to say when a question brought no permission: the Hub's own no is not a Hub that can not be reached.
+pub fn unanswered(stage:&str)->Permission{
+    if says_removed(stage){Permission::Blocked(REMOVED)}else if says_no(stage){Permission::Blocked("hub_refused")}else{Permission::HubUnreachable}
 }
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum Input{
@@ -164,6 +177,7 @@ impl Machine{
             (State::Consent,Input::Consent(Consent::HubUnreachable))=>
                 self.blocked("hub_unreachable",Some((LATER,Retry::Consent)),now,&mut out),
             (State::Consent,Input::Consent(Consent::Removed))=>self.blocked(REMOVED,Some((LATER,Retry::Consent)),now,&mut out),
+            (State::Consent,Input::Consent(Consent::Refused))=>self.blocked("hub_refused",Some((LATER,Retry::Consent)),now,&mut out),
             (State::Consent,Input::Consent(Consent::ClockWrong))=>
                 self.blocked("clock_wrong",Some((LATER,Retry::Consent)),now,&mut out),
             (State::Consent,Input::Consent(Consent::Unusable))=>{
@@ -662,8 +676,17 @@ mod tests{
     }
     #[test]
     fn a_computer_removed_on_the_hub_is_told_so_and_only_a_401_says_it(){
-        for stage in ["hub 401 UNAUTHENTICATED_CLAIM","hub 401","identity.node.status hub 401 UNAUTHENTICATED_CLAIM"]{assert!(says_removed(stage),"{stage}");}
-        for stage in ["","hub 403 CAPABILITY_DENIED","hub 4010","hub 503","hub 429","report.send","winhttp 401","clock"]{assert!(!says_removed(stage),"{stage}");}
+        for stage in ["identity.node.status hub 401 UNAUTHENTICATED_CLAIM","identity.node.capacity.report hub 401 UNAUTHENTICATED_CLAIM"]{assert!(says_removed(stage),"{stage}");}
+        for stage in ["","agent.settings.get hub 401 UNAUTHENTICATED_CLAIM","lease.claim hub 401 UNAUTHENTICATED_CLAIM","hub 401 UNAUTHENTICATED_CLAIM","identity.node.status hub 401",
+            "identity.node.status hub 403 CAPABILITY_DENIED","identity.node.status hub 503","report","consent","winhttp 401","clock"]{assert!(!says_removed(stage),"{stage}");}
+        for (stage,no) in [("identity.node.capacity.report hub 409 CONFLICT",true),("identity.node.capacity.report hub 400",true),("identity.node.capacity.report hub 429 RATE_LIMITED",false),
+            ("identity.node.capacity.report hub 503",false),("report",false),("",false),("winhttp 4xx",false)]{assert_eq!(says_no(stage),no,"{stage}");}
+        for (stage,answer) in [("identity.node.status hub 401 UNAUTHENTICATED_CLAIM",Permission::Blocked(REMOVED)),("identity.node.status hub 403 CAPABILITY_DENIED",Permission::Blocked("hub_refused")),
+            ("agent.settings.get hub 401 UNAUTHENTICATED_CLAIM",Permission::Blocked("hub_refused")),("identity.node.status hub 503",Permission::HubUnreachable),("identity.node.status hub 429",Permission::HubUnreachable),
+            ("permission",Permission::HubUnreachable)]{assert_eq!(unanswered(stage),answer,"{stage}");}
+        let mut m=Machine::new(NODE);
+        assert_eq!(m.step(Input::Consent(Consent::Refused),5),(vec![Line::NotAccepting("hub_refused")],Act::Wait(Some(look(5,0)))));
+        assert_eq!(m.wake(look(5,0)),Act::Consent);
         let mut m=Machine::new(NODE);
         assert_eq!(m.step(Input::Consent(Consent::Removed),5),(vec![Line::NotAccepting("hub_device_removed")],Act::Wait(Some(look(5,0)))));
         assert_eq!(m.wake(look(5,0)),Act::Consent);
