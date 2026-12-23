@@ -334,7 +334,7 @@ mod native{
         power:&mut aegis_node_core::windows_power::PowerRecovery,
         source:&mut S,clock:T,fence:&crate::windows_https::RequestFence<'_>,
         owner:&mut dyn FnMut(u64)->bool,
-        mut stop_clear:impl FnMut()->bool,before_engine:impl FnOnce()->bool,
+        mut stop_clear:impl FnMut()->bool,begin:impl FnOnce()->bool,
     )->Result<Turn,EnrollError>
     where T:Fn()->u64+Copy,S:crate::device_authority::DeviceConsentSource{
         use aegis_node_core::{Budget,device::{ClaimHold,windows_runtime::{FixedTurnResult,FixedTurnIdentity}}};
@@ -380,7 +380,7 @@ mod native{
             ..limits};
         let wire_deadline=deadline.min(limits.consent_expires_at_ms).min(limits.qualification_expires_at_ms);
         aegis_node_core::stage::at("mission.fence");let wire_fence=fence.bounded(wire_deadline.saturating_sub(clock())).map_err(|_|EnrollError::Invalid)?;
-        if !wire_fence.clear()||!stop_clear()||!before_engine(){return Ok(Turn::Ran(FixedTurnResult::ReconcileRequired));}
+        if !wire_fence.clear()||!stop_clear(){return Ok(Turn::Ran(FixedTurnResult::ReconcileRequired));}
         let hold=ClaimHold{key:claim_key.to_owned(),mission:issue.to_owned(),agent:selection.agent.to_owned(),
             policy_revision:selected.policy_revision,required};
         let mut wire=FixedWire{bearer,handle,selected,lease:None,claim_sent:false,return_sent:false,clock,
@@ -404,7 +404,7 @@ mod native{
                 (finished>=at&&finished<deadline&&finished<limits.consent_expires_at_ms&&
                 check_consent(identity,selection.agent,&consent,finished,20_000).is_some_and(|c|c.allows(required))&&
                 wire_fence.clear()&&stop_clear())||no("safe.after_the_read")
-            },owner);
+            },begin,owner);
         Ok(Turn::Ran(result))
     }
     /// Open the socket inside the existing sealed receipt callback and read
@@ -630,11 +630,6 @@ mod native{
                                 installation.lease_given_back(&l,clock()));
                             eprintln!("stage {}",if back{"given_back"}else{"not_given_back"});
                             end.set(End::Over);EventDisposition::Confirmed},
-                        // Known here and now, so it is written here and now: later the ledger could only guess from an earlier
-                        // lease of the same mission. When it can not be written, the message stays begun and is judged later.
-                        Ok(Turn::Ran(FixedTurnResult::NotBegun))=>{
-                            if !cursor.borrow_mut().abandon(){aegis_node_core::stage::at("event.abandon");}
-                            EventDisposition::ReconcileRequired},
                         Ok(Turn::NotForThisDevice)=>{end.set(End::Skip);EventDisposition::Confirmed},
                         Ok(Turn::NoRoomToday{retry_at_ms})=>{full.set(Some(retry_at_ms));EventDisposition::ReconcileRequired},
                         _=>EventDisposition::ReconcileRequired,

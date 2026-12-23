@@ -130,30 +130,34 @@ impl InstallationGuard{
     /// Trusted native Connect adapter, with fresh authenticated per-node
     /// approval, exact local qualification and protected consent. No global
     /// flag, no new worker engine, no override of the original ledger.
+    /// `begin` writes down that the message is being worked on. It is called once, when the claim is the very next step:
+    /// whatever ends the turn before that leaves the message as it was, and there is nothing to take back.
     pub fn approved_fixed_turn(&self,id:FixedTurnIdentity<'_>,limits:&FixedTurnLimits,
         hold:super::ClaimHold,return_key:&str,wire:&mut impl FirstFixedTurnWire,
         mut clock:impl FnMut()->u64,mut safe:impl FnMut()->bool,
-        owner:&mut dyn FnMut(u64)->bool)->FixedTurnResult{
+        begin:impl FnOnce()->bool,owner:&mut dyn FnMut(u64)->bool)->FixedTurnResult{
         let now=clock();
-        if now==0||now>=id.authority_deadline||!safe()||
-            !wire.activation_matches(&id,limits,&self.release_sha256,now){crate::stage::at("turn.not_cleared");return FixedTurnResult::Disabled;}
-        self.first_fixed_turn_inner(id,limits,hold,return_key,wire,clock,safe,owner)
+        if now!=0&&(now>=id.authority_deadline||!safe()){return Self::not_begun(crate::stage::last());}
+        if now==0||!wire.activation_matches(&id,limits,&self.release_sha256,now){crate::stage::at("turn.not_cleared");return FixedTurnResult::Disabled;}
+        self.first_fixed_turn_inner(id,limits,hold,return_key,wire,clock,safe,begin,owner)
             .unwrap_or(FixedTurnResult::ReconcileRequired)
     }
+    /// Said only before the claim is sent and when nothing is held any more.
+    fn not_begun(why:String)->FixedTurnResult{crate::stage::at(&format!("{} {why}",crate::stage::NOT_BEGUN));FixedTurnResult::NotBegun}
     fn first_fixed_turn_inner(&self,id:FixedTurnIdentity<'_>,limits:&FixedTurnLimits,
         hold:super::ClaimHold,return_key:&str,wire:&mut impl FirstFixedTurnWire,
         mut clock:impl FnMut()->u64,mut safe:impl FnMut()->bool,
-        owner_active:&mut dyn FnMut(u64)->bool)->super::snapshot::Result<FixedTurnResult>{
+        begin:impl FnOnce()->bool,owner_active:&mut dyn FnMut(u64)->bool)->super::snapshot::Result<FixedTurnResult>{
         use crate::{Attempt,Scope,Budget,worker_contract::CpuProgress};
         use crate::admission::{ProfiledBudget,ProfiledResources,Resources,Observation,Availability,AdmissionGrant,CPU_TIME_US_V1};
         let deny=||StoreError::RecoveryRequired;
-        // Said only before the claim is sent and when nothing is held any more.
-        let not_begun=|why:String|{crate::stage::at(&format!("{} {why}",crate::stage::NOT_BEGUN));Ok(FixedTurnResult::NotBegun)};
+        let not_begun=|why:String|Ok(Self::not_begun(why));
         let required=hold.required;
         let valid_key=|k:&str|(8..=80).contains(&k.len())&&k.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'));
         if id.node.is_empty()||id.agent!=hold.agent||id.epoch==0||id.handle.is_empty()||
             required.ai_tokens!=0||required.compute_units==0||required.compute_units>limits.owner_cpu_us||
-            !valid_key(&hold.key)||!valid_key(return_key)||return_key==hold.key||!safe(){return Err(deny());}
+            !valid_key(&hold.key)||!valid_key(return_key)||return_key==hold.key{return Err(deny());}
+        if !safe(){return not_begun(crate::stage::last());}
         crate::stage::at("turn.ledger");let mut d=WindowsCpuDevice::open(&self.ledger)?;
         let now=clock();let (remaining,window_end)=d.local_allocation(id.node,now)?;
         let authority=id.authority_deadline.min(limits.consent_expires_at_ms).min(window_end);
@@ -163,7 +167,8 @@ impl InstallationGuard{
             expires_at_ms:limits.qualification_expires_at_ms};
         let cpu=required.compute_units;
         let owner=Budget{compute_units:remaining.min(limits.owner_cpu_us),ai_tokens:0};
-        if cpu>owner.compute_units||now>=authority||
+        if now>=authority{return not_begun(crate::stage::last());}
+        if cpu>owner.compute_units||
             !crate::windows_job::native::preflight_qualified(limits.memory_bytes,cpu,q,now){return Err(deny());}
         crate::stage::at("turn.worker_file");let image=PinnedFixedImage::open(&self.package,self.release_sha256)?;
         let p=|budget|ProfiledBudget{profile:CPU_TIME_US_V1,budget};
@@ -192,6 +197,8 @@ impl InstallationGuard{
             let why=crate::stage::last();d.release_proven_unstarted_claim(&hold.key,clock())?;
             return not_begun(why);
         }
+        crate::stage::at("turn.begin");
+        if !begin(){d.release_proven_unstarted_claim(&hold.key,clock())?;return Err(deny());}
         crate::stage::at("turn.claim");match wire.claim_once(&hold){
             Ok(())=>{},
             Err(ClaimFailure::Refused)=>{
