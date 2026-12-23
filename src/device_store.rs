@@ -533,6 +533,9 @@ impl LinuxOwnerControl {
         if enable{f.write_all(self.node.as_bytes())?;}
         f.sync_all()?;
         File::open(&self.dir)?.sync_all()?;
+        // Said, not left to the close: a program that is started at this moment holds a copy of the file until it runs, and
+        // `enabled` would read that as a stop.
+        f.unlock()?;
         Ok(())
     }
     /// Inhibit admission now. Successful persistence is not proof of exit.
