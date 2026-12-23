@@ -392,19 +392,21 @@ mod native{
         /// receive is cut into 1 s slices so it is seen within a second even
         /// when the socket stays silent for hours. One receive is outstanding
         /// at a time; a slice timeout never issues another.
-        pub(crate) fn receive(&self,signals:&Signals,remaining_ms:u64,mut stop:impl FnMut()->bool)->Result<StreamRead,()>{
+        /// `stop_clear` says true while the owner lets it go on, as everywhere in this host. It was read the other way round
+        /// until 12-23: every idle stream ended at once and the host asked again and again instead of being called.
+        pub(crate) fn receive(&self,signals:&Signals,remaining_ms:u64,mut stop_clear:impl FnMut()->bool)->Result<StreamRead,()>{
             let start=Instant::now();
             let mut data=[0u8;128];let mut used=0usize;
             loop{
                 let left=remaining_ms.saturating_sub(start.elapsed().as_millis().min(u64::MAX as u128) as u64);
-                if left==0||!signals.clear()||stop(){return Ok(StreamRead::End);}
+                if left==0||!signals.clear()||!stop_clear(){aegis_node_core::stage::at(if left==0{"stream.time"}else if !signals.clear(){"stream.consent_changed"}else{"stream.stopped"});return Ok(StreamRead::End);}
                 if used==data.len(){return Err(());}
                 let rc=unsafe{WinHttpWebSocketReceive(self.socket.0,self.state.buffer.get().cast(),
                     (data.len()-used) as u32,ptr::null_mut(),ptr::null_mut())};
                 if rc!=0&&rc!=997{return if retryable(rc){Ok(StreamRead::Retry)}else{Err(())};}
                 let completion=loop{
                     let left=remaining_ms.saturating_sub(start.elapsed().as_millis().min(u64::MAX as u128) as u64);
-                    if left==0||!signals.clear()||stop(){return Ok(StreamRead::End);}
+                    if left==0||!signals.clear()||!stop_clear(){aegis_node_core::stage::at(if left==0{"stream.time"}else if !signals.clear(){"stream.consent_changed"}else{"stream.stopped"});return Ok(StreamRead::End);}
                     if let Some(completion)=self.state.wait(signals,left.min(1_000))?{break completion;}
                 };
                 match completion{
@@ -415,6 +417,7 @@ mod native{
                             return Err(());
                         }
                         // Revoked/expired/normal/policy closes are terminal.
+                        aegis_node_core::stage::at(&format!("stream.closed {code}"));
                         return Ok(if matches!(code,1001|1012|1013){StreamRead::Retry}else{StreamRead::End});
                     }
                     Completion::Read(n,kind) if matches!(kind,2|3)&&n as usize<=data.len()-used=>{

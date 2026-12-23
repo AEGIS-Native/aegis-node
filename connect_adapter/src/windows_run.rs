@@ -12,6 +12,7 @@
 //!   STATE measuring N / ready / working / gave_way / not_accepting CODE
 //!   RESULT stopped | RESULT CODE   (the last line)
 
+use aegis_node_core::next_look;
 /// One line the contract lets the host print. State lines are printed only
 /// when the state changes; RESULT is printed once and ends the host.
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
@@ -41,6 +42,8 @@ pub enum Permission{Allowed,Blocked(&'static str),HubUnreachable,OnBattery,Conse
 /// in the shell already, so a Hub that does not answer is never "refused".
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum Consent{Given,HubUnreachable,Unusable,
+    /// The Hub does not know this computer's key any more: removed or replaced there.
+    Removed,
     /// This computer's clock is more than two minutes off; asked again by itself.
     ClockWrong}
 /// A stored qualification record is either used or measured again.
@@ -52,6 +55,10 @@ pub enum UnitEvent{Working,GaveWay}
 /// How one event session ended.
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum StreamEnd{
+    /// A job was there, but the person uses this computer; nothing was claimed.
+    OwnerActive,
+    /// The computer went on battery or the Hub's word changed before a claim: asked at once what is true now.
+    Changed,
     /// Ok: the stream ended or the cursor moved without an unresolved event.
     Ended,
     /// Ok(ReconcileRequired): an event or receipt needs a person first.
@@ -64,7 +71,17 @@ pub enum StreamEnd{
 /// What became of the report. A Hub that answered and refused is not a Hub
 /// that cannot be reached, and the person is told which of the two it is.
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
-pub enum ReportEnd{Taken,Refused,Unreachable}
+pub enum ReportEnd{Taken,Refused,Unreachable,Removed}
+/// A turn that ended without a proven end is unsettled, unless its last step stands before every claim.
+pub fn unsettled(stage:&str)->StreamEnd{
+    match stage{"turn.idle_sample"=>StreamEnd::OwnerActive,"turn.power"=>StreamEnd::Changed,
+        s if s.starts_with("hub_")=>StreamEnd::Changed,_=>StreamEnd::Unsettled}
+}
+/// Only the Hub's own 401 says that this computer was removed or replaced there; nothing else may be read as that.
+pub const REMOVED:&str="hub_device_removed";
+pub fn says_removed(stage:&str)->bool{
+    let words:Vec<&str>=stage.split_ascii_whitespace().collect();words.windows(2).any(|w|w==["hub","401"])
+}
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum Input{
     Consent(Consent),Record(RecordState),Measuring(u8),Measured(&'static str),Reported(ReportEnd),
@@ -95,14 +112,22 @@ pub struct Machine{
     /// When this session began and whether it brought a unit.
     opened:u64,
     worked:bool,
+    /// Which computer this is, for the moment of its next look, and how many looks in a row brought nothing.
+    node:String,
+    empty:u32,
+    /// Jobs in a row that found the person at the computer.
+    busy:u32,
 }
-/// A session that ends early without work is not opened again before this.
-const SESSION_MIN_MS:u64=10_000;
+/// A session that ended before this without work did not hold: the next look follows the shared rule.
+const SESSION_MIN_MS:u64=60_000;
+/// "Ask again by the shared rule": 60 to 90 s, then longer, up to a quarter of an hour (aegis_node_core::next_look).
+/// While the Hub's stream is open nothing is asked at all; the rule is for the times without one.
+const LATER:u64=0;
 const UNSETTLED_MAX:u8=3;
 /// Power is looked at on this computer only; no request leaves it on battery.
 const POWER_MS:u64=10_000;
 impl Machine{
-    pub fn new()->Self{Self{state:State::Consent,last:None,retry:None,gave_way:false,strikes:0,unsettled:0,opened:0,worked:false}}
+    pub fn new(node:&str)->Self{Self{node:node.to_owned(),empty:0,busy:0,state:State::Consent,last:None,retry:None,gave_way:false,strikes:0,unsettled:0,opened:0,worked:false}}
     pub fn start(&self)->Act{Act::Consent}
     /// True only where a unit may be claimed (`ready`) or is running.
     pub fn may_claim(&self)->bool{matches!(self.state,State::Ready|State::Working)}
@@ -112,9 +137,18 @@ impl Machine{
     }
     fn blocked(&mut self,code:&'static str,retry:Option<(u64,Retry)>,now:u64,out:&mut Vec<Line>)->Act{
         self.state=State::NotAccepting;
-        self.retry=retry.map(|(after,what)|(now.saturating_add(after),what));
+        self.retry=retry.map(|(after,what)|(now.saturating_add(if after==LATER{self.later(code,now)}else{after}),what));
         self.emit(Line::NotAccepting(code),out);
         Act::Wait(self.retry.map(|(at,_)|at))
+    }
+    /// A clock that the owner sets right, or a last job that the Hub settles, is looked at every time after the short wait.
+    fn later(&mut self,code:&str,now:u64)->u64{
+        if matches!(code,"clock_wrong"|"recovery_required"){return next_look::until_next_look(&self.node,now,0);}
+        let wait=next_look::until_next_look(&self.node,now,self.empty);self.empty=self.empty.saturating_add(1);wait
+    }
+    /// The next UTC day begins for every computer at the same second: each comes at its own moment of the first minute.
+    fn next_day(&self,retry_at_ms:u64,now:u64)->u64{
+        retry_at_ms.saturating_sub(now).saturating_add(next_look::own_moment(&self.node,retry_at_ms,60_000)).max(1)
     }
     /// One observed fact in, the lines and the one next call out.
     pub fn step(&mut self,input:Input,now:u64)->(Vec<Line>,Act){
@@ -128,9 +162,10 @@ impl Machine{
         let act=match (self.state,input){
             (State::Consent,Input::Consent(Consent::Given))=>{self.state=State::Record;Act::Record}
             (State::Consent,Input::Consent(Consent::HubUnreachable))=>
-                self.blocked("hub_unreachable",Some((60_000,Retry::Consent)),now,&mut out),
+                self.blocked("hub_unreachable",Some((LATER,Retry::Consent)),now,&mut out),
+            (State::Consent,Input::Consent(Consent::Removed))=>self.blocked(REMOVED,Some((LATER,Retry::Consent)),now,&mut out),
             (State::Consent,Input::Consent(Consent::ClockWrong))=>
-                self.blocked("clock_wrong",Some((60_000,Retry::Consent)),now,&mut out),
+                self.blocked("clock_wrong",Some((LATER,Retry::Consent)),now,&mut out),
             (State::Consent,Input::Consent(Consent::Unusable))=>{
                 self.state=State::Done;self.emit(Line::Result("uncertain"),&mut out);Act::Exit
             }
@@ -143,42 +178,51 @@ impl Machine{
                 self.blocked(code,retry,now,&mut out)
             }
             (State::Reporting,Input::Reported(ReportEnd::Taken))=>{self.state=State::Checking;Act::CheckPermission}
-            (State::Reporting,Input::Reported(ReportEnd::Refused))=>self.blocked("hub_report_refused",Some((60_000,Retry::Report)),now,&mut out),
-            (State::Reporting,Input::Reported(ReportEnd::Unreachable))=>self.blocked("hub_unreachable",Some((60_000,Retry::Report)),now,&mut out),
+            (State::Reporting,Input::Reported(ReportEnd::Refused))=>self.blocked("hub_report_refused",Some((LATER,Retry::Report)),now,&mut out),
+            (State::Reporting,Input::Reported(ReportEnd::Removed))=>self.blocked(REMOVED,Some((LATER,Retry::Report)),now,&mut out),
+            (State::Reporting,Input::Reported(ReportEnd::Unreachable))=>self.blocked("hub_unreachable",Some((LATER,Retry::Report)),now,&mut out),
             (State::Checking,Input::Permission(Permission::Allowed))=>{
                 self.gave_way=false;self.opened=now;self.worked=false;self.state=State::Ready;self.emit(Line::Ready,&mut out);Act::Stream
             }
             (State::Checking,Input::Permission(Permission::Blocked(code)))=>{
-                let retry=(code.starts_with("hub_")||code=="clock_wrong").then_some((60_000,Retry::Check));
+                let retry=(code.starts_with("hub_")||code=="clock_wrong").then_some((LATER,Retry::Check));
                 self.blocked(code,retry,now,&mut out)
             }
             (State::Checking,Input::Permission(Permission::HubUnreachable))=>{
-                self.blocked("hub_unreachable",Some((60_000,Retry::Check)),now,&mut out)
+                self.blocked("hub_unreachable",Some((LATER,Retry::Check)),now,&mut out)
             }
             (State::Checking,Input::Permission(Permission::OnBattery))=>self.blocked("on_battery",Some((POWER_MS,Retry::Check)),now,&mut out),
             (State::Checking,Input::Permission(Permission::ConsentGone))=>self.blocked("no_permission",None,now,&mut out),
             (State::Checking,Input::Permission(Permission::AllowanceUsed{retry_at_ms}))=>
-                self.blocked("allowance_used",Some((retry_at_ms.saturating_sub(now),Retry::Check)),now,&mut out),
+                self.blocked("allowance_used",Some((self.next_day(retry_at_ms,now),Retry::Check)),now,&mut out),
             (State::Checking,Input::Permission(Permission::LastJobOpen{retry_at_ms}))=>
                 self.blocked("recovery_required",Some((retry_at_ms.saturating_sub(now).max(1_000),Retry::Check)),now,&mut out),
             (State::Ready|State::Working,Input::Unit(UnitEvent::Working))=>{
-                self.strikes=0;self.worked=true;self.state=State::Working;self.emit(Line::Working,&mut out);Act::None
+                self.strikes=0;self.empty=0;self.busy=0;self.worked=true;self.state=State::Working;self.emit(Line::Working,&mut out);Act::None
             }
             (State::Ready|State::Working,Input::Unit(UnitEvent::GaveWay))=>{
                 self.strikes=0;self.worked=true;self.gave_way=true;self.emit(Line::GaveWay,&mut out);Act::None
             }
             (State::Ready|State::Working,Input::StreamEnded(StreamEnd::Ended))=>{
                 self.strikes=0;self.unsettled=0;
-                let again=self.opened.saturating_add(SESSION_MIN_MS);
+                // While a line is open the Hub calls through it when there is work.
+                let lived=now>=self.opened.saturating_add(SESSION_MIN_MS);if lived{self.empty=0;}
                 if self.gave_way{self.state=State::WaitingIdle;Act::WaitOwnerIdle}
-                else if self.worked||now>=again{self.state=State::Checking;Act::CheckPermission}
-                else{self.state=State::Checking;self.retry=Some((again,Retry::Check));Act::Wait(Some(again))}
+                else if self.worked{self.state=State::Checking;Act::CheckPermission}
+                // After a line that lived, soon, but never all at the same second: a new Hub ends every line at once.
+                else{let at=now.saturating_add(if lived{next_look::own_moment(&self.node,now,30_000).max(1)}else{self.later("",now)});self.state=State::Checking;self.retry=Some((at,Retry::Check));Act::Wait(Some(at))}
             }
+            (State::Ready|State::Working,Input::StreamEnded(StreamEnd::OwnerActive))=>{
+                // Work is there: this computer is watched, the Hub is not asked, until the person is away.
+                self.busy=self.busy.saturating_add(1);self.strikes=0;self.empty=0;
+                self.emit(Line::GaveWay,&mut out);self.state=State::WaitingIdle;Act::WaitOwnerIdle
+            }
+            (State::Ready|State::Working,Input::StreamEnded(StreamEnd::Changed))=>{self.state=State::Checking;Act::CheckPermission}
             (State::Ready|State::Working,Input::StreamEnded(StreamEnd::Failed))=>{
                 if self.gave_way{self.state=State::WaitingIdle;Act::WaitOwnerIdle}
                 else{
                     self.strikes=self.strikes.saturating_add(1);
-                    if self.strikes>=2{self.blocked("hub_unreachable",Some((60_000,Retry::Check)),now,&mut out)}
+                    if self.strikes>=2{self.blocked("hub_unreachable",Some((LATER,Retry::Check)),now,&mut out)}
                     else{self.state=State::Checking;Act::CheckPermission}
                 }
             }
@@ -186,7 +230,7 @@ impl Machine{
                 if self.gave_way{self.state=State::WaitingIdle;Act::WaitOwnerIdle}
                 else{
                     self.unsettled=self.unsettled.saturating_add(1);
-                    if self.unsettled<UNSETTLED_MAX{self.blocked("recovery_required",Some((60_000,Retry::Check)),now,&mut out)}
+                    if self.unsettled<UNSETTLED_MAX{self.blocked("recovery_required",Some((LATER,Retry::Check)),now,&mut out)}
                     else{self.state=State::Done;self.emit(Line::Result("uncertain"),&mut out);Act::Exit}
                 }
             }
@@ -194,10 +238,13 @@ impl Machine{
                 // The day is spent: say it once and ask again at the next UTC
                 // day without any request from the owner.
                 self.strikes=0;
-                self.blocked("allowance_used",Some((retry_at_ms.saturating_sub(now),Retry::Check)),now,&mut out)
+                self.blocked("allowance_used",Some((self.next_day(retry_at_ms,now),Retry::Check)),now,&mut out)
             }
             (State::WaitingIdle,Input::OwnerIdle)=>{
-                self.gave_way=false;self.state=State::Checking;Act::CheckPermission
+                self.gave_way=false;self.state=State::Checking;
+                if self.busy==0{Act::CheckPermission}
+                // The look before a claim is stricter than this one: 5 s first, up to 5 min when they keep disagreeing.
+                else{let at=now.saturating_add((5_000u64<<(self.busy-1).min(6)).min(300_000));self.retry=Some((at,Retry::Check));Act::Wait(Some(at))}
             }
             _=>Act::None,
         };
@@ -234,6 +281,8 @@ pub trait Host{
     /// Wait until the owner's computer is idle again; false when stopped.
     fn wait_owner_idle(&mut self)->bool;
     fn sleep(&mut self,ms:u64);
+    /// A name of this computer that stays; only the moment of its next look comes from it.
+    fn name(&self)->String;
     fn stopped(&self)->bool;
 }
 /// How long one `Wait` sleeps before the stop flag is looked at again.
@@ -242,7 +291,7 @@ pub const WAIT_SLICE_MS:u64=100;
 /// Drives the machine with the host's calls until it ends. Returns the
 /// RESULT code it printed.
 pub fn drive<H:Host>(host:&mut H,clock:impl Fn()->u64,print:&mut impl FnMut(&str))->Option<&'static str>{
-    let mut machine=Machine::new();
+    let mut machine=Machine::new(&host.name());
     let mut act=machine.start();
     loop{
         if host.stopped(){
@@ -298,6 +347,9 @@ mod tests{
     use std::collections::VecDeque;
     use std::rc::Rc;
 
+    const NODE:&str="nod_test";
+    /// When the look after `empty` empty ones comes, begun at `now`.
+    fn look(now:u64,empty:u32)->u64{now+next_look::until_next_look(NODE,now,empty)}
     /// Calls with scripted answers and a clock the sleeps move.
     struct Fake{
         clock:Rc<Cell<u64>>,
@@ -347,6 +399,7 @@ mod tests{
         fn wait_owner_idle(&mut self)->bool{self.calls.push("idle");self.owner_idle}
         fn sleep(&mut self,ms:u64){self.clock.set(self.clock.get()+ms);}
         fn stopped(&self)->bool{self.stopped}
+        fn name(&self)->String{NODE.into()}
     }
     fn drive_fake(fake:&mut Fake)->(Vec<String>,Option<&'static str>){
         let clock=fake.clock();
@@ -357,19 +410,19 @@ mod tests{
 
     #[test]
     fn a_refused_report_is_not_called_an_unreachable_hub(){
-        let to=|end|{let mut m=Machine::new();
+        let to=|end|{let mut m=Machine::new(NODE);
             for input in [Input::Consent(Consent::Given),Input::Record(RecordState::Usable)]{let _=m.step(input,0);}
             m.step(Input::Reported(end),5)};
-        assert_eq!(to(ReportEnd::Refused),(vec![Line::NotAccepting("hub_report_refused")],Act::Wait(Some(60_005))));
-        assert_eq!(to(ReportEnd::Unreachable),(vec![Line::NotAccepting("hub_unreachable")],Act::Wait(Some(60_005))));
+        assert_eq!(to(ReportEnd::Refused),(vec![Line::NotAccepting("hub_report_refused")],Act::Wait(Some(look(5,0)))));
+        assert_eq!(to(ReportEnd::Unreachable),(vec![Line::NotAccepting("hub_unreachable")],Act::Wait(Some(look(5,0)))));
     }
     #[test]fn a_wrong_clock_is_named_and_asked_again_by_itself(){
-        let mut m=Machine::new();
-        assert_eq!(m.step(Input::Consent(Consent::ClockWrong),5),(vec![Line::NotAccepting("clock_wrong")],Act::Wait(Some(60_005))));
-        assert_eq!(m.wake(60_005),Act::Consent);
+        let mut m=Machine::new(NODE);
+        assert_eq!(m.step(Input::Consent(Consent::ClockWrong),5),(vec![Line::NotAccepting("clock_wrong")],Act::Wait(Some(look(5,0)))));
+        assert_eq!(m.wake(look(5,0)),Act::Consent);
         for i in [Input::Consent(Consent::Given),Input::Record(RecordState::Usable),Input::Reported(ReportEnd::Taken)]{let _=m.step(i,60_005);}
-        assert_eq!(m.step(Input::Permission(Permission::Blocked("clock_wrong")),70_000).1,Act::Wait(Some(130_000)));
-        assert_eq!(m.wake(130_000),Act::CheckPermission);
+        assert_eq!(m.step(Input::Permission(Permission::Blocked("clock_wrong")),170_000).1,Act::Wait(Some(look(170_000,0))),"a clock is set by a person: no longer wait");
+        assert_eq!(m.wake(look(170_000,0)),Act::CheckPermission);
     }
     #[test]fn the_order_is_consent_record_measure_report_permission_then_work(){
         let mut f=Fake::new();f.record=RecordState::Remeasure;
@@ -402,7 +455,7 @@ mod tests{
         assert_eq!(result,Some("stopped"));
     }
     #[test]fn no_line_is_printed_twice_while_nothing_changes(){
-        let mut m=Machine::new();
+        let mut m=Machine::new(NODE);
         let mut out=Vec::new();
         let _=m.step(Input::Consent(Consent::Given),0);
         let _=m.step(Input::Record(RecordState::Remeasure),0);
@@ -428,7 +481,7 @@ mod tests{
             (vec![Input::Consent(Consent::Given),Input::Record(RecordState::Usable),Input::Reported(ReportEnd::Taken),Input::Permission(Permission::Allowed),Input::StreamEnded(StreamEnd::Unsettled)],State::NotAccepting),
         ];
         for (path,state) in paths{
-            let mut m=Machine::new();
+            let mut m=Machine::new(NODE);
             for input in path{let _=m.step(input,0);}
             assert_eq!(m.state,state);
             let (lines,act)=m.step(Input::Stopped,0);
@@ -447,19 +500,19 @@ mod tests{
     }
     #[test]fn nothing_claims_a_unit_outside_ready(){
         let blocked=||{
-            let mut m=Machine::new();
+            let mut m=Machine::new(NODE);
             let _=m.step(Input::Consent(Consent::Given),0);
             let _=m.step(Input::Record(RecordState::Usable),0);
             let _=m.step(Input::Reported(ReportEnd::Taken),0);
             m
         };
         let codes=[
-            (Permission::Blocked("hub_build_stopped"),Some(60_000u64)),
+            (Permission::Blocked("hub_build_stopped"),Some(look(1_000,0)-1_000)),
             (Permission::Blocked("qualification_expired"),None),
-            (Permission::HubUnreachable,Some(60_000)),
+            (Permission::HubUnreachable,Some(look(1_000,0)-1_000)),
             (Permission::OnBattery,Some(10_000)),
             (Permission::ConsentGone,None),
-            (Permission::AllowanceUsed{retry_at_ms:61_000},Some(60_000)),
+            (Permission::AllowanceUsed{retry_at_ms:61_000},Some(60_000+next_look::own_moment(NODE,61_000,60_000))),
             (Permission::LastJobOpen{retry_at_ms:61_000},Some(60_000)),
         ];
         for (answer,retry) in codes{
@@ -477,27 +530,39 @@ mod tests{
             assert_ne!(m.wake(retry.map_or(1_000,|ms|1_000+ms)),Act::Stream,"{answer:?}");
         }
     }
-    #[test]fn hub_codes_are_asked_again_every_60_s_and_a_busy_measure_after_10_min(){
-        let mut m=Machine::new();
+    #[test]fn hub_codes_are_asked_again_ever_more_seldom_and_a_busy_measure_after_10_min(){
+        let mut m=Machine::new(NODE);
         let _=m.step(Input::Consent(Consent::Given),0);
         let _=m.step(Input::Record(RecordState::Usable),0);
         let _=m.step(Input::Reported(ReportEnd::Taken),0);
-        assert_eq!(m.step(Input::Permission(Permission::HubUnreachable),10).1,Act::Wait(Some(60_010)));
-        assert_eq!(m.wake(59_999),Act::Wait(Some(60_010)));
-        assert_eq!(m.wake(60_010),Act::CheckPermission);
-        let mut m=Machine::new();
+        assert_eq!(m.step(Input::Permission(Permission::HubUnreachable),10).1,Act::Wait(Some(look(10,0))));
+        assert_eq!(m.wake(59_999),Act::Wait(Some(look(10,0))));
+        assert_eq!(m.wake(look(10,0)),Act::CheckPermission);
+        for (n,code) in ["hub_build_unknown","hub_owner_paused","hub_build_unknown","hub_build_unknown","hub_build_unknown"].into_iter().enumerate(){
+            let now=1_000_000*(n as u64+1);
+            assert_eq!(m.step(Input::Permission(Permission::Blocked(code)),now).1,Act::Wait(Some(look(now,n as u32+1))),"{code} {n}");
+            assert!(look(now,n as u32+1)-now<next_look::LONGEST_MS);
+            assert_eq!(m.wake(look(now,n as u32+1)),Act::CheckPermission);
+        }
+        // Work begins the count again; a Hub that lets the computer in and drops it at once does not.
+        let _=m.step(Input::Permission(Permission::Allowed),9_000_000);
+        assert_eq!(m.step(Input::StreamEnded(StreamEnd::Ended),9_000_001),(vec![],Act::Wait(Some(look(9_000_001,6)))));
+        let _=m.wake(look(9_000_001,6));let _=m.step(Input::Permission(Permission::Allowed),11_000_000);let _=m.step(Input::Unit(UnitEvent::Working),11_000_001);
+        assert_eq!(m.step(Input::StreamEnded(StreamEnd::Ended),11_000_002).1,Act::CheckPermission);
+        assert_eq!(m.step(Input::Permission(Permission::HubUnreachable),11_000_003).1,Act::Wait(Some(look(11_000_003,0))));
+        let mut m=Machine::new(NODE);
         let _=m.step(Input::Consent(Consent::Given),0);
         let _=m.step(Input::Record(RecordState::Remeasure),0);
         assert_eq!(m.step(Input::Measured("computer_too_busy_to_measure"),0).1,Act::Wait(Some(600_000)));
         assert_eq!(m.wake(600_000),Act::Measure);
         // A code with no named retry waits for the owner.
-        let mut m=Machine::new();
+        let mut m=Machine::new(NODE);
         let _=m.step(Input::Consent(Consent::Given),0);
         let _=m.step(Input::Record(RecordState::Remeasure),0);
         assert_eq!(m.step(Input::Measured("measurement_failed"),0).1,Act::Wait(None));
     }
     #[test]fn gave_way_waits_for_the_owner_and_then_takes_work_again(){
-        let mut m=Machine::new();
+        let mut m=Machine::new(NODE);
         let mut out=Vec::new();
         for input in [Input::Consent(Consent::Given),Input::Record(RecordState::Usable),Input::Reported(ReportEnd::Taken),
             Input::Permission(Permission::Allowed),Input::Unit(UnitEvent::Working),Input::Unit(UnitEvent::GaveWay)]{
@@ -509,45 +574,45 @@ mod tests{
         assert_eq!(out,[Line::Ready,Line::Working,Line::GaveWay,Line::Ready]);
     }
     #[test]fn an_unsettled_session_settles_twice_by_itself_then_needs_a_person(){
-        let mut m=Machine::new();
+        let mut m=Machine::new(NODE);
         let _=m.step(Input::Consent(Consent::Given),0);
         let _=m.step(Input::Record(RecordState::Usable),0);
         let _=m.step(Input::Reported(ReportEnd::Taken),0);
         for n in 1..=2u64{
             let _=m.step(Input::Permission(Permission::Allowed),n);
             assert_eq!(m.step(Input::StreamEnded(StreamEnd::Unsettled),n),
-                (vec![Line::NotAccepting("recovery_required")],Act::Wait(Some(60_000+n))));
-            assert_eq!(m.wake(60_000+n),Act::CheckPermission);
+                (vec![Line::NotAccepting("recovery_required")],Act::Wait(Some(look(n,0)))));
+            assert_eq!(m.wake(look(n,0)),Act::CheckPermission);
         }
         let _=m.step(Input::Permission(Permission::Allowed),3);
         assert_eq!(m.step(Input::StreamEnded(StreamEnd::Unsettled),3),
             (vec![Line::Result("uncertain")],Act::Exit));
     }
     #[test]fn a_failed_session_is_tried_once_more_then_waits(){
-        let mut m=Machine::new();
+        let mut m=Machine::new(NODE);
         let _=m.step(Input::Consent(Consent::Given),0);
         let _=m.step(Input::Record(RecordState::Usable),0);
         let _=m.step(Input::Reported(ReportEnd::Taken),0);
         let _=m.step(Input::Permission(Permission::Allowed),0);
         assert_eq!(m.step(Input::StreamEnded(StreamEnd::Failed),0).1,Act::CheckPermission);
         let _=m.step(Input::Permission(Permission::Allowed),0);
-        assert_eq!(m.step(Input::StreamEnded(StreamEnd::Failed),0).1,Act::Wait(Some(60_000)));
+        assert_eq!(m.step(Input::StreamEnded(StreamEnd::Failed),0).1,Act::Wait(Some(look(0,0))));
     }
     fn ready(at:u64)->Machine{
-        let mut m=Machine::new();
+        let mut m=Machine::new(NODE);
         for input in [Input::Consent(Consent::Given),Input::Record(RecordState::Usable),Input::Reported(ReportEnd::Taken),
             Input::Permission(Permission::Allowed)]{let _=m.step(input,at);}
         m
     }
     #[test]fn a_session_that_ends_at_once_without_work_is_not_opened_again_at_once(){
         let mut m=ready(1_000);
-        assert_eq!(m.step(Input::StreamEnded(StreamEnd::Ended),1_005),(vec![],Act::Wait(Some(11_000))));
-        assert_eq!(m.wake(10_999),Act::Wait(Some(11_000)));
-        assert_eq!(m.wake(11_000),Act::CheckPermission);
+        assert_eq!(m.step(Input::StreamEnded(StreamEnd::Ended),1_005),(vec![],Act::Wait(Some(look(1_005,0)))));
+        assert_eq!(m.wake(look(1_005,0)-1),Act::Wait(Some(look(1_005,0))));
+        assert_eq!(m.wake(look(1_005,0)),Act::CheckPermission);
         let mut m=ready(1_000);let _=m.step(Input::Unit(UnitEvent::Working),1_001);
         assert_eq!(m.step(Input::StreamEnded(StreamEnd::Ended),1_005).1,Act::CheckPermission);
         let mut m=ready(1_000);
-        assert_eq!(m.step(Input::StreamEnded(StreamEnd::Ended),11_000).1,Act::CheckPermission);
+        assert_eq!(m.step(Input::StreamEnded(StreamEnd::Ended),61_000).1,Act::Wait(Some(61_000+next_look::own_moment(NODE,61_000,30_000).max(1))),"one that lived goes on soon");
     }
     #[test]fn after_giving_way_the_owner_comes_first_however_the_session_ends(){
         for end in [StreamEnd::Ended,StreamEnd::Failed,StreamEnd::Unsettled]{
@@ -557,43 +622,79 @@ mod tests{
     }
     #[test]fn a_used_up_day_is_said_and_asked_again_at_the_next_one(){
         let mut m=ready(0);
-        let retry=86_400_000u64;
+        let retry=86_400_000u64;let own=retry+next_look::own_moment(NODE,retry,60_000);
         assert_eq!(m.step(Input::StreamEnded(StreamEnd::AllowanceUsed{retry_at_ms:retry}),10),
-            (vec![Line::NotAccepting("allowance_used")],Act::Wait(Some(retry))));
+            (vec![Line::NotAccepting("allowance_used")],Act::Wait(Some(own))));
         assert!(!m.may_claim());
         for input in [Input::Permission(Permission::Allowed),Input::Unit(UnitEvent::Working)]{
             assert_ne!(m.step(input,11).1,Act::Stream);
         }
-        assert_eq!(m.wake(retry-1),Act::Wait(Some(retry)));
-        assert_eq!(m.wake(retry),Act::CheckPermission);
+        assert_eq!(m.wake(own-1),Act::Wait(Some(own)));
+        assert_eq!(m.wake(own),Act::CheckPermission);
     }
     #[test]fn a_used_up_day_at_permission_also_waits_for_the_next_one(){
-        let mut m=Machine::new();
+        let mut m=Machine::new(NODE);
         let _=m.step(Input::Consent(Consent::Given),0);
         let _=m.step(Input::Record(RecordState::Usable),0);
         let _=m.step(Input::Reported(ReportEnd::Taken),0);
-        let retry=86_400_000u64;
+        let retry=86_400_000u64;let own=retry+next_look::own_moment(NODE,retry,60_000);
         assert_eq!(m.step(Input::Permission(Permission::AllowanceUsed{retry_at_ms:retry}),10),
-            (vec![Line::NotAccepting("allowance_used")],Act::Wait(Some(retry))));
-        assert_eq!(m.wake(retry),Act::CheckPermission);
+            (vec![Line::NotAccepting("allowance_used")],Act::Wait(Some(own))));
+        assert_eq!(m.wake(own),Act::CheckPermission);
     }
     #[test]fn a_silent_hub_at_start_is_not_a_refusal(){
-        let mut m=Machine::new();
+        let mut m=Machine::new(NODE);
         assert_eq!(m.step(Input::Consent(Consent::HubUnreachable),5),
-            (vec![Line::NotAccepting("hub_unreachable")],Act::Wait(Some(60_005))));
-        assert_eq!(m.wake(60_005),Act::Consent);
-        assert_eq!(m.step(Input::Consent(Consent::Given),60_006).1,Act::Record);
-        let mut m=Machine::new();
+            (vec![Line::NotAccepting("hub_unreachable")],Act::Wait(Some(look(5,0)))));
+        assert_eq!(m.wake(look(5,0)),Act::Consent);
+        assert_eq!(m.step(Input::Consent(Consent::Given),look(5,0)+1).1,Act::Record);
+        let mut m=Machine::new(NODE);
         assert_eq!(m.step(Input::Consent(Consent::Unusable),0),(vec![Line::Result("uncertain")],Act::Exit));
     }
     #[test]fn plugging_in_goes_on_by_itself(){
-        let mut m=Machine::new();
+        let mut m=Machine::new(NODE);
         for input in [Input::Consent(Consent::Given),Input::Record(RecordState::Usable),Input::Reported(ReportEnd::Taken)]{let _=m.step(input,0);}
         assert_eq!(m.step(Input::Permission(Permission::OnBattery),0).1,Act::Wait(Some(10_000)));
         assert_eq!(m.wake(10_000),Act::CheckPermission);
         assert_eq!(m.step(Input::Permission(Permission::OnBattery),10_000).0,vec![]);
         let _=m.wake(20_000);
         assert_eq!(m.step(Input::Permission(Permission::Allowed),20_000),(vec![Line::Ready],Act::Stream));
+    }
+    #[test]
+    fn a_computer_removed_on_the_hub_is_told_so_and_only_a_401_says_it(){
+        for stage in ["hub 401 UNAUTHENTICATED_CLAIM","hub 401","identity.node.status hub 401 UNAUTHENTICATED_CLAIM"]{assert!(says_removed(stage),"{stage}");}
+        for stage in ["","hub 403 CAPABILITY_DENIED","hub 4010","hub 503","hub 429","report.send","winhttp 401","clock"]{assert!(!says_removed(stage),"{stage}");}
+        let mut m=Machine::new(NODE);
+        assert_eq!(m.step(Input::Consent(Consent::Removed),5),(vec![Line::NotAccepting("hub_device_removed")],Act::Wait(Some(look(5,0)))));
+        assert_eq!(m.wake(look(5,0)),Act::Consent);
+        let mut m=Machine::new(NODE);m.step(Input::Consent(Consent::Given),0);m.step(Input::Record(RecordState::Usable),0);
+        assert_eq!(m.step(Input::Reported(ReportEnd::Removed),5),(vec![Line::NotAccepting("hub_device_removed")],Act::Wait(Some(look(5,0)))));
+        assert_eq!(m.wake(look(5,0)),Act::Report);
+        m.step(Input::Reported(ReportEnd::Taken),look(5,0)+1);
+        assert_eq!(m.step(Input::Permission(Permission::Blocked(REMOVED)),look(5,0)+2),(vec![],Act::Wait(Some(look(look(5,0)+2,1)))));
+        assert!(!m.may_claim(),"the line stands already, so it is not printed twice");
+    }
+    #[test]fn a_job_that_finds_the_person_at_the_computer_is_no_unfinished_job(){
+        for (stage,end) in [("turn.idle_sample",StreamEnd::OwnerActive),("turn.power",StreamEnd::Changed),("hub_owner_paused",StreamEnd::Changed),
+            ("turn.idle_sample_2",StreamEnd::Unsettled),("turn.hold",StreamEnd::Unsettled),("turn.claim",StreamEnd::Unsettled),("",StreamEnd::Unsettled)]{
+            assert_eq!(unsettled(stage),end,"{stage}");
+        }
+        let mut m=ready(0);
+        for (n,wait) in [5_000u64,10_000,20_000,40_000,80_000,160_000,300_000,300_000,300_000].into_iter().enumerate(){ // however often, it never ends the host
+            let now=1_000_000*(n as u64+1);
+            assert_eq!(m.step(Input::StreamEnded(StreamEnd::OwnerActive),now),(vec![Line::GaveWay],Act::WaitOwnerIdle));
+            assert_eq!(m.step(Input::OwnerIdle,now+7),(vec![],Act::Wait(Some(now+7+wait))));
+            assert_eq!(m.wake(now+7+wait),Act::CheckPermission);
+            assert_eq!(m.step(Input::Permission(Permission::Allowed),now+7+wait),(vec![Line::Ready],Act::Stream));
+        }
+        // Refusals before it do not lengthen it, and a job that ran begins the count again.
+        let mut m=ready(0);let _=m.step(Input::Unit(UnitEvent::Working),1);let _=m.step(Input::StreamEnded(StreamEnd::Ended),2);
+        for t in [1_000_000u64,3_000_000,6_000_000]{let _=m.step(Input::Permission(Permission::Blocked("hub_build_stopped")),t);let _=m.wake(t+900_000);}
+        let _=m.step(Input::Permission(Permission::Allowed),9_000_000);let _=m.step(Input::StreamEnded(StreamEnd::OwnerActive),9_000_001);
+        assert_eq!(m.step(Input::OwnerIdle,9_000_002).1,Act::Wait(Some(9_005_002)));
+        let _=m.wake(9_005_002);let _=m.step(Input::Permission(Permission::Allowed),9_005_002);
+        assert_eq!(m.step(Input::StreamEnded(StreamEnd::Changed),9_100_000),(vec![],Act::CheckPermission));
+        assert_eq!(m.step(Input::Permission(Permission::OnBattery),9_100_001).0,vec![Line::NotAccepting("on_battery")]);
     }
     #[test]fn line_text_is_the_contract_wording(){
         assert_eq!(Line::Measuring(3).text(),"STATE measuring 3");

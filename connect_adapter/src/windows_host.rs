@@ -113,6 +113,8 @@ impl WindowsHost{
         self.past_the_ledger();
         Ok(())
     }
+    /// A name of this installation that stays, for the moment of its next look; not a secret and not sent anywhere.
+    pub fn name(&self)->String{self.installation.slot_tag.iter().take(8).map(|b|format!("{b:02x}")).collect()}
     fn past_the_ledger(&self){
         if let Some(wait)=self._guard.ledger_last_ms().and_then(hub_clock::until_past){std::thread::sleep(wait);}
     }
@@ -321,18 +323,22 @@ impl WindowsHost{
         use crate::device_authority::DeviceConsentSource;
         use crate::windows_https::StreamRead;
         use std::time::{Instant,Duration};
-        if !stop_clear(){return Ok(WakeResult::Idle);}
+        if !stop_clear(){aegis_node_core::stage::at("idle.1");return Ok(WakeResult::Idle);}
         let (signals,generation,identity,mut expiry)={
             let i=&self.installation;
             let mut source=crate::windows_owner_consent::OwnerConsent::open(&i.receipt_dir,&i.slot_tag,&i.owner,&i.agent,clock)
                 .map_err(|_|HostError::Configuration)?;
-            let signals=crate::windows_stream_signal::Signals::new(source.stop_directory())
+            let signals=crate::windows_stream_signal::Signals::stop_only(source.stop_directory())
                 .map_err(|_|HostError::Configuration)?;
             let consent=source.current_cpu_time(&i.agent).filter(|_|signals.clear())
                 .ok_or(HostError::Configuration)?;
             (signals,source.stop_directory().to_owned(),consent.identity,consent.expires_at_ms.min(limits.consent_expires_at_ms).min(limits.qualification_expires_at_ms))
         };
-        let mut retry_budget=crate::windows_event_turn::ReconnectBudget::new();
+        /// An idle line is opened anew once an hour: what the Hub allows is asked again, and a line that died without a
+        /// word costs an hour at most.
+        const LINE_MAX_MS:u64=3_600_000;
+        // A turn that did something ends the session: what is true now is asked and said again before the next one.
+        let did=std::cell::Cell::new(false);let mut told=|e:UnitEvent|{did.set(true);unit(e);};let unit:&mut dyn FnMut(UnitEvent)=&mut told;
         let mut last_clock=clock();
         let started=Instant::now();
         let original_duration=Duration::from_millis(expiry.saturating_sub(last_clock));
@@ -342,14 +348,14 @@ impl WindowsHost{
             let monotonic=original_duration.saturating_sub(started.elapsed()).as_millis().min(u64::MAX as u128) as u64;
             expiry.saturating_sub(at).min(monotonic)
         };
-        loop{
-            if remaining(clock(),expiry)==0||!signals.clear()||!stop_clear(){return Ok(WakeResult::Idle);}
+        {
+            if remaining(clock(),expiry)==0||!signals.clear()||!stop_clear(){aegis_node_core::stage::at("idle.2");return Ok(WakeResult::Idle);}
             let opened={
                 let i=&self.installation;
                 let mut source=crate::windows_owner_consent::OwnerConsent::open(&i.receipt_dir,&i.slot_tag,&i.owner,&i.agent,clock)
                     .map_err(|_|HostError::Configuration)?;
                 let consent=source.current_cpu_time(&i.agent).ok_or(HostError::Configuration)?;
-                if consent.identity!=identity||source.stop_directory()!=generation.as_path()||!signals.clear(){return Ok(WakeResult::Idle);}
+                if consent.identity!=identity||source.stop_directory()!=generation.as_path()||!signals.clear(){aegis_node_core::stage::at("idle.3");return Ok(WakeResult::Idle);}
                 let mut cursor=self._guard.open_event_cursor(event_tag(&i.slot_tag,&identity))
                     .ok_or(HostError::InitialLedgerUnverified)?;
                 let fence=crate::windows_https::RequestFence::new(&signals,remaining(clock(),expiry))
@@ -368,7 +374,7 @@ impl WindowsHost{
                 }
                 let at=clock();
                 let deadline=at.saturating_add(remaining(at,expiry));
-                if deadline<=at{return Ok(WakeResult::Idle);}
+                if deadline<=at{aegis_node_core::stage::at("idle.4");return Ok(WakeResult::Idle);}
                 aegis_node_core::stage::at("stream.open");windows_browser::open_hint_stream(self.selection(),&i.receipt_dir,&i.key_dir,&i.slot_tag,
                     &identity,&mut cursor,stored,&mut source,clock,&signals,deadline,
                     ||remaining(clock(),expiry)>0&&signals.clear()&&stop_clear())
@@ -378,12 +384,12 @@ impl WindowsHost{
                 expiry=expiry.min(remote_expiry);
                 let mut hint=Some(head).filter(|s|*s>0);
                 loop{
-                    if remaining(clock(),expiry)==0||!signals.clear()||!stop_clear(){return Ok(WakeResult::Idle);}
+                    if remaining(clock(),expiry)==0||!signals.clear()||!stop_clear(){aegis_node_core::stage::at("idle.5");return Ok(WakeResult::Idle);}
                     if let Some(seq)=hint.take(){
                         let at=clock();
                         let duration=remaining(at,expiry);
                         let deadline=at.saturating_add(duration);
-                        if deadline<=at{return Ok(WakeResult::Idle);}
+                        if deadline<=at{aegis_node_core::stage::at("idle.6");return Ok(WakeResult::Idle);}
                         let fence=crate::windows_https::RequestFence::new(&signals,duration)
                             .map_err(|_|HostError::StatusUnverified)?;
                         let mut session_limits=limits;
@@ -406,34 +412,22 @@ impl WindowsHost{
                         match drained?{ // the stage is the last step of the turn
                             WakeResult::AlreadyConfirmed=>{},
                             WakeResult::Confirmed{after,..} if after==seq=>{},
-                            WakeResult::Confirmed{after,more:true} if after<seq=>{hint=Some(seq);continue;},
+                            WakeResult::Confirmed{after,more:true} if after<seq=>if !did.get(){hint=Some(seq);continue;},
                             WakeResult::AllowanceUsed{retry_at_ms}=>return Ok(WakeResult::AllowanceUsed{retry_at_ms}),
                             _=>return Ok(WakeResult::ReconcileRequired)
                         }
                     }
-                    match stream.receive(&signals,remaining(clock(),expiry),&mut stop_clear).map_err(|_|HostError::StatusUnverified)?{
-                        StreamRead::End=>return Ok(WakeResult::Idle),
-                        StreamRead::Retry=>break,
+                    if did.get(){aegis_node_core::stage::at("turn.done");return Ok(WakeResult::Idle);}
+                    let line=LINE_MAX_MS.saturating_sub(started.elapsed().as_millis().min(u64::MAX as u128) as u64);
+                    match stream.receive(&signals,remaining(clock(),expiry).min(line),&mut stop_clear).map_err(|_|HostError::StatusUnverified)?{
+                        StreamRead::End=>return Ok(WakeResult::Idle),//by its own stage
+                        // The next session is opened by the one rule for waits (windows_run.rs), never by a second one here.
+                        StreamRead::Retry=>return Ok(WakeResult::Idle),
                         StreamRead::Hint(next)=>hint=next,
                     }
                 }
-                // Actual retryable close/error of an established socket is
-                // one event. Drop the async handle before a bounded, stopped
-                // wait. Repeated server closes cannot renew this permit.
-                drop(stream);
-                if retry_budget.established_closed(){
-                    let left=remaining(clock(),expiry);
-                    if !signals.wait_retry_delay(left,Instant::now()+Duration::from_secs(30))
-                        .map_err(|_|HostError::StatusUnverified)?{return Ok(WakeResult::Idle);}
-                    continue;
-                }
             }
-            if !signals.clear()||!stop_clear(){return Ok(WakeResult::Idle);}
-            let left=remaining(clock(),expiry);
-            if left==0||!signals.reconnect(left,Instant::now()+Duration::from_secs(30)).map_err(|_|HostError::StatusUnverified)?{
-                return Ok(WakeResult::Idle);
-            }
-            retry_budget.network_changed();
+            aegis_node_core::stage::at("stream.not_opened");Ok(WakeResult::Idle)
         }
     }
     /// Explicit owner action to send this computer's qualification health, when

@@ -135,7 +135,7 @@ static class ProtocolTests {
             "qualification_failed_foreground_impact", "qualification_failed_yield_too_slow",
             "qualification_measurement_failed", "no_permission", "hub_refused", "hub_build_unknown",
             "hub_build_stopped", "hub_platform_mismatch", "hub_qualification_missing",
-            "hub_qualification_failed", "hub_qualification_expired", "hub_owner_stop", "hub_owner_paused",
+            "hub_qualification_failed", "hub_qualification_expired", "hub_owner_stop", "hub_owner_paused", "hub_device_removed",
             "unit_below_measured_minimum"
         };
         var measures = new[] {
@@ -292,6 +292,12 @@ static class ProtocolTests {
         // Only what comes again by itself in windows_run.rs may say so.
         foreach (string code in new[] { "not_measured", "qualification_expired", "qualification_measurement_failed", "measurement_failed", "measurement_not_accepted", "hub_qualification_missing", "hub_qualification_expired" })
             Check(!ViewFor(code).Sentence.Contains("by itself") && ViewFor(code).Sentence.Contains("Press Stop, then Start"), "no empty promise: " + code);
+
+        // A sentence never names the button that is not there: while the host runs the button is Stop.
+        foreach (string code in notAccepting) {
+            string text = ViewFor(code).Sentence.Replace("Press Stop, then Start", "");
+            Check(!text.Contains("Press Start") && !text.Contains("Press Connect"), "names a button that is there: " + code);
+        }
 
         // The Hub address is one https line.
         Check(ShellOrigin.Valid("https://hub.example.test/\n"), "one https line is valid");

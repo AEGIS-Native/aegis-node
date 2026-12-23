@@ -162,7 +162,7 @@ static class Shell {
         "qualification_failed_foreground_impact", "qualification_failed_yield_too_slow",
         "qualification_measurement_failed", "no_permission", "hub_refused", "hub_build_unknown",
         "hub_build_stopped", "hub_platform_mismatch", "hub_qualification_missing",
-        "hub_qualification_failed", "hub_qualification_expired", "hub_owner_stop", "hub_owner_paused",
+        "hub_qualification_failed", "hub_qualification_expired", "hub_owner_stop", "hub_owner_paused", "hub_device_removed",
         "unit_below_measured_minimum",
         "computer_too_busy_to_measure", "package_not_its_manifest", "qualification_dir_unverified",
         "measurement_failed", "measurement_not_accepted", "measure_inside_job_refused",
@@ -224,10 +224,11 @@ static class Shell {
         {"hub_build_stopped", new Entry("AEGIS Hub has stopped jobs for this build. Ask AEGIS for help.", "Build stopped", MainAction.Start, false, true)},
         {"hub_platform_mismatch", new Entry("AEGIS Hub does not allow this build for Windows. Ask AEGIS for help.", "Wrong platform", MainAction.Start, false, true)},
         {"hub_qualification_missing", new Entry("AEGIS Hub has no check of this PC yet. Press Stop, then Start, to send it.", "Check missing", MainAction.Start, false, true)},
-        {"hub_qualification_failed", new Entry("AEGIS Hub says this PC did not pass its check. AEGIS waits for help.", "Hub: check failed", MainAction.Start, false, true)},
+        {"hub_qualification_failed", new Entry("AEGIS Hub says this PC did not pass its check. Ask AEGIS for help.", "Hub: check failed", MainAction.Start, false, true)},
         {"hub_qualification_expired", new Entry("AEGIS Hub says this PC's check is too old. Press Stop, then Start, and AEGIS checks it again.", "Hub: check old", MainAction.Start, false, true)},
-        {"hub_owner_stop", new Entry("You stopped AEGIS on this PC. Press Start when you want it to work again.", "Stopped by you", MainAction.Start, false, true)},
-        {"hub_owner_paused", new Entry("AEGIS is paused for this PC. Press Start or wait for it to resume.", "Paused", MainAction.Start, false, true)},
+        {"hub_device_removed", new Entry("AEGIS Hub does not know this PC any more: it was removed or replaced there. Press Stop, then Remove, and install it again.", "Removed on the Hub", MainAction.Start, false, true)},
+        {"hub_owner_stop", new Entry("Your agent is stopped on AEGIS Hub. Let it work again there, and AEGIS goes on here by itself.", "Stopped by you", MainAction.Start, false, true)},
+        {"hub_owner_paused", new Entry("Your agent is paused on AEGIS Hub. End the pause there, and AEGIS goes on here by itself.", "Paused", MainAction.Start, false, true)},
         {"unit_below_measured_minimum", new Entry("The job is too small for this PC's safe limit. AEGIS waits for a larger job.", "Job too small", MainAction.Start, false, true)},
         {"computer_too_busy_to_measure", new Entry("This PC is busy right now. AEGIS measures it later by itself.", "PC busy", MainAction.Start, false, true)},
         {"package_not_its_manifest", new Entry("The program files do not match this build. Ask AEGIS for help.", "Files changed", MainAction.Start, false, true)},
@@ -416,11 +417,11 @@ static class ShellRecord {
 
 static class OwnFiles {
     // Every name that the host writes below the installation (windows_credential.rs, windows_owner_consent.rs,
-    // windows_snapshot.rs, return_journal.rs). Remove takes these and nothing else.
+    // windows_snapshot.rs, return_journal.rs). Remove takes these and nothing else. A record name is at most 256 letters there, then .next.
     static readonly System.Text.RegularExpressions.Regex names = new System.Text.RegularExpressions.Regex(
         @"\A(?:(?:key|receipt)\\enrollment\.(?:intent|sealed|next)" +
         @"|receipt\\owner-consent-v1(?:\\(?:control\.lock|installation\.identity|generation-[0-9]{20}(?:\\(?:enrollment\.(?:intent|sealed|next)|owner\.stop))?))?" +
-        @"|ledger\\(?:(?:device|event)\.(?:lock|state|next)|cpu-window-[0-9]+-[0-9]+\.state(?:\.next)?|return-[A-Za-z0-9_.-]{1,220}))\z",
+        @"|ledger\\(?:(?:device|event)\.(?:lock|state|next)|cpu-window-[0-9]+-[0-9]+\.state(?:\.next)?|return-[A-Za-z0-9_.-]{1,254}))\z",
         System.Text.RegularExpressions.RegexOptions.CultureInvariant);
     public static bool Is(string below) { return below != null && names.IsMatch(below); }
 }

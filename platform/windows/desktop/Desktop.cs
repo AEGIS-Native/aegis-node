@@ -30,8 +30,12 @@ sealed class Desktop : Form {
     public Desktop(LocalNode n) {
         node = n;
         Text = "AEGIS Node";
+        // Laid out for 100 percent and enlarged once, here; the fonts are in points and grow by themselves. Windows Forms'
+        // own scaling enlarged the sentence's box more than once at 150 percent, and the sentence ran out of the window.
+        AutoScaleMode = AutoScaleMode.None;
+        using (var g = CreateGraphics()) scale = g.DpiX / 96f;
         Font = new Font("Segoe UI", 10); BackColor = Color.White; ForeColor = Color.FromArgb(22, 40, 55);
-        ClientSize = new Size(560, 340); FormBorderStyle = FormBorderStyle.FixedDialog;
+        ClientSize = new Size(Px(560), Px(340)); FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false; StartPosition = FormStartPosition.CenterScreen;
         Add(heading, "AEGIS NODE    /    WINDOWS x64", 28, 22, 500, 24);
         Add(state, "", 26, 54, 510, 86); state.Font = new Font("Segoe UI", 14, FontStyle.Bold);
@@ -54,8 +58,10 @@ sealed class Desktop : Form {
         Apply();
     }
 
+    readonly float scale;
+    int Px(int at100) { return (int)Math.Round(at100 * scale); }
     void Add(Control c, string text, int x, int y, int w, int h) {
-        c.Text = text; c.SetBounds(x, y, w, h); Controls.Add(c);
+        c.Text = text; c.SetBounds(Px(x), Px(y), Px(w), Px(h)); Controls.Add(c);
     }
 
     static string Field(Dictionary<string, string> map, string name) {
@@ -90,7 +96,11 @@ sealed class Desktop : Form {
         state.Text = v.Sentence;
         detail.Text = runState == null && key == Shell.Connected ? timing :
             key == Shell.Ready ? Allowance.Summary(Allowance.EndsUtc(DateTime.UtcNow)) : "";
-        main.Visible = v.Main != MainAction.None;
+        // A main button that goes away must not hand the keyboard to Remove.
+        bool offer = v.Main != MainAction.None, had = main.Focused;
+        if (had && !offer) ActiveControl = null;
+        main.Visible = offer;
+        if (offer && ActiveControl == null) ActiveControl = main;
         main.Text = v.Main == MainAction.Install ? "Install" : v.Main == MainAction.Start ? "Start" :
             v.Main == MainAction.Stop ? "Stop" : v.ConnectAgain ? "Connect again" : "Connect to AEGIS Hub";
         remove.Enabled = (node.Installed || node.Pending) && attempt == null && run == null;
@@ -350,7 +360,9 @@ sealed class Desktop : Form {
         base.Dispose(disposing);
     }
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetProcessDPIAware();
     [STAThread] static int Main() {
+        SetProcessDPIAware();
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         bool owns;

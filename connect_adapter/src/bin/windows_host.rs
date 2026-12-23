@@ -120,10 +120,13 @@ mod windows{
     impl RunHost{
         fn stopped_now(&self)->bool{self.stopped.load(std::sync::atomic::Ordering::SeqCst)}
     }
+    fn removed()->bool{run_contract::says_removed(&aegis_node_core::stage::last())}
     impl RunCalls for RunHost{
         fn consent(&mut self)->run_contract::Consent{
+            aegis_node_core::stage::at("consent");
             match self.host.follow_hub(){
                 Ok(())=>{},Err(HostError::ClockWrong)=>return run_contract::Consent::ClockWrong,
+                Err(_) if removed()=>return run_contract::Consent::Removed,
                 Err(_)=>return run_contract::Consent::HubUnreachable,
             }
             match self.host.ensure_owner_consent(self.cpu,self.expiry,now){
@@ -143,11 +146,14 @@ mod windows{
             aegis_node_core::stage::at("report");
             if self.host.report_qualification(&self.qualification,now).is_ok(){return ReportEnd::Taken;}
             let step=aegis_node_core::stage::last();eprintln!("stage {step}");
+            if removed(){return ReportEnd::Removed;}
             // 429 and 5xx are the Hub's bad moment, not a no to this report.
             if step.starts_with("hub 4")&&!step.starts_with("hub 429"){ReportEnd::Refused}else{ReportEnd::Unreachable}
         }
         fn permission(&mut self)->Permission{
+            aegis_node_core::stage::at("permission");
             let p=self.host.permission(&self.qualification,self.cpu,self.expiry,now);
+            if p==Permission::HubUnreachable&&removed(){return Permission::Blocked(run_contract::REMOVED);}
             if matches!(p,Permission::LastJobOpen{..}|Permission::Blocked("recovery_required")){eprintln!("stage {}",aegis_node_core::stage::last());}
             p
         }
@@ -158,15 +164,16 @@ mod windows{
                 owner_cpu_us:self.cpu,memory_bytes:self.memory,
                 rate_basis_points:0,processors:0,observe_stop_us:0,burst_accounting_us:0,measured_at_ms:0,
                 qualification_expires_at_ms:self.expiry,consent_expires_at_ms:self.expiry};
-            let stopped=self.stopped.clone();
+            let stopped=self.stopped.clone();let opened=std::time::Instant::now();
             let end=match self.host.run_event_stream(&self.qualification,limits,Default::default(),now,
                 move||!stopped.load(std::sync::atomic::Ordering::SeqCst),unit){
-                Ok(aegis_node_connect_adapter::windows_host::WakeResult::ReconcileRequired)=>StreamEnd::Unsettled,
+                Ok(aegis_node_connect_adapter::windows_host::WakeResult::ReconcileRequired)=>run_contract::unsettled(&aegis_node_core::stage::last()),
                 Ok(aegis_node_connect_adapter::windows_host::WakeResult::AllowanceUsed{retry_at_ms})=>StreamEnd::AllowanceUsed{retry_at_ms},
                 Ok(_)=>StreamEnd::Ended,
                 Err(_)=>StreamEnd::Failed,
             };
             // For support only: stdout keeps its fixed lines, nothing reads this one to decide.
+            eprintln!("session {end:?} after {} s, {}",opened.elapsed().as_secs(),aegis_node_core::stage::last());
             if matches!(end,StreamEnd::Unsettled|StreamEnd::Failed){eprintln!("stage {}",aegis_node_core::stage::last());}
             end
         }
@@ -174,6 +181,7 @@ mod windows{
             let stopped=self.stopped.clone();
             self.host.wait_owner_idle(move||stopped.load(std::sync::atomic::Ordering::SeqCst))
         }
+        fn name(&self)->String{self.host.name()}
         fn sleep(&mut self,ms:u64){
             let end=std::time::Instant::now()+std::time::Duration::from_millis(ms);
             while !self.stopped_now()&&std::time::Instant::now()<end{
