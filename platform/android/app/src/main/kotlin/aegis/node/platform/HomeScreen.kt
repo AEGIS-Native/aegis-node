@@ -59,6 +59,16 @@ internal object HomeScreen {
         NodeUiState.BLOCKED -> "headline_blocked"
     }
 
+    /** The shield's motion for what the engine does (dec:50789). A person who has not connected yet sees it alive, as in the drawing. */
+    fun stageOf(connected: Boolean, state: NodeUiState, reason: String?): StageMode = if (!connected) StageMode.SEARCH else when (state) {
+        NodeUiState.OFF, NodeUiState.PAUSED -> StageMode.REST
+        NodeUiState.WAITING -> if (reason == SETTLING) StageMode.SEARCH else StageMode.LISTEN
+        NodeUiState.CHECKING -> StageMode.SEARCH
+        NodeUiState.RUNNING -> StageMode.WORK
+        NodeUiState.SUBMITTED -> StageMode.DONE
+        NodeUiState.BLOCKED -> StageMode.STOPPED
+    }
+
     fun actionKey(action: HomeAction): String = when (action) {
         HomeAction.CONNECT -> "action_connect"
         HomeAction.START -> "action_start"

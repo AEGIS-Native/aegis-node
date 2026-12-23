@@ -43,6 +43,12 @@ internal object Palette {
     const val BLOCKED = "#FDECEC"
     const val BLOCKED_TEXT = "#A62626"
 
+    // the night behind the shield, from the top down, and the light in it
+    const val NIGHT_TOP = "#030814"
+    const val NIGHT_MIDDLE = "#050D20"
+    const val NIGHT = "#030713"
+    const val NIGHT_LIGHT = "#1C66E0"
+
     // where the shield stands, and the engine's log
     const val STAGE_TOP = "#0B1426"
     const val STAGE_BOTTOM = "#132445"

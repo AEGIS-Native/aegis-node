@@ -450,6 +450,7 @@ class TrialActivity : Activity() {
             runningView.dropMessage(getString(R.string.msg_started), getString(R.string.msg_new_settings))
         }
         runningView.renderStage(
+            HomeScreen.stageOf(paired, snap.state, snap.blockedReason),
             snap.state,
             getString(homeStringRes(HomeScreen.stagePillKey(snap.state, snap.blockedReason)))
         )

@@ -70,6 +70,7 @@ internal class StepRunningView(
         scrollView = ScrollView(c).apply {
             isFillViewport = true
             clipToPadding = false
+            overScrollMode = View.OVER_SCROLL_NEVER // a stretched page is a layer of its own, and the emblem needs the night behind it
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.MATCH_PARENT
@@ -122,10 +123,9 @@ internal class StepRunningView(
             ).apply { bottomMargin = c.dpInt(14) }
         }
         stageView = AegisShieldStageView(c).apply {
-            layoutParams = LinearLayout.LayoutParams(c.dpInt(128), c.dpInt(128)).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
             }
-            setNodeState(NodeUiState.OFF)
         }
         stagePill = TextView(c).apply {
             textSize = 13f
@@ -327,8 +327,8 @@ internal class StepRunningView(
         }
     }
 
-    fun renderStage(state: NodeUiState, pillText: String) {
-        stageView.setNodeState(state)
+    fun renderStage(mode: StageMode, state: NodeUiState, pillText: String) {
+        stageView.setMode(mode)
         stagePill.setTextIfChanged(pillText)
         if (lastStageState != state) {
             lastStageState = state

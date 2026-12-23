@@ -58,6 +58,7 @@ internal class StepConnectView(
         scrollView = ScrollView(c).apply {
             isFillViewport = true
             clipToPadding = false
+            overScrollMode = View.OVER_SCROLL_NEVER // the emblem needs the ground behind it in its own layer
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.MATCH_PARENT
@@ -69,10 +70,10 @@ internal class StepConnectView(
         }
 
         crestView = AegisShieldStageView(c).apply {
-            layoutParams = LinearLayout.LayoutParams(c.dpInt(106), c.dpInt(106)).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
             }
-            setNodeState(NodeUiState.WAITING)
+            setMode(StageMode.SEARCH)
         }
         headlineText = TextView(c).apply {
             text = c.getString(R.string.step1_headline)
