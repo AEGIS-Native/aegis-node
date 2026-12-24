@@ -27,6 +27,15 @@ fn a_run_has_one_form() {
     let bad: &[(&str, &str)] = &[("input_sha256", "0"), ("kind", "node-test/2"), ("kind", "sh"), ("commit", "main"), ("commit", "4D00EBC2F0CA6B057CE9943C35392227893D659B"), ("ask_id", ""), ("ask_id", "a b"),
         ("repository", "one"), ("repository", "a/b/c"), ("repository", "../x"), ("repository", "a/.."), ("repository", "a/b?x=1"), ("repository", "a/b#"), ("repository", "a@evil.example/b"), ("repository", "a/")];
     assert!(handed(|j| j["kind"] = "node-project/1".into()).is_some());
+    // The base has no text, and nothing else is without one.
+    let bare = |kind: &str, text: &str| handed(|j| {
+        j["kind"] = kind.into();
+        j["text"] = text.into();
+    });
+    assert!(bare("node-project-base/1", "").is_some());
+    for (kind, text) in [("node-project-base/1", "x"), ("node-project/1", ""), ("node-test/1", "")] {
+        assert_eq!(bare(kind, text), None, "{kind} {text}");
+    }
     for (k, v) in bad {
         assert_eq!(handed(|j| j[*k] = (*v).into()), None, "{k}={v}");
     }

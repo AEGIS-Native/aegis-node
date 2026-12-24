@@ -47,7 +47,7 @@ fn whole(from: &str, to: &str, node: &Path) -> i32 {
         Ok((r, found)) => record::ran(&i, &r, found.as_deref(), at, took(started)),
         Err(s) => record::stopped(&i, s, at, took(started)),
     };
-    if i.kind == input::KIND_PROJECT {
+    if i.project() {
         p.add(&mut v);
     }
     let written = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(to).and_then(|mut f| std::io::Write::write_all(&mut f, v.to_string().as_bytes()));
@@ -72,7 +72,7 @@ fn tell(to: &Path, raw: &[u8]) {
 }
 type Found = Option<Vec<(String, bool)>>;
 fn one(i: &Input, node: &Path, live: &Path, p: &mut record::Project) -> Result<(cage::Ran, Found), Stop> {
-    let diff = input::diff(&i.text)?;
+    let diff = if i.kind == input::KIND_BASE { None } else { Some(input::diff(&i.text)?) };
     // Where the seconds go, for the journal of the starter: names of ours and numbers, no word of the project.
     let mut last = Instant::now();
     let mut step = |name: &str| {
@@ -87,8 +87,6 @@ fn one(i: &Input, node: &Path, live: &Path, p: &mut record::Project) -> Result<(
         Ok(p)
     };
     let secret = write("secret", b"of the runner")?;
-    let patch = write("diff", diff.as_bytes())?;
-    let counted = write("counted", input::without_empty_ends(&diff).as_bytes())?;
     let gz = fetch::archive(&i.repository, &i.commit)?;
     step("fetch");
     let disk = cage::Disk::new(&place.0)?;
@@ -98,12 +96,16 @@ fn one(i: &Input, node: &Path, live: &Path, p: &mut record::Project) -> Result<(
     fetch::unpack(&gz, &i.commit, &disk.work())?;
     step("unpack");
     // Before the change: the base decides how its tests are called.
-    let own = if i.kind == input::KIND_PROJECT { parts::Own::of(&disk.work())? } else { None };
+    let own = if i.project() { parts::Own::of(&disk.work())? } else { None };
     p.known = true;
     p.own = own.as_ref().map(|o| o.text().to_string());
     // The cage has a user of its own: what it can not read or start is a fault
     // of this machine and never one of the text.
-    cage::lay(&disk, &[(&patch, "--whitespace=nowarn"), (&counted, "--recount")])?;
+    if let Some(diff) = &diff {
+        let patch = write("diff", diff.as_bytes())?;
+        let counted = write("counted", input::without_empty_ends(diff).as_bytes())?;
+        cage::lay(&disk, &[(&patch, "--whitespace=nowarn"), (&counted, "--recount")])?;
+    }
     step("diff");
     let starts = cage::run(&cage::Seen { disk: &disk, files: &[(node, "/run/pool/node")] }, &["/run/pool/node", "--version"], 64, &[])?;
     if starts.end != cage::End::Exit(0) {
