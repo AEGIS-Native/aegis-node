@@ -3,7 +3,7 @@
     <string name="headline_not_connected">Connect your phone</string>
     <string name="sentence_not_connected">Your phone helps only when you allow it.</string>
     <string name="headline_ready">Resting</string>
-    <string name="sentence_ready">While there is work, your phone works without rest, screen on or off, also on battery, down to %1$d percent. You can change that limit.\nThe work tests open-source security software for faults, inside the app. It does not read your files, messages or photos.\nIt gets warm, uses more power, and heavy use can age the battery faster. It stops by itself when it is too hot.\nPress Stop at any time and it stops within 5 seconds.\nWhen an AEGIS mission needs this phone, that comes first. Once a day the app opens a page of AEGIS Hub to time it, and it keeps itself up to date.</string>
+    <string name="sentence_ready">While there is work, your phone works without rest, screen on or off, also on battery, down to %1$d percent. You can change that limit.\nThe work tests open-source security software for faults, inside the app. It does not read your files, messages or photos.\nIt gets warm, uses more power, and heavy use can age the battery faster. It stops by itself when it is too hot.\nPress Stop at any time and it stops.\nWhen an AEGIS mission needs this phone, that comes first. Once a day the app opens a page of AEGIS Hub to time it, and it keeps itself up to date. It tells the Hub the version of the app, how much it can still work today, how many tests it ran and any difference it found. With the page it also sends a picture of that page, its times, the model of this phone and the kind of network.</string>
     <string name="headline_can_help">Ready to help</string>
     <string name="sentence_can_help">This phone can compute and reaches AEGIS. When a mission needs it, it helps by itself.\nNothing is asked right now.</string>
     <string name="headline_waiting">Waiting</string>
@@ -112,7 +112,7 @@
     <string name="sentence_compare">Checks post-quantum cryptography: %1$,d cases today, all agree.</string>
     <string name="sentence_compare_first">Checks post-quantum cryptography. The first cases of today are being computed.</string>
     <string name="sentence_compare_odd">Checks post-quantum cryptography: %1$,d cases today. This phone also miscounted: %2$d. Those do not count.</string>
-    <string name="sentence_compare_find">Checks post-quantum cryptography: %1$,d cases today. One case gave a difference. AEGIS Labs is checking it.</string>
+    <string name="sentence_compare_find">Checks post-quantum cryptography: %1$,d cases today. One result did not match and is being checked by AEGIS Labs.</string>
     <string name="sentence_rest_limit">Your daily CPU limit is used up. It goes on at %1$s.</string>
     <string name="sentence_rest_miscounts">Several results of today have to be looked at first, so this phone rests. It goes on at %1$s.</string>
     <string name="sentence_rest_reached">Every check in this version is done. New ones come with the next version.</string>
