@@ -21,3 +21,10 @@ name = "aegis-pool-runner"
 path = "src/main.rs"
 
 [workspace]
+
+# The runner travels in the note that a cloud machine is started with, 512 KB for it and the input together: small before fast.
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
