@@ -1,0 +1,22 @@
+[package]
+name = "aegis-node-pool-runner"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+flate2 = "=1.1.9"
+libc = "=0.2.186"
+serde_json = "=1.0.149"
+sha2 = "=0.10.9"
+tar = { version = "=0.4.44", default-features = false }
+
+[lib]
+name = "pool_runner"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aegis-pool-runner"
+path = "src/main.rs"
+
+[workspace]

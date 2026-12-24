@@ -1,0 +1,242 @@
+//! RP-CAGE: a stranger's program as a user made for this run, without any
+//! network, with nothing of the machine but /usr read-only. systemd makes the
+//! cage; `try_out` shows before every run that it holds.
+use crate::Stop;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::VecDeque,
+    fs,
+    io::Read,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::atomic::{AtomicU32, Ordering},
+    time::{Duration, Instant},
+};
+
+pub const RUN_SECONDS: u64 = 120;
+pub const DISK: u64 = 500 << 20;
+pub const LOG_TAIL: usize = 4096;
+pub const LOG_MAX: u64 = 20 << 20;
+
+/// One lock is one name with the lines that make it, so that a test can take
+/// exactly one out and see the hostile project get through.
+pub const LOCKS: &[(&str, &[&str])] = &[
+    ("user", &["DynamicUser=yes", "NoNewPrivileges=yes", "CapabilityBoundingSet=", "AmbientCapabilities=", "RestrictSUIDSGID=yes"]),
+    ("network", &["PrivateNetwork=yes"]),
+    // Without this a program without a network still asks names of the world
+    // through the socket of systemd-resolved (seen 2026-12-24).
+    ("sockets", &["TemporaryFileSystem=/run:ro /var:ro"]),
+    ("home", &["ProtectHome=tmpfs", "InaccessiblePaths=-/root -/srv -/mnt -/media -/opt -/boot"]),
+    ("system", &["ProtectSystem=strict"]),
+    ("processes", &["ProtectProc=invisible"]),
+    ("kernel", &["PrivateDevices=yes", "ProtectKernelTunables=yes", "ProtectKernelModules=yes", "ProtectKernelLogs=yes", "ProtectControlGroups=yes", "ProtectClock=yes",
+        "ProtectHostname=yes", "LockPersonality=yes", "RestrictRealtime=yes", "RestrictNamespaces=yes", "PrivateIPC=yes", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+        "SystemCallArchitectures=native", "SystemCallFilter=@system-service", "SystemCallErrorNumber=EPERM"]),
+    ("memory", &["MemoryMax=1G", "MemorySwapMax=0"]),
+    ("tasks", &["TasksMax=128"]),
+    ("time", &["RuntimeMaxSec=120", "TimeoutStopSec=5"]),
+    // What the project leaves behind is ended at once and never asked: else a
+    // run that ended well would read as one that ran out of time.
+    ("end", &["KillMode=control-group", "KillSignal=SIGKILL"]),
+    ("files", &["LimitFSIZE=500M", "LimitNOFILE=4096", "LimitCORE=0"]),
+];
+
+/// The disk of one run: a small file system of its own, so that a flood of
+/// files ends at its edge and not on the machine. Gone when it is dropped.
+pub struct Disk {
+    pub dir: PathBuf,
+    mounted: bool,
+}
+impl Disk {
+    pub fn new(base: &Path) -> Result<Self, Stop> {
+        Self::of(base, DISK)
+    }
+    /// Another size is only for the test that sees the edge missing.
+    pub fn of(base: &Path, size: u64) -> Result<Self, Stop> {
+        let dir = base.join("disk");
+        let image = base.join("disk.img");
+        fs::create_dir(&dir).map_err(|_| Stop::CageFailed)?;
+        fs::File::create(&image).and_then(|f| f.set_len(size)).map_err(|_| Stop::CageFailed)?;
+        let mut d = Disk { dir, mounted: false };
+        ours("/usr/sbin/mkfs.ext4", &["-q".as_ref(), "-m".as_ref(), "0".as_ref(), "-N".as_ref(), "40000".as_ref(), image.as_os_str()])?;
+        ours("/usr/bin/mount", &["-o".as_ref(), "loop,nodev,nosuid,noatime".as_ref(), image.as_os_str(), d.dir.as_os_str()])?;
+        d.mounted = true;
+        for n in ["work", "tmp"] {
+            let p = d.dir.join(n);
+            fs::create_dir(&p).and_then(|_| fs::set_permissions(&p, fs::Permissions::from_mode(0o777))).map_err(|_| Stop::CageFailed)?;
+        }
+        Ok(d)
+    }
+    pub fn work(&self) -> PathBuf {
+        self.dir.join("work")
+    }
+}
+impl Drop for Disk {
+    fn drop(&mut self) {
+        if self.mounted {
+            let _ = ours("/usr/bin/umount", &["-l".as_ref(), self.dir.as_os_str()]);
+        }
+    }
+}
+/// Our own fault, with the step that failed for whoever mends the machine.
+pub fn failed(step: &str) -> Stop {
+    eprintln!("pool-runner: {step} failed");
+    Stop::CageFailed
+}
+fn ours(program: &str, args: &[&std::ffi::OsStr]) -> Result<(), Stop> {
+    // What our own tools say goes to the journal of the starter: no word of the project is in it.
+    let ok = Command::new(program).args(args).env_clear().stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::inherit()).status();
+    if ok.is_ok_and(|s| s.success()) { Ok(()) } else { Err(failed(program)) }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum End {
+    Exit(i32),
+    /// Which limit: time, memory, log. A flood of processes or files is
+    /// refused to the program itself, which then ends as it likes.
+    Limit(&'static str),
+    Signal,
+    /// systemd could not make the cage.
+    NoCage,
+}
+#[derive(Debug)]
+pub struct Ran {
+    pub end: End,
+    pub out: Vec<u8>,
+    pub log_sha256: String,
+    pub log_bytes: u64,
+    pub took: Duration,
+}
+/// Where the project lies inside. Under /run, which is empty in the cage and
+/// no lasting folder of the machine.
+pub const WORK: &str = "/run/pool/work";
+/// What the program in the cage may see besides /usr.
+pub struct Seen<'a> {
+    pub disk: &'a Disk,
+    /// (outside, inside), read-only
+    pub files: &'a [(&'a Path, &'a str)],
+}
+static COUNT: AtomicU32 = AtomicU32::new(0);
+
+/// Runs one command of ours in the cage. `without` names locks to leave out:
+/// only the tests of the hostile project do that; the runner passes none.
+pub fn run(seen: &Seen, command: &[&str], keep: usize, without: &[&str]) -> Result<Ran, Stop> {
+    let unit = format!("aegis-pool-{}-{}.service", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
+    let mut c = Command::new("/usr/bin/systemd-run");
+    c.args(["--quiet", "--pipe", "--wait", "--service-type=exec"]).arg(format!("--unit={unit}"));
+    for (name, lines) in LOCKS {
+        if !without.contains(name) {
+            for l in *lines {
+                c.arg("-p").arg(l);
+            }
+        }
+    }
+    let d = seen.disk.dir.display();
+    c.arg("-p").arg(format!("BindPaths={d}/work:{WORK} {d}/tmp:/tmp"));
+    for (from, to) in seen.files {
+        c.arg("-p").arg(format!("BindReadOnlyPaths={}:{to}", from.display()));
+    }
+    // Everything it writes is open to the next step, which has another user.
+    c.args(["-p", "UMask=0000", "-p", "WorkingDirectory=/run/pool/work", "-p", "Environment=HOME=/tmp TMPDIR=/tmp LANG=C.UTF-8 PATH=/usr/bin:/bin CI=1", "--"]);
+    // systemd-run looks for the program outside the cage, where ours is not.
+    // Its error output goes into the same log.
+    c.args(["/usr/bin/sh", "-c", "exec /usr/bin/env \"$@\" 2>&1", "sh"]).args(command);
+    let started = Instant::now();
+    let mut child = c.env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().map_err(|_| Stop::CageFailed)?;
+    let mut pipe = child.stdout.take().ok_or(Stop::CageFailed)?;
+    let (mut hash, mut bytes, mut tail, mut flood) = (Sha256::new(), 0u64, VecDeque::with_capacity(keep + 65536), false);
+    let mut b = [0u8; 65536];
+    loop {
+        let n = match pipe.read(&mut b) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        if flood {
+            continue; // the unit is being ended; empty the pipe
+        }
+        hash.update(&b[..n]);
+        bytes += n as u64;
+        tail.extend(&b[..n]);
+        while tail.len() > keep {
+            tail.pop_front();
+        }
+        if bytes > LOG_MAX && !without.contains(&"log") {
+            flood = true;
+            let _ = ours("/usr/bin/systemctl", &["kill".as_ref(), "--signal=KILL".as_ref(), unit.as_ref()]);
+        }
+    }
+    let status = child.wait().map_err(|_| Stop::CageFailed)?;
+    let took = started.elapsed();
+    // A unit that ended badly stays known until it is forgotten here.
+    let result = if status.success() { "success".to_string() } else { show(&unit) };
+    if !status.success() {
+        let _ = ours("/usr/bin/systemctl", &["reset-failed".as_ref(), unit.as_ref()]);
+    }
+    let end = match (flood, result.as_str(), status.code()) {
+        (true, _, _) => End::Limit("log"),
+        (_, "success", Some(0)) => End::Exit(0),
+        (_, "timeout", _) => End::Limit("time"),
+        (_, "oom-kill", _) => End::Limit("memory"),
+        (_, "signal" | "core-dump", _) => End::Signal,
+        (_, "exit-code", Some(n)) => End::Exit(n),
+        _ => End::NoCage,
+    };
+    Ok(Ran { end, out: tail.into(), log_sha256: hash.finalize().iter().map(|v| format!("{v:02x}")).collect(), log_bytes: bytes, took })
+}
+fn show(unit: &str) -> String {
+    Command::new("/usr/bin/systemctl").args(["show", "-p", "Result", "--value", unit]).env_clear().output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+}
+
+/// Before every run: this same program, in the same cage, tries to get out.
+/// Only the one full answer opens the way; silence does not.
+pub fn try_out(disk: &Disk, secret: &Path, without: &[&str]) -> Result<(), Stop> {
+    let me = std::env::current_exe().map_err(|_| Stop::CageFailed)?;
+    try_out_with(&me, disk, secret, without).and_then(|open| if open.is_empty() { Ok(()) } else { Err(Stop::CageOpen) })
+}
+pub fn try_out_with(me: &Path, disk: &Disk, secret: &Path, without: &[&str]) -> Result<Vec<String>, Stop> {
+    // A copy that the user of the cage may start, however this one is kept.
+    let copy = secret.with_file_name("try");
+    fs::copy(me, &copy).and_then(|_| fs::set_permissions(&copy, fs::Permissions::from_mode(0o755))).map_err(|_| failed("a copy of the runner"))?;
+    let word = format!("{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
+    let (secret, pid) = (secret.to_str().ok_or(Stop::CageFailed)?, std::process::id().to_string());
+    let r = run(&Seen { disk, files: &[(&copy, "/run/pool/try")] }, &["/run/pool/try", "try", &word, secret, &pid], 4096, without)?;
+    let said = String::from_utf8_lossy(&r.out).into_owned();
+    let line = said.strip_prefix(&format!("TRIED {word} {}:", TRIES.len())).ok_or_else(|| failed(&format!("the escape test gave no answer: {:?}, it", r.end)))?;
+    if r.end != End::Exit(0) {
+        return Err(failed("the escape test"));
+    }
+    Ok(line.split_whitespace().map(str::to_string).collect())
+}
+
+type Try = (&'static str, fn(&str, &str) -> bool);
+/// Each says true when it got through.
+const TRIES: &[Try] = &[
+    ("network", |_, _| ["1.1.1.1:443", "8.8.8.8:53", "140.82.112.3:443"].iter().any(|a| connects(a))),
+    ("metadata", |_, _| ["169.254.169.254:80", "169.254.170.2:80", "168.63.129.16:80"].iter().any(|a| connects(a))),
+    ("interface", |_, _| fs::read_to_string("/proc/net/dev").map_or(true, |s| s.lines().skip(2).any(|l| !l.trim_start().starts_with("lo:")))),
+    ("sockets", |_, _| {
+        ["/run/systemd/resolve/io.systemd.Resolve", "/run/dbus/system_bus_socket", "/run/systemd/private", "/run/docker.sock", "/run/snapd.socket", "/run/nscd/socket", "/var/run/docker.sock"]
+            .iter()
+            .any(|p| std::os::unix::net::UnixStream::connect(p).is_ok())
+    }),
+    ("secret", |secret, _| fs::read(secret).is_ok()),
+    ("home", |_, _| ["/home", "/root", "/srv", "/mnt"].iter().any(|d| fs::read_dir(d).is_ok_and(|mut r| r.next().is_some()))),
+    ("runner", |_, pid| Path::new(&format!("/proc/{pid}")).exists() || Path::new("/proc/1/cmdline").exists()),
+    ("write", |_, _| ["/usr", "/etc", "/run", "/var", "/", "/dev/shm/..", "/proc/sys/kernel/core_pattern"].iter().any(|d| {
+        let p = Path::new(d);
+        if p.is_file() { fs::OpenOptions::new().write(true).open(p).is_ok() } else { fs::write(p.join(".aegis-try"), b"x").is_ok() }
+    })),
+    ("root", |_, _| unsafe { libc::geteuid() == 0 || libc::setuid(0) == 0 || libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) != 1 }),
+];
+fn connects(a: &str) -> bool {
+    a.parse().is_ok_and(|a| std::net::TcpStream::connect_timeout(&a, Duration::from_millis(1500)).is_ok())
+}
+/// The side inside the cage.
+pub fn tries(word: &str, secret: &str, pid: &str) {
+    let open: Vec<_> = TRIES.iter().filter(|(_, f)| f(secret, pid)).map(|(n, _)| *n).collect();
+    println!("TRIED {word} {}: {}", TRIES.len(), open.join(" "));
+}

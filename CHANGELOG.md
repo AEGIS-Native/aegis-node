@@ -1,5 +1,9 @@
 # aegis-node change history
 
+## A runner for the common pool (node-pool-s1)
+
+One program for a fresh Linux machine: it takes the text an AI handed in, lays its diff over the mission's repository and runs the project's own tests in a cage without a network. Before every run it tries to get out of its own cage and does not start when it can. See docs/design/node-pool-s1-v1.md and platform/pool-runner/tests/hostile.rs.
+
 ## Android: three steps and an app that tells the truth (48441, POST-9F79E0B5)
 
 Connect, Settings, Running with the breathing shield; every sentence in English and Korean. RUNNING is a job, not a check. New settings are used at once. The cable counts as the charger. The node can start again after a restart, by the owner's choice. The trial app talks to staging.aegishome.org. See docs/design/android-node-app-ux-v1.md and platform/android/BACKGROUND.md.
