@@ -19,6 +19,12 @@ class LicencesTest {
         }
     }
 
+    /** The libraries of the worker changed: run platform/android/licences/licences.py and read what it writes. */
+    @Test fun theListWasMadeFromTheLibrariesOfToday() {
+        val lock = MessageDigest.getInstance("SHA-256").digest(File(root, "platform/fixed-worker/Cargo.lock").readBytes()).joinToString("") { "%02x".format(it) }
+        assertEquals(File(root, "platform/android/licences/made-from.txt").readText().trim(), lock)
+    }
+
     @Test fun theTypefaceKotlinAndTheWholeApacheTextStandThere() {
         for (words in listOf("SIL OPEN FONT LICENSE Version 1.1", "Kotlin standard library", "Rust standard library", "TERMS AND CONDITIONS FOR USE, REPRODUCTION", "END OF TERMS AND CONDITIONS")) assertTrue(words, words in text)
     }

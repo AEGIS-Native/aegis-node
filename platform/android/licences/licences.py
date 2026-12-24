@@ -23,6 +23,7 @@ full=[t for t,_ in texts.values() if 'TERMS AND CONDITIONS FOR USE, REPRODUCTION
 if miss: out+=['','These libraries ship without a licence file of their own; they are used under the Apache License 2.0, whose full text stands below:']+['  '+m for m in miss]
 for t,who in sorted(texts.values(),key=lambda x:-len(x[1])): out+=['','='*78,'For: '+', '.join(who),'='*78,'',t]
 out+=['','='*78,'For: Inter, the typeface','='*78,'',open(A+'app/INTER_FONT_LICENSE.txt').read().strip()]
+lock=hashlib.sha256(open(A+'../fixed-worker/Cargo.lock','rb').read()).hexdigest() # LicencesTest fails when the libraries changed and this was not run again
 F=A+'app/src/main/res/raw/licences.txt'; new='\n'.join(out)+'\n'
 if '--check' in sys.argv: sys.exit(0 if os.path.exists(F) and open(F).read()==new else 'licences.txt is not what the app is built from: run licences.py')
-open(F,'w').write(new); print(len(rows),'libraries',len(texts),'texts; without a text of their own:',miss)
+open(F,'w').write(new); open(A+'licences/made-from.txt','w').write(lock+'\n'); print(len(rows),'libraries',len(texts),'texts; without a text of their own:',miss)
