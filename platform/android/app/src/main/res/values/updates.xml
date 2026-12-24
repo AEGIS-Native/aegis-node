@@ -30,4 +30,11 @@
     <string name="update_off">Turned off in Settings.</string>
     <string name="update_refused">The file was not right and was not used.</string>
     <string name="licences_title">Open source licences</string>
+    <!-- phone-tests-v1 PT-PRESS: words by ARGON for the first phone, by CLO before a stranger's file runs. -->
+    <string name="sentence_cage">New: your phone can also run test programs of open projects.\nEach one runs alone in a closed box inside the app. The box has no internet and can not see your files, messages, photos or other apps.\nIts limits for battery, heat and memory stay as they are. Stop ends it at once, and one switch in Settings turns it off.\nLater kinds of work that stay inside this same box begin without a new question; Details tells you.</string>
+    <string name="sentence_tests">Your phone runs a test program of an open project in a closed box.</string>
+    <string name="tests_switch_title">Run test programs in the closed box</string>
+    <string name="tests_switch_note">Off ends it and deletes the test files.</string>
+    <string name="tests_line">Test programs of %1$s: %2$d of %3$d done, %4$d ended right.</string>
+    <string name="tests_closed">Test programs do not run here: the closed box did not pass its own check on this phone.</string>
 </resources>

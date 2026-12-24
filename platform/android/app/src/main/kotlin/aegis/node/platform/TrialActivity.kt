@@ -292,6 +292,7 @@ class TrialActivity : Activity() {
         val first = !AndroidBackground.everStarted(this)
         store.saveDraft(draft, setupConfirmed = true)
         SeeLooks.setByItself(this, settingsView.seeByItself)
+        settingsView.testsOn.let { on -> if (on != TestsWork.on(this)) ioExecutor.execute { runCatching { TestsWork.setOn(applicationContext, on) } } }
         val auto = settingsView.updateByItself
         if (auto != UpdateStore.read(this).auto) ioExecutor.execute { runCatching { UpdateStore.setAuto(applicationContext, auto) } }
         runningFlow = false
@@ -375,6 +376,7 @@ class TrialActivity : Activity() {
         }
 
         val work = if (isRunning) CompareWork.lookNow(this) else CompareWork.lookStopped(this)
+        val tests = TestsWork.look(this)
         val copy = HomeScreen.decide(
             HomeScreenInput(
                 connected = paired,
@@ -392,7 +394,9 @@ class TrialActivity : Activity() {
                 hubOrigin = ConnectCodeParser.HUB_ORIGIN,
                 checked = AndroidBackground.firstCheckDone(this),
                 work = work,
-                wordsRead = store.startTextIsRead()
+                wordsRead = store.startTextIsRead(),
+                tests = tests,
+                testRuns = isRunning && TestsWork.running
             )
         )
         val headline = getString(homeStringRes(copy.headlineKey))
@@ -418,7 +422,7 @@ class TrialActivity : Activity() {
         }
         topBar.show(HomeScreen.lampOf(paired, snap.state, snap.blockedReason, isRunning, Happened.lastLookFailed(AndroidBackground.terminal.recent(20))))
         val atWork = HomeScreen.atWork(paired, snap.state, snap.blockedReason, isRunning, work)
-        runningView.renderStage(if (atWork) HomeScreen.stageOfWork(SystemClock.elapsedRealtime() - work.lastUnitAt) else HomeScreen.stageOf(paired, snap.state, snap.blockedReason))
+        runningView.renderStage(if (isRunning && TestsWork.running) StageMode.WORK else if (atWork) HomeScreen.stageOfWork(SystemClock.elapsedRealtime() - work.lastUnitAt) else HomeScreen.stageOf(paired, snap.state, snap.blockedReason))
         val (cpuKey, cpuNumbers) = HomeScreen.cpuWords(snap.cpuUsedUsToday)
         runningView.renderFacts(
             copy.monthCount,
@@ -489,7 +493,7 @@ class TrialActivity : Activity() {
         )
         val deviceStatus = (
             (if (unreadable) listOf(statusText) else (detailLines(loaded, sample, paired) + if (snap.state == NodeUiState.WAITING) waitLines(snap.blockedReason) else emptyList()).map { getString(detailRes(it.key), *it.numbers.toTypedArray()) }) +
-                getString(R.string.details_version, appVersion, ConnectCodeParser.HUB_ORIGIN.removePrefix("https://")) + versionLine() +
+                getString(R.string.details_version, appVersion, ConnectCodeParser.HUB_ORIGIN.removePrefix("https://")) + versionLine() + testsLine() +
                 listOfNotNull(frameMeter.last()?.let { getString(R.string.details_drawing, it.msEach, it.aSecond, it.percentOfACore) })
             ).joinToString("\n")
         val repairEnabled = !isRunning && !AndroidBackground.ledgerRepairActive &&
@@ -513,6 +517,10 @@ class TrialActivity : Activity() {
             uiHandler.postDelayed(tickRunnable, 1000L)
         }
     }
+
+    /** What a project's test files did on this phone, only where the Hub gave some. */
+    private fun testsLine(): String = TestsWork.look(this).let { t -> settingsView.showTests(t.given || t.wordsRead)
+        if (!t.given) "" else "\n" + if (t.closed) getString(R.string.tests_closed) else getString(R.string.tests_line, t.project, t.run, t.files, t.right) }
 
     private fun versionLine(): String {
         val s = UpdateStore.read(this); val line = updateLine(s.word, s.version)

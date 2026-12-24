@@ -1,0 +1,59 @@
+package aegis.node.platform
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** docs/design/phone-tests-v1.md: when a file runs, what is told, and what is forgotten. */
+class TestsStateTest {
+    private val sha = "a".repeat(64)
+    private fun list(files: List<String> = listOf("t/a.test.mjs", "t/b.test.mjs", "t/c.test.mjs"), project: String = "Org/open", bytes: Long = 100) = TestsList.of(project, "c".repeat(40), sha, bytes, files)
+    private val state = TestsState(sha, 12)
+    private fun next(l: TestsList? = list(), s: TestsState = state, on: Boolean = true, words: Boolean = true, checked: Boolean = true, left: Long = 300_000, cpu: Long? = null, share: Int = 100, free: Long = 4000, trouble: Long = 0) =
+        TestsPlan.next(l, s, on, words, checked, left, cpu, share, free, trouble)
+    private fun why(n: TestsNext) = (n as TestsNext.Rest).why
+    private fun ran(end: CageEnd, code: Int = 0) = CageRun(end, code, 900, 700, 90)
+
+    @Test fun aListOfAnotherShapeIsNone() {
+        assertNotNull(list())
+        for (bad in listOf(emptyList(), listOf("a", "a"), listOf("../a"), listOf("/a"), listOf("a//b"), listOf("--eval"), listOf("a b"), listOf("a\nb"), List(2001) { "f$it" })) assertNull("$bad".take(40), list(bad))
+        assertNull(list(project = "open")); assertNull(list(bytes = 0)); assertNull(list(bytes = 64_000_001))
+        assertEquals(list(), TestsList.parse(list()!!.text())); assertNull(TestsList.parse(list()!!.text().dropLast(3))); assertNull(TestsList.parse(""))
+    }
+    @Test fun itRunsOnlyWhenEverythingSaysYes() {
+        assertEquals(TestsNext.File(0, 1024), next()); assertEquals(TestsNext.File(0, 300), next(free = 300))
+        assertEquals(TestsRest.NONE_GIVEN, why(next(l = null))); assertEquals(TestsRest.OFF, why(next(on = false)))
+        assertEquals("no press, no run", TestsRest.OLD_WORDS, why(next(words = false))); assertEquals(TestsRest.NOT_CHECKED, why(next(checked = false)))
+        assertEquals(TestsRest.WARM, why(next(share = 50))); assertEquals(TestsRest.WARM, why(next(share = 0)))
+        assertEquals(TestsRest.NO_MEMORY, why(next(free = 255))); assertEquals(TestsRest.TROUBLE, why(next(trouble = 1)))
+        assertEquals(TestsRest.DAY_LIMIT, why(next(cpu = 74_999)))
+        assertEquals("the gap of a minute is too short for a whole file", TestsRest.NO_TIME, why(next(left = 60_000)))
+        assertEquals(TestsNext.File(0, 1024), next(left = 75_000))
+    }
+    @Test fun whatWasStoppedIsTriedAgainBehindTheOthersAndToldAtTheThirdTime() {
+        var s = state.ended(0, ran(CageEnd.STOPPED)); assertEquals(1, s.next(3)); assertTrue(s.waiting.isEmpty())
+        s = s.ended(1, ran(CageEnd.ENDED)).ended(2, ran(CageEnd.ENDED, 1)); assertEquals(0, s.next(3)); assertEquals(1, s.right)
+        s = s.ended(0, ran(CageEnd.FAILED)); assertEquals(0, s.next(3))
+        s = s.ended(0, ran(CageEnd.STOPPED, 137)); assertNull(s.next(3)); assertEquals(TestsRest.DONE, why(next(s = s)))
+        assertEquals("a file that did not run has no code of its own", listOf("STOPPED" to 0, "ENDED" to 0, "ENDED" to 1), s.waiting.map { it.end.name to it.code })
+    }
+    @Test fun anOpenWallClosesThisKindForThisVersionOfTheAppAlsoWithOtherFiles() {
+        val s = state.ended(0, ran(CageEnd.OPEN)); assertEquals(TestsRest.CLOSED, why(next(s = s))); assertEquals(1, s.waiting.size)
+        val other = s.forBundle("b".repeat(64), 12); assertEquals(TestsRest.CLOSED, why(next(s = other))); assertTrue(other.lines.isEmpty())
+        assertEquals("a new version tries again", TestsNext.File(0, 1024), next(s = s.forBundle(sha, 13)))
+    }
+    @Test fun whatIsKeptIsReadBackAndACutFileIsNone() {
+        val s = state.ended(0, ran(CageEnd.TIME)).ended(1, ran(CageEnd.STOPPED)).ended(2, ran(CageEnd.OPEN)).told(listOf(0))
+        assertEquals(s, TestsState.parse(s.text())); assertEquals(listOf(2), s.waiting.map { it.file })
+        for (n in 1 until s.text().length) assertNull("cut at $n", TestsState.parse(s.text().take(n)))
+        assertEquals(TestsState(app = 3), TestsState.parse(TestsState(app = 3).text())); assertEquals(s, s.forBundle(sha, 12))
+    }
+    @Test fun itTellsInFewMessages() {
+        assertFalse(TestsPlan.tellNow(0, true, 9_999_999)); assertFalse(TestsPlan.tellNow(49, false, 60_000)); assertTrue(TestsPlan.tellNow(50, false, 0))
+        assertTrue(TestsPlan.tellNow(1, true, 0)); assertTrue(TestsPlan.tellNow(1, false, 3_600_000))
+    }
+    @Test fun theNamesOfTheEndsAreTheHubs() = assertEquals(listOf("ENDED", "TIME", "MEMORY", "WALL", "STOPPED", "OPEN", "FAILED"), CageEnd.entries.map { it.name })
+}

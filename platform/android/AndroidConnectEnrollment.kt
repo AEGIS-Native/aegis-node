@@ -156,7 +156,10 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
     }
 
     /** One line of a day or one find (the Hub's node-work-note-v1), with the Node's own key: {kept, done, stop}. */
-    fun noteWork(c: Context, note: JSONObject): JSONObject {
+    fun noteWork(c: Context, note: JSONObject): JSONObject = ofNode(c, "node.work.note", note).also { check(it.getBoolean("kept")) }
+    /** How our own test files ended on this phone (phone-tests-v1, PT-SAID). Only a Node that is named in the Hub is heard. */
+    fun tellTests(c: Context, note: JSONObject): JSONObject = ofNode(c, "node.tests.tell", note)
+    private fun ofNode(c: Context, verb: String, note: JSONObject): JSONObject {
         val local = java.io.File(c.noBackupFilesDir, "aegis-enrollment-v1/node_id").readText(Charsets.UTF_8).trim()
         val record = AndroidEnrollmentVault(c, local).readExisting()
         val credential = try { JSONObject(record.toString(Charsets.UTF_8)).getString("credential") } finally { record.fill(0) }
@@ -164,9 +167,9 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
         val id = "req_" + UUID.randomUUID()
         val bytes = JSONObject().put("schema_version", "aegis.hearthwork.v0").put("request_id", id).put("idempotency_key", id)
             .put("expected_revision", JSONObject.NULL).put("capability_requirements", JSONArray()).put("payload", note).toString().toByteArray(Charsets.UTF_8)
-        val hw = JSONObject(postHttps("$origin/api/v2/hw/node.work.note", credential, bytes).toString(Charsets.UTF_8))
+        val hw = JSONObject(postHttps("$origin/api/v2/hw/$verb", credential, bytes).toString(Charsets.UTF_8))
         check(hw.getString("schema_version") == "aegis.hearthwork.v0" && hw.getString("status") == "OK")
-        return hw.getJSONObject("data").also { check(it.getBoolean("kept")) }
+        return hw.getJSONObject("data")
     }
 
     /** Redeem an independent STANDARD agent Connect code against the staging origin. */

@@ -27,7 +27,9 @@ class HomeScreenTest {
         hubOrigin: String = "https://hub.example",
         checked: Boolean = true,
         work: CompareLook = CompareLook(),
-        wordsRead: Boolean = true
+        wordsRead: Boolean = true,
+        tests: TestsLook = TestsLook(),
+        testRuns: Boolean = false
     ) = HomeScreenInput(
         connected = connected,
         state = state,
@@ -44,7 +46,9 @@ class HomeScreenTest {
         hubOrigin = hubOrigin,
         checked = checked,
         work = work,
-        wordsRead = wordsRead
+        wordsRead = wordsRead,
+        tests = tests,
+        testRuns = testRuns
     )
 
     @Test fun aNodeThatIsOnSinceBeforeTheseWordsShowsThemWithAStart() {
@@ -55,6 +59,16 @@ class HomeScreenTest {
         assertFalse("read", HomeScreen.decide(input(wordsRead = true)).asksStart); assertFalse("its button is Start already", HomeScreen.decide(input(serviceActive = false, wordsRead = false)).asksStart)
         assertFalse("a mission is not spoken over", HomeScreen.decide(input(state = NodeUiState.RUNNING, activeJobTitle = "Fence", wordsRead = false)).asksStart)
         assertFalse(HomeScreen.decide(input(connected = false, wordsRead = false)).asksStart)
+    }
+
+    /** PT-PRESS: the words of the box stand only where the Hub gave such work, never over the first words, and the work beside them goes on. */
+    @Test fun theWordsOfTheBoxStandOnlyWhereTheHubGivesSuchWork() {
+        val given = TestsLook(given = true, project = "Org/open", files = 20)
+        val c = HomeScreen.decide(input(state = NodeUiState.WAITING, tests = given)); assertTrue(c.asksStart); assertEquals("sentence_cage", c.sentenceKey); assertEquals(HomeAction.STOP, c.action)
+        assertEquals("the first words come first", "sentence_ready", HomeScreen.decide(input(state = NodeUiState.WAITING, wordsRead = false, tests = given)).sentenceKey)
+        for (none in listOf(TestsLook(), given.copy(wordsRead = true), given.copy(on = false), given.copy(closed = true))) assertFalse("$none", HomeScreen.decide(input(state = NodeUiState.WAITING, tests = none)).asksStart)
+        val runs = HomeScreen.decide(input(state = NodeUiState.WAITING, tests = given.copy(wordsRead = true), testRuns = true)); assertEquals("headline_working" to "sentence_tests", runs.headlineKey to runs.sentenceKey)
+        assertFalse("a Node that is off runs nothing", HomeScreen.decide(input(serviceActive = false, testRuns = true, tests = given)).sentenceKey == "sentence_tests")
     }
 
     @Test fun theMissionIsNamedAndCountsAsOne() {

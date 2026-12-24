@@ -149,20 +149,23 @@ internal object UpdateLook {
         /** The SHA-256 of what lies in `to`, or null when it was cut. */
         abstract fun load(on: Network?, url: String, bytes: Long, to: File, ended: () -> Boolean): String?
     }
+    private fun node(c: Context): String? = File(c.noBackupFilesDir, "aegis-enrollment-v1/node_id").takeIf { it.isFile && it.length() in 1..64 }?.readText()?.trim()?.takeIf { it.matches(Regex("nod_[0-9a-f]{16}")) }
+    /** The key of this Node, or null when the phone belongs to nobody. It goes to the Hub alone. */
+    fun key(c: Context): String? {
+        val vault = AndroidEnrollmentVault(c, node(c) ?: return null)
+        if (!vault.hasExistingNode()) return null
+        val record = vault.readExisting()
+        return try { JSONObject(record.toString(Charsets.UTF_8)).getString("credential") } finally { record.fill(0) }.also { require(it.matches(Regex("aaw_nod_[0-9a-f]{12}_[0-9a-f]{48}"))) }
+    }
     /** `walk` is the native library's own word: only one that was built with the test keys says it, and none that is handed out is. */
     private fun source(c: Context, walk: Boolean): Source? {
-        val slot = File(c.noBackupFilesDir, "aegis-enrollment-v1/node_id")
-        val node = slot.takeIf { it.isFile && it.length() in 1..64 }?.readText()?.trim()?.takeIf { it.matches(Regex("nod_[0-9a-f]{16}")) } ?: return null
+        val node = node(c) ?: return null
         if (walk) return object : Source(node, true) {
             val dir = File(c.filesDir, "update-walk")
             override fun small(name: String, max: Int) = File(dir, name).let { if (it.isFile) Got(200, it.readBytes().copyOf(minOf(it.length().toInt(), max))) else Got(404, ByteArray(0)) }
             override fun load(on: Network?, url: String, bytes: Long, to: File, ended: () -> Boolean) = File(dir, "node.apk").inputStream().use { copy(it, bytes, to, ended) }
         }
-        val vault = AndroidEnrollmentVault(c, node)
-        if (!vault.hasExistingNode()) return null
-        val record = vault.readExisting()
-        val key = try { JSONObject(record.toString(Charsets.UTF_8)).getString("credential") } finally { record.fill(0) }
-        require(key.matches(Regex("aaw_nod_[0-9a-f]{12}_[0-9a-f]{48}")))
+        val key = key(c) ?: return null
         return object : Source(node, false) {
             override fun small(name: String, max: Int): Got? = try {
                 val h = open("${BuildConfig.HUB_ORIGIN}/node/release/android/$name", key)
@@ -189,12 +192,13 @@ internal object UpdateLook {
         }
     }
     /** `on`: this network and no other; null: whatever the phone uses. */
-    private fun open(address: String, key: String?, on: Network? = null): HttpsURLConnection = ((on?.openConnection(URL(address)) ?: URL(address).openConnection()) as HttpsURLConnection).apply {
+    fun open(address: String, key: String?, on: Network? = null): HttpsURLConnection = ((on?.openConnection(URL(address)) ?: URL(address).openConnection()) as HttpsURLConnection).apply {
         instanceFollowRedirects = false; useCaches = false; connectTimeout = 15_000; readTimeout = 20_000
         setRequestProperty("Accept-Encoding", "identity"); setRequestProperty("Cache-Control", "no-store")
         if (key != null) setRequestProperty("Authorization", "Bearer $key")
     }
-    private fun copy(from: java.io.InputStream, bytes: Long, to: File, ended: () -> Boolean): String? {
+    /** The SHA-256 of what came, or null when it was cut. */
+    fun copy(from: java.io.InputStream, bytes: Long, to: File, ended: () -> Boolean): String? {
         val sum = MessageDigest.getInstance("SHA-256"); var n = 0L; val last = System.nanoTime() + 480_000_000_000L // Android ends a job after ten minutes
         FileOutputStream(to).use { o ->
             val b = ByteArray(65_536)

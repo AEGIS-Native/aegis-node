@@ -462,8 +462,10 @@ class NodeForegroundService : Service() {
         }
         /** Between two questions: one child of COMPARE after another, or a rest with its reason. It holds no lock of a turn: a new version may come at any moment, and one unit is lost. */
         fun between(leftMs: Long) {
+            // A project's test file comes first; what is left of the time is COMPARE's.
+            val test=if(mayCompare) TestsWork.next(this,leftMs,AndroidResources.read(this)?.thermalDuty ?: 0,policy.minimumFreeMemory) as? TestsNext.File else null
             val next=if(mayCompare) CompareWork.next(this,leftMs) else null
-            if(next !is CompareNext.Work || next.wallMs<CompareState.SHORTEST_MS) {
+            if(test==null && (next !is CompareNext.Work || next.wallMs<CompareState.SHORTEST_MS)) {
                 if(next==null)CompareWork.pause()
                 waitWhileActive(leftMs);return
             }
@@ -482,7 +484,8 @@ class NodeForegroundService : Service() {
                 }
                 return share>0
             }
-            CompareWork.child(this,next,::clear) { share }
+            if(test!=null) { CompareWork.pause();TestsWork.file(this,test,::clear);return }
+            CompareWork.child(this,next as CompareNext.Work,::clear) { share }
             if(active()) runCatching { CompareWork.tellToday(this) }.onFailure { android.util.Log.w("AegisNode","today's line: ${it.javaClass.simpleName}") }
         }
         // After a deep sleep the net needs a moment; a look that begins before it only fails, and the next is a long way off.
@@ -550,7 +553,10 @@ class NodeForegroundService : Service() {
                 if(outcome==NativeTurnOutcome.IDLE || outcome==NativeTurnOutcome.SUBMITTED) {
                     AndroidBackground.noteAnswer(this)
                     if(active()) runCatching { CompareWork.tell(this) }.onFailure { android.util.Log.w("AegisNode","work note: ${it.javaClass.simpleName}") }
+                    if(active()) runCatching { TestsWork.tell(this);TestsWork.ask(this) { !active() } }.onFailure { android.util.Log.w("AegisNode","tests: ${it.javaClass.simpleName}") }
                 }
+                // The Hub knows this Node no more: a project's files do not stay on the phone (PT-HUB-ONLY).
+                if(AndroidNativeTurn.refusedByHub) runCatching { TestsStore.drop(this) }
                 askedAt=SystemClock.elapsedRealtime()
                 mayCompare=(outcome==NativeTurnOutcome.IDLE || outcome==NativeTurnOutcome.LOOK_AGAIN) && !AndroidNativeTurn.refusedByHub
                 when(outcome) {

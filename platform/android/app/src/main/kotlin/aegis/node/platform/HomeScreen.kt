@@ -31,7 +31,11 @@ internal data class HomeScreenInput(
     /** The work between two questions to the Hub. */
     val work: CompareLook = CompareLook(),
     /** The owner pressed Start under the words of this version. */
-    val wordsRead: Boolean
+    val wordsRead: Boolean,
+    /** The Hub gave this phone a project's test files. */
+    val tests: TestsLook = TestsLook(),
+    /** One of them runs at this moment. */
+    val testRuns: Boolean = false
 )
 
 internal data class HomeScreenCopy(
@@ -211,9 +215,13 @@ internal object HomeScreen {
         } else null
         val atWork = atWork(input.connected, input.state, input.blockedReason, input.serviceActive, input.work)
         val workWords = if (atWork) workSentence(input.work) else null
-        val asksStart = input.connected && input.serviceActive && !input.wordsRead && input.state != NodeUiState.RUNNING
+        // PT-PRESS: only where the Hub gives such work, and never both words at once.
+        val asksCage = input.wordsRead && input.tests.given && input.tests.on && !input.tests.wordsRead && !input.tests.closed
+        val asksStart = input.connected && input.serviceActive && (!input.wordsRead || asksCage) && input.state != NodeUiState.RUNNING
+        val testRuns = input.connected && input.serviceActive && input.testRuns
         val decision: Triple<String, String?, String?> = when {
-            asksStart -> Triple("headline_new_words", "sentence_ready", null)
+            asksStart -> Triple("headline_new_words", if (asksCage) "sentence_cage" else "sentence_ready", null)
+            testRuns -> Triple("headline_working", "sentence_tests", null)
             workWords != null ->
                 Triple("headline_testing", workWords.first, null)
             !input.connected ->
@@ -266,6 +274,8 @@ internal fun homeStringRes(key: String): Int = when (key) {
     "headline_ready" -> R.string.headline_ready
     "headline_new_words" -> R.string.headline_new_words
     "sentence_ready" -> R.string.sentence_ready
+    "sentence_cage" -> R.string.sentence_cage
+    "sentence_tests" -> R.string.sentence_tests
     "headline_can_help" -> R.string.headline_can_help
     "sentence_can_help" -> R.string.sentence_can_help
     "headline_waiting" -> R.string.headline_waiting
