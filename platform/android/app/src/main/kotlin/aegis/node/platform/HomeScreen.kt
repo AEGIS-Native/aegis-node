@@ -44,7 +44,10 @@ internal data class HomeScreenCopy(
     val whenBatteryPercent: Int,
     val blockedKind: BlockedKind?,
     /** What stands in the sentence of the work: cases and odd ones. The hour of the next day is the screen's to add. */
-    val sentenceNumbers: List<Any> = emptyList()
+    val sentenceNumbers: List<Any> = emptyList(),
+    /** What this phone works for, with its page on the Hub. */
+    val mission: CompareMission? = null,
+    val missionUrl: String? = null
 )
 
 /** What is left of a wait, for a person: never 0 while it lasts. */
@@ -193,7 +196,9 @@ internal object HomeScreen {
         }
         val lastId = input.lastJobId?.trim()?.takeIf { it.isNotEmpty() }
         val lastUrl = lastId?.let { input.hubOrigin.trimEnd('/') + "/missions/" + it }
-        val month = input.monthJobs.coerceAtLeast(0L)
+        // The mission that this phone works for without rest is one of the month, from the moment the Hub took its first cases.
+        val month = input.monthJobs.coerceAtLeast(0L) + if (input.work.workedThisMonth) 1 else 0
+        val mission = input.work.mission?.takeIf { input.connected && input.serviceActive && input.state != NodeUiState.RUNNING }
         val kind = if (input.state == NodeUiState.BLOCKED && input.connected) {
             blockedKind(input.blockedReason)
         } else null
@@ -235,7 +240,9 @@ internal object HomeScreen {
             whenKey = whenKey(input.requireCharging),
             whenBatteryPercent = effectiveBatteryPercent(input.ownerBatteryPercent),
             blockedKind = kind,
-            sentenceNumbers = workWords?.second.orEmpty()
+            sentenceNumbers = workWords?.second.orEmpty(),
+            mission = mission,
+            missionUrl = mission?.let { input.hubOrigin.trimEnd('/') + it.path }
         )
     }
 }
@@ -285,6 +292,7 @@ internal fun homeStringRes(key: String): Int = when (key) {
     "blocked_called_back" -> R.string.blocked_called_back
     "blocked_start_again" -> R.string.blocked_start_again
     "blocked_unknown" -> R.string.blocked_unknown
+    "link_mission" -> R.string.link_mission
     "link_last_job" -> R.string.link_last_job
     "when_any_charger" -> R.string.when_any_charger
     "when_charger_only" -> R.string.when_charger_only

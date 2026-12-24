@@ -26,6 +26,7 @@
     <string name="blocked_called_back">AEGIS called this version back, so it takes no work. The next version comes by itself.</string>
     <string name="blocked_start_again">It stopped. Tap Start to continue.</string>
     <string name="blocked_unknown">Open Details to see why.</string>
+    <string name="link_mission">For mission %1$s: %2$s</string>
     <string name="link_last_job">See the last mission on AEGIS Hub</string>
     <string name="when_any_charger">Works when the battery is at %d percent or more and the phone is not hot. No charger needed.</string>
     <string name="when_charger_only">Works when the battery is at %d percent or more and the phone is not hot. Only while charging.</string>

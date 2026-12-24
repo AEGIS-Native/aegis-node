@@ -51,6 +51,8 @@ internal class StepRunningView(
     private val scheduleText: TextView
     private val stageView: AegisShieldStageView
     private val lastJobLink: TextView
+    private val missionLink: TextView
+    private var missionUrl: String? = null
     private val terminalText: TextView
     private val actionButton: Button
     private val feedback: TextView
@@ -163,6 +165,18 @@ internal class StepRunningView(
             isFocusable = true
             visibility = View.GONE
             setOnClickListener { currentLastJobUrl?.let(onOpenLastJob) }
+        }
+        missionLink = TextView(c).apply {
+            words(14f, Palette.LINK)
+            paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
+            minimumHeight = c.dpInt(48)
+            gravity = Gravity.CENTER
+            maxWidth = c.dpInt(300)
+            breakStrategy = LineBreaker.BREAK_STRATEGY_BALANCED
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            setOnClickListener { missionUrl?.let(onOpenLastJob) }
         }
         scheduleText = TextView(c).apply {
             words(13.5f, Palette.NOTE)
@@ -321,6 +335,7 @@ internal class StepRunningView(
         body.addView(stageView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             .apply { gravity = Gravity.CENTER_HORIZONTAL })
         body.addView(headlineGroup, wide(16))
+        body.addView(missionLink, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.CENTER_HORIZONTAL })
         body.addView(hairline(c).apply { layoutParams = wide(16).apply { height = c.dpInt(1).coerceAtLeast(1) } })
         body.addView(facts, wide(0))
         body.addView(hairline(c))
@@ -359,6 +374,13 @@ internal class StepRunningView(
             headlineGroup.contentDescription = description
             lastHeaderDescription = description
         }
+    }
+
+    /** What the phone works for; a press opens its page on the Hub. */
+    fun renderMission(words: String?, url: String?) {
+        missionUrl = url
+        if (words != null) missionLink.setTextIfChanged(words)
+        missionLink.setVisibilityIfChanged(if (words == null || url == null) View.GONE else View.VISIBLE)
     }
 
     fun renderStage(mode: StageMode) = stageView.setMode(mode)

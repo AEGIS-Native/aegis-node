@@ -26,6 +26,7 @@
     <string name="blocked_called_back">AEGIS가 이 버전을 거두어들여 일을 하지 않습니다. 다음 버전이 스스로 옵니다.</string>
     <string name="blocked_start_again">일이 멈췄습니다. 시작을 누르면 이어서 합니다.</string>
     <string name="blocked_unknown">자세히를 열면 이유가 있습니다.</string>
+    <string name="link_mission">임무 %1$s: %2$s</string>
     <string name="link_last_job">마지막 임무를 AEGIS Hub에서 보기</string>
     <string name="when_any_charger">배터리가 %d%% 이상이고 폰이 뜨겁지 않을 때 일합니다. 충전기는 없어도 됩니다.</string>
     <string name="when_charger_only">배터리가 %d%% 이상이고 폰이 뜨겁지 않을 때, 충전 중에만 일합니다.</string>

@@ -30,11 +30,11 @@ The owner's daily limit, when there is one, counts this work.
 
 ## 6. What leaves the phone
 
-One line a day to the Hub, for the day before, with the Node's own credential: version of the app, hash of the set of programs, and for each target the cases and the odd ones. And a FIND. While the Hub has ended this work, the phone asks once a day with a line without counts whether it goes on. No list of units, no temperature, no battery, no time of day. The counts are the Node's own word: they are shown as counted, never as proven, and no honour comes from them. That begins with packs, seeds and hidden control units.
+For each day one line to the Hub, with the Node's own credential: version of the app, hash of the set of programs, and for each target the cases and the odd ones. And a FIND. While the Hub has ended this work, the phone asks once a day with a line without counts whether it goes on. The line of the day that runs is told after the first minute of work, then every three hours, and when a person opens the app, at most every ten minutes; the later line takes the place of the earlier one, and the last word comes when the day is over. So the mission's page on the Hub shows what the phone shows (Founder 3596). The Hub's answer names the Open Mission that this work belongs to: number, title and the path of its page; the phone shows them and opens that page of its own Hub, nothing else. No list of units, no temperature, no battery, no time of day. The counts are the Node's own word: they are shown as counted, never as proven, and no honour comes from them. That begins with packs, seeds and hidden control units.
 
 ## 7. The screen
 
-"At work" means that a unit is being computed. The line: "Checks post-quantum cryptography: 48,210 cases today, all agree." The shield turns as at work while units are being finished and as in waiting when none came for 20 seconds; its form and its motion are not changed in version 8. The work is seen also while the net is away. Heat, battery, a call back and every limit of the owner stand before it. Resting has its true reason beside it.
+"At work" means that a unit is being computed. The line: "Checks post-quantum cryptography: 48,210 cases today, all agree." The shield turns as at work while units are being finished and as in waiting when none came for 20 seconds; its form and its motion are not changed in version 8. Under it: "For mission MSN-000123: its title", with a link. That mission counts as one of the month from the moment the Hub took cases for it. The work is seen also while the net is away. Heat, battery, a call back and every limit of the owner stand before it. Resting has its true reason beside it.
 
 ## 8. The words beside Start
 
@@ -50,6 +50,8 @@ A walk build with a planted fault (a seed whose first byte is 0 changes the thir
 5. Screen off for 30 minutes on battery: units at the same speed; percent an hour and temperature written down, on a real phone.
 6. The day changes, the number is reached, the version is called back: it rests with the true sentence.
 7. The bytes that left the phone in one day of the loop.
+8. A Node that is on and within its limits: a unit runs at least 95 percent of the time, and the first one begins within 60 seconds after the first check.
+9. The number on the mission's page is the phone's number of the moment it was told.
 
 ## 10. Registered items
 

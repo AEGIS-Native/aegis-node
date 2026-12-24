@@ -408,6 +408,7 @@ class TrialActivity : Activity() {
             else if (copy.sentenceKey == "sentence_compare") getString(R.string.spoken_compare) else sentence
         val schedule = getString(homeStringRes(copy.whenKey), copy.whenBatteryPercent)
         runningView.renderHeader(headline, sentence, schedule, spoken)
+        runningView.renderMission(copy.mission?.let { getString(R.string.link_mission, it.number, it.title) }, copy.missionUrl)
         if (!HomeScreen.startMessageHolds(snap.state)) {
             runningView.dropMessage(getString(R.string.msg_started), getString(R.string.msg_new_settings))
         }
@@ -631,6 +632,7 @@ class TrialActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        CompareWork.opened = true
         frameMeter.begin()
         connectView.onResume()
         settingsView.showInstallAllowed(packageManager.canRequestPackageInstalls())

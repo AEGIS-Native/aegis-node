@@ -61,7 +61,8 @@ internal object CompareStore {
 }
 
 /** What the screen may say about it. Written by the service, in the same process. */
-internal data class CompareLook(val working: Boolean = false, val rest: CompareRest? = null, val casesToday: Long = 0, val oddToday: Int = 0, val find: Boolean = false, val lastUnitAt: Long = 0)
+internal data class CompareLook(val working: Boolean = false, val rest: CompareRest? = null, val casesToday: Long = 0, val oddToday: Int = 0, val find: Boolean = false, val lastUnitAt: Long = 0,
+    val mission: CompareMission? = null, val workedThisMonth: Boolean = false)
 
 /** COMPARE between two questions to the Hub (node-compare-v1 section 1). Called by the Node's own loop alone. */
 internal object CompareWork {
@@ -74,7 +75,7 @@ internal object CompareWork {
     /** For a screen that is opened before the service runs. */
     fun lookNow(c: Context): CompareLook = look.let { if (it.lastUnitAt > 0 || it.working) it else show(c, false, it.rest) }
     private fun show(c: Context, working: Boolean, rest: CompareRest?, unitAt: Long = look.lastUnitAt): CompareLook = CompareStore.read(c).let { s -> val d = today()
-        CompareLook(working, rest, s.casesOn(d), s.oddOn(d), s.finds.isNotEmpty() || s.findsOn(d) > 0, unitAt).also { look = it } }
+        CompareLook(working, rest, s.casesOn(d), s.oddOn(d), s.finds.isNotEmpty() || s.findsOn(d) > 0, unitAt, s.mission, s.workedInMonthOf(d)).also { look = it } }
     fun pause() { if (look.working) look = look.copy(working = false) }
 
     fun next(c: Context, leftMs: Long): CompareNext {
@@ -118,17 +119,42 @@ internal object CompareWork {
             val note = when {
                 find != null -> JSONObject().put("v", 1).put("app", find.app).put("programs", find.set)
                     .put("find", JSONObject().put("target", find.target).put("seed", find.seed).put("answers", JSONArray(find.answers)))
-                day != null -> JSONObject().put("v", 1).put("app", app).put("programs", day.set).put("day", day.day)
-                    .put("lines", JSONArray(s.lines.getValue(day).map { (t, n) -> JSONObject().put("target", t).put("cases", n.cases).put("odd", n.odd.coerceAtMost(1000)) }))
+                day != null -> dayNote(app, day, s.lines.getValue(day))
                 else -> return
             }
             val answer = try { AndroidConnectEnrollment(ConnectCodeParser.HUB_ORIGIN).noteWork(c, note) } catch (e: Exception) {
                 android.util.Log.i("AegisNode", "work note: ${e.javaClass.simpleName}"); askNotBefore = now + 3_600_000L
                 if (e is java.io.IOException) return else continue
             }
-            val done = answer.getJSONArray("done").let { a -> (0 until a.length()).map(a::getString).toSet() }
-            s = CompareStore.change(c, true) { old -> (if (find != null) old.taken(find) else old.sent(day!!)).answered(done, answer.getBoolean("stop"), (find?.set ?: day!!.set)) }
+            val worked = if (day != null && s.lines.getValue(day).values.any { it.cases > 0 }) day.day else ""
+            s = CompareStore.change(c, true) { old -> heard(if (find != null) old.taken(find) else old.sent(day!!), answer, (find?.set ?: day!!.set), worked) }
         }
+    }
+    private fun dayNote(app: Long, day: CompareDay, lines: Map<String, CompareCount>) = JSONObject().put("v", 1).put("app", app).put("programs", day.set).put("day", day.day)
+        .put("lines", JSONArray(lines.map { (t, n) -> JSONObject().put("target", t).put("cases", n.cases).put("odd", n.odd.coerceAtMost(1000)) }))
+    private fun heard(s: CompareState, answer: JSONObject, about: String, worked: String): CompareState {
+        val done = answer.getJSONArray("done").let { a -> (0 until a.length()).map(a::getString).toSet() }
+        val mission = answer.optJSONObject("mission")?.let { CompareMission.of(it.optString("number"), it.optString("title"), it.optString("path")) }
+        return s.answered(done, answer.getBoolean("stop"), about, mission, worked)
+    }
+
+    /** A person opened the app: what the mission's page shows shall be what they see here. */
+    @Volatile var opened = false
+    private var told = CompareDay("", "") to 0L
+    private var toldAt = 0L
+    private var todayNotBefore = 0L
+    /** Today's line, between two children. The last word on a day is said by `tell` when it is over. */
+    fun tellToday(c: Context) {
+        val now = SystemClock.elapsedRealtime(); if (now < todayNotBefore) return
+        val s = CompareStore.read(c); val day = CompareDay(today(), CompareChild.set.hash); val lines = s.lines[day] ?: return
+        val cases = lines.values.sumOf { it.cases }
+        if (!CompareState.todayDue(cases, if (told.first == day) told.second else 0, if (toldAt == 0L) null else now - toldAt, opened)) return
+        val app = c.packageManager.getPackageInfo(c.packageName, 0).longVersionCode
+        val answer = try { AndroidConnectEnrollment(ConnectCodeParser.HUB_ORIGIN).noteWork(c, dayNote(app, day, lines)) } catch (e: Exception) {
+            android.util.Log.i("AegisNode", "today's line: ${e.javaClass.simpleName}"); todayNotBefore = now + if (e is java.io.IOException) 600_000L else 3_600_000L; return
+        }
+        told = day to cases; toldAt = now; opened = false
+        CompareStore.change(c, true) { heard(it, answer, day.set, day.day) }
     }
     /** The words beside Start that say what this work does. */
     private const val NEEDS_TEXT = 1

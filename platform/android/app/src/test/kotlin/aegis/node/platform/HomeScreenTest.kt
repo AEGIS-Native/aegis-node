@@ -45,6 +45,15 @@ class HomeScreenTest {
         work = work
     )
 
+    @Test fun theMissionIsNamedAndCountsAsOne() {
+        val m = CompareMission("MSN-000123", "Same answer?", "/missions/goal-1"); val work = CompareLook(working = true, casesToday = 32, mission = m, workedThisMonth = true)
+        val c = HomeScreen.decide(input(work = work, monthJobs = 2)); assertEquals(m, c.mission); assertEquals("https://hub.example/missions/goal-1", c.missionUrl); assertEquals(3L, c.monthCount)
+        assertEquals("named while it rests too", m, HomeScreen.decide(input(state = NodeUiState.BLOCKED, blockedReason = "heat", work = work)).mission)
+        assertNull("a job of its own names itself", HomeScreen.decide(input(state = NodeUiState.RUNNING, activeJobTitle = "Fence", work = work)).mission)
+        assertNull(HomeScreen.decide(input(serviceActive = false, work = work)).mission); assertNull(HomeScreen.decide(input(work = CompareLook(working = true))).missionUrl)
+        assertEquals("named, and no case of ours taken yet", 0L, HomeScreen.decide(input(work = work.copy(workedThisMonth = false))).monthCount)
+    }
+
     @Test fun theWorkIsSeenBeforeEveryRestButNeverBeforeALimit() {
         val work = CompareLook(working = true, casesToday = 48_210)
         for ((state, reason) in listOf(NodeUiState.WAITING to null, NodeUiState.CHECKING to null, NodeUiState.BLOCKED to "Hub transport timeout")) {

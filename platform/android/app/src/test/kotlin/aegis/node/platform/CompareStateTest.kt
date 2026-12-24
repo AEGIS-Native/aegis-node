@@ -55,6 +55,24 @@ class CompareStateTest {
         assertNull("the Hub ended the work with this answer: no empty line for the day it just took", s.toSend("2026-12-25"))
         assertNotNull(s.fresh("2026-12-26", "ml-kem-512").toSend("2026-12-26"))
     }
+    @Test fun theMissionIsTheHubsOrNone() {
+        val m = CompareMission.of("MSN-000123", "Do three programs give the same answer?", "/missions/goal-1")!!
+        for ((n, t, p) in listOf(Triple("MSN-12", m.title, m.path), Triple(m.number, "", m.path), Triple(m.number, "a\nb", m.path), Triple(m.number, "a\u202eb", m.path), Triple(m.number, "a".repeat(121), m.path),
+            Triple(m.number, m.title, "//evil.example/x"), Triple(m.number, m.title, "missions"), Triple(m.number, m.title, "/a?b=c"), Triple(m.number, m.title, "/a.b"), Triple(m.number, m.title, "/a@b"))) assertNull("$n $t $p", CompareMission.of(n, t, p))
+        val s = CompareState().forSet(set.hash).add(day, set.targets[0], CompareEvent.Agreed(0), 8).answered(emptySet(), false, set.hash, m, "2026-12-24")
+        assertEquals(s, CompareState.parse(s.text())); assertEquals(m, s.mission); assertTrue(s.workedInMonthOf("2026-12-31")); assertFalse(s.workedInMonthOf("2027-01-01"))
+        assertEquals("the last word on November comes in December and takes nothing back", "2026-12", s.answered(emptySet(), false, set.hash, m, "2026-11-30").workedIn)
+        assertNull("the Hub names none any more", s.answered(emptySet(), false, set.hash, null).mission)
+        assertEquals("no mission, nothing worked for", "", CompareState().answered(emptySet(), false, set.hash, null, "2026-12-24").workedIn)
+        assertEquals("the line of today stays until the day is over", 16L, s.casesOn("2026-12-24"))
+    }
+    @Test fun todayIsToldAfterTheFirstMinuteThenSeldom() {
+        val minute = 60_000L
+        assertFalse("nothing to tell", CompareState.todayDue(0, 0, null, true)); assertTrue(CompareState.todayDue(16, 0, null, false))
+        assertFalse(CompareState.todayDue(32, 16, 179 * minute, false)); assertTrue(CompareState.todayDue(32, 16, 180 * minute, false))
+        assertFalse("the app was opened, but it was told a moment ago", CompareState.todayDue(32, 16, 9 * minute, true)); assertTrue(CompareState.todayDue(32, 16, 10 * minute, true))
+        assertFalse("nothing new", CompareState.todayDue(32, 32, 600 * minute, true))
+    }
     @Test fun aFindStaysUntilTheHubHasIt() {
         val s = CompareState().forSet(set.hash).add(day, set.targets[4], found, 8)
         assertEquals(CompareFind("ml-dsa-65", seed, found.answers, set.hash, 8), s.finds.single()); assertEquals(0L, s.casesOn(day.day))

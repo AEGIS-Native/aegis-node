@@ -14,6 +14,16 @@ internal data class CompareCount(val cases: Long = 0, val odd: Int = 0, val find
 internal data class CompareDay(val day: String, val set: String)
 internal data class CompareFind(val target: String, val seed: String, val answers: List<String>, val set: String, val app: Long)
 
+/** The Open Mission on the Hub that this work belongs to, in the Hub's own words. A field of another form: no mission is named, and nothing else changes. */
+internal data class CompareMission(val number: String, val title: String, val path: String) {
+    companion object {
+        private val NUMBER = Regex("MSN-[0-9]{6}"); private val PATH = Regex("/[A-Za-z0-9_-][A-Za-z0-9/_-]{0,118}")
+        fun of(number: String, title: String, path: String): CompareMission? =
+            if (NUMBER.matches(number) && PATH.matches(path) && title.isNotBlank() && title.length <= 120 && title == title.trim() && title.none { it.isISOControl() || it.category == CharCategory.FORMAT || it == '\u2028' || it == '\u2029' })
+                CompareMission(number, title, path) else null
+    }
+}
+
 /** What a child said of one unit. */
 internal sealed class CompareEvent {
     data class Agreed(val target: Int) : CompareEvent()
@@ -47,7 +57,10 @@ internal data class CompareState(
     val lines: Map<CompareDay, Map<String, CompareCount>> = emptyMap(),
     val finds: List<CompareFind> = emptyList(),
     /** The day whose empty line was made, see `fresh`. */
-    val askedOn: String = ""
+    val askedOn: String = "",
+    val mission: CompareMission? = null,
+    /** The month in which the Hub last took cases of this phone for that mission. */
+    val workedIn: String = ""
 ) {
     /** Another set of programs is another target: its totals begin anew. Lines and finds of the old one still go to the Hub. */
     fun forSet(hash: String) = if (set == hash) this else copy(set = hash, total = emptyMap(), done = emptySet())
@@ -72,7 +85,9 @@ internal data class CompareState(
     /** A day that was told is not told again: an empty line would take its cases back. */
     fun sent(day: CompareDay) = copy(lines = lines - day, askedOn = maxOf(askedOn, day.day))
     fun taken(find: CompareFind) = copy(finds = finds - find)
-    fun answered(doneNow: Set<String>, stopNow: Boolean, about: String) = copy(done = if (about == set) doneNow else done, stop = stopNow)
+    fun answered(doneNow: Set<String>, stopNow: Boolean, about: String, missionNow: CompareMission? = mission, worked: String = "") =
+        copy(done = if (about == set) doneNow else done, stop = stopNow, mission = missionNow, workedIn = if (missionNow != null) maxOf(workedIn, worked.take(7)) else workedIn)
+    fun workedInMonthOf(day: String) = workedIn == day.take(7)
     /** Lines the Hub takes no more go. A Node whose work the Hub ended asks once a day whether it goes on: with a line of nothing. */
     fun fresh(today: String, anyTarget: String): CompareState {
         val oldest = LocalDate.parse(today).minusDays(DAYS_BACK).toString(); val yesterday = LocalDate.parse(today).minusDays(1).toString()
@@ -83,6 +98,7 @@ internal data class CompareState(
 
     fun text(): String = buildString {
         append("v1\n"); if (set.isNotEmpty()) append("set $set\n"); if (stop) append("stop\n"); if (askedOn.isNotEmpty()) append("asked $askedOn\n")
+        mission?.let { append("mission ${it.number} ${it.path} ${it.title}\n") }; if (workedIn.isNotEmpty()) append("worked $workedIn\n")
         total.forEach { (t, n) -> append("total $t $n\n") }; done.forEach { append("done $it\n") }
         lines.forEach { (d, of) -> of.forEach { (t, c) -> append("day ${d.day} ${d.set} $t ${c.cases} ${c.odd} ${c.finds}\n") } }
         finds.forEach { f -> append("find ${f.target} ${f.seed} ${f.answers.joinToString(" ")} ${f.set} ${f.app}\n") }
@@ -96,6 +112,10 @@ internal data class CompareState(
         /** A child with less time than this is not worth its start. */
         const val SHORTEST_MS = 5_000L
         const val LONGEST_MS = 60_000L
+        /** Today's line goes after the first minute of work, then every three hours, and ten minutes after the last one when a person opened the app: so the
+         * mission's page on the Hub shows what this phone shows. `told`: the cases of today that the Hub has; `sinceMs`: how long ago, null for never. */
+        fun todayDue(cases: Long, told: Long, sinceMs: Long?, opened: Boolean): Boolean =
+            cases > told && (sinceMs == null || sinceMs >= 3 * 3_600_000L || (opened && sinceMs >= 600_000L))
         fun dayOf(ms: Long): String = LocalDate.ofEpochDay(Math.floorDiv(ms, 86_400_000L)).toString()
         fun nextDayMs(ms: Long): Long = LocalDate.parse(dayOf(ms)).plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
 
@@ -107,6 +127,7 @@ internal data class CompareState(
                 val w = line.split(" ")
                 s = when (w[0]) {
                     "set" -> s.copy(set = w[1]); "stop" -> s.copy(stop = true); "asked" -> s.copy(askedOn = LocalDate.parse(w[1]).toString())
+                    "mission" -> s.copy(mission = CompareMission.of(w[1], w.drop(3).joinToString(" "), w[2])); "worked" -> s.copy(workedIn = w[1])
                     "total" -> s.copy(total = s.total + (w[1] to w[2].toLong())); "done" -> s.copy(done = s.done + w[1])
                     "day" -> CompareDay(LocalDate.parse(w[1]).toString(), w[2]).let { d -> s.copy(lines = s.lines + (d to (s.lines[d].orEmpty() + (w[3] to CompareCount(w[4].toLong(), w[5].toInt(), w[6].toInt()))))) }
                     "find" -> s.copy(finds = s.finds + CompareFind(w[1], w[2], w.subList(3, 6), w[6], w[7].toLong()))

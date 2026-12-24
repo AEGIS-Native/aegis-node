@@ -153,6 +153,7 @@ class HomeResourcesTest {
             "blocked_battery", "blocked_charger", "blocked_heat",
             "blocked_power_saver", "blocked_memory", "blocked_network",
             "blocked_permission", "blocked_again", "blocked_start_again", "blocked_unknown",
+            "link_mission",
             "link_last_job",
             "when_any_charger", "when_charger_only",
             "title_when", "title_limits", "title_connection", "title_details",

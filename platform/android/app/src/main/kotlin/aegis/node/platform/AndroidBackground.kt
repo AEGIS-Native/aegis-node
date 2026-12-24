@@ -479,6 +479,7 @@ class NodeForegroundService : Service() {
                 return share>0
             }
             CompareWork.child(this,next,::clear) { share }
+            if(active()) runCatching { CompareWork.tellToday(this) }.onFailure { android.util.Log.w("AegisNode","today's line: ${it.javaClass.simpleName}") }
         }
         // After a deep sleep the net needs a moment; a look that begins before it only fails, and the next is a long way off.
         fun waitForNet() {
