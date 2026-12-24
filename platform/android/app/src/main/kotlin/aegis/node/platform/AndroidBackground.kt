@@ -82,7 +82,7 @@ internal object AndroidBackground {
                 .remove("active_started_ms").remove("active_cpu_used_us").remove("active_cpu_reserved_us")
                 .remove("last_time").remove("last_result").remove("count").commit()) return@synchronized false
         scheduler(c)?.cancel(JOB)
-        See.stop(c)
+        See.stop(c, SeeOutcome.STOPPED_AT_LIMIT, "the Node was started")
         serviceActive = true
         val started = try {
             c.startForegroundService(Intent(c,NodeForegroundService::class.java)
@@ -415,16 +415,25 @@ class NodeForegroundService : Service() {
         var waitingForSafetyChange=false
         var failedLooks=0
         fun active()=!run.get() && AndroidBackground.current(this)==policy
+        // PS-WHEN: a look by itself keeps the limits of the Node; one at a press is the person's own and has those of the look.
+        fun looksEnd(byItself: Boolean): SeeEnd? = when {
+            !active() -> SeeEnd(SeeOutcome.STOPPED_BY_OWNER,null)
+            byItself && AndroidResources.read(this).let { it==null || observeBackground(policy,it,System.currentTimeMillis())!=BackgroundObservation.SAFE_OBSERVED } ->
+                SeeEnd(SeeOutcome.STOPPED_AT_LIMIT,"the limits of this Node")
+            else -> null
+        }
         fun waitWhileActive(ms: Long) {
             val end=SystemClock.elapsedRealtime()+ms
             while(active()) {
                 val left=end-SystemClock.elapsedRealtime()
                 if(left<=0)break
+                SeeLooks.ifPressed(this) { looksEnd(false) }
                 Thread.sleep(minOf(left,1000L))
             }
         }
         try {
             while(active()) {
+                SeeLooks.ifPressed(this) { looksEnd(false) }
                 val sample=AndroidResources.read(this)
                 val now=System.currentTimeMillis()
                 val safety=observeBackground(policy,sample,now)
@@ -452,7 +461,7 @@ class NodeForegroundService : Service() {
                 failedLooks=if(outcome==NativeTurnOutcome.LOOK_AGAIN) minOf(failedLooks+1,5) else 0
                 when(outcome) {
                     NativeTurnOutcome.SUBMITTED -> idleMs=60_000L
-                    NativeTurnOutcome.IDLE -> {if(active())AndroidBackground.note("resting",NodeTerminalLevel.WAIT,"no job, next report in ${idleMs/60_000L} min");waitWhileActive(idleMs);idleMs=minOf(idleMs*2,300_000L)}
+                    NativeTurnOutcome.IDLE -> {if(active())AndroidBackground.note("resting",NodeTerminalLevel.WAIT,"no job, next report in ${idleMs/60_000L} min");if(active())SeeLooks.ifDue(this) { looksEnd(true) };waitWhileActive(idleMs);idleMs=minOf(idleMs*2,300_000L)}
                     NativeTurnOutcome.WAIT_FOR_SAFETY_CHANGE -> {waitingForSafetyChange=true;waitWhileActive(1000L)}
                     NativeTurnOutcome.LOOK_AGAIN -> {
                         val pause=TurnDiagnostics.pauseMs(failedLooks)
@@ -464,6 +473,7 @@ class NodeForegroundService : Service() {
             }
         } catch (_: Exception) { failure="Runtime stopped; reconcile before restart" }
         finally {
+            SeeLooks.forget()
             // Serialize teardown with Activity Start on the main thread;
             // don't let a new runner race an old service instance's stopSelf.
             Handler(Looper.getMainLooper()).post {

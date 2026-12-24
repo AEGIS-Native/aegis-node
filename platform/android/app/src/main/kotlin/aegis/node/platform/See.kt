@@ -6,9 +6,11 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Presentation
 import android.app.Service
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.ServiceConnection
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
@@ -22,6 +24,7 @@ import android.net.TrafficStats
 import android.net.Uri
 import android.net.http.SslError
 import android.os.BatteryManager
+import android.os.Binder
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -50,67 +53,122 @@ import android.webkit.WebViewClient
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 
 /** SEE from the side of the app: when a run begins and how it is ended (phone-see-v1). */
-internal object See {
-    private const val ONCE = "https://hub.aegishome.org/missions"
-    /** A trial build looks at our Hub once after it was installed, so that a phone can be tried before the Hub hands out such runs. */
-    fun once(c: Context) {
-        if (!BuildConfig.SEE_ONCE || AndroidBackground.serviceActive) return
-        val p = c.getSharedPreferences("see", Context.MODE_PRIVATE)
-        val installed = c.packageManager.getPackageInfo(c.packageName, 0).lastUpdateTime
-        if (p.getLong("once", 0) == installed) return
-        begin(c, "once", ONCE) { p.edit().putLong("once", installed).apply() }
-    }
+internal class SeeEnd(val outcome: SeeOutcome, val why: String?)
 
+internal object See {
     // One thread for beginning and ending, never the one that draws: a visit begins only when the one before is gone.
     private val hand = Executors.newSingleThreadExecutor { Thread(it, "see-hand").apply { isDaemon = true } }
-    fun begin(c: Context, askId: String, address: String, walk: Boolean = false, begun: () -> Unit = {}) {
-        val app = c.applicationContext
-        hand.execute {
-            end(app)
-            val i = Intent(app, SeeService::class.java).putExtra("ask_id", askId).putExtra("address", address).putExtra("walk", walk)
-            if (runCatching { app.startForegroundService(i) }.getOrNull() != null) begun()
-        }
+    private val one = Semaphore(1)
+    /** The hold of the Node's service on the visit; touched only by `hand`. */
+    private var hold: Pair<Context, ServiceConnection>? = null
+
+    /**
+     * One visit, from its begin to its record; the caller's thread waits. `held`: the Node's service holds the process, without a notice of
+     * its own, because Android lets no app begin one from behind. `endNow` is asked five times a second. False: another visit ran, and none was made.
+     */
+    fun visit(by: Context, held: Boolean, askId: String, address: String, walk: Boolean = false, endNow: () -> SeeEnd? = { null }): Boolean {
+        if (!one.tryAcquire(5, TimeUnit.SECONDS)) return false // a visit that was stopped is gone long before
+        try {
+            val app = by.applicationContext
+            if (!hand.submit<Boolean> { start(by, held, askId, address, walk) }.get()) { SeeFiles.bare(app, SeeOutcome.NOT_SEEN, "Android refused the start"); return true }
+            val last = SystemClock.elapsedRealtime() + 60_000
+            var n = 0
+            while (!SeeFiles.recorded(app)) {
+                Thread.sleep(200)
+                val end = endNow() ?: when {
+                    ++n % 5 == 0 && SeeFiles.runs(app) && pid(app) == null -> SeeEnd(SeeOutcome.NOT_SEEN, GONE)
+                    SystemClock.elapsedRealtime() > last -> SeeEnd(SeeOutcome.NOT_SEEN, "no record after 60 seconds")
+                    else -> null
+                } ?: continue
+                hand.submit { end(app, end.outcome, end.why) }.get()
+                break
+            }
+            hand.submit { end(app, SeeOutcome.NOT_SEEN, GONE) }.get() // its record is there; the process and the hold go
+            return true
+        } finally { one.release() }
     }
     /**
-     * Stop, and any job that begins. The window's own thread is not asked: while the browser draws it stands still for up to nine
+     * Stop, and the Node that begins. The window's own thread is not asked: while the browser draws it stands still for up to nine
      * seconds (seen 2026-12-24). The process of the visit is ended from here, whatever it does.
      */
-    fun stop(c: Context) { val app = c.applicationContext; hand.execute { end(app) } }
-
-    private fun end(c: Context) {
-        runCatching { c.stopService(Intent(c, SeeService::class.java)) } // first, or Android would begin it again
-        val pid = runCatching { c.getSystemService(ActivityManager::class.java).runningAppProcesses }.getOrNull()?.firstOrNull { it.processName == c.packageName + ":see" }?.pid ?: return
-        Process.killProcess(pid)
-        for (i in 1..100) { if (!File("/proc/$pid").exists()) break; Thread.sleep(20) }
-        SeeFiles.clean(c)
-        SeeFiles.bare(c, SeeOutcome.STOPPED_BY_OWNER, null)
+    fun stop(c: Context, outcome: SeeOutcome = SeeOutcome.STOPPED_BY_OWNER, why: String? = null) { val app = c.applicationContext; hand.execute { end(app, outcome, why) } }
+    /** The app opens: a visit that went away together with the app gets its record. */
+    fun settle(c: Context) {
+        val app = c.applicationContext
+        hand.execute { if (one.tryAcquire()) try { end(app, SeeOutcome.NOT_SEEN, GONE) } finally { one.release() } }
     }
+
+    private fun start(by: Context, held: Boolean, askId: String, address: String, walk: Boolean): Boolean {
+        val app = by.applicationContext
+        end(app, SeeOutcome.NOT_SEEN, GONE)
+        SeeFiles.ask(app, askId, address)
+        val i = Intent(app, SeeService::class.java).putExtra("walk", walk)
+        if (!held) return runCatching { app.startForegroundService(i) }.getOrNull() != null
+        val line = object : ServiceConnection {
+            override fun onServiceConnected(n: ComponentName, b: IBinder) {}
+            override fun onServiceDisconnected(n: ComponentName) {}
+        }
+        hold = by to line // also a refused one has to be let go
+        return runCatching { by.bindService(i, line, Context.BIND_AUTO_CREATE) }.getOrDefault(false)
+    }
+    private fun end(c: Context, outcome: SeeOutcome, why: String?) {
+        val pid = pid(c) // before the hold is let go: then the visit ends itself
+        hold?.let { (by, line) -> runCatching { by.unbindService(line) } }; hold = null
+        runCatching { c.stopService(Intent(c, SeeService::class.java)) } // first, or Android would begin it again
+        if (pid != null) {
+            Process.killProcess(pid)
+            for (i in 1..100) { if (!File("/proc/$pid").exists()) break; Thread.sleep(20) }
+            SeeFiles.clean(c)
+        }
+        // It ran and its process is not there: nobody stopped it.
+        if (pid == null && SeeFiles.runs(c)) SeeFiles.bare(c, SeeOutcome.NOT_SEEN, GONE) else SeeFiles.bare(c, outcome, why)
+    }
+    private fun pid(c: Context): Int? = runCatching { c.getSystemService(ActivityManager::class.java).runningAppProcesses }.getOrNull()?.firstOrNull { it.processName == c.packageName + ":see" }?.pid
+    const val GONE = "Android ended the visit"
 }
 
-/** What a visit leaves on this phone: its record, its picture, and the note of the one that runs. */
+/** What a visit leaves on this phone: the note of what was asked, its record and picture, and the last look that saw something. */
 internal object SeeFiles {
     fun folder(c: Context) = File(c.filesDir, "see").apply { mkdirs() }
     /** Everything that a browser keeps here has its name in it, but for one empty folder `textures`; the app itself has no browser. */
     fun clean(c: Context) {
         for (at in listOf(c.dataDir, c.cacheDir)) at.listFiles()?.filter { it.isDirectory && (it.name.contains("webview", ignoreCase = true) || it.name == "app_textures") }?.forEach { it.deleteRecursively() }
     }
-    private fun note(c: Context) = File(folder(c), "running")
-    fun begun(c: Context, askId: String, address: String) { runCatching { File(folder(c), "last").deleteRecursively(); note(c).writeText(SeeNote.write(askId, address)) } }
-    /** Whole or not at all; the note of the visit goes with it. */
-    fun put(c: Context, record: SeeRecord, picture: ByteArray?) {
+    private fun asked(c: Context) = File(folder(c), "asked")
+    private fun running(c: Context) = File(folder(c), "running")
+    /** By the app, before the process of the visit is there. */
+    fun ask(c: Context, askId: String, address: String) { runCatching { File(folder(c), "last").deleteRecursively(); running(c).delete(); asked(c).writeText(SeeNote.write(askId, address)) } }
+    /** By the visit, once: a process that Android began again finds nothing to do, and writes what became of the first. */
+    fun take(c: Context): Pair<String, String>? {
+        if (!asked(c).renameTo(running(c))) { bare(c, SeeOutcome.NOT_SEEN, See.GONE); return null }
+        return runCatching { SeeNote.read(running(c).readText()) }.getOrNull()
+    }
+    fun runs(c: Context) = running(c).exists()
+    fun recorded(c: Context) = File(folder(c), "last/record.json").exists()
+    fun lastOutcome(c: Context): SeeOutcome? = runCatching { SeeOutcome.valueOf(org.json.JSONObject(File(folder(c), "last/record.json").readText()).getString("outcome")) }.getOrNull()
+    /** Whole or not at all; the note of the visit goes with it. A look that saw something also takes the place of the one shown. */
+    @Synchronized fun put(c: Context, record: SeeRecord, picture: ByteArray?) {
         runCatching {
+            if (record.outcome == SeeOutcome.SEEN) {
+                val fresh = File(folder(c), "seen.new"); fresh.deleteRecursively(); check(fresh.mkdirs())
+                if (picture != null) File(fresh, "picture.webp").writeBytes(picture)
+                File(fresh, "record.json").writeText(record.json())
+                val shown = File(folder(c), "seen"); shown.deleteRecursively(); check(fresh.renameTo(shown))
+            }
             val out = File(folder(c), "last"); out.deleteRecursively(); check(out.mkdirs())
             if (picture != null) File(out, "picture.webp").writeBytes(picture)
             File(out, "record.new").writeText(record.json()); check(File(out, "record.new").renameTo(File(out, "record.json")))
-            note(c).delete()
+            asked(c).delete(); running(c).delete()
         }
     }
     /** For a visit that was ended from outside its window: who asked and what for, and no time. Nothing when it wrote its record itself. */
     @Synchronized fun bare(c: Context, outcome: SeeOutcome, why: String?) {
-        if (File(folder(c), "last/record.json").exists()) return // `last` is empty when a visit begins, so this one is its own
-        val (askId, address) = runCatching { SeeNote.read(note(c).readText()) }.getOrNull() ?: return
+        if (recorded(c)) return // `last` is empty when a visit is asked for, so this one is its own
+        val (askId, address) = runCatching { SeeNote.read((if (runs(c)) running(c) else asked(c)).readText()) }.getOrNull() ?: return
         put(c, SeeRecord(askId, address, address, outcome, why, System.currentTimeMillis(), null, null, null, false, emptyList(), emptyList(), emptySet(), 0,
             Build.MANUFACTURER, Build.MODEL, Build.VERSION.RELEASE, WebView.getCurrentWebViewPackage()?.versionName ?: "", 0, 0, "unknown", false, null), null)
     }
@@ -134,6 +192,7 @@ class SeeService : Service() {
     private var held: Image? = null
     private var given = 0L
     private var ended = false
+    private var held = false
 
     private var askId = ""; private var address = ""; private var walk: String? = null
     private var width = 0; private var height = 0; private var bytesBefore = 0L
@@ -141,21 +200,25 @@ class SeeService : Service() {
     private val notLoaded = LinkedHashMap<String, String>()
     private val refused = LinkedHashSet<String>()
 
-    override fun onBind(i: Intent?): IBinder? = null
-
+    /** Held by the Node's service: its notice stands for both. */
+    override fun onBind(i: Intent?): IBinder { held = true; go(false); return Binder() }
     override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
-        if (address.isNotEmpty()) return START_NOT_STICKY // one page at a time
         notice()
-        askId = i?.getStringExtra("ask_id") ?: ""
-        address = i?.getStringExtra("address") ?: "none"
-        if (BuildConfig.SEE_ONCE && i?.getBooleanExtra("walk", false) == true) walk = runCatching { File(SeeFiles.folder(this), "walk.html").readText() }.getOrNull()
-        SeeFiles.begun(this, askId, address)
+        go(i?.getBooleanExtra("walk", false) == true)
+        return START_NOT_STICKY
+    }
+
+    private fun go(ours: Boolean) {
+        if (address.isNotEmpty()) return // one page at a time
+        val asked = SeeFiles.take(this)
+        if (asked == null) { if (!held) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }; return }
+        askId = asked.first; address = asked.second
+        if (BuildConfig.SEE_WALK && ours) walk = runCatching { File(SeeFiles.folder(this), "walk.html").readText() }.getOrNull()
         main.postDelayed({ finish(SeeOutcome.STOPPED_AT_LIMIT, "45 seconds") }, WHOLE_MS)
         // The same for a window whose thread stands still: from a thread that never draws.
         eyes.start()
         Handler(eyes.looper).postDelayed({ SeeFiles.bare(this, SeeOutcome.STOPPED_AT_LIMIT, "45 seconds"); SeeFiles.clean(this); Process.killProcess(Process.myPid()) }, WHOLE_MS + 2_000)
         try { begin() } catch (e: Throwable) { finish(SeeOutcome.NOT_SEEN, e.javaClass.simpleName) }
-        return START_NOT_STICKY
     }
 
     private fun notice() {
@@ -304,7 +367,8 @@ class SeeService : Service() {
         stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
         awake?.let { if (it.isHeld) it.release() }
         // The process holds the page's store open; it ends, and the store goes with it.
-        main.postDelayed({ SeeFiles.clean(this); Process.killProcess(Process.myPid()) }, 200)
+        // While somebody holds it Android would begin it again: then the one who holds it ends it.
+        if (!held) main.postDelayed({ leave() }, 200)
     }
     /** At most 400 KB, the first screen as it stood. */
     private fun shrink(img: Image): ByteArray? {
@@ -319,7 +383,9 @@ class SeeService : Service() {
         }
         return null
     }
-    override fun onDestroy() { finish(SeeOutcome.STOPPED_BY_OWNER, null); super.onDestroy() }
+    private fun leave() { SeeFiles.clean(this); Process.killProcess(Process.myPid()) }
+    /** Ended from outside: whoever did it writes why. */
+    override fun onDestroy() { super.onDestroy(); if (address.isNotEmpty()) leave() }
 
     private companion object {
         const val CHANNEL = "aegis-see"

@@ -121,7 +121,7 @@ class TrialActivity : Activity() {
 
         finishWords(rootContainer)
         setContentView(rootContainer)
-        See.once(this)
+        See.settle(this)
 
         val restoredStep = savedInstanceState?.getString(KEY_STEP)?.let { name ->
             runCatching { AppStep.valueOf(name) }.getOrNull()

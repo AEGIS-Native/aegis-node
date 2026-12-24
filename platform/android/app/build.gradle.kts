@@ -53,7 +53,7 @@ android {
             versionName = "0.1.0-trial-$trialSourceLabel"
             buildConfigField("String", "HUB_ORIGIN", "\"https://staging.aegishome.org\"")
             buildConfigField("String", "HUB_LABEL", "\"Staging\"")
-            buildConfigField("boolean", "SEE_ONCE", "true") // SEE: one look at our Hub after an installation, for our own walks
+            buildConfigField("boolean", "SEE_WALK", "true") // SEE: a page of ours in place of the one asked for, in our own walks
             buildConfigField("String", "SCOPE_NOTICE", "\"\"")
             manifestPlaceholders["appLabel"] = "AEGIS Node — Trial"
             manifestPlaceholders["callbackHost"] = "staging.aegishome.org"
@@ -64,7 +64,7 @@ android {
             versionName = "0.1.0-beta-$trialSourceLabel"
             buildConfigField("String", "HUB_ORIGIN", "\"https://hub.aegishome.org\"")
             buildConfigField("String", "HUB_LABEL", "\"Hub\"")
-            buildConfigField("boolean", "SEE_ONCE", "false") // SEE: one look at our Hub after an installation, for our own walks
+            buildConfigField("boolean", "SEE_WALK", "false") // SEE: a page of ours in place of the one asked for, in our own walks
             // A sentence shown first in the status card when a build cannot do something its owner expects.
             buildConfigField("String", "SCOPE_NOTICE", "\"\"")
             manifestPlaceholders["appLabel"] = "AEGIS Node"
