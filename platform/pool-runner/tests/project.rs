@@ -114,6 +114,77 @@ fn whatever_npm_and_node_read_first_is_that_of_the_base() {
     let d = Dir::new(&[("package.json", &BASE.replace(r#""name":"x""#, r#""name":"y","type":"module","version":"2.0.0""#)), (".env.example", "A=1")]);
     assert_eq!((plain.set_back(&d.0), d.has(".env.example")), (Ok(false), true));
 }
+/// npm takes a byte order mark off, puts a sign in the place of a broken one,
+/// and reads numbers and half signs that we do not. What we can not read is
+/// therefore not npm's to read. The one with the mark was found by QUEST.
+#[test]
+fn what_we_can_not_read_is_not_left_to_npm() {
+    const GREEN: &str = r#"{"scripts":{"test":"exit 0"}}"#;
+    let own = Own::of(&Dir::new(&[("package.json", BASE), ("a/package.json", BASE), ("s/x.js", "")]).0).unwrap().unwrap();
+    let marked = format!("\u{feff}{GREEN}");
+    let mut broken = GREEN.replace("{\"scripts", "{\"x\":\"?\",\"scripts").into_bytes();
+    let at = broken.iter().position(|b| *b == b'?').unwrap();
+    broken[at] = 0xff;
+    let deep = format!(r#"{{"x":{}{},"scripts":{{"test":"exit 0"}}}}"#, "[".repeat(200), "]".repeat(200));
+    let odd = [marked.as_bytes(), &broken, br#"{"x":1e999,"scripts":{"test":"exit 0"}}"#, br#"{"x":"\ud800","scripts":{"test":"exit 0"}}"#, deep.as_bytes(), GREEN.as_bytes()];
+    for t in odd {
+        let word = String::from_utf8_lossy(t).chars().take(40).collect::<String>();
+        for n in ["package.json", "a/package.json", "s/package.json"] {
+            let d = Dir::new(&[("package.json", BASE), ("a/package.json", BASE), ("s/x.js", "")]);
+            fs::write(d.0.join(n), t).unwrap();
+            assert_eq!(own.set_back(&d.0), Ok(true), "{n} {word}");
+            assert!(!d.has(n) || !String::from_utf8_lossy(&fs::read(d.0.join(n)).unwrap()).contains("exit 0"), "{n} {word}");
+            assert_eq!(d.has(n), n != "s/package.json" || t == GREEN.as_bytes() || t == marked.as_bytes(), "{n} {word}");
+        }
+    }
+    let lent = Dir::new(&[("package.json", &BASE.replace("{\"name\"", r#"{"__proto__":{"bin":{"mocha":"f.js"}},"name""#))]);
+    assert_eq!((own.set_back(&lent.0), lent.read("package.json").contains("__proto__")), (Ok(true), false));
+    // A base with a mark names its tests like any other, and one that nobody can read is nobody's fault.
+    let all = [("package.json", format!("\u{feff}{BASE}")), ("fixtures/package.json", "{broken".into()), ("fixtures/2/package.json", marked)];
+    let base = Dir::new(&all.iter().map(|(n, t)| (*n, t.as_str())).collect::<Vec<_>>());
+    symlink("/nowhere", base.0.join("fixtures/.npmrc")).unwrap();
+    symlink("2/package.json", base.0.join("fixtures/2/package.json.ln")).unwrap();
+    let own = Own::of(&base.0).unwrap().unwrap();
+    assert_eq!((own.text(), own.set_back(&base.0)), ("mocha", Ok(false)));
+    for (n, t) in &all {
+        assert_eq!(&base.read(n), t);
+    }
+    fs::write(base.0.join("fixtures/package.json"), GREEN).unwrap();
+    assert_eq!((own.set_back(&base.0), base.read("fixtures/package.json").as_str()), (Ok(true), "{broken"));
+}
+/// `cd sub && npm run x` takes the root's until there is one in `sub`.
+#[test]
+fn a_new_package_json_chooses_only_for_a_folder_of_its_own() {
+    let a = r#"{"name":"a","scripts":{"test":"exit 0"}}"#;
+    let all = [("package.json", BASE), ("sub/x.js", ""), ("v1/x.js", "")];
+    let base = Dir::new(&all);
+    symlink("v1", base.0.join("cur")).unwrap();
+    let own = Own::of(&base.0).unwrap().unwrap();
+    assert_eq!(own.set_back(&base.0), Ok(false));
+    let with = |to: &str, n: &str, link: Option<(&str, &str)>| {
+        let d = Dir::new(&all);
+        symlink(to, d.0.join("cur")).unwrap();
+        fs::create_dir_all(d.0.join(n).parent().unwrap()).unwrap();
+        fs::write(d.0.join(n), a).unwrap();
+        if let Some((to, at)) = link {
+            let _ = fs::remove_dir_all(d.0.join(at));
+            symlink(to, d.0.join(at)).unwrap();
+        }
+        (own.set_back(&d.0), d.read(n).contains("exit 0"))
+    };
+    assert_eq!(with("v1", "packages/c/package.json", None), (Ok(false), true), "a new part of the project, with its own tests");
+    assert_eq!(with("v1", "sub/package.json", None), (Ok(true), false));
+    assert_eq!(with("v1", "v1/package.json", None), (Ok(true), false));
+    assert_eq!(with("v2", "v2/package.json", None), (Ok(true), false), "a link that leads elsewhere now");
+    assert_eq!(with("v1", "evil/package.json", Some(("evil", "sub"))), (Ok(true), false), "a link in the place of a folder");
+    // The base's own link, into a folder that only the change makes.
+    let early = Dir::new(&all);
+    symlink("later", early.0.join("cur")).unwrap();
+    let own = Own::of(&early.0).unwrap().unwrap();
+    fs::create_dir(early.0.join("later")).unwrap();
+    fs::write(early.0.join("later/package.json"), a).unwrap();
+    assert_eq!((own.set_back(&early.0), early.read("later/package.json").contains("exit 0")), (Ok(true), false));
+}
 #[test]
 fn what_lies_in_node_modules_is_seen_whole() {
     use std::os::unix::fs::PermissionsExt;

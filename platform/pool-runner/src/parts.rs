@@ -5,7 +5,7 @@ use crate::Stop;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha512};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -43,13 +43,15 @@ pub fn text(root: &Path, name: impl AsRef<Path>) -> Result<Option<Vec<u8>>, Stop
     f.take(30 << 20).read_to_end(&mut raw).map_err(|_| Stop::CageFailed)?;
     Ok(Some(raw))
 }
-fn write(root: &Path, name: impl AsRef<Path>, data: &[u8]) -> Result<(), Stop> {
+/// A plain file with these bytes at that place, or nothing there.
+fn put(root: &Path, name: &Path, data: Option<&[u8]>) -> Result<(), Stop> {
     let at = root.join(name);
     match fs::symlink_metadata(&at) {
         Ok(m) if m.is_dir() => fs::remove_dir_all(&at).map_err(|_| Stop::CageFailed)?,
         Ok(_) => fs::remove_file(&at).map_err(|_| Stop::CageFailed)?,
         Err(_) => {}
     }
+    let Some(data) = data else { return Ok(()) };
     let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&at).map_err(|_| Stop::CageFailed)?;
     f.write_all(data).map_err(|_| Stop::CageFailed)?;
     fs::set_permissions(&at, fs::Permissions::from_mode(0o666)).map_err(|_| Stop::CageFailed)
@@ -94,11 +96,13 @@ pub fn foreign(root: &Path) -> Result<BTreeMap<PathBuf, (u32, Vec<u8>)>, Stop> {
 
 /// What npm takes from a package.json when it looks for a command: the texts,
 /// the values they may name, and under `npx` the project's own programs, which
-/// come before every part of others.
+/// come before every part of others. `__proto__` can lend any of them to
+/// whoever copies the object in JavaScript.
+const NAMES: [&str; 5] = ["scripts", "config", "directories", "bin", "__proto__"];
 fn commands(p: &Map<String, Value>) -> Map<String, Value> {
     // With one program only, the project's name is the name of the command.
-    let names: &[&str] = if p.get("bin").is_some_and(|b| !b.is_object()) { &["scripts", "config", "directories", "bin", "name"] } else { &["scripts", "config", "directories", "bin"] };
-    names.iter().filter_map(|n| Some((n.to_string(), p.get(*n)?.clone()))).collect()
+    let name = p.get("bin").is_some_and(|b| !b.is_object()).then_some("name");
+    NAMES.into_iter().chain(name).filter_map(|n| Some((n.to_string(), p.get(n)?.clone()))).collect()
 }
 /// A file that npm or node reads as its own settings before it starts a test.
 /// `.env` is one only where a command names it. The shell reads none: it is
@@ -106,8 +110,51 @@ fn commands(p: &Map<String, Value>) -> Map<String, Value> {
 fn is_setting(at: &Path, words: &str) -> bool {
     at.file_name().and_then(|n| n.to_str()).is_some_and(|n| matches!(n, ".npmrc" | "node.config.json") || n.starts_with(".env") && words.contains(n))
 }
-fn object(root: &Path, at: &Path) -> Result<Option<Map<String, Value>>, Stop> {
-    Ok(text(root, at)?.and_then(|r| serde_json::from_slice(&r).ok()))
+/// npm takes a byte order mark off before it reads.
+fn plain(raw: &[u8]) -> &[u8] {
+    raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(raw)
+}
+/// What npm finds at this place, also through a link that stays in the project.
+/// None: nothing that it could read there.
+fn seen(root: &Path, at: &Path) -> Result<Option<Vec<u8>>, Stop> {
+    let whole = fs::canonicalize(root).map_err(|_| Stop::CageFailed)?;
+    match fs::canonicalize(root.join(at)).ok().and_then(|p| Some(p.strip_prefix(&whole).ok()?.to_path_buf())) {
+        Some(real) => text(root, real),
+        None => Ok(None),
+    }
+}
+/// A package.json: its bytes, and what it says about commands. None there: we
+/// can not read it. That does not say that npm can not.
+#[derive(Debug, Clone, PartialEq)]
+struct Package {
+    raw: Vec<u8>,
+    whole: Option<Map<String, Value>>,
+}
+impl Package {
+    fn at(root: &Path, at: &Path) -> Result<Option<Self>, Stop> {
+        Ok(seen(root, at)?.map(|raw| Package { whole: serde_json::from_slice(plain(&raw)).ok(), raw }))
+    }
+    fn says(&self) -> Option<Map<String, Value>> {
+        self.whole.as_ref().map(commands)
+    }
+}
+/// The folder that is at this place, by its real way from the root.
+fn folder(root: &Path, at: &Path) -> Result<Option<PathBuf>, Stop> {
+    let whole = fs::canonicalize(root).map_err(|_| Stop::CageFailed)?;
+    Ok(fs::canonicalize(root.join(at)).ok().filter(|p| p.is_dir()).and_then(|p| Some(p.strip_prefix(&whole).ok()?.to_path_buf())))
+}
+/// Links to a folder of the project, each with the folder.
+fn links<'a>(root: &Path, all: impl Iterator<Item = (&'a PathBuf, &'a fs::Metadata)>) -> Result<BTreeMap<PathBuf, PathBuf>, Stop> {
+    let mut found = BTreeMap::new();
+    for (at, _) in all.filter(|(_, m)| m.is_symlink()) {
+        if let Some(to) = folder(root, at)? {
+            found.insert(at.clone(), to);
+        }
+    }
+    Ok(found)
+}
+fn is_package(at: &Path) -> bool {
+    at.ends_with("package.json")
 }
 /// What the base commit says about its own tests, read before the change.
 #[derive(Debug, Clone, PartialEq)]
@@ -115,30 +162,34 @@ pub struct Own {
     test: String,
     scripts: Vec<&'static str>,
     /// Of every folder: the command at the root often only calls those below.
-    commands: BTreeMap<PathBuf, Map<String, Value>>,
+    /// None, here and in the settings: a link that leads nowhere in the project.
+    packages: BTreeMap<PathBuf, Option<Package>>,
     words: String,
-    settings: BTreeMap<PathBuf, Vec<u8>>,
+    settings: BTreeMap<PathBuf, Option<Vec<u8>>>,
+    /// The folders, by their real way, and the links with the folder they lead to.
+    folders: BTreeSet<PathBuf>,
+    links: BTreeMap<PathBuf, PathBuf>,
     lock: Option<Vec<u8>>,
 }
 impl Own {
     /// None: the base names no test command, and `node --test` runs.
     pub fn of(base: &Path) -> Result<Option<Self>, Stop> {
-        let scripts = object(base, Path::new("package.json"))?.and_then(|p| p.get("scripts").cloned());
+        let scripts = Package::at(base, Path::new("package.json"))?.and_then(|p| p.whole?.get("scripts").cloned());
         let own = scripts.filter(|s| s.as_object().is_some_and(|o| o.values().all(Value::is_string)) && s["test"].as_str().is_some_and(|t| !t.trim().is_empty()));
         let Some(scripts) = own else { return Ok(None) };
-        let files: Vec<_> = walk(base)?.into_iter().filter(|(at, m)| m.is_file() && !is_foreign(at)).map(|(at, _)| at).collect();
-        let (mut all, mut settings) = (BTreeMap::new(), BTreeMap::new());
-        for at in files.iter().filter(|at| at.ends_with("package.json")) {
-            if let Some(p) = object(base, at)? {
-                all.insert(at.clone(), commands(&p));
-            }
+        let all: BTreeMap<_, _> = walk(base)?.into_iter().filter(|(at, _)| !is_foreign(at)).collect();
+        let files: Vec<_> = all.iter().filter(|(_, m)| !m.is_dir()).map(|(at, _)| at).collect();
+        let folders = all.iter().filter(|(_, m)| m.is_dir()).map(|(at, _)| at.clone()).chain([PathBuf::new()]).collect();
+        let (mut packages, mut settings) = (BTreeMap::new(), BTreeMap::new());
+        for at in files.iter().filter(|at| is_package(at)) {
+            packages.insert((*at).clone(), Package::at(base, at)?);
         }
-        let words: String = all.values().filter_map(|c| c.get("scripts")).map(Value::to_string).collect();
+        let words: String = packages.values().flatten().filter_map(|p| p.says()?.get("scripts").map(Value::to_string)).collect();
         for at in files.iter().filter(|at| is_setting(at, &words)) {
-            settings.insert(at.clone(), text(base, at)?.unwrap_or_default());
+            settings.insert((*at).clone(), seen(base, at)?);
         }
         let first = ["prepare", "build"].into_iter().filter(|n| scripts.get(n).is_some()).collect();
-        Ok(Some(Own { test: scripts["test"].as_str().unwrap_or_default().into(), scripts: first, commands: all, words, settings, lock: lock(base)? }))
+        Ok(Some(Own { test: scripts["test"].as_str().unwrap_or_default().into(), scripts: first, packages, words, settings, folders, links: links(base, all.iter())?, lock: lock(base)? }))
     }
     pub fn text(&self) -> &str {
         &self.test
@@ -150,46 +201,48 @@ impl Own {
         let now: BTreeMap<_, _> = walk(root)?.into_iter().filter(|(at, _)| !is_foreign(at)).collect();
         for (at, m) in now.iter().filter(|(at, _)| is_setting(at, &self.words)) {
             let had = self.settings.get(at);
-            if text(root, at)?.as_ref() == had && m.is_file() {
+            if !m.is_dir() && had == Some(&seen(root, at)?) {
                 continue;
             }
             touched = true;
-            match had {
-                Some(had) => write(root, at, had)?,
-                None if m.is_dir() => fs::remove_dir_all(root.join(at)).map_err(|_| Stop::CageFailed)?,
-                None => fs::remove_file(root.join(at)).map_err(|_| Stop::CageFailed)?,
-            }
+            put(root, at, had.and_then(Option::as_deref))?;
         }
         // Taken away by the change, in a folder that is still there.
         for (at, had) in self.settings.iter().filter(|(at, _)| !now.contains_key(*at)) {
             let dir = at.parent().unwrap_or(Path::new(""));
             if dir == Path::new("") || now.get(dir).is_some_and(fs::Metadata::is_dir) {
                 touched = true;
-                write(root, at, had)?;
+                put(root, at, had.as_deref())?;
             }
         }
-        for (at, had) in &self.commands {
-            let Some(m) = now.get(at) else { continue };
-            // npm would read through a link: gone, and npm says that there is none.
-            if m.is_symlink() {
-                fs::remove_file(root.join(at)).map_err(|_| Stop::CageFailed)?;
-                touched = true;
+        // A folder that the change brings has its own word on its own tests:
+        // no command of the base knows the way there. Unless a link of the
+        // change leads into a folder that the base had not.
+        let led = links(root, now.iter())?.iter().any(|(at, to)| self.links.get(at) != Some(to) || !self.folders.contains(to));
+        for (at, _) in now.iter().filter(|(at, m)| is_package(at) && !m.is_dir()) {
+            let (had, is) = (self.packages.get(at), Package::at(root, at)?);
+            let brought = had.is_none() && !led && !self.folders.contains(at.parent().unwrap_or(Path::new("")));
+            if had == Some(&is) || brought {
                 continue;
             }
-            // One that can not be read any more is the change's fault: npm says so.
-            let Some(mut p) = object(root, at)? else { continue };
+            let base = had.and_then(Option::as_ref);
+            let (Some(mut p), Some(says)) = (is.and_then(|p| p.whole), base.map_or(Some(Map::new()), Package::says)) else {
+                // We can not read it, now or at the base. Whether npm can is
+                // not left open: the base's own, whole, or none.
+                touched = true;
+                put(root, at, base.map(|b| b.raw.as_slice()))?;
+                continue;
+            };
             let is = commands(&p);
-            if is == *had {
+            if is == says {
                 continue;
             }
             touched = true;
-            for (n, _) in is.iter().filter(|(n, _)| !had.contains_key(*n) && *n != "name") {
+            for n in NAMES {
                 p.shift_remove(n);
             }
-            for (n, v) in had {
-                p.insert(n.clone(), v.clone());
-            }
-            write(root, at, serde_json::to_string_pretty(&p).map_err(|_| Stop::CageFailed)?.as_bytes())?;
+            p.extend(says);
+            put(root, at, Some(serde_json::to_string_pretty(&p).map_err(|_| Stop::CageFailed)?.as_bytes()))?;
         }
         Ok(touched)
     }
@@ -219,7 +272,7 @@ pub struct List {
 /// None: the project names no parts and has no lock file.
 pub fn list(root: &Path) -> Result<Option<List>, Stop> {
     let Some(raw) = lock(root)? else {
-        let p = text(root, "package.json")?.and_then(|r| serde_json::from_slice::<Value>(&r).ok()).unwrap_or_default();
+        let p = text(root, "package.json")?.and_then(|r| serde_json::from_slice::<Value>(plain(&r)).ok()).unwrap_or_default();
         let named = ["dependencies", "devDependencies", "optionalDependencies", "workspaces"].iter().any(|k| match p.get(k) {
             Some(Value::Object(o)) => !o.is_empty(),
             Some(Value::Array(a)) => !a.is_empty(),
@@ -227,7 +280,7 @@ pub fn list(root: &Path) -> Result<Option<List>, Stop> {
         });
         return if named { Err(Stop::LockMissing) } else { Ok(None) };
     };
-    let v: Value = serde_json::from_slice(&raw).map_err(|_| Stop::LockForm)?;
+    let v: Value = serde_json::from_slice(plain(&raw)).map_err(|_| Stop::LockForm)?;
     if !matches!(v["lockfileVersion"].as_u64(), Some(2 | 3)) {
         return Err(Stop::LockForm);
     }
