@@ -26,7 +26,8 @@ class HomeScreenTest {
         requireCharging: Boolean = false,
         hubOrigin: String = "https://hub.example",
         checked: Boolean = true,
-        work: CompareLook = CompareLook()
+        work: CompareLook = CompareLook(),
+        wordsRead: Boolean = true
     ) = HomeScreenInput(
         connected = connected,
         state = state,
@@ -42,8 +43,19 @@ class HomeScreenTest {
         requireCharging = requireCharging,
         hubOrigin = hubOrigin,
         checked = checked,
-        work = work
+        work = work,
+        wordsRead = wordsRead
     )
+
+    @Test fun aNodeThatIsOnSinceBeforeTheseWordsShowsThemWithAStart() {
+        for ((state, reason) in listOf(NodeUiState.WAITING to null, NodeUiState.CHECKING to null, NodeUiState.BLOCKED to "heat")) {
+            val c = HomeScreen.decide(input(state = state, blockedReason = reason, wordsRead = false))
+            assertTrue(c.asksStart); assertEquals("headline_new_words", c.headlineKey); assertEquals("sentence_ready", c.sentenceKey); assertEquals("Stop stays", HomeAction.STOP, c.action)
+        }
+        assertFalse("read", HomeScreen.decide(input(wordsRead = true)).asksStart); assertFalse("its button is Start already", HomeScreen.decide(input(serviceActive = false, wordsRead = false)).asksStart)
+        assertFalse("a mission is not spoken over", HomeScreen.decide(input(state = NodeUiState.RUNNING, activeJobTitle = "Fence", wordsRead = false)).asksStart)
+        assertFalse(HomeScreen.decide(input(connected = false, wordsRead = false)).asksStart)
+    }
 
     @Test fun theMissionIsNamedAndCountsAsOne() {
         val m = CompareMission("MSN-000123", "Same answer?", "/missions/goal-1"); val work = CompareLook(working = true, casesToday = 32, mission = m, workedThisMonth = true)

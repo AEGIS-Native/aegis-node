@@ -15,6 +15,7 @@ internal class SettingsStore(context: Context) {
 
     /** Which version of the words beside Start this owner has read and pressed on. A later version turns nothing on that needs newer words. */
     fun startTextRead(): Int = appPrefs.getInt(KEY_START_TEXT, 0)
+    fun startTextIsRead(): Boolean = startTextRead() >= START_TEXT
     fun noteStartTextRead() { appPrefs.edit().putInt(KEY_START_TEXT, START_TEXT).commit() }
     /** Android's own question about installing is put once in the life of the app (one yes: Start). */
     fun askedToInstall(): Boolean = appPrefs.getBoolean(KEY_ASKED_INSTALL, false)
@@ -87,6 +88,8 @@ internal class SettingsStore(context: Context) {
     /** The hour a day that versions before 7 recommended goes, once, with the update; any other limit is the owner's own and stays.
      * Both places are written: what is saved, and what is in force, also for a Node that is working at this moment or is off. */
     fun dropOldCpuAdvice() {
+        if (appPrefs.getBoolean(KEY_OLD_CPU_LOOKED, false)) return
+        appPrefs.edit().putBoolean(KEY_OLD_CPU_LOOKED, true).commit()
         if (!SettingsResolver.isOldCpuAdvice(startTextRead(), readSavedOwnerLimits().cpuMinutes)) return
         appPrefs.edit().putBoolean(KEY_CPU_CAP, false).putInt(KEY_CPU_MINUTES, SettingsDraft.OLD_CPU_MINUTES).commit()
         if (backgroundPrefs.contains("cpu_minutes")) backgroundPrefs.edit().putInt("cpu_minutes", ContinuousAllocation.NO_OWNER_CAP).commit()
@@ -111,7 +114,9 @@ internal class SettingsStore(context: Context) {
         const val APP_PREFS = "android-node-ux-v1"
         const val BACKGROUND_PREFS = "background-observation-v1"
         /** 1: work without rest, also on battery; a page of the Hub once a day; updates by itself (CLO, version 7). Goes up when the words promise more. */
-        const val START_TEXT = 1
+        /** The words beside Start, by number. It goes up when they say something new that an owner agrees to; the work without a mission waits for the newest. */
+        const val START_TEXT = 2
+        private const val KEY_OLD_CPU_LOOKED = "old_cpu_looked"
         private const val KEY_START_TEXT = "start_text_read"
         private const val KEY_ASKED_INSTALL = "asked_install"
         private const val KEY_START_WAITS = "start_waits"

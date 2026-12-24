@@ -49,6 +49,7 @@ class TrialActivity : Activity() {
     private var currentStep: AppStep = AppStep.CONNECT
     private var runningFlow: Boolean = false
     private var restarting = false
+    private var agreed = false
     private var startWhenAllowed = false
     private var topBarBasePaddingLeft: Int = 0
     private var topBarBasePaddingTop: Int = 0
@@ -108,7 +109,7 @@ class TrialActivity : Activity() {
         settingsView = StepSettingsView(this, totalRamMiB, initialDraft) { draft -> saveSettings(draft) }
         runningView = StepRunningView(
             this,
-            onStart = { startNode() },
+            onStart = { if (AndroidBackground.serviceActive) startUnderNewWords() else startNode() },
             onStop = { stopNode() },
             onOpenSettings = { openSettingsFromRunning() },
             onOpenConnection = { openConnectionFromRunning() },
@@ -390,7 +391,8 @@ class TrialActivity : Activity() {
                 requireCharging = limits.chargingOnly,
                 hubOrigin = ConnectCodeParser.HUB_ORIGIN,
                 checked = AndroidBackground.firstCheckDone(this),
-                work = work
+                work = work,
+                wordsRead = store.startTextIsRead()
             )
         )
         val headline = getString(homeStringRes(copy.headlineKey))
@@ -408,6 +410,7 @@ class TrialActivity : Activity() {
             else if (copy.sentenceKey == "sentence_compare") getString(R.string.spoken_compare) else sentence
         val schedule = getString(homeStringRes(copy.whenKey), copy.whenBatteryPercent)
         runningView.renderHeader(headline, sentence, schedule, spoken)
+        runningView.renderNewWords(copy.asksStart)
         runningView.renderMission(copy.mission?.let { getString(R.string.link_mission, it.number, it.title) }, copy.missionUrl)
         if (!HomeScreen.startMessageHolds(snap.state)) {
             runningView.dropMessage(getString(R.string.msg_started), getString(R.string.msg_new_settings))
@@ -540,10 +543,20 @@ class TrialActivity : Activity() {
             draft.ownerCpuChoice(),
             if (restarting) StartCause.NEW_SETTINGS else StartCause.TAPPED_START
         )
-        if (ok && !restarting) store.noteStartTextRead()
-        val msg = getString(if (!ok) R.string.msg_start_refused else if (restarting) R.string.msg_new_settings else R.string.msg_started)
+        if (ok && (!restarting || agreed)) store.noteStartTextRead()
+        val msg = getString(if (!ok) R.string.msg_start_refused else if (restarting && !agreed) R.string.msg_new_settings else R.string.msg_started)
         restarting = false
+        agreed = false
         runningView.showMessage(msg)
+        refresh()
+    }
+
+    /** The Node is on since before these words. It stops and starts once more under them, so the work begins at once. */
+    private fun startUnderNewWords() {
+        if (restarting) return
+        restarting = AndroidBackground.pause(this, StopCause.SETTINGS_CHANGED)
+        agreed = restarting
+        if (!restarting) runningView.showMessage(getString(R.string.msg_restart_not_saved))
         refresh()
     }
 
@@ -586,6 +599,7 @@ class TrialActivity : Activity() {
     private fun stopNode() {
         hideKeyboard(this, rootContainer, currentFocus)
         restarting = false
+        agreed = false
         val msg = getString(if (AndroidBackground.pause(this, StopCause.TAPPED_STOP)) R.string.msg_stopped else R.string.msg_stop_not_saved)
         runningView.showMessage(msg)
         refresh()

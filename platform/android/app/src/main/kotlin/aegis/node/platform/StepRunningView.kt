@@ -55,6 +55,7 @@ internal class StepRunningView(
     private var missionUrl: String? = null
     private val terminalText: TextView
     private val actionButton: Button
+    private val newWordsButton: Button
     private val feedback: TextView
     private val stateBadge: TextView
     private val wakeSummary: TextView
@@ -212,6 +213,13 @@ internal class StepRunningView(
                 }
             }
         }
+        newWordsButton = Button(c).apply {
+            text = c.getString(R.string.action_start)
+            setPadding(c.dpInt(12), c.dpInt(12), c.dpInt(12), c.dpInt(12))
+            styleMainButton(this, c, quiet = false)
+            visibility = View.GONE
+            setOnClickListener { onStart() }
+        }
         feedback = TextView(c).apply {
             words(13.5f, Palette.NOTE)
             gravity = Gravity.CENTER
@@ -339,6 +347,7 @@ internal class StepRunningView(
         body.addView(hairline(c).apply { layoutParams = wide(16).apply { height = c.dpInt(1).coerceAtLeast(1) } })
         body.addView(facts, wide(0))
         body.addView(hairline(c))
+        body.addView(newWordsButton, wide(16))
         body.addView(actionButton, wide(16))
         body.addView(feedback, wide(0))
         body.addView(happened, wide(8))
@@ -382,6 +391,9 @@ internal class StepRunningView(
         if (words != null) missionLink.setTextIfChanged(words)
         missionLink.setVisibilityIfChanged(if (words == null || url == null) View.GONE else View.VISIBLE)
     }
+
+    /** Start under new words, for a Node that is on already; Stop stays below it. */
+    fun renderNewWords(asks: Boolean) = newWordsButton.setVisibilityIfChanged(if (asks) View.VISIBLE else View.GONE)
 
     fun renderStage(mode: StageMode) = stageView.setMode(mode)
 

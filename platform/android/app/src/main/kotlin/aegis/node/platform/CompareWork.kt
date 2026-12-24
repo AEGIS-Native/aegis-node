@@ -80,7 +80,7 @@ internal object CompareWork {
 
     fun next(c: Context, leftMs: Long): CompareNext {
         val set = CompareChild.set; val s = CompareStore.change(c, false) { it.forSet(set.hash) }
-        val n = ComparePlan.next(s, set, today(), turn, leftMs, AndroidBackground.cpuLeftMs(c), SettingsStore(c).startTextRead() >= NEEDS_TEXT, AndroidBackground.firstCheckDone(c),
+        val n = ComparePlan.next(s, set, today(), turn, leftMs, AndroidBackground.cpuLeftMs(c), SettingsStore(c).startTextIsRead(), AndroidBackground.firstCheckDone(c),
             troubleUntil - SystemClock.elapsedRealtime())
         show(c, n is CompareNext.Work, (n as? CompareNext.Rest)?.why); return n
     }
@@ -157,5 +157,4 @@ internal object CompareWork {
         CompareStore.change(c, true) { heard(it, answer, day.set, day.day) }
     }
     /** The words beside Start that say what this work does. */
-    private const val NEEDS_TEXT = 1
 }

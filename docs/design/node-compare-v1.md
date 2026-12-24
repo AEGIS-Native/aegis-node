@@ -38,7 +38,7 @@ For each day one line to the Hub, with the Node's own credential: version of the
 
 ## 8. The words beside Start
 
-They already say that the phone works without rest, also on battery. "The tests begin with the next version" goes away. An owner who has not pressed Start under words of version 7 or later gets no loop until they have read them and pressed Start. One exception, by the Founder's own word: a phone whose Node was on under version 6 or earlier, before those words existed, goes on after the update as it was. Only the update itself does that, and only with an active owner's policy. It stands only if the count on the real Hub shows no other owner with such a phone; else it goes away.
+They already say that the phone works without rest, also on battery. "The tests begin with the next version" goes away. An owner who has not pressed Start under the newest words gets no loop until they have read them and pressed Start. There is no exception: the app can not know whose phone it is (ATLAS MAIL-0AE0B3D6). A Node that was on before these words stays on for missions, and shows the words with a Start of their own above Stop; the loop begins with that press. The words have a number; it goes up when they say something new.
 The line about Stop names no time until test 4 has passed on a real phone. The words say what leaves the phone, whole: the version of the app, how much it can still work today, the counts and a find; and with the daily page its picture, its times, the model of the phone and the kind of network. A day with a find or a miscount never says that all agree.
 
 ## 9. How it is proven

@@ -142,7 +142,7 @@ class HomeResourcesTest {
     @Test fun homeStringResCoversEveryDecisionKey() {
         val keys = listOf(
             "headline_not_connected", "sentence_not_connected",
-            "headline_ready", "sentence_ready",
+            "headline_ready", "headline_new_words", "sentence_ready",
             "headline_can_help", "sentence_can_help", "headline_waiting", "sentence_not_checked",
             "headline_checking", "sentence_checking", "headline_settling", "sentence_settling",
             "headline_working", "headline_submitted", "sentence_submitted",

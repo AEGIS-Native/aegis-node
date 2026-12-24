@@ -20,8 +20,6 @@ internal object StartAgain {
     }
     fun after(c: Context, cause: StartCause) {
         if (cause == StartCause.AFTER_UPDATE) SettingsStore(c).dropOldCpuAdvice()
-        // Started before there were these words: one phone in the world, and its owner said yes himself (Founder 3581, 3582).
-        if (cause == StartCause.AFTER_UPDATE && AndroidBackground.current(c) != null) SettingsStore(c).run { if (startTextRead() == 0) noteStartTextRead() }
         // A repair must not arrive and lie still: after an update, and only then, one that its own error ended begins again.
         val policy = AndroidBackground.current(c) ?: if (cause == StartCause.AFTER_UPDATE) AndroidBackground.endedByError(c) else null
         if (decide(SettingsStore(c).startAfterRestart(), policy != null, AndroidBackground.serviceActive) != Answer.START || policy == null) return

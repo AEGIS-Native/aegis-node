@@ -29,7 +29,9 @@ internal data class HomeScreenInput(
     /** This installed version has computed the real program rightly on this phone. */
     val checked: Boolean,
     /** The work between two questions to the Hub. */
-    val work: CompareLook = CompareLook()
+    val work: CompareLook = CompareLook(),
+    /** The owner pressed Start under the words of this version. */
+    val wordsRead: Boolean
 )
 
 internal data class HomeScreenCopy(
@@ -47,7 +49,9 @@ internal data class HomeScreenCopy(
     val sentenceNumbers: List<Any> = emptyList(),
     /** What this phone works for, with its page on the Hub. */
     val mission: CompareMission? = null,
-    val missionUrl: String? = null
+    val missionUrl: String? = null,
+    /** On since before the words of this version: they stand on the screen, with a Start of their own beside Stop. */
+    val asksStart: Boolean = false
 )
 
 /** What is left of a wait, for a person: never 0 while it lasts. */
@@ -204,7 +208,9 @@ internal object HomeScreen {
         } else null
         val atWork = atWork(input.connected, input.state, input.blockedReason, input.serviceActive, input.work)
         val workWords = if (atWork) workSentence(input.work) else null
+        val asksStart = input.connected && input.serviceActive && !input.wordsRead && input.state != NodeUiState.RUNNING
         val decision: Triple<String, String?, String?> = when {
+            asksStart -> Triple("headline_new_words", "sentence_ready", null)
             workWords != null ->
                 Triple("headline_working", workWords.first, null)
             !input.connected ->
@@ -242,7 +248,8 @@ internal object HomeScreen {
             blockedKind = kind,
             sentenceNumbers = workWords?.second.orEmpty(),
             mission = mission,
-            missionUrl = mission?.let { input.hubOrigin.trimEnd('/') + it.path }
+            missionUrl = mission?.let { input.hubOrigin.trimEnd('/') + it.path },
+            asksStart = asksStart
         )
     }
 }
@@ -252,6 +259,7 @@ internal fun homeStringRes(key: String): Int = when (key) {
     "headline_not_connected" -> R.string.headline_not_connected
     "sentence_not_connected" -> R.string.sentence_not_connected
     "headline_ready" -> R.string.headline_ready
+    "headline_new_words" -> R.string.headline_new_words
     "sentence_ready" -> R.string.sentence_ready
     "headline_can_help" -> R.string.headline_can_help
     "sentence_can_help" -> R.string.sentence_can_help
