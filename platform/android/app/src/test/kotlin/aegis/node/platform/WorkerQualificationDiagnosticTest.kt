@@ -22,7 +22,9 @@ class WorkerQualificationDiagnosticTest {
             WorkerQualificationDiagnostic.parse(16,0,1,2,9)!!.text())
         assertEquals("resident memory measurement unavailable",WorkerQualificationDiagnostic.parse(17,0)!!.reason)
         assertEquals("the first check gave a wrong answer",WorkerQualificationDiagnostic.parse(18,0,3)!!.reason)
-        assertNull(WorkerQualificationDiagnostic.parse(19,0))
+        val lost=WorkerQualificationDiagnostic.parse(19,0,1)!!
+        assertEquals("the worker no longer listened",lost.reason);assertFalse(lost.uncertain)
+        assertNull(WorkerQualificationDiagnostic.parse(20,0))
         assertNull(WorkerQualificationDiagnostic.parse(1,2))
     }
 
