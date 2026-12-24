@@ -74,6 +74,8 @@ internal object CompareWork {
     private fun today() = CompareState.dayOf(System.currentTimeMillis())
     /** For a screen that is opened before the service runs. */
     fun lookNow(c: Context): CompareLook = look.let { if (it.lastUnitAt > 0 || it.working) it else show(c, false, it.rest) }
+    /** A Node that is off works on nothing and names nothing; what it did this month stays counted. */
+    fun lookStopped(c: Context) = CompareLook(workedThisMonth = CompareStore.read(c).workedInMonthOf(today()))
     private fun show(c: Context, working: Boolean, rest: CompareRest?, unitAt: Long = look.lastUnitAt): CompareLook = CompareStore.read(c).let { s -> val d = today()
         CompareLook(working, rest, s.casesOn(d), s.oddOn(d), s.finds.isNotEmpty() || s.findsOn(d) > 0, unitAt, s.mission, s.workedInMonthOf(d)).also { look = it } }
     fun pause() { if (look.working) look = look.copy(working = false) }

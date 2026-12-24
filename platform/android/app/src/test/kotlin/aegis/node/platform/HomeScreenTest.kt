@@ -63,6 +63,7 @@ class HomeScreenTest {
         assertEquals("named while it rests too", m, HomeScreen.decide(input(state = NodeUiState.BLOCKED, blockedReason = "heat", work = work)).mission)
         assertNull("a job of its own names itself", HomeScreen.decide(input(state = NodeUiState.RUNNING, activeJobTitle = "Fence", work = work)).mission)
         assertNull(HomeScreen.decide(input(serviceActive = false, work = work)).mission); assertNull(HomeScreen.decide(input(work = CompareLook(working = true))).missionUrl)
+        assertEquals("Stop takes nothing away from the month", 1L, HomeScreen.decide(input(serviceActive = false, work = CompareLook(workedThisMonth = true))).monthCount)
         assertEquals("named, and no case of ours taken yet", 0L, HomeScreen.decide(input(work = work.copy(workedThisMonth = false))).monthCount)
     }
 

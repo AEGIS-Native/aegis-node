@@ -374,7 +374,7 @@ class TrialActivity : Activity() {
             goTo(AppStep.CONNECT)
         }
 
-        val work = if (isRunning) CompareWork.lookNow(this) else CompareLook()
+        val work = if (isRunning) CompareWork.lookNow(this) else CompareWork.lookStopped(this)
         val copy = HomeScreen.decide(
             HomeScreenInput(
                 connected = paired,
