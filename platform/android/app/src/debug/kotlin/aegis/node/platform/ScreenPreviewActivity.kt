@@ -7,7 +7,7 @@ import android.widget.LinearLayout
 
 /** The real screens with a state that is only told to them, for pictures. Nothing is started and nothing is saved.
  * adb shell am start -n aegis.node.platform.trial/aegis.node.platform.ScreenPreviewActivity --es state RUNNING
- * state: SETTINGS or a NodeUiState; --es reason heat for BLOCKED; --ez again true after a runner that ended. */
+ * state: SETTINGS or a NodeUiState; --es reason heat for BLOCKED; --ez again true after a runner that ended; --ez first true before the first check. */
 class ScreenPreviewActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,7 +37,7 @@ class ScreenPreviewActivity : Activity() {
             }
             if (state == NodeUiState.BLOCKED) AndroidBackground.terminal.append(now, "blocked", NodeTerminalLevel.WARN, reason ?: "x")
             val view = StepRunningView(this, {}, {}, {}, {}, {}, {}, {})
-            val copy = HomeScreen.decide(HomeScreenInput(true, state, active, reason, 12, 12, false, "Shield network test", "iss_1", "Shield network test", 30, false, ConnectCodeParser.HUB_ORIGIN))
+            val copy = HomeScreen.decide(HomeScreenInput(true, state, active, reason, 12, 12, false, "Shield network test", "iss_1", "Shield network test", 30, false, ConnectCodeParser.HUB_ORIGIN, !intent.getBooleanExtra("first", false)))
             bar.show(HomeScreen.lampOf(true, state, reason, active))
             view.renderHeader(getString(homeStringRes(copy.headlineKey)), copy.sentenceKey?.let { getString(homeStringRes(it)) } ?: copy.sentenceText.orEmpty(),
                 getString(homeStringRes(copy.whenKey), copy.whenBatteryPercent))
