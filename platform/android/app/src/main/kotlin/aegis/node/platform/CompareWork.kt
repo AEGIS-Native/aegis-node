@@ -1,0 +1,135 @@
+package aegis.node.platform
+
+import android.content.Context
+import android.os.SystemClock
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+
+/** One child process of COMPARE, held by this object for as long as it lives. The native side asks and tells through `operation`; an answer with a byte in it is a no. */
+internal class CompareChild(private val clear: () -> Boolean, private val share: () -> Int, private val keep: (String) -> Boolean) {
+    /** Processor time in microseconds, also of a child that was stopped. */
+    @Volatile var usedUs = 0L; private set
+    private var facts: String? = null
+    fun operation(op: Int, data: ByteArray): ByteArray = when (op) {
+        17 -> yes(runCatching(clear).getOrDefault(false))
+        19 -> byteArrayOf((runCatching(share).getOrDefault(0).takeIf { it in listOf(25, 50, 100) } ?: 0).toByte())
+        25 -> yes(runCatching { keep(String(data, Charsets.US_ASCII)) }.getOrDefault(false))
+        26 -> { usedUs = java.nio.ByteBuffer.wrap(data).order(java.nio.ByteOrder.LITTLE_ENDIAN).long.coerceAtLeast(0); yes(true) }
+        27 -> { facts = String(data, Charsets.UTF_8); yes(true) }
+        else -> yes(false)
+    }
+    private fun yes(it: Boolean) = if (it) byteArrayOf() else byteArrayOf(1)
+    private external fun run(request: ByteArray): Int
+    /** 0: it ended by itself and in order; 1: it was stopped or failed, and is gone; 2: nobody can say that it is gone; -1: not understood. */
+    fun start(nativeDir: String, work: CompareNext.Work): Int =
+        run(JSONObject().put("native_dir", nativeDir).put("targets", work.targets).put("wall_ms", work.wallMs).toString().toByteArray())
+    companion object {
+        init { System.loadLibrary("aegis_node_platform_jni") }
+        /** The set in this app, from the native library itself: named in one place. */
+        val set: CompareSet by lazy {
+            val child = CompareChild({ false }, { 0 }, { false }); check(child.run("""{"facts":true}""".toByteArray()) == 0)
+            val o = JSONObject(checkNotNull(child.facts)); val t = o.getJSONArray("targets")
+            CompareSet(o.getString("set"), (0 until t.length()).map { i -> t.getJSONObject(i).let { CompareTarget(it.getString("name"), it.getInt("cases"), it.getLong("end")) } })
+        }
+    }
+}
+
+/** One file, whole or not there. A find is on the disk before anything goes on; a count may lose the last minute. */
+internal object CompareStore {
+    private var state: CompareState? = null
+    private fun dir(c: Context) = File(c.noBackupFilesDir, "compare").apply { mkdirs() }
+    @Synchronized fun read(c: Context): CompareState = state ?: run {
+        val f = File(dir(c), "state")
+        val s = if (f.isFile) CompareState.parse(f.readText()) else CompareState()
+        // Not ours any more: it is set aside, for a find may lie in it, and counting begins anew.
+        if (s == null) runCatching { f.renameTo(File(dir(c), "state.unread")) }
+        (s ?: CompareState()).also { state = it }
+    }
+    @Synchronized fun change(c: Context, write: Boolean, next: (CompareState) -> CompareState): CompareState {
+        val s = next(read(c)); if (s == state && !write) return s
+        if (write) {
+            val new = File(dir(c), "state.new")
+            FileOutputStream(new).use { it.write(s.text().toByteArray()); it.fd.sync() }
+            Files.move(new.toPath(), File(dir(c), "state").toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        }
+        state = s; return s
+    }
+}
+
+/** What the screen may say about it. Written by the service, in the same process. */
+internal data class CompareLook(val working: Boolean = false, val rest: CompareRest? = null, val casesToday: Long = 0, val oddToday: Int = 0, val find: Boolean = false, val lastUnitAt: Long = 0)
+
+/** COMPARE between two questions to the Hub (node-compare-v1 section 1). Called by the Node's own loop alone. */
+internal object CompareWork {
+    @Volatile var look = CompareLook(); private set
+    private var turn = 0
+    private var barren = 0
+    private var troubleUntil = 0L
+
+    private fun today() = CompareState.dayOf(System.currentTimeMillis())
+    /** For a screen that is opened before the service runs. */
+    fun lookNow(c: Context): CompareLook = look.let { if (it.lastUnitAt > 0 || it.working) it else show(c, false, it.rest) }
+    private fun show(c: Context, working: Boolean, rest: CompareRest?, unitAt: Long = look.lastUnitAt): CompareLook = CompareStore.read(c).let { s -> val d = today()
+        CompareLook(working, rest, s.casesOn(d), s.oddOn(d), s.finds.isNotEmpty() || s.findsOn(d) > 0, unitAt).also { look = it } }
+    fun pause() { if (look.working) look = look.copy(working = false) }
+
+    fun next(c: Context, leftMs: Long): CompareNext {
+        val set = CompareChild.set; val s = CompareStore.change(c, false) { it.forSet(set.hash) }
+        val n = ComparePlan.next(s, set, today(), turn, leftMs, AndroidBackground.cpuLeftMs(c), SettingsStore(c).startTextRead() >= NEEDS_TEXT, AndroidBackground.firstCheckDone(c),
+            troubleUntil - SystemClock.elapsedRealtime())
+        show(c, n is CompareNext.Work, (n as? CompareNext.Rest)?.why); return n
+    }
+    /** One child, from its start to its end. `clear` is asked 25 times a second and must answer at once. */
+    fun child(c: Context, work: CompareNext.Work, clear: () -> Boolean, share: () -> Int) {
+        val set = CompareChild.set; val app = c.packageManager.getPackageInfo(c.packageName, 0).longVersionCode; var units = 0
+        val child = CompareChild(clear, share) { line ->
+            val e = CompareEvent.of(line) ?: return@CompareChild false
+            val target = when (e) { is CompareEvent.Agreed -> e.target; is CompareEvent.Odd -> e.target; is CompareEvent.Find -> e.target }
+            // An odd one and a find are on the disk before the child goes on; if that fails, the child ends.
+            CompareStore.change(c, e !is CompareEvent.Agreed) { it.add(CompareDay(today(), set.hash, app), set.targets[target], e) }
+            units++; if (e !is CompareEvent.Agreed) AndroidBackground.note("compare", NodeTerminalLevel.WARN, if (e is CompareEvent.Odd) "this phone computed one unit twice with two answers" else "a difference, computed twice; it goes to the Hub")
+            show(c, true, null, SystemClock.elapsedRealtime()); true
+        }
+        turn++
+        val end = child.start(c.applicationInfo.nativeLibraryDir, work)
+        AndroidBackground.addCpu(c, child.usedUs)
+        runCatching { CompareStore.change(c, true) { it } }
+        // A child that was stopped by the phone's limits or by its owner is no trouble.
+        barren = if (units > 0) 0 else if (end == 0 || clear()) barren + 1 else barren
+        val wait = maxOf(ComparePlan.troubleMs(barren), if (end == 2) 600_000L else 0L) // no second child beside one that may live
+        if (wait > 0) { troubleUntil = SystemClock.elapsedRealtime() + wait; AndroidBackground.note("compare", NodeTerminalLevel.WARN, "a child ended without a unit ($end); next in ${wait / 60_000} min") }
+    }
+
+    private var askNotBefore = 0L
+    /** Beside the Node's question to the Hub: a find at once, a day when it is over. Without an answer it is kept, and tried again within the hour. */
+    fun tell(c: Context) {
+        val set = CompareChild.set; val app = c.packageManager.getPackageInfo(c.packageName, 0).longVersionCode; val today = today()
+        var s = CompareStore.change(c, false) { it.forSet(set.hash).fresh(today, app, set.targets[0].name) }
+        val now = SystemClock.elapsedRealtime(); if (now < askNotBefore) return
+        // Each of them once in this round: one that the Hub does not take must not hold back the others.
+        val asked = HashSet<Any>()
+        while (true) {
+            val find = s.finds.firstOrNull { it !in asked }; val day = if (find == null) s.toSend(today, asked) else null
+            asked.add(find ?: day ?: return)
+            val note = when {
+                find != null -> JSONObject().put("v", 1).put("app", find.app).put("programs", find.set)
+                    .put("find", JSONObject().put("target", find.target).put("seed", find.seed).put("answers", JSONArray(find.answers)))
+                day != null -> JSONObject().put("v", 1).put("app", day.app).put("programs", day.set).put("day", day.day)
+                    .put("lines", JSONArray(s.lines.getValue(day).map { (t, n) -> JSONObject().put("target", t).put("cases", n.cases).put("odd", n.odd.coerceAtMost(1000)) }))
+                else -> return
+            }
+            val answer = try { AndroidConnectEnrollment(ConnectCodeParser.HUB_ORIGIN).noteWork(c, note) } catch (e: Exception) {
+                android.util.Log.i("AegisNode", "work note: ${e.javaClass.simpleName}"); askNotBefore = now + 3_600_000L
+                if (e is java.io.IOException) return else continue
+            }
+            val done = answer.getJSONArray("done").let { a -> (0 until a.length()).map(a::getString).toSet() }
+            s = CompareStore.change(c, true) { old -> (if (find != null) old.taken(find) else old.sent(day!!)).answered(done, answer.getBoolean("stop"), (find?.set ?: day!!.set)) }
+        }
+    }
+    /** The words beside Start that say what this work does. */
+    private const val NEEDS_TEXT = 1
+}

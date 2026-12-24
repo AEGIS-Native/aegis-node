@@ -48,7 +48,7 @@ android)
   cmake -S "$root/platform/android" -B "$out/ndk" -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI="$AEGIS_ANDROID_ABI" -DANDROID_PLATFORM=android-29 -DAEGIS_NODE_RUST_ARCHIVE="$archive" -DCMAKE_BUILD_TYPE=Release
   cmake --build "$out/ndk" --config Release
   test -s "$out/ndk/libaegis_node_platform_jni.so"
-  cargo build --offline --locked --manifest-path "$root/platform/fixed-worker/Cargo.toml" --target "$target" --release --bin aegis-node-cpu-worker
+  cargo build --offline --locked --manifest-path "$root/platform/fixed-worker/Cargo.toml" --target "$target" --release ${walk:+--features compare-walk} --bin aegis-node-cpu-worker
   install -m 0755 "$CARGO_TARGET_DIR/$target/release/aegis-node-cpu-worker" "$out/ndk/libaegis_node_cpu_worker.so"
   test -s "$out/ndk/libaegis_node_cpu_worker.so"
   # Native library only. Existing reviewed app module must compile Kotlin,

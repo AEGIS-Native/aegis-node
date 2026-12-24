@@ -7,6 +7,7 @@ typedef int32_t (*enroll_callback)(void*,uint32_t,const uint8_t*,size_t,uint8_t*
 extern int32_t aegis_node_android_enroll_v1(void*,enroll_callback,const uint8_t*,size_t);
 extern int32_t aegis_node_android_recover_v1(void*,enroll_callback,const uint8_t*,size_t);
 extern int32_t aegis_node_android_background_turn_v1(void*,enroll_callback,const uint8_t*,size_t);
+extern int32_t aegis_node_android_compare_v1(void*,enroll_callback,const uint8_t*,size_t);
 extern int32_t aegis_node_android_archive_failed_marker_v1(const uint8_t*,size_t,const uint8_t*,size_t,uint64_t);
 JNIEXPORT jint JNICALL Java_aegis_node_platform_AndroidEnrollmentVault_archiveFailedMarker(
     JNIEnv *e,jobject self,jbyteArray path,jbyteArray node,jlong now){
@@ -65,13 +66,14 @@ static jint invoke(JNIEnv *e,jobject self,jbyteArray request,int recovery){
     if(len<1||len>4096)return -1;
     jclass cls=(*e)->GetObjectClass(e,self);
     if(!cls)return -1;
-    struct host h={.env=e,.object=self,.op=(*e)->GetMethodID(e,cls,"operation","(I[B)[B"),.background=(recovery==2)};
+    struct host h={.env=e,.object=self,.op=(*e)->GetMethodID(e,cls,"operation","(I[B)[B"),.background=(recovery>=2)};
     (*e)->DeleteLocalRef(e,cls);
     if(!h.op||(*e)->ExceptionCheck(e))return -1;
     uint8_t data[4096];
     (*e)->GetByteArrayRegion(e,request,0,len,(jbyte*)data);
     if((*e)->ExceptionCheck(e))return -1;
-    jint result=recovery==2?aegis_node_android_background_turn_v1(&h,dispatch,data,(size_t)len):
+    jint result=recovery==3?aegis_node_android_compare_v1(&h,dispatch,data,(size_t)len):
+        recovery==2?aegis_node_android_background_turn_v1(&h,dispatch,data,(size_t)len):
         recovery?aegis_node_android_recover_v1(&h,dispatch,data,(size_t)len):
         aegis_node_android_enroll_v1(&h,dispatch,data,(size_t)len);
     memset(data,0,sizeof data);
@@ -83,3 +85,6 @@ JNIEXPORT jint JNICALL Java_aegis_node_platform_AndroidEnrollmentHost_recover(
     JNIEnv *e,jobject self,jbyteArray request){return invoke(e,self,request,1);}
 JNIEXPORT jint JNICALL Java_aegis_node_platform_AndroidEnrollmentHost_backgroundTurn(
     JNIEnv *e,jobject self,jbyteArray request){return invoke(e,self,request,2);}
+/* One child of COMPARE (node-compare-v1): the object answers operation() for as long as it lives. */
+JNIEXPORT jint JNICALL Java_aegis_node_platform_CompareChild_run(
+    JNIEnv *e,jobject self,jbyteArray request){return invoke(e,self,request,3);}

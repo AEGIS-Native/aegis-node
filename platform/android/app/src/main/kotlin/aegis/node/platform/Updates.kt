@@ -102,7 +102,8 @@ internal object UpdateStore {
     /** The crate keeps the switch too; both are changed in one step. */
     fun setAuto(c: Context, on: Boolean) = change(c) { s ->
         val a = UpdateRules.ask(s.rules, OwnBuild.of(c), JSONObject().put("auto", on))
-        s.copy(rules = a.optString("state").ifEmpty { s.rules }, auto = on)
+        // Off: a version that lies ready would never be asked about again, so it does not stay.
+        s.copy(rules = a.optString("state").ifEmpty { s.rules }, auto = on, ready = if (on) s.ready else "")
     }
 }
 

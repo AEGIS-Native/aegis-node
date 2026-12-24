@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -372,6 +373,7 @@ class TrialActivity : Activity() {
             goTo(AppStep.CONNECT)
         }
 
+        val work = if (isRunning) CompareWork.lookNow(this) else CompareLook()
         val copy = HomeScreen.decide(
             HomeScreenInput(
                 connected = paired,
@@ -387,23 +389,31 @@ class TrialActivity : Activity() {
                 ownerBatteryPercent = limits.ownerBatteryChoice(),
                 requireCharging = limits.chargingOnly,
                 hubOrigin = ConnectCodeParser.HUB_ORIGIN,
-                checked = AndroidBackground.firstCheckDone(this)
+                checked = AndroidBackground.firstCheckDone(this),
+                work = work
             )
         )
         val headline = getString(homeStringRes(copy.headlineKey))
         val left = secondsOf(sample?.thermalWaitMs ?: 0)
         val settling = copy.sentenceKey == "sentence_settling"
-        val sentence = if (settling) getString(R.string.sentence_settling, left) else if (copy.sentenceKey == "sentence_ready") getString(R.string.sentence_ready, copy.whenBatteryPercent) else copy.sentenceKey?.let { getString(homeStringRes(it)) }
+        val sentence = if (settling) getString(R.string.sentence_settling, left) else if (copy.sentenceKey == "sentence_ready") getString(R.string.sentence_ready, copy.whenBatteryPercent) else copy.sentenceKey?.let {
+            // The day of the counts is one of UTC; a person reads the hour of their own clock.
+            if (it in HomeScreen.withHour) getString(homeStringRes(it), android.text.format.DateFormat.getTimeFormat(this).format(Date(CompareState.nextDayMs(System.currentTimeMillis()))))
+            else getString(homeStringRes(it), *copy.sentenceNumbers.toTypedArray())
+        }
             ?: copy.sentenceText.orEmpty()
         // The reader for the blind hears the seconds only every ten.
-        val spoken = if (settling) getString(R.string.sentence_settling, (left + 9) / 10 * 10) else sentence
+        val spoken = if (settling) getString(R.string.sentence_settling, (left + 9) / 10 * 10)
+            // The counts grow every second: the reader hears the sentence without them.
+            else if (copy.sentenceKey == "sentence_compare") getString(R.string.spoken_compare) else sentence
         val schedule = getString(homeStringRes(copy.whenKey), copy.whenBatteryPercent)
         runningView.renderHeader(headline, sentence, schedule, spoken)
         if (!HomeScreen.startMessageHolds(snap.state)) {
             runningView.dropMessage(getString(R.string.msg_started), getString(R.string.msg_new_settings))
         }
         topBar.show(HomeScreen.lampOf(paired, snap.state, snap.blockedReason, isRunning, Happened.lastLookFailed(AndroidBackground.terminal.recent(20))))
-        runningView.renderStage(HomeScreen.stageOf(paired, snap.state, snap.blockedReason))
+        val atWork = HomeScreen.atWork(paired, snap.state, snap.blockedReason, isRunning, work)
+        runningView.renderStage(if (atWork) HomeScreen.stageOfWork(SystemClock.elapsedRealtime() - work.lastUnitAt) else HomeScreen.stageOf(paired, snap.state, snap.blockedReason))
         val (cpuKey, cpuNumbers) = HomeScreen.cpuWords(snap.cpuUsedUsToday)
         runningView.renderFacts(
             copy.monthCount,

@@ -28,6 +28,8 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
     // last HTTP status. Never a retry signal or an authority.
     private var enrollDispatches = 0
     private var lastStatus = -1
+    /** The Hub answered, and its answer about this Node was no: removed, ended or blocked. */
+    val refusedByHub: Boolean get() = lastStatus == 401 || lastStatus == 403 || lastStatus == 410
 
     // Local display only: the job id and title chosen in one background turn.
     // Never an authority, never sent back; the native turn still selects and verifies.
@@ -150,6 +152,20 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
                 d.get("recorded") is Boolean && d.get("admission_authority")==false &&
                 d.getString("capacity_source")=="NODE_REPORTED")
         } finally { bytes.fill(0);raw.fill(0) }
+    }
+
+    /** One line of a day or one find (the Hub's node-work-note-v1), with the Node's own key: {kept, done, stop}. */
+    fun noteWork(c: Context, note: JSONObject): JSONObject {
+        val local = java.io.File(c.noBackupFilesDir, "aegis-enrollment-v1/node_id").readText(Charsets.UTF_8).trim()
+        val record = AndroidEnrollmentVault(c, local).readExisting()
+        val credential = try { JSONObject(record.toString(Charsets.UTF_8)).getString("credential") } finally { record.fill(0) }
+        require(credential.matches(Regex("aaw_nod_[0-9a-f]{12}_[0-9a-f]{48}")))
+        val id = "req_" + UUID.randomUUID()
+        val bytes = JSONObject().put("schema_version", "aegis.hearthwork.v0").put("request_id", id).put("idempotency_key", id)
+            .put("expected_revision", JSONObject.NULL).put("capability_requirements", JSONArray()).put("payload", note).toString().toByteArray(Charsets.UTF_8)
+        val hw = JSONObject(postHttps("$origin/api/v2/hw/node.work.note", credential, bytes).toString(Charsets.UTF_8))
+        check(hw.getString("schema_version") == "aegis.hearthwork.v0" && hw.getString("status") == "OK")
+        return hw.getJSONObject("data").also { check(it.getBoolean("kept")) }
     }
 
     /** Redeem an independent STANDARD agent Connect code against the staging origin. */

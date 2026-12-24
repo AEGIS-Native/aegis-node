@@ -3,7 +3,7 @@
     <string name="headline_not_connected">폰을 연결하세요</string>
     <string name="sentence_not_connected">허락하실 때만 폰이 돕습니다.</string>
     <string name="headline_ready">쉬고 있어요</string>
-    <string name="sentence_ready">일이 있는 동안 화면이 켜져 있든 꺼져 있든, 충전 중이 아닐 때도 배터리가 %1$d%%가 될 때까지 폰이 쉬지 않고 일합니다. 이 기준은 바꿀 수 있습니다.\n앱 안에서 오픈소스 보안 소프트웨어의 오류를 검사하는 일입니다. 내 파일, 메시지, 사진은 읽지 않습니다.\n폰이 따뜻해지고 배터리를 더 쓰며, 오래 쓰면 배터리 수명이 빨리 줄 수 있습니다. 너무 뜨거워지면 스스로 멈춥니다.\n언제든 멈춤을 누르면 5초 안에 멈춥니다.\nAEGIS 임무에 이 폰이 필요하면 그 일을 먼저 합니다. 하루 한 번 AEGIS Hub 화면도 살펴보고 스스로 최신 버전으로 유지합니다. 오류 검사는 스스로 오는 다음 버전부터 시작합니다.</string>
+    <string name="sentence_ready">일이 있는 동안 화면이 켜져 있든 꺼져 있든, 충전 중이 아닐 때도 배터리가 %1$d%%가 될 때까지 폰이 쉬지 않고 일합니다. 이 기준은 바꿀 수 있습니다.\n앱 안에서 오픈소스 보안 소프트웨어의 오류를 검사하는 일입니다. 내 파일, 메시지, 사진은 읽지 않습니다.\n폰이 따뜻해지고 배터리를 더 쓰며, 오래 쓰면 배터리 수명이 빨리 줄 수 있습니다. 너무 뜨거워지면 스스로 멈춥니다.\n언제든 멈춤을 누르면 5초 안에 멈춥니다.\nAEGIS 임무에 이 폰이 필요하면 그 일을 먼저 합니다. 하루 한 번 AEGIS Hub 화면도 살펴보고 스스로 최신 버전으로 유지합니다.</string>
     <string name="headline_can_help">도울 준비가 됐어요</string>
     <string name="sentence_can_help">이 폰은 계산할 수 있고 AEGIS와 이어져 있습니다. 필요한 임무가 생기면 스스로 돕습니다.\n지금은 부탁받은 일이 없습니다.</string>
     <string name="headline_waiting">기다리고 있어요</string>
@@ -108,4 +108,14 @@
     <string name="settings_cpu_no_limit">제한 없음</string>
     <string name="fact_hours_even">%1$d시간</string>
     <string name="happened_ended">일이 멈췄어요. 확인이 필요해요</string>
+    <string name="sentence_compare">양자내성암호 검사: 오늘 %1$,d건, 모두 일치합니다.</string>
+    <string name="sentence_compare_first">양자내성암호를 검사합니다. 오늘의 첫 계산을 하고 있습니다.</string>
+    <string name="sentence_compare_odd">양자내성암호 검사: 오늘 %1$,d건. 이 폰이 잘못 계산한 %2$d건은 세지 않습니다.</string>
+    <string name="sentence_compare_find">양자내성암호 검사: 오늘 %1$,d건. 결과가 다른 경우가 하나 나와 AEGIS Labs가 확인하고 있습니다.</string>
+    <string name="sentence_rest_limit">하루 CPU 한도를 다 썼습니다. %1$s에 다시 시작합니다.</string>
+    <string name="sentence_rest_miscounts">오늘 이 폰의 계산 결과를 여러 번 믿을 수 없어 쉽니다. %1$s에 다시 시작합니다.</string>
+    <string name="sentence_rest_reached">이 버전의 검사를 모두 마쳤습니다. 새 검사는 다음 버전과 함께 옵니다.</string>
+    <string name="sentence_rest_stopped">AEGIS가 이 검사를 잠시 끝냈습니다. 다시 시작하는지 하루 한 번 물어봅니다.</string>
+    <string name="sentence_rest_trouble">검사를 실행하지 못했습니다. 스스로 다시 시도합니다.</string>
+    <string name="spoken_compare">양자내성암호를 검사하고 있습니다. 오늘 센 수는 화면에 있습니다.</string>
 </resources>

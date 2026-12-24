@@ -31,8 +31,16 @@ internal fun thermalMode(osStatus: Int?, batteryTenths: Int?, batteryOverheat: B
     val temp = batteryTenths?.takeIf { it in -400..1000 }
     if (batteryOverheat || (status != null && status >= 3) || (temp != null && temp >= limits.stopTenths)) return ThermalMode.STOP
     if (status == null && temp == null) return ThermalMode.UNAVAILABLE
-    return if (status == 2) ThermalMode.REDUCED else ThermalMode.NORMAL
+    return if (heatShare(status, temp) < 100) ThermalMode.REDUCED else ThermalMode.NORMAL
 }
+/**
+ * The share of time work may have while it is warm (NC-HEAT): by the battery full below 40.0 degrees, half from there, a quarter from 43.0.
+ * Our choice, no source for phones was found. The system's own word 2 asks for a quarter; the stricter one counts. Stopping is `thermalMode`'s.
+ */
+internal fun heatShare(osStatus: Int?, batteryTenths: Int?): Int = minOf(
+    if (osStatus == 2) 25 else 100,
+    when { batteryTenths == null || batteryTenths < 400 -> 100; batteryTenths < 430 -> 50; else -> 25 }
+)
 
 /**
  * Whether the phone is cool enough to work. A phone that was hot is watched for a minute; one that was not starts at once
@@ -67,7 +75,8 @@ internal class ThermalRecovery(private val limits: ThermalLimits = ThermalLimits
         if (!stopped) return raw
         val status = os?.takeIf { it in 0..6 }
         val t = temp?.takeIf { it in -400..1000 }
-        if (raw != ThermalMode.NORMAL || (t != null && t > limits.resumeTenths)) return again(limits.stableMs)
+        // Real heat has to go away, down to `resumeTenths`. A phone that is only warm at a start works, at its smaller share.
+        if (need >= limits.stableMs && (status == 2 || (t != null && t > limits.resumeTenths))) return again(limits.stableMs)
         if (need == 0L) {
             if (if (t == null) status == 0 else t <= limits.coolTenths && status != null) return go(raw)
             need = limits.startMs
@@ -171,7 +180,7 @@ object AndroidResources {
             if (heat.hot) noteHeat(context, now, sinceStart)
             val duty = when (mode) {
                 ThermalMode.NORMAL -> 100
-                ThermalMode.REDUCED -> if (batteryTenths != null && batteryTenths in 430..449) 25 else 50
+                ThermalMode.REDUCED -> heatShare(osStatus, batteryTenths?.takeIf { it in -400..1000 })
                 else -> 0
             }
             val thermal = duty > 0

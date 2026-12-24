@@ -25,7 +25,8 @@ class HomeScreenTest {
         ownerBatteryPercent: Int = NO_OWNER_BATTERY_LIMIT,
         requireCharging: Boolean = false,
         hubOrigin: String = "https://hub.example",
-        checked: Boolean = true
+        checked: Boolean = true,
+        work: CompareLook = CompareLook()
     ) = HomeScreenInput(
         connected = connected,
         state = state,
@@ -40,8 +41,36 @@ class HomeScreenTest {
         ownerBatteryPercent = ownerBatteryPercent,
         requireCharging = requireCharging,
         hubOrigin = hubOrigin,
-        checked = checked
+        checked = checked,
+        work = work
     )
+
+    @Test fun theWorkIsSeenBeforeEveryRestButNeverBeforeALimit() {
+        val work = CompareLook(working = true, casesToday = 48_210)
+        for ((state, reason) in listOf(NodeUiState.WAITING to null, NodeUiState.CHECKING to null, NodeUiState.BLOCKED to "Hub transport timeout")) {
+            val c = HomeScreen.decide(input(state = state, blockedReason = reason, work = work))
+            assertEquals("$state", "headline_working", c.headlineKey); assertEquals("sentence_compare", c.sentenceKey); assertEquals(listOf<Any>(48_210L), c.sentenceNumbers); assertEquals(HomeAction.STOP, c.action)
+        }
+        for (reason in listOf("heat", "battery", "charger", "memory", "power saver", HomeScreen.CALLED_BACK))
+            assertTrue(reason, HomeScreen.decide(input(state = NodeUiState.BLOCKED, blockedReason = reason, work = work)).sentenceKey!!.startsWith("blocked_"))
+        assertEquals("sentence_settling", HomeScreen.decide(input(state = NodeUiState.WAITING, blockedReason = SETTLING, work = work)).sentenceKey)
+        assertEquals("sentence_stopped", HomeScreen.decide(input(state = NodeUiState.PAUSED, serviceActive = false, work = work)).sentenceKey)
+        assertEquals("a mission of its own comes first", "Fence", HomeScreen.decide(input(state = NodeUiState.RUNNING, activeJobTitle = "Fence", work = work)).sentenceText)
+        assertFalse(HomeScreen.atWork(true, NodeUiState.WAITING, null, false, work))
+    }
+    @Test fun allAgreeIsSaidOnlyWhenItIsTrue() {
+        fun key(l: CompareLook) = HomeScreen.workSentence(l.copy(working = true))
+        assertEquals("sentence_compare_first" to emptyList<Any>(), key(CompareLook()))
+        assertEquals("sentence_compare_odd" to listOf<Any>(32L, 2), key(CompareLook(casesToday = 32, oddToday = 2)))
+        assertEquals("sentence_compare_find" to listOf<Any>(32L), key(CompareLook(casesToday = 32, oddToday = 2, find = true)))
+    }
+    @Test fun aRestSaysWhy() {
+        for ((rest, sentence) in listOf(CompareRest.DAY_LIMIT to "sentence_rest_limit", CompareRest.MISCOUNTS to "sentence_rest_miscounts", CompareRest.REACHED to "sentence_rest_reached",
+            CompareRest.HUB_STOPPED to "sentence_rest_stopped", CompareRest.TROUBLE to "sentence_rest_trouble", CompareRest.OLD_WORDS to "sentence_can_help", null to "sentence_can_help"))
+            assertEquals(sentence, HomeScreen.decide(input(state = NodeUiState.WAITING, work = CompareLook(rest = rest))).sentenceKey)
+        assertEquals("sentence_not_checked", HomeScreen.decide(input(state = NodeUiState.WAITING, checked = false, work = CompareLook(rest = CompareRest.NOT_CHECKED))).sentenceKey)
+        assertEquals(StageMode.WORK, HomeScreen.stageOfWork(19_999)); assertEquals(StageMode.SEARCH, HomeScreen.stageOfWork(20_000)); assertEquals(StageMode.SEARCH, HomeScreen.stageOfWork(-1))
+    }
 
     @Test fun notConnectedLeadsToConnect() {
         val copy = HomeScreen.decide(input(connected = false, state = NodeUiState.OFF, serviceActive = false))

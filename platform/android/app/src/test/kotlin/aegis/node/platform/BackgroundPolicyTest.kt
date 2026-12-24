@@ -20,8 +20,8 @@ class BackgroundPolicyTest {
     }
     @Test fun thermalSignalFallbackAndStricterGuardWin() {
         val limits = ThermalLimits()
-        assertEquals(ThermalMode.NORMAL, thermalMode(null, 410, false, limits))
-        assertEquals(ThermalMode.NORMAL, thermalMode(-1, 410, false, limits))
+        assertEquals(ThermalMode.NORMAL, thermalMode(null, 399, false, limits)); assertEquals(ThermalMode.REDUCED, thermalMode(null, 400, false, limits))
+        assertEquals(ThermalMode.REDUCED, thermalMode(-1, 449, false, limits))
         assertEquals(ThermalMode.NORMAL, thermalMode(0, null, false, limits))
         assertEquals(ThermalMode.UNAVAILABLE, thermalMode(null, null, false, limits))
         assertEquals(ThermalMode.UNAVAILABLE, thermalMode(-1, Int.MIN_VALUE, false, limits))
@@ -34,7 +34,7 @@ class BackgroundPolicyTest {
     }
     /** Feeds one reading a second (or `step`) and gives the time of the first one that lets work begin. */
     private fun ThermalRecovery.readyAt(from: Long, temp: Int?, os: Int? = 0, step: Long = 1000, until: Long = 400_000): Long? {
-        for (t in from..until step step) if (update(os, temp, false, t) == ThermalMode.NORMAL) return t
+        for (t in from..until step step) if (update(os, temp, false, t) in listOf(ThermalMode.NORMAL, ThermalMode.REDUCED)) return t
         return null
     }
     @Test fun aCoolPhoneStartsAtItsFirstReading() {
@@ -43,17 +43,22 @@ class BackgroundPolicyTest {
             assertEquals("$os $temp", ThermalMode.NORMAL, g.update(os, temp, false, 5_000)); assertEquals(0L, g.waitMs)
         }
     }
+    @Test fun theShareOfTimeByHeat() {
+        for ((temp, share) in listOf(null to 100, 250 to 100, 399 to 100, 400 to 50, 429 to 50, 430 to 25, 449 to 25)) for (os in listOf(null, 0, 1)) assertEquals("$os $temp", share, heatShare(os, temp))
+        for (temp in listOf(null, 250, 410, 449)) assertEquals("the system's word is stricter", 25, heatShare(2, temp))
+    }
     @Test fun aWarmPhoneIsWatchedForTenSeconds() {
-        for ((os, temp) in listOf(0 to 381, 1 to 420, null to 250, 1 to null)) assertEquals("$os $temp", 10_000L, ThermalRecovery().readyAt(0, temp, os))
+        for ((os, temp) in listOf(0 to 381, 1 to 420, 0 to 410, 0 to 435, 2 to 435, null to 250, 1 to null)) assertEquals("$os $temp", 10_000L, ThermalRecovery().readyAt(0, temp, os))
         val g = ThermalRecovery(); g.update(0, 400, false, 0); assertEquals(10_000L, g.waitMs); g.update(0, 400, false, 2_000); assertEquals(8_000L, g.waitMs)
     }
     @Test fun aHotStartWaitsTheMinute() {
-        for ((os, temp) in listOf(0 to 421, 2 to 300, 3 to 300, 0 to 450)) {
+        for ((os, temp) in listOf(3 to 300, 0 to 450)) {
             val g = ThermalRecovery()
             assertEquals("$os $temp", ThermalMode.STOP, g.update(os, temp, false, 0)); assertEquals(0L, g.waitMs) // it is heat, no waiting for a cool one
             assertEquals("$os $temp", 61_000L, g.readyAt(1_000, 250))
         }
-        assertEquals(null, ThermalRecovery().readyAt(0, 430)) // it stays hot, so it never begins
+        val g = ThermalRecovery(); g.update(0, 450, false, 0)
+        assertEquals("after real heat it has to cool down to 42.0", null, g.readyAt(1_000, 421)); assertEquals(460_000L + 1_000, g.readyAt(401_000, 420, until = 900_000))
     }
     @Test fun heatInTheFirstSecondOfWorkStopsAndKeepsItsMinute() {
         val g = ThermalRecovery()

@@ -8,7 +8,7 @@ A Node that is on begins the next unit when one ends: no pause between two units
 
 ## 2. One unit
 
-A unit is 32 random bytes of the phone's own drawing (from the system, never from a clock) and one of six targets: ML-KEM-512, 768, 1024 and ML-DSA-44, 65, 87. From the bytes the program makes fresh keys, messages and broken inputs: 32 cases of ML-KEM or 2 of ML-DSA. Three independent libraries compute the same unit, one after another, each in the program slot (no imports, fixed memory, fuel). The field `fresh_hash` of the three answers must be the same. The rest of an answer holds the library's name and is never compared. A unit counts only when all three came to their end with one fresh case, no trap and no unsupported operation, and agree.
+A unit is 32 random bytes of the phone's own drawing (from the system, never from a clock) and one of six targets: ML-KEM-512, 768, 1024 and ML-DSA-44, 65, 87. From the bytes the program makes fresh keys, messages and broken inputs: 16 cases of ML-KEM or 2 of ML-DSA. Three independent libraries compute the same unit, one after another, each in the program slot (no imports, fixed memory, fuel). The field `fresh_hash` of the three answers must be the same. The rest of an answer holds the library's name and is never compared. A unit counts only when all three came to their end with one fresh case, no trap and no unsupported operation, and agree.
 
 Measured on our server, 2026-12-24, processor time of one program for one unit of 32 or 8 cases: ML-KEM 110 to 330 ms, ML-DSA 100 to 560 ms; opening a program under 50 ms; 1.4 MB of memory. No phone has been measured.
 

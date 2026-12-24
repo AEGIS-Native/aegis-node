@@ -27,7 +27,9 @@ internal data class HomeScreenInput(
     val requireCharging: Boolean,
     val hubOrigin: String,
     /** This installed version has computed the real program rightly on this phone. */
-    val checked: Boolean
+    val checked: Boolean,
+    /** The work between two questions to the Hub. */
+    val work: CompareLook = CompareLook()
 )
 
 internal data class HomeScreenCopy(
@@ -40,7 +42,9 @@ internal data class HomeScreenCopy(
     val actionKey: String,
     val whenKey: String,
     val whenBatteryPercent: Int,
-    val blockedKind: BlockedKind?
+    val blockedKind: BlockedKind?,
+    /** What stands in the sentence of the work: cases and odd ones. The hour of the next day is the screen's to add. */
+    val sentenceNumbers: List<Any> = emptyList()
 )
 
 /** What is left of a wait, for a person: never 0 while it lasts. */
@@ -57,6 +61,34 @@ internal object HomeScreen {
 
     fun whenKey(requireCharging: Boolean): String =
         if (requireCharging) "when_charger_only" else "when_any_charger"
+
+    /** The work between two questions is what a person sees, also while the net is away; heat, the battery and every other no come first. */
+    fun atWork(connected: Boolean, state: NodeUiState, reason: String?, serviceActive: Boolean, work: CompareLook): Boolean =
+        connected && serviceActive && work.working && when (state) {
+            NodeUiState.WAITING, NodeUiState.CHECKING, NodeUiState.SUBMITTED -> reason != SETTLING
+            NodeUiState.BLOCKED -> blockedKind(reason).let { it == BlockedKind.NETWORK || it == BlockedKind.AGAIN }
+            else -> false
+        }
+    /** What the counts of the day allow to be said, and nothing more. */
+    fun workSentence(work: CompareLook): Pair<String, List<Any>> = when {
+        work.find -> "sentence_compare_find" to listOf(work.casesToday)
+        work.oddToday > 0 -> "sentence_compare_odd" to listOf(work.casesToday, work.oddToday)
+        work.casesToday > 0 -> "sentence_compare" to listOf(work.casesToday)
+        else -> "sentence_compare_first" to emptyList()
+    }
+    /** Why a Node that is on and allowed to work rests; null when the usual words say it. */
+    fun restSentence(rest: CompareRest?): String? = when (rest) {
+        CompareRest.DAY_LIMIT -> "sentence_rest_limit"
+        CompareRest.MISCOUNTS -> "sentence_rest_miscounts"
+        CompareRest.REACHED -> "sentence_rest_reached"
+        CompareRest.HUB_STOPPED -> "sentence_rest_stopped"
+        CompareRest.TROUBLE -> "sentence_rest_trouble"
+        CompareRest.OLD_WORDS, CompareRest.NOT_CHECKED, null -> null
+    }
+    /** The sentences that name the hour at which the next day begins. */
+    val withHour = setOf("sentence_rest_limit", "sentence_rest_miscounts")
+    /** The shield turns as at work only while units come. */
+    fun stageOfWork(sinceUnitMs: Long): StageMode = if (sinceUnitMs in 0 until 20_000) StageMode.WORK else StageMode.SEARCH
 
     /** The shield's motion for what the engine does (dec:50789). A person who has not connected yet sees it alive, as in the drawing. */
     fun stageOf(connected: Boolean, state: NodeUiState, reason: String?): StageMode = if (!connected) StageMode.SEARCH else when (state) {
@@ -165,7 +197,11 @@ internal object HomeScreen {
         val kind = if (input.state == NodeUiState.BLOCKED && input.connected) {
             blockedKind(input.blockedReason)
         } else null
+        val atWork = atWork(input.connected, input.state, input.blockedReason, input.serviceActive, input.work)
+        val workWords = if (atWork) workSentence(input.work) else null
         val decision: Triple<String, String?, String?> = when {
+            workWords != null ->
+                Triple("headline_working", workWords.first, null)
             !input.connected ->
                 Triple("headline_not_connected", "sentence_not_connected", null)
             input.state == NodeUiState.PAUSED ->
@@ -182,6 +218,8 @@ internal object HomeScreen {
                 Triple("headline_checking", "sentence_checking", null)
             input.state == NodeUiState.WAITING && input.blockedReason == SETTLING ->
                 Triple("headline_settling", "sentence_settling", null)
+            input.state == NodeUiState.WAITING && input.serviceActive && restSentence(input.work.rest) != null ->
+                Triple("headline_can_help", restSentence(input.work.rest), null)
             // Only what this phone has shown: it computed the real program, and AEGIS answered.
             input.checked -> Triple("headline_can_help", "sentence_can_help", null)
             else -> Triple("headline_waiting", "sentence_not_checked", null)
@@ -196,7 +234,8 @@ internal object HomeScreen {
             actionKey = actionKey(action),
             whenKey = whenKey(input.requireCharging),
             whenBatteryPercent = effectiveBatteryPercent(input.ownerBatteryPercent),
-            blockedKind = kind
+            blockedKind = kind,
+            sentenceNumbers = workWords?.second.orEmpty()
         )
     }
 }
@@ -216,6 +255,15 @@ internal fun homeStringRes(key: String): Int = when (key) {
     "sentence_settling" -> R.string.sentence_settling
     "sentence_checking" -> R.string.sentence_checking
     "headline_working" -> R.string.headline_working
+    "sentence_compare" -> R.string.sentence_compare
+    "sentence_compare_first" -> R.string.sentence_compare_first
+    "sentence_compare_odd" -> R.string.sentence_compare_odd
+    "sentence_compare_find" -> R.string.sentence_compare_find
+    "sentence_rest_limit" -> R.string.sentence_rest_limit
+    "sentence_rest_miscounts" -> R.string.sentence_rest_miscounts
+    "sentence_rest_reached" -> R.string.sentence_rest_reached
+    "sentence_rest_stopped" -> R.string.sentence_rest_stopped
+    "sentence_rest_trouble" -> R.string.sentence_rest_trouble
     "headline_submitted" -> R.string.headline_submitted
     "sentence_submitted" -> R.string.sentence_submitted
     "headline_stopped" -> R.string.headline_stopped

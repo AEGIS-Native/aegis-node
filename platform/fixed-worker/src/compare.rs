@@ -11,16 +11,18 @@ pub struct Target {
     pub name: &'static str,
     /// Cases in one unit.
     pub cases: u32,
+    /// All Nodes together need no more than so many (node-compare-v1 section 4).
+    pub end: u64,
     unit: &'static [u8],
 }
 /// The place of a target here is its number on the pipe; the first three are the family 0, the others 1.
 pub const TARGETS: [Target; 6] = [
-    Target { name: "ml-kem-512", cases: 16, unit: include_bytes!("../slot/compare/kem-0-16.s1pk") },
-    Target { name: "ml-kem-768", cases: 16, unit: include_bytes!("../slot/compare/kem-1-16.s1pk") },
-    Target { name: "ml-kem-1024", cases: 16, unit: include_bytes!("../slot/compare/kem-2-16.s1pk") },
-    Target { name: "ml-dsa-44", cases: 2, unit: include_bytes!("../slot/compare/dsa-0-2.s1pk") },
-    Target { name: "ml-dsa-65", cases: 2, unit: include_bytes!("../slot/compare/dsa-1-2.s1pk") },
-    Target { name: "ml-dsa-87", cases: 2, unit: include_bytes!("../slot/compare/dsa-2-2.s1pk") },
+    Target { name: "ml-kem-512", cases: 16, end: 100_000_000, unit: include_bytes!("../slot/compare/kem-0-16.s1pk") },
+    Target { name: "ml-kem-768", cases: 16, end: 100_000_000, unit: include_bytes!("../slot/compare/kem-1-16.s1pk") },
+    Target { name: "ml-kem-1024", cases: 16, end: 100_000_000, unit: include_bytes!("../slot/compare/kem-2-16.s1pk") },
+    Target { name: "ml-dsa-44", cases: 2, end: 10_000_000, unit: include_bytes!("../slot/compare/dsa-0-2.s1pk") },
+    Target { name: "ml-dsa-65", cases: 2, end: 10_000_000, unit: include_bytes!("../slot/compare/dsa-1-2.s1pk") },
+    Target { name: "ml-dsa-87", cases: 2, end: 10_000_000, unit: include_bytes!("../slot/compare/dsa-2-2.s1pk") },
 ];
 macro_rules! program {
     ($name:literal) => {
@@ -38,8 +40,10 @@ fn files(family: usize) -> [Files; 3] {
 pub const SET_SHA256: &str = "07214d550f274bee9601d73be5a6158599b2dfc0553cdb4a4ef9cf5c71e287b0";
 /// Address space or memory the child may hold; three programs and one instance need under 40 MiB.
 pub const MEMORY: u64 = 64 << 20;
-/// The child begins no program in the last moment of its time.
+/// Kept free at the end of a child's time.
 const LAST_MS: u64 = 500;
+/// Programs of one round.
+const ROUND: u32 = 3;
 
 /// How one library ended a unit: its `fresh_hash`, or a word.
 fn answer(outcome: Result<String, Fail>) -> String {
@@ -100,15 +104,21 @@ impl Pace {
             }
         }
     }
-    /// Waits as long as the share asks after `worked`; a change of the share counts at once. None: end now. Some(false): no time for one more.
-    fn rest(&mut self, worked: Duration) -> Option<bool> {
+    fn room(&self, left: u32) -> bool {
+        let round = self.longest * left * 100 / u32::from(self.share.max(25));
+        Instant::now() + round + self.longest * ROUND + Duration::from_millis(LAST_MS) < self.until
+    }
+    /// Waits as long as the share asks after `worked`; a change of the share counts at once. None: end now. Some(false): the time is
+    /// over. `left`: programs of this round still to come. Behind them there is always room for the second round of a difference, which
+    /// does not rest: a find is not lost to the end of a child.
+    fn rest(&mut self, worked: Duration, left: u32) -> Option<bool> {
         self.longest = self.longest.max(worked);
         let from = Instant::now();
         loop {
             if !self.listen() {
                 return None;
             }
-            if Instant::now() + 2 * self.longest + Duration::from_millis(LAST_MS) >= self.until {
+            if !self.room(left) {
                 return Some(false);
             }
             if self.share != 0 && from.elapsed() >= worked * u32::from(100 - self.share) / u32::from(self.share) {
@@ -119,26 +129,33 @@ impl Pace {
     }
 }
 
+/// What is asked after every program: how long it worked, and how many of its round are still to come.
+type Ask<'a> = &'a mut dyn FnMut(Duration, u32) -> Option<bool>;
 enum Round {
-    Done([String; 3]),
+    /// Its three answers, and whether there is time for one more unit.
+    Done([String; 3], bool),
     /// The time of this child is over: the unit is dropped.
     Late,
     Gone,
 }
-fn round(programs: &[Program; 3], target: usize, seed: [u8; 32], second: bool, pace: &mut dyn FnMut(Duration) -> Option<bool>) -> Round {
+fn round(programs: &[Program; 3], target: usize, seed: [u8; 32], second: bool, pace: Ask) -> Round {
     let bytes = TARGETS[target].unit;
     let mut out: [String; 3] = Default::default();
-    for (program, out) in programs.iter().zip(&mut out) {
+    let mut more = true;
+    for (i, (program, out)) in programs.iter().zip(&mut out).enumerate() {
         let from = Instant::now();
         *out = answer(program.run_unit(&Unit { bytes, sha256: sha256(bytes), seed: Some(seed) }).outcome);
-        match pace(from.elapsed()) {
+        let left = ROUND - 1 - i as u32;
+        match pace(from.elapsed(), if left == 0 { ROUND } else { left }) {
             Some(true) => {}
+            // Three answers are there: they are compared before the child ends.
+            Some(false) if left == 0 => more = false,
             Some(false) => return Round::Late,
             None => return Round::Gone,
         }
     }
     plant(&seed, second, &mut out);
-    Round::Done(out)
+    Round::Done(out, more)
 }
 /// Only in a build for the walk: a fault and a miscount that are known before.
 #[cfg(feature = "compare-walk")]
@@ -150,22 +167,24 @@ fn plant(seed: &[u8; 32], second: bool, a: &mut [String; 3]) {
 #[cfg(not(feature = "compare-walk"))]
 fn plant(_: &[u8; 32], _: bool, _: &mut [String; 3]) {}
 
-/// One unit, and a second time from the beginning when the three do not agree. None: no line, the child ends; the word says how.
-fn unit(programs: &[Program; 3], target: usize, seed: [u8; 32], pace: &mut dyn FnMut(Duration) -> Option<bool>) -> Result<Event, bool> {
-    let first = match round(programs, target, seed, false, pace) {
-        Round::Done(a) => a,
+/// One unit, and a second time from the beginning when the three do not agree; with it, whether there is time for one more.
+/// Err: no line, the child ends; true when its time was over.
+fn unit(programs: &[Program; 3], target: usize, seed: [u8; 32], pace: Ask) -> Result<(Event, bool), bool> {
+    let (first, more) = match round(programs, target, seed, false, pace) {
+        Round::Done(a, more) => (a, more),
         Round::Late => return Err(true),
         Round::Gone => return Err(false),
     };
     if agree(&first) {
-        return Ok(Event::Unit(target as u8));
+        return Ok((Event::Unit(target as u8), more));
     }
     // This round has no time to lose a find to: it is computed to its end, the parent's wall alone may cut it.
-    let again = match round(programs, target, seed, true, &mut |_| Some(true)) {
-        Round::Done(a) => a,
+    let again = match round(programs, target, seed, true, &mut |_, _| Some(true)) {
+        Round::Done(a, _) => a,
         _ => return Err(false),
     };
-    Ok(if again == first { Event::Find { target: target as u8, seed: hex(&seed), answers: first } } else { Event::Odd(target as u8) })
+    // After a second round the child ends: its time was counted without one.
+    Ok((if again == first { Event::Find { target: target as u8, seed: hex(&seed), answers: first } } else { Event::Odd(target as u8) }, false))
 }
 fn open(family: usize) -> Option<[Program; 3]> {
     let [a, b, c] = files(family).map(|(manifest, wasm)| Program::load(manifest, wasm).ok());
@@ -177,13 +196,15 @@ fn drawn() -> Option<[u8; 32]> {
     Some(seed)
 }
 
+/// Targets of one family by their numbers, each once and in order: "012", "35".
+fn wanted(word: &str) -> Option<Vec<usize>> {
+    let t: Vec<usize> = word.bytes().map(|b| usize::from(b.wrapping_sub(b'0'))).collect();
+    let one_family = t.first().is_some_and(|f| t.iter().all(|x| *x < TARGETS.len() && x / 3 == f / 3));
+    (one_family && t.windows(2).all(|w| w[0] < w[1])).then_some(t)
+}
 /// The child: limits first, then units until its time is nearly over.
-pub fn child(parent: u32, guard: u32, memory: u64, wall_ms: u64, family: &str) -> i32 {
-    let family = match family {
-        "0" => 0,
-        "1" => 1,
-        _ => return 20,
-    };
+pub fn child(parent: u32, guard: u32, memory: u64, wall_ms: u64, targets: &str) -> i32 {
+    let Some(targets) = wanted(targets) else { return 20 };
     let rc = child_limits(parent, guard, memory, wall_ms);
     if rc != 0 {
         return rc;
@@ -192,22 +213,25 @@ pub fn child(parent: u32, guard: u32, memory: u64, wall_ms: u64, family: &str) -
         return 22;
     }
     let mut pace = Pace { parent, until: Instant::now() + Duration::from_millis(wall_ms), share: 0, longest: Duration::ZERO };
-    let (Some(programs), Some(start)) = (open(family), drawn()) else { return 24 };
-    // Where the round of three sizes begins is drawn too: a child that is ended early does not always leave out the last.
+    let (Some(programs), Some(start)) = (open(targets[0] / 3), drawn()) else { return 24 };
+    // Where the round of the sizes begins is drawn too: a child that is ended early does not always leave out the last.
     let mut next = usize::from(start[0]);
-    match pace.rest(Duration::ZERO) {
+    match pace.rest(Duration::ZERO, ROUND) {
         Some(true) => {}
         Some(false) => return 0,
         None => return 24,
     }
     loop {
-        let target = family * 3 + next % 3;
+        let target = targets[next % targets.len()];
         next += 1;
         let Some(seed) = drawn() else { return 24 };
-        match unit(&programs, target, seed, &mut |worked| pace.rest(worked)) {
-            Ok(event) => {
+        match unit(&programs, target, seed, &mut |worked, left| pace.rest(worked, left)) {
+            Ok((event, more)) => {
                 if std::io::stdout().write_all(event.line().as_bytes()).is_err() {
                     return 24;
+                }
+                if !more {
+                    return 0;
                 }
             }
             Err(true) => return 0,
@@ -232,9 +256,9 @@ impl Event {
             Event::Find { target, seed, answers } => format!("f{target} {seed} {}\n", answers.join(" ")),
         }
     }
-    /// Exactly one of our lines, without its end, and of this family.
-    pub fn parse(line: &str, family: usize) -> Option<Event> {
-        let target = |s: &str| s.parse::<u8>().ok().filter(|t| s.len() == 1 && usize::from(*t) / 3 == family);
+    /// Exactly one of our lines, without its end, about a target that was asked for.
+    pub fn parse(line: &str, asked: &[usize]) -> Option<Event> {
+        let target = |s: &str| s.parse::<u8>().ok().filter(|t| s.len() == 1 && asked.contains(&usize::from(*t)));
         match line.as_bytes().first()? {
             b'u' => Some(Event::Unit(target(&line[1..])?)),
             b'o' => Some(Event::Odd(target(&line[1..])?)),
@@ -251,15 +275,15 @@ impl Event {
 }
 /// The longest line is that of a find.
 const LONGEST_LINE: usize = 2 + 4 * 65 + 1;
-struct Lines<R> {
+struct Lines<'a, R> {
     pipe: Option<R>,
     part: Vec<u8>,
-    family: usize,
+    asked: &'a [usize],
     wrong: bool,
 }
-impl<R: Read> Lines<R> {
-    /// Everything that is there now. A line of another form ends the listening, and with it the child.
-    fn take(&mut self, each: &mut dyn FnMut(Event)) {
+impl<R: Read> Lines<'_, R> {
+    /// Everything that is there now. A line of another form, or one that could not be kept, ends the listening, and with it the child.
+    fn take(&mut self, each: &mut dyn FnMut(Event) -> bool) {
         let mut b = [0u8; 4096];
         while !self.wrong {
             let n = match self.pipe.as_mut().map(|p| p.read(&mut b)) {
@@ -272,8 +296,8 @@ impl<R: Read> Lines<R> {
                     self.part.push(byte);
                     self.wrong |= self.part.len() > LONGEST_LINE;
                 } else {
-                    match std::str::from_utf8(&self.part).ok().and_then(|l| Event::parse(l, self.family)) {
-                        Some(event) => each(event),
+                    match std::str::from_utf8(&self.part).ok().and_then(|l| Event::parse(l, self.asked)) {
+                        Some(event) => self.wrong = !each(event),
                         None => self.wrong = true,
                     }
                     self.part.clear();
@@ -285,14 +309,23 @@ impl<R: Read> Lines<R> {
         }
     }
 }
-/// The parent: the watcher of every other child, and the lines as they come. True: the child ended by itself and in order.
-pub fn run(dir: &Path, family: usize, wall_ms: u64, mut safe: impl FnMut() -> bool, duty: impl FnMut() -> u8, mut each: impl FnMut(Event), failure: &mut ProbeDiagnostic) -> bool {
-    if family > 1 {
-        return false;
-    }
+/// How a child ended. The processor time it was measured with stands in the diagnostic, also when it was stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum Ended {
+    /// By itself and in order.
+    InOrder = 0,
+    /// Stopped by the phone's limits or by us, or it failed; it is gone.
+    Stopped = 1,
+    /// Nobody can say that it is gone.
+    Unknown = 2,
+}
+/// The parent: the watcher of every other child, and the lines as they come. `each` says whether it kept the line; if not, the child ends.
+pub fn run(dir: &Path, targets: &str, wall_ms: u64, mut safe: impl FnMut() -> bool, duty: impl FnMut() -> u8, mut each: impl FnMut(Event) -> bool, failure: &mut ProbeDiagnostic) -> Ended {
+    let Some(asked) = wanted(targets) else { return Ended::Stopped };
     failure.phase = 4;
-    let lines = RefCell::new(Lines { pipe: None, part: Vec::new(), family, wrong: false });
-    let each = RefCell::new(&mut each as &mut dyn FnMut(Event));
+    let lines = RefCell::new(Lines { pipe: None, part: Vec::new(), asked: &asked, wrong: false });
+    let each = RefCell::new(&mut each as &mut dyn FnMut(Event) -> bool);
     let hear = || {
         let mut l = lines.borrow_mut();
         l.take(&mut **each.borrow_mut());
@@ -300,7 +333,6 @@ pub fn run(dir: &Path, family: usize, wall_ms: u64, mut safe: impl FnMut() -> bo
     };
     // One processor for all of its time, and the second of the guard.
     let reserved = (wall_ms + 2_000) * 1_000;
-    let word = if family == 0 { "0" } else { "1" };
     let mut begun = false;
     let watched = || {
         // Work without rest is watched without rest too: 25 looks a second are enough for a Stop and cost the phone little.
@@ -310,7 +342,7 @@ pub fn run(dir: &Path, family: usize, wall_ms: u64, mut safe: impl FnMut() -> bo
         begun = true;
         hear() && safe()
     };
-    let (result, _) = run_child(dir, reserved, wall_ms, MEMORY, &[MODE, word], watched, Some(duty), failure, |child| {
+    let (result, _) = run_child(dir, reserved, wall_ms, MEMORY, &[MODE, targets], watched, Some(duty), failure, |child| {
         use std::os::fd::AsRawFd;
         let pipe = child.stdout.take().filter(|p| set_nonblocking(p.as_raw_fd()));
         let there = pipe.is_some();
@@ -320,7 +352,52 @@ pub fn run(dir: &Path, family: usize, wall_ms: u64, mut safe: impl FnMut() -> bo
     });
     // A child that was stopped has said what it finished.
     let clean = hear();
-    clean && matches!(result, CpuWorkerResult::Completed { .. })
+    match result {
+        CpuWorkerResult::Completed { .. } if clean => Ended::InOrder,
+        CpuWorkerResult::Uncertain => Ended::Unknown,
+        _ => Ended::Stopped,
+    }
+}
+
+/// What the app has to know of this set, once: its name, and for each target name, cases in a unit and the end.
+#[cfg(any(target_os = "android", test))]
+fn facts() -> String {
+    let targets: Vec<_> = TARGETS.iter().map(|t| serde_json::json!({"name": t.name, "cases": t.cases, "end": t.end})).collect();
+    serde_json::json!({"set": SET_SHA256, "targets": targets}).to_string()
+}
+/// One child for the app. `request`: {"native_dir","targets","wall_ms"}, or {"facts":true}, answered with 27. The app answers 17 (may it go on), 19 (share of time), keeps each
+/// line it is given with 25, and hears with 26 the processor time in microseconds, also of a child that was stopped. The answer: `Ended`, or -1.
+///
+/// # Safety
+/// `context` and `request` must be valid for the duration of the call; `call` must be a synchronous non-unwinding callback.
+#[cfg(any(target_os = "android", test))]
+#[no_mangle]
+pub unsafe extern "C" fn aegis_node_android_compare_v1(context: *mut std::ffi::c_void, call: Option<aegis_node_connect_adapter::android_turn_wire::Call>, request: *const u8, n: usize) -> i32 {
+    let (Some(call), false, 1..=4096) = (call, context.is_null() || request.is_null(), n) else { return -1 };
+    let host = aegis_node_connect_adapter::android_turn_wire::Host { context, call };
+    let bytes = unsafe { std::slice::from_raw_parts(request, n) };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let v: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+        if v["facts"] == true {
+            return host.op(27, facts().as_bytes(), 0).ok().map(|_| 0);
+        }
+        let (dir, targets, wall) = (v["native_dir"].as_str()?, v["targets"].as_str().filter(|t| wanted(t).is_some())?, v["wall_ms"].as_u64().filter(|w| (1..=60_000).contains(w))?);
+        let mut how = ProbeDiagnostic::new();
+        let ended = run(
+            Path::new(dir),
+            targets,
+            wall,
+            || host.stop_clear(),
+            || host.op(19, &[], 1).ok().and_then(|b| b.first().copied()).unwrap_or(0),
+            |event| host.op(25, event.line().trim_end().as_bytes(), 0).is_ok(),
+            &mut how,
+        );
+        let _ = host.op(26, &how.measured_us.unwrap_or(0).to_le_bytes(), 0);
+        Some(ended as i32)
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(-1)
 }
 
 #[cfg(test)]
@@ -342,18 +419,18 @@ mod tests {
     }
     #[test]
     fn three_libraries_agree_on_every_target_and_a_unit_says_so() {
-        let mut asked = 0;
+        let mut asked = vec![];
         for family in 0..2 {
             let programs = open(family).unwrap();
             for size in 0..3 {
-                let got = unit(&programs, family * 3 + size, [7; 32], &mut |_| {
-                    asked += 1;
+                let got = unit(&programs, family * 3 + size, [7; 32], &mut |_, left| {
+                    asked.push(left);
                     Some(true)
                 });
-                assert_eq!(got, Ok(Event::Unit((family * 3 + size) as u8)));
+                assert_eq!(got, Ok((Event::Unit((family * 3 + size) as u8), true)));
             }
         }
-        assert_eq!(asked, 18); // the share of time is asked after every program
+        assert_eq!(asked, [2, 1, 3].repeat(6)); // the share of time is asked after every program
     }
     #[test]
     fn a_wrong_library_is_a_find_and_the_end_of_time_is_none() {
@@ -361,28 +438,55 @@ mod tests {
         let [a, b, _] = open(0).unwrap();
         let [other, _, _] = open(1).unwrap();
         let mixed = [a, b, other];
-        match unit(&mixed, 1, [9; 32], &mut |_| Some(true)) {
-            Ok(Event::Find { target: 1, seed, answers }) => {
+        // The time is over after the third program: the three answers are compared all the same.
+        match unit(&mixed, 1, [9; 32], &mut |_, left| Some(left != 3)) {
+            Ok((Event::Find { target: 1, seed, answers }, false)) => {
                 assert_eq!(seed, "09".repeat(32));
                 assert!(is_hash(&answers[0]) && answers[0] == answers[1] && !is_hash(&answers[2]), "{answers:?}");
             }
             x => panic!("{x:?}"),
         }
-        assert_eq!(unit(&mixed, 1, [9; 32], &mut |_| Some(false)), Err(true));
-        assert_eq!(unit(&mixed, 1, [9; 32], &mut |_| None), Err(false));
+        assert_eq!(unit(&mixed, 1, [9; 32], &mut |_, _| Some(false)), Err(true));
+        assert_eq!(unit(&mixed, 1, [9; 32], &mut |_, _| None), Err(false));
+    }
+    #[test]
+    fn targets_are_asked_for_by_their_numbers() {
+        for (word, t) in [("012", vec![0, 1, 2]), ("35", vec![3, 5]), ("4", vec![4])] {
+            assert_eq!(wanted(word), Some(t));
+        }
+        for bad in ["", "6", "23", "21", "11", "0 1", "x", "012345"] {
+            assert_eq!(wanted(bad), None, "{bad}");
+        }
+    }
+    #[test]
+    fn the_app_hears_the_facts_and_a_wrong_question_starts_nothing() {
+        unsafe extern "C" fn keep(c: *mut std::ffi::c_void, op: u32, b: *const u8, n: usize, _: *mut u8, _: usize) -> i32 {
+            unsafe { (*c.cast::<Vec<(u32, Vec<u8>)>>()).push((op, std::slice::from_raw_parts(b, n).to_vec())) };
+            0
+        }
+        let mut heard: Vec<(u32, Vec<u8>)> = vec![];
+        let mut ask = |q: &str| unsafe { aegis_node_android_compare_v1((&raw mut heard).cast(), Some(keep), q.as_ptr(), q.len()) };
+        for bad in ["{", "{}", r#"{"native_dir":"/x","targets":"23","wall_ms":1000}"#, r#"{"native_dir":"/x","targets":"0","wall_ms":60001}"#] {
+            assert_eq!(ask(bad), -1, "{bad}");
+        }
+        assert_eq!(ask(r#"{"facts":true}"#), 0);
+        assert_eq!(ask(r#"{"native_dir":"/none","targets":"0","wall_ms":1000}"#), Ended::Stopped as i32);
+        let v: serde_json::Value = serde_json::from_slice(&heard[0].1).unwrap();
+        assert_eq!((heard[0].0, v["set"].as_str(), v["targets"][3]["name"].as_str(), v["targets"][3]["end"].as_u64()), (27, Some(SET_SHA256), Some("ml-dsa-44"), Some(10_000_000)));
+        assert_eq!(heard.last(), Some(&(26, vec![0; 8]))); // no child, no processor time
     }
     #[test]
     fn only_our_own_lines_are_read() {
         let find = Event::Find { target: 4, seed: "ab".repeat(32), answers: ["11".repeat(32), "11".repeat(32), "trap".into()] };
-        for (e, family) in [(Event::Unit(2), 0), (Event::Odd(5), 1), (find.clone(), 1)] {
+        for (e, asked) in [(Event::Unit(2), &[0, 2][..]), (Event::Odd(5), &[3, 4, 5]), (find.clone(), &[4])] {
             let l = e.line();
             assert!(l.len() <= LONGEST_LINE + 1);
-            assert_eq!(Event::parse(l.trim_end(), family), Some(e.clone()));
-            assert_eq!(Event::parse(l.trim_end(), 1 - family), None);
+            assert_eq!(Event::parse(l.trim_end(), asked), Some(e.clone()));
+            assert_eq!(Event::parse(l.trim_end(), &[1, 3]), None);
         }
         let same = format!("f4 {} {h} {h} {h}", "ab".repeat(32), h = "11".repeat(32));
         for bad in ["", "u", "u6", "u+1", "u01", "x1", "u1 ", "f4", "f4 ab cd ef gh", &same, "ü1"] {
-            assert_eq!(Event::parse(bad, 0).or(Event::parse(bad, 1)), None, "{bad}");
+            assert_eq!(Event::parse(bad, &[0, 1, 2, 3, 4, 5]), None, "{bad}");
         }
     }
     #[test]
@@ -399,33 +503,48 @@ mod tests {
             }
         }
         let mut got = vec![];
-        let mut l = Lines { pipe: Some(Pieces(vec![b"u", b"1\nu", b"2\nu0"])), part: vec![], family: 0, wrong: false };
-        l.take(&mut |e| got.push(e));
+        let mut l = Lines { pipe: Some(Pieces(vec![b"u", b"1\nu", b"2\nu0"])), part: vec![], asked: &[0, 1, 2], wrong: false };
+        l.take(&mut |e| { got.push(e); true });
         assert_eq!((got.as_slice(), l.wrong), ([Event::Unit(1), Event::Unit(2)].as_slice(), false));
         l.pipe = Some(Pieces(vec![b"\nhello\nu1\n"]));
-        l.take(&mut |e| got.push(e));
+        l.take(&mut |e| { got.push(e); true });
         assert_eq!((got.len(), l.wrong), (3, true)); // nothing after the wrong line counts
-        let mut long = Lines { pipe: Some(Pieces(vec![&[b'a'; 400]])), part: vec![], family: 0, wrong: false };
+        let mut unkept = Lines { pipe: Some(Pieces(vec![b"u1\nu2\n"])), part: vec![], asked: &[0, 1, 2], wrong: false };
+        let mut given = 0;
+        unkept.take(&mut |_| { given += 1; false });
+        assert_eq!((given, unkept.wrong), (1, true)); // a line that could not be kept is the last one
+        let mut long = Lines { pipe: Some(Pieces(vec![&[b'a'; 400]])), part: vec![], asked: &[0, 1, 2], wrong: false };
         long.take(&mut |_| panic!());
         assert!(long.wrong);
+    }
+    #[test]
+    fn a_difference_always_has_the_time_for_its_second_round() {
+        // Two seconds a program at a quarter: 24 s of work with its rests, 6 s for a second round, half a second at the end.
+        let me = std::os::unix::process::parent_id();
+        for (seconds, more) in [(31, true), (30, false)] {
+            let p = Pace { parent: me, until: Instant::now() + Duration::from_secs(seconds), share: 25, longest: Duration::from_secs(2) };
+            assert_eq!(p.room(ROUND), more, "{seconds}");
+        }
     }
     /// AEGIS_WORKER_DIR=/folder cargo test the_real_child_compares -- --ignored --nocapture : the whole way with its limits and the pipe.
     #[test]
     #[ignore]
     fn the_real_child_compares_and_a_stop_ends_it() {
         let dir = std::path::PathBuf::from(std::env::var("AEGIS_WORKER_DIR").unwrap());
-        for (family, share) in [(0, 100), (1, 100), (0, 50), (0, 25)] {
+        for (targets, share) in [("012", 100), ("345", 100), ("02", 50), ("1", 25)] {
             let (mut n, mut f, t) = ([0u32; 6], ProbeDiagnostic::new(), Instant::now());
-            let ok = run(&dir, family, 12_000, || true, || share, |e| match e {
-                Event::Unit(t) => n[usize::from(t)] += 1,
+            let ended = run(&dir, targets, 12_000, || true, || share, |e| match e {
+                Event::Unit(t) => { n[usize::from(t)] += 1; true }
                 x => panic!("{x:?}"),
             }, &mut f);
-            println!("family {family} share {share}: {n:?} in {:?}, processor {:?} us", t.elapsed(), f.measured_us);
-            assert!(ok, "{f:?}");
+            println!("targets {targets} share {share}: {n:?} in {:?}, processor {:?} us", t.elapsed(), f.measured_us);
+            assert_eq!(ended, Ended::InOrder, "{f:?}");
         }
         let (from, mut last) = (Instant::now(), Instant::now());
-        assert!(!run(&dir, 1, 30_000, || { last = Instant::now(); from.elapsed().as_millis() < 3_000 }, || 100, |_| {}, &mut ProbeDiagnostic::new()));
-        println!("stopped {:?} after the word", last.elapsed());
+        let mut f = ProbeDiagnostic::new();
+        assert_eq!(run(&dir, "345", 30_000, || { if from.elapsed().as_millis() < 3_000 { last = Instant::now(); true } else { false } }, || 100, |_| true, &mut f), Ended::Stopped);
+        println!("stopped {:?} after the word, processor {:?} us", last.elapsed(), f.measured_us);
+        assert!(f.measured_us.unwrap() > 1_000_000); // its time is known although it was stopped
         assert!(last.elapsed().as_millis() < 500);
     }
 }

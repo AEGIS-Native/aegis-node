@@ -240,6 +240,15 @@ internal object AndroidBackground {
             else -> Unit
         }
     }
+    /** What the owner's own daily limit still leaves, in milliseconds of processor time; null without a limit. */
+    fun cpuLeftMs(c: Context): Long? = ContinuousAllocation.ownerLimitUs(currentCpuMinutes(c))?.let { limit -> synchronized(lock) {
+        val p = prefs(c); ((limit - if (p.getLong("day_key", -1L) == todayKey(System.currentTimeMillis())) p.getLong("cpu_used_us_today", 0L) else 0L) / 1000).coerceAtLeast(0) } }
+    /** Work of the loop: it belongs to no mission and changes no word of the state. */
+    fun addCpu(c: Context, us: Long) = synchronized(lock) {
+        val p = prefs(c); val day = todayKey(System.currentTimeMillis()); val same = p.getLong("day_key", -1L) == day
+        p.edit().putLong("day_key", day).putLong("cpu_used_us_today", (if (same) p.getLong("cpu_used_us_today", 0L) else 0L) + us.coerceAtLeast(0))
+            .apply { if (!same) { putLong("missions_today", 0); putLong("wakes_today", 0) } }.commit()
+    }
     /** An update brings another program, so every installed version is checked once. */
     private fun installed(c: Context): String =
         c.packageManager.getPackageInfo(c.packageName, 0).let { "${it.longVersionCode}:${it.lastUpdateTime}" }
@@ -422,6 +431,10 @@ class NodeForegroundService : Service() {
         var lastWhy: String?=null
         var waitingForSafetyChange=false
         var failedLooks=0
+        // The Hub is asked at this time; what lies before it is work (node-compare-v1 section 1).
+        var askAt=0L
+        var askedAt=0L
+        var mayCompare=false
         fun active()=!run.get() && AndroidBackground.current(this)==policy
         // PS-WHEN: a look by itself keeps the limits of the Node; one at a press is the person's own and has those of the look.
         fun looksEnd(byItself: Boolean): SeeEnd? = when {
@@ -443,6 +456,30 @@ class NodeForegroundService : Service() {
             val late=if(long) SystemClock.elapsedRealtime()-end else 0L // a phone that waits for its limits is not late
             NodeWake.sleptWords(0,late)?.let { AndroidBackground.note("slept",NodeTerminalLevel.WAIT,it) }
         }
+        /** Between two questions: one child of COMPARE after another, or a rest with its reason. It holds no lock of a turn: a new version may come at any moment, and one unit is lost. */
+        fun between(leftMs: Long) {
+            val next=if(mayCompare) CompareWork.next(this,leftMs) else null
+            if(next !is CompareNext.Work || next.wallMs<CompareState.SHORTEST_MS) {
+                if(next==null)CompareWork.pause()
+                waitWhileActive(leftMs);return
+            }
+            // Should Android end the app in the middle of it, this alarm brings it back.
+            NodeWake.ringAt(this,askAt+60_000L)
+            var readAt=0L;var heldAt=0L;var calledAt=0L;var share=0
+            fun clear(): Boolean {
+                if(run.get() || SeeLooks.wanted)return false
+                val tick=SystemClock.elapsedRealtime()
+                if(readAt==0L || tick-readAt>=1000L) {
+                    readAt=tick
+                    val s=AndroidResources.read(this)
+                    share=if(s!=null && AndroidBackground.current(this)==policy && policy.permits(s,System.currentTimeMillis())) s.thermalDuty else 0
+                    if(share>0 && (calledAt==0L || tick-calledAt>=5_000L)) { calledAt=tick;if(UpdateStore.stopsThis(this))share=0 }
+                    if(share>0) { AndroidResources.work();if(heldAt==0L || tick-heldAt>=20_000L) { heldAt=tick;NodeWake.hold(this) } }
+                }
+                return share>0
+            }
+            CompareWork.child(this,next,::clear) { share }
+        }
         // After a deep sleep the net needs a moment; a look that begins before it only fails, and the next is a long way off.
         fun waitForNet() {
             val last=SystemClock.elapsedRealtime()+10_000L
@@ -455,6 +492,7 @@ class NodeForegroundService : Service() {
                 val now=System.currentTimeMillis()
                 val safety=observeBackground(policy,sample,now)
                 if (safety!=BackgroundObservation.SAFE_OBSERVED || sample==null) {
+                    CompareWork.pause()
                     val why=safetyRestrictionReason(policy,sample,now)
                     if(safety!=lastSafety || why!=lastWhy) AndroidBackground.record(this,policy,sample,run)
                     lastWhy=why
@@ -467,18 +505,26 @@ class NodeForegroundService : Service() {
                     // Local safety evidence only, no network polling while blocked.
                     waitWhileActive(1000L);continue
                 }
+                // Allowed again: the Hub hears of it at once, but not more than once a minute.
+                if(lastSafety!=null && lastSafety!=safety) {
+                    askAt=minOf(askAt,askedAt+60_000L)
+                    if(askAt>SystemClock.elapsedRealtime()) AndroidBackground.updateTurnState(this,policy,run,NodeUiState.WAITING)
+                }
                 lastSafety=safety
                 // Known stopped/unavailable qualification: keep service visible
                 // but do not start a new turn on the idle clock. Only a real
                 // transition out of the safe state and back (or explicit
                 // owner Stop/Start) permits a fresh attempt. Uncertain child
                 // outcomes still stop the runner and require reconciliation.
-                if(waitingForSafetyChange){NodeWake.letGo();waitWhileActive(1000L);continue}
+                if(waitingForSafetyChange){CompareWork.pause();NodeWake.letGo();waitWhileActive(1000L);continue}
+                val left=askAt-SystemClock.elapsedRealtime()
+                if(left>0 && !UpdateStore.stopsThis(this)) { between(left);continue }
                 NodeWake.hold(this)
                 waitForNet()
                 if(!active())continue
                 UpdateJob.ensure(this)
                 if(UpdateStore.stopsThis(this)) {
+                    CompareWork.pause()
                     // NR-A-BACK: the Hub called this version back. It takes no work; the next version comes by itself.
                     AndroidBackground.updateTurnState(this,policy,run,NodeUiState.BLOCKED,HomeScreen.CALLED_BACK)
                     waitWhileActive(NodeWake.BLOCKED_MS);continue
@@ -496,15 +542,24 @@ class NodeForegroundService : Service() {
                     }
                 }
                 failedLooks=if(outcome==NativeTurnOutcome.LOOK_AGAIN) minOf(failedLooks+1,5) else 0
-                if(outcome==NativeTurnOutcome.IDLE || outcome==NativeTurnOutcome.SUBMITTED) AndroidBackground.noteAnswer(this)
+                if(outcome==NativeTurnOutcome.IDLE || outcome==NativeTurnOutcome.SUBMITTED) {
+                    AndroidBackground.noteAnswer(this)
+                    if(active()) runCatching { CompareWork.tell(this) }.onFailure { android.util.Log.w("AegisNode","work note: ${it.javaClass.simpleName}") }
+                }
+                askedAt=SystemClock.elapsedRealtime()
+                mayCompare=(outcome==NativeTurnOutcome.IDLE || outcome==NativeTurnOutcome.LOOK_AGAIN) && !AndroidNativeTurn.refusedByHub
                 when(outcome) {
                     NativeTurnOutcome.SUBMITTED -> idleMs=60_000L
-                    NativeTurnOutcome.IDLE -> {if(active())AndroidBackground.note("resting",NodeTerminalLevel.WAIT,"no job, next report in ${idleMs/60_000L} min");if(active())SeeLooks.ifDue(this) { looksEnd(true) };waitWhileActive(idleMs);idleMs=minOf(idleMs*2,300_000L)}
+                    NativeTurnOutcome.IDLE -> {
+                        if(active())SeeLooks.ifDue(this) { looksEnd(true) }
+                        askAt=SystemClock.elapsedRealtime()+idleMs
+                        idleMs=if(idleMs==60_000L)120_000L else if(idleMs==120_000L)240_000L else 300_000L
+                    }
                     NativeTurnOutcome.WAIT_FOR_SAFETY_CHANGE -> {waitingForSafetyChange=true;waitWhileActive(1000L)}
                     NativeTurnOutcome.LOOK_AGAIN -> {
                         val pause=TurnDiagnostics.pauseMs(failedLooks)
                         if(active())AndroidBackground.note("resting",NodeTerminalLevel.WAIT,"next look in ${pause/60_000L} min")
-                        waitWhileActive(pause)
+                        askAt=SystemClock.elapsedRealtime()+pause
                     }
                     // The next round reads the phone and says what it waits for.
                     NativeTurnOutcome.NOT_NOW -> waitWhileActive(1000L)
@@ -514,6 +569,7 @@ class NodeForegroundService : Service() {
         } catch (_: Exception) { failure="Runtime stopped; reconcile before restart" }
         finally {
             SeeLooks.forget()
+            CompareWork.pause()
             NodeWake.quiet(this)
             // Serialize teardown with Activity Start on the main thread;
             // don't let a new runner race an old service instance's stopSelf.
@@ -532,6 +588,8 @@ class NodeForegroundService : Service() {
 }
 
 internal object AndroidNativeTurn {
+    /** The last turn ended because the Hub does not let this Node work. */
+    @Volatile var refusedByHub = false; private set
     /** No new timer, network request or ledger open on stable unsafe state.
      * Reuse the existing local safety transition and the verified node seal. */
     fun reportSafetyLost(c:Context,policy:BackgroundPolicy) {
@@ -667,6 +725,7 @@ internal object AndroidNativeTurn {
                 .apply { setReferenceCounted(false); acquire(60_000L) }
             stage="Native entry / local safety"
             val rc = host.runBackgroundTurn(req)
+            refusedByHub = rc == -39 || (TurnDiagnostics.looksAgain(rc) && transport.refusedByHub)
             host.firstCheckCpuUs?.let { AndroidBackground.noteFirstCheck(c, it) }
             return when (rc) {
                 0 -> {
