@@ -1,0 +1,1 @@
+From termux/termux-packages, packages/nodejs-lts, commit 63a5f4b0c5202fa5807e0fb44736d5b0df7464e3; node-stderr.sh and all else is ours.

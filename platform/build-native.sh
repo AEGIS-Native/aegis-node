@@ -54,6 +54,13 @@ android)
   cargo build --offline --locked --manifest-path "$root/platform/fixed-worker/Cargo.toml" --target "$target" --release ${walk:+--features compare-walk} --bin aegis-node-cpu-worker
   install -m 0755 "$CARGO_TARGET_DIR/$target/release/aegis-node-cpu-worker" "$out/ndk/libaegis_node_cpu_worker.so"
   test -s "$out/ndk/libaegis_node_cpu_worker.so"
+  # A project's tests (phone-tests-v1): our wall, our try-out of it, and Node.js as we built it (cage/node/), known by its SHA-256.
+  "$linker" -Wall -Wextra -Werror -O2 -shared -fPIC "$pages" -Wl,-soname,libaegis_node_wall.so -o "$out/ndk/libaegis_node_wall.so" "$root/platform/android/cage/wall.c"
+  "$linker" -Wall -Wextra -Werror -O2 "$pages" -o "$out/ndk/libaegis_node_wallprobe.so" "$root/platform/android/cage/wallprobe.c" -Wl,--no-as-needed "$out/ndk/libaegis_node_wall.so"
+  node="$(awk -v abi="$AEGIS_ANDROID_ABI" '$2 ~ "-" abi "$" {print $2}' "$root/platform/android/cage/node/SHA256")"; test -n "$node"
+  install -m 0755 "${AEGIS_PINNED_DIR:?the folder with our own build of Node.js}/$node" "$out/ndk/libaegis_node_js.so"
+  [[ "$(sha256sum < "$out/ndk/libaegis_node_js.so" | cut -d' ' -f1)" = "$(awk -v n="$node" '$2==n {print $1}' "$root/platform/android/cage/node/SHA256")" ]] || { echo "$node is not the file we built" >&2; exit 1; }
+  for one in js wallprobe; do "$bin/llvm-readelf" -dW "$out/ndk/libaegis_node_$one.so" | grep -c 'NEEDED.*libaegis_node_wall.so' >/dev/null || { echo "$one starts without the wall" >&2; exit 1; }; done
   for one in "$out"/ndk/libaegis_node_*.so; do
     "$bin/llvm-readelf" -lW "$one" | awk '$1=="LOAD"{n++; if ($NF!="0x4000") bad=1} END{exit !(n && !bad)}' || { echo "$one is not laid out for pages of 16 KB" >&2; exit 1; }
   done

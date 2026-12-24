@@ -29,6 +29,14 @@ class LicencesTest {
         for (words in listOf("SIL OPEN FONT LICENSE Version 1.1", "Kotlin standard library", "Rust standard library", "TERMS AND CONDITIONS FOR USE, REPRODUCTION", "END OF TERMS AND CONDITIONS")) assertTrue(words, words in text)
     }
 
+    @Test fun nodeJsAndWhatOurBuildAddsStandThereWithTheirTexts() {
+        val texts = File(root, "platform/android/licences/texts").listFiles()!!
+        assertEquals(setOf("nodejs-24.24.0.txt", "ndk-cpufeatures.txt", "libcxx.txt"), texts.map { it.name }.toSet())
+        for (one in texts) assertTrue(one.name, one.readText().trim() in text)
+        val version = File(root, "platform/android/cage/node/SHA256").readLines().filter { it.isNotBlank() }.map { it.substringAfter("  node-").substringBefore("-") }.toSet()
+        assertEquals("the licence of the Node.js that is inside", setOf("24.24.0"), version)
+    }
+
     @Test fun thePiecesOfTheScreenHoldEveryLineAndNoneIsTooLong() {
         val pieces = Licences.pieces(text)
         assertEquals(text.lines().map { it.trim() }.filter { it.isNotEmpty() }, pieces.flatMap { it.lines() }.map { it.trim() }.filter { it.isNotEmpty() })

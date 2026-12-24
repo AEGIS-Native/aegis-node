@@ -20,10 +20,14 @@ for r in sorted(rows,key=str.lower):
     for x in fs:
         t=open(x,errors='replace').read().replace('\r\n','\n').strip(); k=re.sub(r'\s+',' ',t); texts.setdefault(k,(t,[]))[1].append(f'{n} {v} ({os.path.basename(x)})')
 out+=['  Rust standard library: MIT OR Apache-2.0','  Kotlin standard library, by JetBrains and Kotlin contributors: Apache-2.0','  Inter, the typeface, by The Inter Project Authors: SIL Open Font License 1.1']
+# Node.js and what our own build of it takes from Android's NDK (phone-tests-v1, PT-LICENCES); their texts lie in texts/.
+node=[('Node.js 24.24.0 and all its parts','nodejs-24.24.0.txt','MIT and the licences in its text; changed by us and by the Termux project so that it runs on Android'),('cpufeatures, by The Android Open Source Project','ndk-cpufeatures.txt','BSD-2-Clause'),('libc++, by the LLVM Project','libcxx.txt','Apache-2.0 WITH LLVM-exception')]
+out+=[f'  {who}: {lic}' for who,_,lic in node]
 full=[t for t,_ in texts.values() if 'TERMS AND CONDITIONS FOR USE, REPRODUCTION' in t and 'END OF TERMS AND CONDITIONS' in t]; assert full
 if miss: out+=['','These libraries ship without a licence file of their own; they are used under the Apache License 2.0, whose full text stands below:']+['  '+m for m in miss]
 for t,who in sorted(texts.values(),key=lambda x:-len(x[1])): out+=['','='*78,'For: '+', '.join(who),'='*78,'',t]
 out+=['','='*78,'For: Inter, the typeface','='*78,'',open(A+'app/INTER_FONT_LICENSE.txt').read().strip()]
+for who,f,_ in node: out+=['','='*78,'For: '+who,'='*78,'',open(A+'licences/texts/'+f).read().strip()]
 lock=hashlib.sha256(open(A+'../fixed-worker/Cargo.lock','rb').read()).hexdigest() # LicencesTest fails when the libraries changed and this was not run again
 F=A+'app/src/main/res/raw/licences.txt'; new='\n'.join(out)+'\n'
 if '--check' in sys.argv: sys.exit(0 if os.path.exists(F) and open(F).read()==new else 'licences.txt is not what the app is built from: run licences.py')

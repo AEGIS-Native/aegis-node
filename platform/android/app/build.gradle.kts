@@ -1,4 +1,8 @@
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.MessageDigest
+import java.util.zip.ZipFile
 
 plugins {
     id("com.android.application") version "8.7.3"
@@ -16,6 +20,22 @@ val nativeDir = providers.gradleProperty("aegisNativeDir").orNull
 val nativeFile = file(nativeDir).resolve("libaegis_node_platform_jni.so")
 val workerFile = file(nativeDir).resolve("libaegis_node_cpu_worker.so")
 require(workerFile.isFile && workerFile.length() > 0) { "Exact fixed native worker required" }
+// A project's tests (phone-tests-v1): Node.js, the wall that it can not start without, and the try-out of the wall.
+val cageFiles = listOf("js", "wall", "wallprobe").map { file(nativeDir).resolve("libaegis_node_$it.so") }
+require(cageFiles.all { it.isFile && it.length() > 0 }) { "Node.js and its wall required" }
+val nodeSha = rootProject.file("cage/node/SHA256").readLines().single { it.endsWith("-$selectedAbi") }.substringBefore(" ")
+/** What a phone gets, read from the finished package: Node.js is ours to the byte, and every native file is laid out for memory pages of 16 KB. */
+fun checkPackage(apk: File) = ZipFile(apk).use { zip ->
+    val libs = zip.entries().asSequence().filter { it.name.endsWith(".so") }.associate { it.name.substringAfterLast('/') to zip.getInputStream(it).readBytes() }
+    require(libs.keys == (listOf(nativeFile, workerFile) + cageFiles).map { it.name }.toSet()) { "Native files of the package: ${libs.keys}" }
+    val sha = MessageDigest.getInstance("SHA-256").digest(libs.getValue("libaegis_node_js.so")).joinToString("") { "%02x".format(it) }
+    require(sha == nodeSha) { "Node.js in the package is not the file we built: $sha" }
+    for ((name, bytes) in libs) {
+        val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN); val at = b.getLong(32).toInt(); val size = b.getShort(54).toInt()
+        val loads = (0 until b.getShort(56)).map { at + it * size }.filter { b.getInt(it) == 1 }
+        require(loads.isNotEmpty() && loads.all { b.getLong(it + 48) >= 0x4000 }) { "$name is not laid out for pages of 16 KB" }
+    }
+}
 // A library for our own walks knows the test keys alone: an app with it never finds a real update again. It goes into a trial app that was asked for with -PaegisWalk=true.
 val nativeText = nativeFile.readBytes().toString(Charsets.ISO_8859_1)
 // The keys stand in the library as their 32 bytes.
@@ -34,7 +54,7 @@ val nativeSources by tasks.registering(Sync::class) {
     into(layout.buildDirectory.dir("generated/aegisNativeSources"))
 }
 val nativeLibraries by tasks.registering(Sync::class) {
-    from(listOf(nativeFile, workerFile)) { into(selectedAbi) }
+    from(listOf(nativeFile, workerFile) + cageFiles) { into(selectedAbi) }
     into(layout.buildDirectory.dir("generated/aegisJniLibs"))
 }
 android {
@@ -93,7 +113,7 @@ android {
         }
     }
     // The fixed executable must be extracted by the package manager, not copied to writable app data.
-    packaging { jniLibs { useLegacyPackaging = true; keepDebugSymbols += "**/libaegis_node_cpu_worker.so" } }
+    packaging { jniLibs { useLegacyPackaging = true; keepDebugSymbols += listOf("**/libaegis_node_cpu_worker.so", "**/libaegis_node_js.so", "**/libaegis_node_wall*.so") } }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -125,6 +145,7 @@ listOf("trial", "beta").forEach { flavor ->
             outDir.mkdirs()
             val apks = srcDir.listFiles()?.filter { it.isFile && it.name.endsWith(".apk") }.orEmpty()
             require(apks.size == 1) { "Expected exactly 1 APK for $flavor debug, found ${apks.size}" }
+            checkPackage(apks.single())
             apks.single().copyTo(outDir.resolve(apks.single().name), overwrite = true)
         }
     }
@@ -139,6 +160,7 @@ tasks.register("exportBetaNondebugApk") {
         outDir.mkdirs()
         val apks = srcDir.listFiles()?.filter { it.isFile && it.name.endsWith(".apk") }.orEmpty()
         require(apks.size == 1) { "Expected exactly 1 APK for beta nondebug, found ${apks.size}" }
+        checkPackage(apks.single())
         apks.single().copyTo(outDir.resolve(apks.single().name), overwrite = true)
     }
 }
