@@ -96,8 +96,8 @@ internal fun shapeSlider(s: android.widget.SeekBar) {
     s.minHeight = c.dpInt(6)
     s.maxHeight = c.dpInt(6)
     s.splitTrack = false
-    s.setPadding(c.dpInt(10), 0, c.dpInt(10), 0)
-    s.thumbOffset = c.dpInt(10)
+    s.setPadding(0, 0, 0, 0) // it begins and ends where the words do
+    s.thumbOffset = 0
 }
 
 internal fun styleSecondaryButton(button: Button, context: Context) {

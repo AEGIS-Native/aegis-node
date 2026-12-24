@@ -18,7 +18,9 @@ internal class StepSettingsView(
     initial: SettingsDraft,
     private val onSave: (SettingsDraft) -> Unit
 ) {
+    val root: LinearLayout
     val scrollView: ScrollView
+    private val foot: LinearLayout
     val body: LinearLayout
     val moreLimits: FoldSection
 
@@ -130,6 +132,8 @@ internal class StepSettingsView(
         row(rows, R.string.settings_thermal_guard, value().apply { text = c.getString(R.string.settings_thermal_standard) }, noteText = R.string.settings_thermal_note)
 
         moreLimits = makeFold(c, c.getString(R.string.settings_more_limits), startOpen = false)
+        moreLimits.card.background = null
+        moreLimits.card.setPadding(0, c.dpInt(4), 0, 0)
         memoryLabel = TextView(c).apply { words(13.5f, Palette.SUB) }
         memorySeek = SeekBar(c).apply {
             max = maxMem.coerceAtLeast(1)
@@ -150,14 +154,27 @@ internal class StepSettingsView(
         }
         feedback = TextView(c).apply {
             words(13.5f, Palette.SUB)
+            visibility = View.GONE
             setPadding(0, c.dpInt(6), 0, 0)
         }
         body.addView(rows)
+        body.addView(hairline(c))
         body.addView(moreLimits.card)
-        body.addView(View(c), LinearLayout.LayoutParams(0, 0, 1f))
-        body.addView(saveBtn)
-        body.addView(feedback)
         scrollView.addView(body)
+        scrollView.isVerticalFadingEdgeEnabled = true
+        scrollView.setFadingEdgeLength(c.dpInt(28))
+        // The button always stands there whole; the limits scroll away behind its edge.
+        foot = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(saveBtn)
+            addView(feedback)
+        }
+        root = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(scrollView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+            addView(foot)
+        }
+        setBottomBar(0)
 
         fun changed() {
             renderLabels(lastSample ?: AndroidResources.read(c))
@@ -193,6 +210,7 @@ internal class StepSettingsView(
             )
             if (err != null) {
                 showResult(activity, feedback, err)
+                feedback.visibility = View.VISIBLE
                 return@setOnClickListener
             }
             onSave(draft)
@@ -232,6 +250,8 @@ internal class StepSettingsView(
         renderLabels(lastSample ?: AndroidResources.read(activity))
     }
 
+    fun setBottomBar(px: Int) = activity.dpInt(20).let { foot.setPadding(it, activity.dpInt(8), it, activity.dpInt(16) + px) }
+
     fun setFromRunning(fromRunning: Boolean) {
         saveBtn.setTextIfChanged(
             activity.getString(if (fromRunning) R.string.settings_save_changes else R.string.settings_save_start)
@@ -240,6 +260,7 @@ internal class StepSettingsView(
 
     fun setFeedback(message: String) {
         feedback.setTextIfChanged(message)
+        feedback.setVisibilityIfChanged(if (message.isEmpty()) View.GONE else View.VISIBLE)
     }
 
     fun updateSample(sample: AndroidResourceSample?) {

@@ -65,7 +65,7 @@ android {
             buildConfigField("String", "HUB_LABEL", "\"Hub\"")
             // A sentence shown first in the status card when a build cannot do something its owner expects.
             buildConfigField("String", "SCOPE_NOTICE", "\"\"")
-            manifestPlaceholders["appLabel"] = "AEGIS Node Beta"
+            manifestPlaceholders["appLabel"] = "AEGIS Node"
             manifestPlaceholders["callbackHost"] = "hub.aegishome.org"
         }
     }

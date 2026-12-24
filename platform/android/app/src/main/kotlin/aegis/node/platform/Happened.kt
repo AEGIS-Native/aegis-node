@@ -23,6 +23,12 @@ internal object Happened {
         else -> null // "resting" only says when the next look is
     }
 
+    /** Whether the last look at the Hub ended without an answer. A look that has only begun changes nothing, nor does the
+     * line that says when the next one is, which the engine also writes after a failed look; "no job" is an answer. */
+    fun lastLookFailed(events: List<NodeTerminalEvent>): Boolean =
+        events.lastOrNull { it.tag != "check" && !(it.tag == "resting" && !it.message.startsWith("no job")) }
+            ?.let { keyOf(it) == "happened_offline" } ?: false
+
     /** Newest first. The same sentence twice in a row stands once, with its newest time. */
     fun latest(events: List<NodeTerminalEvent>, limit: Int = 3): List<Line> {
         val out = ArrayList<Line>()

@@ -20,10 +20,13 @@ class ScreenPreviewActivity : Activity() {
             addView(bar)
             addView(hairline(this@ScreenPreviewActivity))
         }
+        var bottomBar: (Int) -> Unit = {}
         val fill = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
         if (asked == "SETTINGS") {
             bar.show(Lamp.ON)
-            root.addView(StepSettingsView(this, 4096L, SettingsDraft.recommended(4096L)) {}.scrollView, fill)
+            val view = StepSettingsView(this, 4096L, SettingsDraft.recommended(4096L)) {}
+            bottomBar = { view.setBottomBar(it) }
+            root.addView(view.root, fill)
         } else {
             val state = NodeUiState.valueOf(asked)
             val active = state != NodeUiState.OFF && state != NodeUiState.PAUSED && !intent.getBooleanExtra("again", false)
@@ -42,13 +45,15 @@ class ScreenPreviewActivity : Activity() {
             view.renderFacts(12, getString(R.string.fact_minutes, 4), "96%", copy.lastJobUrl)
             view.renderHappened()
             view.renderAction(copy.action, getString(homeStringRes(copy.actionKey)), true)
-            root.addView(view.scrollView, fill)
+            bottomBar = { view.setBottomBar(it) }
+            root.addView(view.root, fill)
         }
         finishWords(root)
         setContentView(root)
         if (Build.VERSION.SDK_INT >= 30) root.setOnApplyWindowInsetsListener { v, insets ->
             val bars = insets.getInsets(android.view.WindowInsets.Type.systemBars())
-            v.setPadding(0, bars.top, 0, bars.bottom)
+            v.setPadding(0, bars.top, 0, 0)
+            bottomBar(bars.bottom)
             insets
         }
         if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false)

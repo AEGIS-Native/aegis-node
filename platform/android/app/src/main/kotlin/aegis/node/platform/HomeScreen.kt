@@ -62,9 +62,10 @@ internal object HomeScreen {
     }
 
     /** Green: the phone belongs to a Hub account and nothing is asked of its owner, also while it rests. */
-    fun lampOf(connected: Boolean, state: NodeUiState, reason: String?, serviceActive: Boolean): Lamp {
+    fun lampOf(connected: Boolean, state: NodeUiState, reason: String?, serviceActive: Boolean, lastLookFailed: Boolean = false): Lamp {
         if (!connected) return Lamp.BEFORE
-        if (state != NodeUiState.BLOCKED) return Lamp.ON
+        // While it looks again nothing is known yet: the lamp keeps what the last look found.
+        if (state != NodeUiState.BLOCKED) return if (lastLookFailed && serviceActive && state != NodeUiState.RUNNING && state != NodeUiState.SUBMITTED) Lamp.LOST else Lamp.ON
         val kind = blockedKind(reason)
         return when {
             !goesOnByItself(kind, serviceActive) -> Lamp.CHECK

@@ -21,5 +21,5 @@ Branch baseline: `aegis-node` `main` `c7e3c7140ec9964b5a9f56d38bf0482ef52e5ef2` 
 - **Install**: Sideload the signed `org.aegishome.node.beta` APK on Android 10+ (`minSdk=29`, `arm64-v8a`).
 - **Pair**: Sign in on `https://hub.aegishome.org`, create a Node pairing code, and complete `/device/return`.
 - **Stop / Revoke**: Stop the visible foreground service notification or revoke the Node in Command Center.
-- **Uninstall**: Android Settings → Apps → AEGIS Node Beta → Uninstall (clears local app data and vault keys).
+- **Uninstall**: Android Settings → Apps → AEGIS Node → Uninstall (clears local app data and vault keys).
 - **Report failures**: Capture app version label, closed error code shown on screen, and UTC timestamp (never share tokens or pairing codes).

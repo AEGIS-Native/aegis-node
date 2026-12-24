@@ -5,7 +5,7 @@
     <string name="msg_allow_notifications">Allow notifications: they show that AEGIS works, and you can stop it there.</string>
     <string name="msg_started">Started.</string>
     <string name="msg_start_refused">Android did not allow the start. Check the app\'s settings.</string>
-    <string name="msg_stopped">Stopped. It takes no new mission.</string>
+    <string name="msg_stopped">Stopped. It takes no new missions.</string>
     <string name="msg_stop_not_saved">Stop could not be saved. Tap Stop again.</string>
     <string name="msg_new_settings">Your new settings are in use from now on.</string>
     <string name="msg_settings_restart">Starting again with your new settings.</string>
@@ -36,8 +36,8 @@
     <string name="pair_error_failed">The connection could not be completed. Please try again.</string>
     <string name="msg_connect_failed">Could not connect this phone. Try again from AEGIS Hub. (code %1$d)</string>
     <string name="app_words_name">AEGIS Node</string>
-    <string name="start_again_title">Go on after a restart</string>
-    <string name="start_again_note">When the phone was restarted or the app was updated, it goes on by itself. If you tapped Stop, it stays off.</string>
+    <string name="start_again_title">Continue after a restart</string>
+    <string name="start_again_note">If the phone restarts or the app updates, it continues on its own. If you tapped Stop, it stays off.</string>
     <string name="start_again_one_tap_restarted">The phone was restarted. Tap here, then Start.</string>
     <string name="start_again_one_tap_updated">The app was updated. Tap here, then Start.</string>
 </resources>

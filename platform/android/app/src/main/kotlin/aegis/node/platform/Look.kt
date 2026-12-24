@@ -152,11 +152,15 @@ internal class BrightGround(context: Context) : Drawable() {
 
 /** A page whose shield gives way until the button stands on the screen without scrolling, down to its smallest size. */
 internal class StageScroll(context: Context) : ScrollView(context) {
+    private var kept = Int.MAX_VALUE
     var stage: AegisShieldStageView? = null
     var button: View? = null
+    var barPx = 0
+        set(value) {
+            if (field != value) { field = value; kept = Int.MAX_VALUE; requestLayout() }
+        }
     private var lastWidth = 0
     private var lastHeight = 0
-    private var kept = Int.MAX_VALUE
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val shield = stage
@@ -180,7 +184,7 @@ internal class StageScroll(context: Context) : ScrollView(context) {
             foot += m.topMargin + v.measuredHeight + m.bottomMargin
             if (v === last) break
         }
-        val over = foot + context.dpInt(12) - h
+        val over = foot + context.dpInt(12) + barPx - h
         if (over <= 0) return
         val next = (shield.measuredHeight - over).coerceAtLeast(context.dpInt(SMALLEST_DP))
         if (next >= shield.measuredHeight) return

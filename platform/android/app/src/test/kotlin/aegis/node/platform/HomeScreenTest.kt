@@ -211,6 +211,11 @@ class HomeScreenTest {
         NodeUiState.values().filter { it != NodeUiState.BLOCKED }.forEach { assertEquals(Lamp.ON, lamp(it, null, false)) }
         for (reason in listOf("heat", "battery", "charger", "power saver", "memory")) assertEquals(reason, Lamp.ON, lamp(NodeUiState.BLOCKED, reason))
         assertEquals(Lamp.LOST, lamp(NodeUiState.BLOCKED, "network"))
+        // It looks again after a look without an answer: not green before the Hub has answered.
+        for (state in listOf(NodeUiState.CHECKING, NodeUiState.WAITING)) assertEquals(Lamp.LOST, HomeScreen.lampOf(true, state, null, true, lastLookFailed = true))
+        for (state in listOf(NodeUiState.RUNNING, NodeUiState.SUBMITTED)) assertEquals(Lamp.ON, HomeScreen.lampOf(true, state, null, true, lastLookFailed = true))
+        assertEquals(Lamp.ON, HomeScreen.lampOf(true, NodeUiState.PAUSED, null, false, lastLookFailed = true))
+        assertEquals(Lamp.CHECK, HomeScreen.lampOf(true, NodeUiState.BLOCKED, "permission", true, lastLookFailed = true))
         assertEquals(Lamp.CHECK, lamp(NodeUiState.BLOCKED, "permission"))
         assertEquals(Lamp.CHECK, lamp(NodeUiState.BLOCKED, null))
         for (reason in listOf("heat", "network")) assertEquals(reason, Lamp.CHECK, lamp(NodeUiState.BLOCKED, reason, active = false))
@@ -253,6 +258,13 @@ class HomeScreenTest {
         for (words in listOf("heat", "network", "x")) assertEquals(words, "happened_ended", Happened.keyOf(e(1, "ended", words)))
         assertEquals("happened_stopped", Happened.keyOf(e(1, "stopped")))
         assertTrue(Happened.latest(emptyList()).isEmpty())
+        val lost = listOf(e(1, "started"), e(2, "check"), e(3, "blocked", "network"))
+        assertTrue(Happened.lastLookFailed(lost))
+        assertTrue(Happened.lastLookFailed(lost + e(4, "check")))
+        assertTrue(Happened.lastLookFailed(lost + e(4, "resting", "next look in 1 min") + e(5, "check")))
+        assertFalse(Happened.lastLookFailed(lost + e(4, "check") + e(5, "resting", "no job, next look in 5 min")))
+        assertFalse(Happened.lastLookFailed(lost + e(4, "blocked", "heat")))
+        assertFalse(Happened.lastLookFailed(emptyList()))
     }
 
     @Test fun lastJobLinkUsesHubOriginAndJobId() {

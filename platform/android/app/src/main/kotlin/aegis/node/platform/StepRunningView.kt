@@ -2,6 +2,7 @@ package aegis.node.platform
 
 import android.app.Activity
 import android.graphics.Paint
+import android.graphics.drawable.GradientDrawable
 import android.graphics.text.LineBreaker
 import android.graphics.Typeface
 import android.text.SpannableStringBuilder
@@ -10,6 +11,7 @@ import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -30,7 +32,10 @@ internal class StepRunningView(
     private val onRepairLedger: () -> Unit,
     private val onOpenLastJob: (String) -> Unit
 ) {
+    val root: FrameLayout
     val scrollView: ScrollView
+    private val page: StageScroll
+    private val fade: View
     val body: LinearLayout
     val detailsFold: FoldSection
 
@@ -69,7 +74,7 @@ internal class StepRunningView(
 
     init {
         val c = activity
-        val page = StageScroll(c).apply {
+        page = StageScroll(c).apply {
             isFillViewport = true
             clipToPadding = false
             overScrollMode = View.OVER_SCROLL_NEVER // a stretched page is a layer of its own, and the emblem needs the night behind it
@@ -320,6 +325,19 @@ internal class StepRunningView(
         scrollView.addView(body)
         page.stage = stageView
         page.button = actionButton
+        // The page runs on under the system's bar and fades out there; no line of words is cut.
+        fade = View(c).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(color(Palette.NIGHT) and 0xFFFFFF, color(Palette.NIGHT)))
+        }
+        root = FrameLayout(c)
+        root.addView(scrollView)
+        root.addView(fade, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, c.dpInt(40), Gravity.BOTTOM))
+    }
+
+    fun setBottomBar(px: Int) {
+        page.barPx = px
+        body.setPadding(body.paddingLeft, body.paddingTop, body.paddingRight, activity.dpInt(40) + px)
+        fade.layoutParams = fade.layoutParams.apply { height = activity.dpInt(40) + px }
     }
 
     fun renderHeader(headline: String, sentence: String, schedule: String) {

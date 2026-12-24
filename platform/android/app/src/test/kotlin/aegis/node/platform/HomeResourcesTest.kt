@@ -93,7 +93,7 @@ class HomeResourcesTest {
         )
         for ((key, text) in words) assertEquals(key, text, ko[key])
         assertEquals("\uD3F0\uC744 \uCF1C\uBA74 \uC774\uC5B4\uC11C \uD558\uAE30", load("values-ko", "messages.xml")["start_again_title"])
-        assertEquals("Works when the battery has 30 percent or more and the phone is not hot. Only on the charger.",
+        assertEquals("Works when the battery is at 30 percent or more and the phone is not hot. Only while charging.",
             String.format(Locale.US, en.getValue("when_charger_only"), 30))
         assertEquals("\uBC30\uD130\uB9AC\uAC00 30% \uC774\uC0C1\uC774\uACE0 \uD3F0\uC774 \uB728\uAC81\uC9C0 \uC54A\uC744 \uB54C, \uCDA9\uC804 \uC911\uC5D0\uB9CC \uC77C\uD569\uB2C8\uB2E4.", String.format(Locale.KOREA, ko.getValue("when_charger_only"), 30))
         // One word for one thing: the Hub calls it a mission.

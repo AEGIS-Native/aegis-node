@@ -116,8 +116,8 @@ class TrialActivity : Activity() {
             onOpenLastJob = { url -> openLastJob(url) }
         )
         contentHolder.addView(connectView.scrollView)
-        contentHolder.addView(settingsView.scrollView)
-        contentHolder.addView(runningView.scrollView)
+        contentHolder.addView(settingsView.root)
+        contentHolder.addView(runningView.root)
 
         finishWords(rootContainer)
         setContentView(rootContainer)
@@ -211,13 +211,19 @@ class TrialActivity : Activity() {
             topBarBasePaddingRight + sideRight,
             topBar.paddingBottom
         )
-        contentHolder.setPadding(sideLeft, 0, sideRight, maxOf(imeBottom, barBottom))
+        // The pages go on under the bar and keep their last words clear of it; a keyboard pushes them up instead.
+        val keyboard = imeBottom > barBottom
+        contentHolder.setPadding(sideLeft, 0, sideRight, if (keyboard) imeBottom else 0)
+        val bar = if (keyboard) 0 else barBottom
+        connectView.setBottomBar(bar)
+        settingsView.setBottomBar(bar)
+        runningView.setBottomBar(bar)
     }
 
     private fun applyStepVisibility() {
         connectView.scrollView.visibility = if (currentStep == AppStep.CONNECT) View.VISIBLE else View.GONE
-        settingsView.scrollView.visibility = if (currentStep == AppStep.SETTINGS) View.VISIBLE else View.GONE
-        runningView.scrollView.visibility = if (currentStep == AppStep.RUNNING) View.VISIBLE else View.GONE
+        settingsView.root.visibility = if (currentStep == AppStep.SETTINGS) View.VISIBLE else View.GONE
+        runningView.root.visibility = if (currentStep == AppStep.RUNNING) View.VISIBLE else View.GONE
     }
 
     private fun scrollFor(step: AppStep): ScrollView = when (step) {
@@ -383,7 +389,7 @@ class TrialActivity : Activity() {
         if (!HomeScreen.startMessageHolds(snap.state)) {
             runningView.dropMessage(getString(R.string.msg_started), getString(R.string.msg_new_settings))
         }
-        topBar.show(HomeScreen.lampOf(paired, snap.state, snap.blockedReason, isRunning))
+        topBar.show(HomeScreen.lampOf(paired, snap.state, snap.blockedReason, isRunning, Happened.lastLookFailed(AndroidBackground.terminal.recent(20))))
         runningView.renderStage(HomeScreen.stageOf(paired, snap.state, snap.blockedReason))
         val (cpuKey, cpuNumbers) = HomeScreen.cpuWords(snap.cpuUsedUsToday)
         runningView.renderFacts(

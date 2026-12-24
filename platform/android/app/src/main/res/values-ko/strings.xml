@@ -48,7 +48,7 @@
     <string name="limits_unknown">모름</string>
     <string name="details_refresh">상태 새로고침</string>
     <string name="details_repair">노드 원장 복구 (초기화에 실패한 경우)</string>
-    <string name="details_manual_codes">수동 연결 코드 사용 (대체)</string>
+    <string name="details_manual_codes">코드로 연결하기</string>
     <string name="headline_checking">임무를 찾고 있어요</string>
     <string name="sentence_checking">잠시면 됩니다.</string>
     <string name="step1_headline">쉬는 폰이 방패의\n힘이 됩니다</string>

@@ -270,6 +270,8 @@ internal class StepConnectView(
         scrollView.addView(body)
     }
 
+    fun setBottomBar(px: Int) = body.setPadding(body.paddingLeft, body.paddingTop, body.paddingRight, activity.dpInt(24) + px)
+
     fun bind(
         paired: Boolean,
         statusText: String,
