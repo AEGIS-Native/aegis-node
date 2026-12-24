@@ -2,7 +2,7 @@
 //! Windows-only: the platform reads (package hash, host id, OS build, processor
 //! count), the pinned load of the stored record and the measuring run. Every
 //! decision is in node_qualification, which is tested on Linux.
-use crate::node_qualification::{derive,never_began,package_is_its_manifest,Blocked,DEFAULT_MAX_AGE_MS,Here,Os,Stored,Verdict};
+use crate::node_qualification::{derive,never_began,runs_to_drop,package_is_its_manifest,Blocked,DEFAULT_MAX_AGE_MS,Here,Os,Stored,Verdict};
 use aegis_node_core::hub_clock;
 use aegis_node_core::device::{windows_key::DeviceKeyVault,windows_runtime::{pin_qualification_artifacts,PinnedQualification}};
 use std::{io::Write,path::{Path,PathBuf},process::{Command,Stdio}};
@@ -162,12 +162,13 @@ pub(crate) fn measure(qualification:&Path,mut progress:impl FnMut(u8),
     if !qualification.is_absolute()||!owned_dir(qualification){return "qualification_dir_unverified";}
     let tool=package.join("qualify_cpu.exe");
     let manifest=package.join("BUILD-MANIFEST.json");
-    let mut raw:Vec<Vec<u8>>=Vec::new();
+    let mut raw:Vec<Vec<u8>>=Vec::new();let mut step=1;
     for attempt in 0..TRIES{
         if raw.len()==RUNS{break;}
         if stop(){return "measurement_failed";}
         eprintln!("PROGRESS run={} of={RUNS} attempt={}",raw.len()+1,attempt+1);
-        progress((raw.len()+1) as u8);
+        // A step that is told is never taken back.
+        step=step.max(raw.len()+1);progress(step as u8);
         let Some((code,report))=run_tool(&tool,&manifest,&mut stop)else{return "measurement_failed"};
         match code{
             Some(0)=>{},
@@ -186,6 +187,10 @@ pub(crate) fn measure(qualification:&Path,mut progress:impl FnMut(u8),
             continue;
         }
         raw.push(report);
+        if raw.len()==RUNS{
+            let n=runs_to_drop(&raw,&here,hub_clock::local_now_ms(),digest);
+            if n>0&&attempt+1<TRIES{eprintln!("stage measured_again {n}");raw.drain(..n);}
+        }
     }
     if raw.len()<RUNS{return "computer_too_busy_to_measure";}
     let stamp=hub_clock::local_now_ms();

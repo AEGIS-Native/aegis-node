@@ -76,7 +76,10 @@ pub(crate) fn parse_hint(raw:&[u8])->Result<Option<u64>,()>{
 /// start is history the Hub no longer keeps for anyone.
 #[derive(Debug,PartialEq,Eq)]
 pub(crate) struct Skim{pub(crate) to:u64,pub(crate) head:u64,pub(crate) mission:bool}
-pub(crate) fn skim(raw:&[u8],after:u64)->Result<Skim,()>{
+/// `for_us` is asked about each call to a mission in the page: false steps over it here, with one question instead of a whole
+/// turn. A new computer reads its agent's messages from the first one (the Hub keeps 200), and most old calls are to missions that
+/// are over. No call is too old: a PC that was off for a week still finds the job its owner offered.
+pub(crate) fn skim(raw:&[u8],after:u64,mut for_us:impl FnMut(&str)->bool)->Result<Skim,()>{
     if raw.is_empty()||raw.len()>12_000||after>JSON_SAFE_MAX{return Err(());}
     let p:Page=serde_json::from_slice(raw).map_err(|_|())?;
     if p.head<after||p.head>JSON_SAFE_MAX||p.next_after<after||p.next_after>p.head{return Err(());}
@@ -88,7 +91,10 @@ pub(crate) fn skim(raw:&[u8],after:u64)->Result<Skim,()>{
     if p.events.is_empty()&&(p.next_after!=at||at!=p.head){return Err(());}
     for e in &p.events{
         if e.seq!=at+1||!kind_ok(&e.kind)||e.seq>p.next_after{return Err(());}
-        if e.kind==MISSION{return Ok(Skim{to:at,head:p.head,mission:true});}
+        if e.kind==MISSION{
+            let issue=e.issue_id.as_deref().filter(|i|crate::exact_cpu_contract::safe_id(i)).ok_or(())?;
+            if for_us(issue){return Ok(Skim{to:at,head:p.head,mission:true});}
+        }
         at=e.seq;
     }
     if at!=p.next_after{return Err(());}
@@ -149,13 +155,21 @@ mod tests{
             assert!(parse_hint(bad).is_err());
         }
         assert!(parse_hint(&[b'x';129]).is_err());
-        let at=|v:&serde_json::Value,after|skim(v.to_string().as_bytes(),after);
+        let at=|v:&serde_json::Value,after|skim(v.to_string().as_bytes(),after,|_|true);
         let ev=|seq:u64,kind:&str|json!({"seq":seq,"kind":kind,"issue_id":null,"at":1});
         assert_eq!(at(&page(),7),Ok(Skim{to:7,head:9,mission:true}));
         assert_eq!(at(&json!({"events":[],"head":7,"next_after":7}),7),Ok(Skim{to:7,head:7,mission:false}));
         // messages, reviews and kinds this version does not know are stepped over up to the mission
-        let mixed=json!({"events":[ev(8,"mention"),ev(9,"REQUEST_REVIEW"),ev(10,"a.new-KIND"),ev(11,MISSION),ev(12,"CLOSED")],"next_after":12,"head":30});
+        let mixed=json!({"events":[ev(8,"mention"),ev(9,"REQUEST_REVIEW"),ev(10,"a.new-KIND"),{"seq":11,"kind":MISSION,"issue_id":"m","at":1},ev(12,"CLOSED")],"next_after":12,"head":30});
         assert_eq!(at(&mixed,7),Ok(Skim{to:10,head:30,mission:true}));
+        // a new computer steps over its agent's old calls with one question each when the mission is over, however old the call is
+        let calls=json!({"events":[{"seq":8,"kind":MISSION,"issue_id":"over","at":9},{"seq":9,"kind":MISSION,"issue_id":"old","at":1},
+            ev(10,"mention"),{"seq":11,"kind":MISSION,"issue_id":"open","at":2},ev(12,"CLOSED")],"next_after":12,"head":12});
+        let asked=std::cell::RefCell::new(vec![]);
+        let look=|open:&str|skim(calls.to_string().as_bytes(),7,|i|{asked.borrow_mut().push(i.to_owned());i==open});
+        assert_eq!(look("open"),Ok(Skim{to:10,head:12,mission:true}));assert_eq!(*asked.borrow(),["over","old","open"]);
+        assert_eq!(look("none"),Ok(Skim{to:12,head:12,mission:false}));
+        assert!(skim(json!({"events":[ev(8,MISSION)],"next_after":8,"head":8}).to_string().as_bytes(),7,|_|true).is_err(),"a call without its mission");
         // the Hub keeps 200 events: older ones are gone for every reader
         let old=json!({"events":[ev(101,"CLOSED"),ev(102,"mention")],"next_after":102,"head":300,"trimmed":{"since":0}});
         assert_eq!(at(&old,0),Ok(Skim{to:102,head:300,mission:false}));

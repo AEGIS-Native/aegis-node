@@ -131,6 +131,13 @@ pub fn never_began(raw:&[u8])->bool{
     serde_json::from_slice::<Report>(raw).is_ok_and(|r|!r.completed&&r.limit_enforced&&r.observe_stop_us==0&&
         r.slowdown_one_thread_bp.is_empty()&&r.slowdown_half_threads_bp.is_empty()&&r.noise_bp.is_empty()&&r.yield_ms.is_empty())
 }
+/// Five runs in a row are one measurement. When the computer was too busy for it (`MeasurementFailed`, no word about the computer
+/// itself), this many of the oldest runs go, and the row goes on behind them: every run up to the last one that did not finish, else
+/// the oldest one. 0: the measurement stands, good or bad. The same five in a row as after measuring all of it again.
+pub fn runs_to_drop(raw:&[Vec<u8>],here:&Here,now:u64,digest:impl Fn(&[u8])->[u8;32])->usize{
+    if !derive(raw,here,now,DEFAULT_MAX_AGE_MS,digest).is_some_and(|r|r.reason==Reason::MeasurementFailed){return 0;}
+    raw.iter().rposition(|b|serde_json::from_slice::<Report>(b).map_or(true,|r|!r.completed||r.observe_stop_us==0)).map_or(1,|i|i+1)
+}
 /// Judges raw reports. None = these bytes are not a measurement of this build
 /// on this computer; a measurement that went badly is a FAIL record.
 pub fn derive(raw:&[Vec<u8>],here:&Here,now:u64,max_age_ms:u64,digest:impl Fn(&[u8])->[u8;32])->Option<Record>{
@@ -333,6 +340,19 @@ mod tests{
         // the 12-10 Windows VM: 4 processors, 4,074,846 us
         let vm=derive(&reports(|_,r|{r.observe_stop_us=375_678;r.burst_accounting_us=34_711;}),&here(),2000,10_000,d).unwrap();
         assert_eq!(vm.minimum_reservation_us,4_074_846);
+    }
+    /// Seen on a PC (12-23): a browser that opened spoilt one run of five, and all five were measured again.
+    #[test]fn a_busy_moment_costs_its_own_runs_and_not_all_five(){
+        let drop=|e:fn(usize,&mut Report)|runs_to_drop(&reports(e),&here(),2000,d);
+        assert_eq!(drop(|_,_|{}),0);
+        assert_eq!(drop(|i,r|if i==0{r.completed=false}),1);
+        assert_eq!(drop(|i,r|if i==0||i==3{r.completed=false}),4,"nothing before a run that did not finish");
+        assert_eq!(drop(|i,r|if i==4{r.completed=false}),5);
+        assert_eq!(drop(|_,r|r.noise_bp=vec![-101;4]),1,"noise: the oldest one goes");
+        // What it says about the computer itself is a result, and stays one.
+        assert_eq!(drop(|i,r|if i==4{r.observe_stop_us=1_000_001}),0);
+        assert_eq!(drop(|_,r|r.slowdown_half_threads_bp=vec![201;12]),0);
+        assert_eq!(drop(|i,r|if i==3{r.limit_enforced=false;r.completed=false}),0);
     }
     #[test]fn every_bad_measurement_fails_with_its_reason(){
         let why=|e:fn(usize,&mut Report)|{let r=derive(&reports(e),&here(),2000,10_000,d).unwrap();

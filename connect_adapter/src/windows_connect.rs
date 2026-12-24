@@ -33,9 +33,25 @@ pub fn first_window_end(owner:u64,node_credential:u64,agent_credential:u64,now:u
     let end=owner.min(node_credential).min(agent_credential);
     (now>0&&end>now).then_some(end)
 }
+/// May the owner's yes be written on this computer? Its ledger has to be there, readable, and of this Node. A day that is over or used
+/// up, and a job that is not settled yet, are no reason against it: each of them has its own rule, and all of them pass.
+#[cfg(windows)]
+pub fn a_yes_may_be_written(ledger:&aegis_node_core::device::windows_runtime::WorkerInspection)->bool{
+    use aegis_node_core::device::windows_runtime::WorkerInspection::*;
+    match ledger{
+        InspectedDisabled{..}|ClosedWindow|NoCapacity|CandidatePending|RecoveryRequired=>true,
+        UnverifiedInstallation|WrongNode|ImageUnverified=>false,
+    }
+}
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[cfg(windows)]
+    #[test]fn a_yes_is_written_again_on_any_later_day(){
+        use aegis_node_core::device::windows_runtime::WorkerInspection::*;
+        for w in [InspectedDisabled{remaining_cpu_us:1,expires_at_ms:2},ClosedWindow,NoCapacity,CandidatePending,RecoveryRequired]{assert!(a_yes_may_be_written(&w),"{w:?}");}
+        for w in [UnverifiedInstallation,WrongNode,ImageUnverified]{assert!(!a_yes_may_be_written(&w),"{w:?}");}
+    }
     #[test]fn a_clock_that_is_ahead_shortens_the_first_window_and_does_not_end_the_setup(){
         const D:u64=86_400_000;let hub=1_798_000_000_000u64;
         // Seen on a PC 90 s ahead, 39 s from the click to the credentials.

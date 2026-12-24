@@ -67,8 +67,16 @@ impl UserSid{
 /// allow ACEs for that SID or LocalSystem are accepted. No null DACL,
 /// unknown/conditional ACE, broad group, or inheritance into the store root.
 /// Child files may inherit the verified private ACL. We verify each handle.
-pub(super) fn verify_private_acl(f:&File,root:bool)->Result<()>{
+pub(super) fn verify_private_acl(f:&File,root:bool)->Result<()>{verify_acl(f,root,false)}
+/// The folder of programs that Windows Installer laid for this user: it takes
+/// the rights of the user's own profile, so the administrators of this PC are
+/// named there too. They may change every file here anyway, and what is started
+/// is held open and compared by its hash. Nobody else, and nothing else.
+pub(super) fn verify_package_acl(f:&File)->Result<()>{verify_acl(f,false,true)}
+fn verify_acl(f:&File,root:bool,package:bool)->Result<()>{
     let user=UserSid::current()?;
+    // 22 the system, 26 the administrators of this PC.
+    let trusted=|sid:P|unsafe{IsWellKnownSid(sid,22)!=0||package&&IsWellKnownSid(sid,26)!=0};
     let mut owner=ptr::null_mut();
     let mut dacl=ptr::null_mut();
     let mut sd=ptr::null_mut();
@@ -76,7 +84,7 @@ pub(super) fn verify_private_acl(f:&File,root:bool)->Result<()>{
         &mut owner,ptr::null_mut(),&mut dacl,ptr::null_mut(),&mut sd)};
     let sd=Local(sd);
     if status!=0||sd.0.is_null()||owner.is_null()||dacl.is_null()||
-        unsafe{IsValidSid(owner)}==0||unsafe{EqualSid(owner,user.sid())}==0||
+        unsafe{IsValidSid(owner)}==0||unsafe{EqualSid(owner,user.sid())}==0&&!(package&&trusted(owner))||
         unsafe{IsValidAcl(dacl)}==0{return denied();}
     let mut control=0;
     let mut rev=0;
@@ -99,7 +107,7 @@ pub(super) fn verify_private_acl(f:&File,root:bool)->Result<()>{
         let sid=unsafe{base.add(8)}.cast();
         if unsafe{IsValidSid(sid)}==0{return denied();}
         let is_owner=unsafe{EqualSid(sid,user.sid())}!=0;
-        if !is_owner&&unsafe{IsWellKnownSid(sid,22)}==0{return denied();}
+        if !is_owner&&!trusted(sid){return denied();}
         if is_owner&&header.flags&0x08==0{
             owner_access|=unsafe{ptr::read_unaligned(base.add(4).cast::<u32>())};
         }

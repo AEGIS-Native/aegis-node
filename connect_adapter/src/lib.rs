@@ -34,6 +34,10 @@ mod windows_cancel;
 #[cfg(any(windows,test))]
 pub mod windows_connect;
 #[cfg(any(windows,test))]
+mod node_update;
+#[cfg(windows)]
+pub mod windows_update;
+#[cfg(any(windows,test))]
 mod windows_https;
 #[cfg(any(windows,test))]
 mod windows_origin;
@@ -41,6 +45,11 @@ mod windows_origin;
 mod windows_stream_signal;
 #[cfg(any(windows,test))]
 pub mod windows_run;
+/// The one owner watch rule, the very file of the Linux slot runner (design 4B.2); its crate would bring a WebAssembly machine that no PC uses.
+#[cfg(any(windows,test))]
+#[cfg_attr(not(windows),allow(dead_code))]
+#[path="../../program_slot/src/owner.rs"]
+mod owner_watch;
 #[cfg(windows)]
 pub mod windows_host;
 #[cfg(windows)]

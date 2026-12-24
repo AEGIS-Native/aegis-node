@@ -170,7 +170,7 @@ mod windows{
                 Ok(aegis_node_connect_adapter::windows_host::WakeResult::ReconcileRequired)=>run_contract::unsettled(&aegis_node_core::stage::last()),
                 Ok(aegis_node_connect_adapter::windows_host::WakeResult::AllowanceUsed{retry_at_ms})=>StreamEnd::AllowanceUsed{retry_at_ms},
                 Ok(_)=>StreamEnd::Ended,
-                Err(_)=>StreamEnd::Failed,
+                Err(_)=>run_contract::failed(&aegis_node_core::stage::last()),
             };
             // For support only: stdout keeps its fixed lines, nothing reads this one to decide.
             eprintln!("session {end:?} after {} s, {}",opened.elapsed().as_secs(),aegis_node_core::stage::last());
@@ -191,9 +191,76 @@ mod windows{
         }
         fn stopped(&self)->bool{self.stopped_now()}
     }
+    /// True until the shell closes stdin or sends Q.
+    fn stopper()->std::sync::Arc<std::sync::atomic::AtomicBool>{
+        let stopped=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));let reader=stopped.clone();
+        std::thread::spawn(move||{
+            use std::io::Read;
+            let mut byte=[0u8;1];
+            loop{match std::io::stdin().read(&mut byte){
+                Ok(1) if byte[0]!=b'Q'=>continue,
+                Err(e) if e.kind()==std::io::ErrorKind::Interrupted=>continue,
+                _=>{reader.store(true,std::sync::atomic::Ordering::SeqCst);return;}
+            }}
+        });
+        stopped
+    }
+    /// Measures this PC for this version, connected or not: it needs no key and asks nobody.
+    fn measure(dir:&std::ffi::OsStr)->i32{
+        let stopped=stopper();
+        let code=WindowsHost::measure_qualification_watched(std::path::Path::new(dir),&mut |n|println!("STATE measuring {n}"),
+            move||stopped.load(std::sync::atomic::Ordering::SeqCst));
+        eprintln!("stage measured {code}");println!("RESULT {code}");if code=="measured_pass"{0}else{1}
+    }
+    /// A version proves itself before it is the one in use: its own files, the key, the records, one answer of the Hub.
+    /// Reads only. `later`: the Hub or the clock did not allow an answer now, that is no fault of the version.
+    fn prove(i:WindowsInstallation)->i32{
+        let answer=(||{
+            if !WindowsHost::package_is_whole(){return "bad_files";}
+            let Ok(host)=WindowsHost::open_installation(i)else{return "bad_folders";};
+            if host.install_stage()!=InstallStage::LedgerPresent{return "bad_records";}
+            aegis_node_core::stage::at("prove");
+            match host.follow_hub(){Ok(())=>"good",Err(HostError::ClockWrong)=>"later",
+                // An answer of the Hub, also a no, was signed for with the key and read with the records.
+                Err(_) if aegis_node_core::stage::last().contains("hub ")=>"later",
+                Err(_)=>"unclear"}
+        })();
+        println!("RESULT {answer}");if answer=="good"{0}else{1}
+    }
+    /// `update HOME GET IN_USE SLOT auto|owner`: asks, checks and loads. `update-set HOME IN_USE on|off|show|failed BUILD`.
+    fn update(args:&[std::ffi::OsString])->i32{
+        use aegis_node_connect_adapter::windows_update as u;
+        let text=|i:usize|args.get(i).and_then(|a|a.to_str()).unwrap_or("");
+        let home=PathBuf::from(&args[0]);
+        let stopped=stopper();
+        // The name this program was built under decides, not an argument and not a file.
+        let source=if env!("CARGO_BIN_NAME")=="aegis-node-windows-host-trial"{u::Source::Folder(PathBuf::from(r"C:\Users\Public\aegis-trial-hub"))}else{u::Source::Hub};
+        let a=u::ask(&source,&home,&PathBuf::from(&args[1]),text(2),text(3),text(4)=="owner",move||!stopped.load(std::sync::atomic::Ordering::SeqCst));
+        if a.in_use_stopped{println!("NOTE in_use_stopped");}
+        println!("RESULT {} {} {}",a.word,if a.build.is_empty(){"-"}else{&a.build},if a.version.is_empty(){"-"}else{&a.version});0
+    }
+    fn update_set(args:&[std::ffi::OsString])->i32{
+        use aegis_node_connect_adapter::windows_update as u;
+        let text=|i:usize|args.get(i).and_then(|a|a.to_str()).unwrap_or("");
+        let home=PathBuf::from(&args[0]);
+        let done=match (text(2),args.len()){
+            ("on"|"off",3)=>u::set_auto(&home,text(1),text(2)=="on").map(|()|"stored".to_owned()),
+            ("show",3)=>u::asked_at(&home,text(1)).map(|(on,at)|format!("{} {at}",if on{"on"}else{"off"})),
+            ("failed",4)=>u::set_failed(&home,text(1),text(3)).map(|()|"stored".to_owned()),
+            _=>return usage(),
+        };
+        match done{Ok(s)=>{println!("RESULT {s}");0}Err(e)=>{println!("RESULT {e}");1}}
+    }
     pub fn run()->i32{
         let args:Vec<_>=std::env::args_os().skip(1).collect();
         let Some(command)=args.first().and_then(|a|a.to_str())else{return usage();};
+        match (command,args.len()){
+            ("measure",2)=>return measure(&args[1]),
+            ("prove",10)=>return config(&args[1..10]).map_or_else(usage,prove),
+            ("update",6)=>return update(&args[1..]),
+            ("update-set",4..=5)=>return update_set(&args[1..]),
+            _=>{}
+        }
         // One long-lived host for the shell: measure when needed, report the
         // qualification, then wait for work. The shell already asked the owner
         // and passes the confirmed CPU window; it stops the host by closing
@@ -212,17 +279,7 @@ mod windows{
             let Ok(host)=WindowsHost::open_installation(i)else{
                 println!("RESULT installation_unverified");return 1;};
             if host.install_stage()!=InstallStage::LedgerPresent{println!("RESULT not_connected");return 1;}
-            let stopped=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let reader=stopped.clone();
-            std::thread::spawn(move||{
-                use std::io::Read;
-                let mut byte=[0u8;1];
-                loop{match std::io::stdin().read(&mut byte){
-                    Ok(1) if byte[0]!=b'Q'=>continue,
-                    Err(e) if e.kind()==std::io::ErrorKind::Interrupted=>continue,
-                    _=>{reader.store(true,std::sync::atomic::Ordering::SeqCst);return;}
-                }}
-            });
+            let stopped=stopper();
             let mut calls=RunHost{host,qualification,cpu,expiry,memory,stopped};
             let result=run_contract::drive(&mut calls,now,&mut |line|println!("{line}"));
             return if result==Some("stopped"){0}else{1};
@@ -236,7 +293,7 @@ mod windows{
         connect(host,allocation)
     }
     fn usage()->i32{
-        eprintln!("aegis-node-windows-host <connect|run> <key-dir> <receipt-dir> <ledger-dir> <worker-dir> <slot-tag-hex> <worker-sha256> <owner-id> <agent-id> <label> [connect: cpu-us expiry-ms max-leases; empty owner-id and agent-id = chosen on the Hub's page | run: qualification-dir cpu-us expiry-ms memory-bytes]");
+        eprintln!("aegis-node-windows-host <connect|run|prove> <key-dir> <receipt-dir> <ledger-dir> <worker-dir> <slot-tag-hex> <worker-sha256> <owner-id> <agent-id> <label> [connect: cpu-us expiry-ms max-leases; empty owner-id and agent-id = chosen on the Hub's page | run: qualification-dir cpu-us expiry-ms memory-bytes] | measure <qualification-dir> | update <home> <get-dir> <build-in-use> <slot> <auto|owner> | update-set <home> <build-in-use> <on|off|show|failed> [build]");
         2
     }
     #[cfg(test)]mod tests{

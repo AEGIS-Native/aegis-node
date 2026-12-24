@@ -217,41 +217,25 @@ impl WindowsHost{
         }
         Ok(())
     }
-    /// The owner agreed to these values as an upper limit, in the shell. The new
-    /// generation takes what the ledger, the pairing and the credential still
-    /// leave of it, never more than was agreed.
-    fn publish_owner_consent(&mut self,reauthorize:bool,mut cpu_us:u64,mut expires_at_ms:u64,clock:impl Fn()->u64)->Result<(),HostError>{
+    /// The owner agreed to these values in the shell, and they are written as they were said: so much a day, and until when.
+    /// What a day still leaves is the ledger's own rule (`device_day`) and never narrows the yes: a yes cut at the end of a day's
+    /// window could not be written again once that window was closed, and the computer stood still for good.
+    /// This instance holds the one lock of the computer, so no claim or reconciliation runs beside it.
+    fn publish_owner_consent(&mut self,reauthorize:bool,cpu_us:u64,expires_at_ms:u64,clock:impl Fn()->u64)->Result<(),HostError>{
         let before=clock();
         if before==0||cpu_us==0||cpu_us>aegis_node_core::admission::JSON_SAFE_MAX||
             expires_at_ms<=before||expires_at_ms>aegis_node_core::admission::JSON_SAFE_MAX{
             return Err(HostError::Configuration);
         }
         let v=self.inspect_selected(None,&clock,20_000)?;
-        let WorkerInspection::InspectedDisabled{remaining_cpu_us,expires_at_ms:window_end}=v.worker
-            else{return Err(HostError::InitialLedgerUnverified);};
-        cpu_us=cpu_us.min(remaining_cpu_us);
-        expires_at_ms=expires_at_ms.min(window_end).min(v.node_status.expires_at_ms);
+        if !crate::windows_connect::a_yes_may_be_written(&v.worker){return Err(HostError::InitialLedgerUnverified);}
         let now=clock();
-        if cpu_us==0||cpu_us>remaining_cpu_us||expires_at_ms<=now||expires_at_ms>window_end||
-            verified_status_deadline(&v.binding,&v.node_status,20_000,now).is_none(){
-            return Err(HostError::Configuration);
-        }
-        let at=clock();
-        if now<before||at<now||at>=expires_at_ms||verified_status_deadline(&v.binding,&v.node_status,20_000,at).is_none(){
+        if now<before||now>=expires_at_ms||verified_status_deadline(&v.binding,&v.node_status,20_000,now).is_none(){
             return Err(HostError::StatusUnverified);
         }
-        // Prevent a race with claim/reconciliation between the earlier
-        // read-only inspection and publication of a new generation.
-        self._guard.with_reconciled_owner_allocation(&v.binding.identity.node,at,|remaining,end|{
-            let finished=clock();
-            if finished<at||finished>=expires_at_ms||cpu_us>remaining||expires_at_ms>end||
-                verified_status_deadline(&v.binding,&v.node_status,20_000,finished).is_none(){
-                return Err(HostError::StatusUnverified);
-            }
-            crate::windows_owner_consent::create(&self.installation.receipt_dir,&self.installation.slot_tag,
-                &v.binding.identity,&self.installation.agent,cpu_us,expires_at_ms,finished,reauthorize)
-                .map_err(|_|HostError::Configuration)
-        }).ok_or(HostError::InitialLedgerUnverified)?
+        crate::windows_owner_consent::create(&self.installation.receipt_dir,&self.installation.slot_tag,
+            &v.binding.identity,&self.installation.agent,cpu_us,expires_at_ms,now,reauthorize)
+            .map_err(|_|HostError::Configuration)
     }
     /// One trusted stream hint in the running generation, with the owner
     /// watch for a unit it may run. No timer, no retry on uncertainty, and no
@@ -349,7 +333,8 @@ impl WindowsHost{
         };
         {
             if remaining(clock(),expiry)==0||!signals.clear()||!stop_clear(){aegis_node_core::stage::at("idle.2");return Ok(WakeResult::Idle);}
-            let opened={
+            let opened=loop{
+                if remaining(clock(),expiry)==0||!signals.clear()||!stop_clear(){aegis_node_core::stage::at("idle.7");return Ok(WakeResult::Idle);}
                 let i=&self.installation;
                 let mut source=crate::windows_owner_consent::OwnerConsent::open(&i.receipt_dir,&i.slot_tag,&i.owner,&i.agent,clock)
                     .map_err(|_|HostError::Configuration)?;
@@ -374,12 +359,13 @@ impl WindowsHost{
                 let at=clock();
                 let deadline=at.saturating_add(remaining(at,expiry));
                 if deadline<=at{aegis_node_core::stage::at("idle.4");return Ok(WakeResult::Idle);}
-                aegis_node_core::stage::at("stream.open");windows_browser::open_hint_stream(self.selection(),&i.receipt_dir,&i.key_dir,&i.slot_tag,
+                aegis_node_core::stage::at("stream.open");let opened=windows_browser::open_hint_stream(self.selection(),&i.receipt_dir,&i.key_dir,&i.slot_tag,
                     &identity,&mut cursor,stored,&mut source,clock,&signals,deadline,
                     ||remaining(clock(),expiry)>0&&signals.clear()&&stop_clear())
-                    .map_err(|_|HostError::StatusUnverified)?
+                    .map_err(|_|HostError::StatusUnverified)?;
+                if !matches!(opened,windows_browser::Opened::More){break opened;}
             };
-            if let Some((stream,head,remote_expiry))=opened{
+            if let windows_browser::Opened::Line(stream,head,remote_expiry)=opened{
                 expiry=expiry.min(remote_expiry);
                 let mut hint=Some(head).filter(|s|*s>0);
                 loop{
@@ -447,6 +433,8 @@ impl WindowsHost{
         windows_browser::report_qualification(self.selection(),&i.receipt_dir,&i.key_dir,&i.slot_tag,stored,&mut source,clock)
             .map_err(|_|HostError::StatusUnverified)
     }
+    /// Are the files beside this host, and the worker in its folder, the ones its manifest names?
+    pub fn package_is_whole()->bool{crate::windows_qualification::own_build().is_some()}
     /// The same measurement, telling the shell which run starts now and
     /// stopping between runs when the owner closes the host.
     pub fn measure_qualification_watched(qualification_dir:&std::path::Path,
@@ -570,7 +558,7 @@ impl WindowsHost{
     /// of our own, so a busy owner is not offered the next unit at once.
     /// False when stopped while waiting.
     pub fn wait_owner_idle(&mut self,mut stop:impl FnMut()->bool)->bool{
-        use aegis_node_program_slot::owner::OwnerWatch;
+        use crate::owner_watch::OwnerWatch;
         let mut watch:Option<OwnerWatch>=None;
         let mut looks=0u8;
         loop{
@@ -635,7 +623,7 @@ fn processors()->u64{
 #[cfg(windows)]
 fn owner_watch<'a>(flag:&'a std::cell::Cell<bool>,unit:&'a mut dyn FnMut(UnitEvent))
     ->impl FnMut(u64)->bool+'a{
-    use aegis_node_program_slot::owner::OwnerWatch;
+    use crate::owner_watch::OwnerWatch;
     let mut watch:Option<OwnerWatch>=None;
     let mut started=false;
     move |own_us:u64|{

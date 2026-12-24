@@ -7,7 +7,7 @@
 //! no production caller or launch path may use this primitive until proven.
 use super::{DeviceWindow,BTreeMap};
 use super::snapshot::{self,Result,StoreError,MAX_BYTES};
-use super::windows_acl::verify_private_acl;
+use super::windows_acl::{verify_package_acl,verify_private_acl};
 use std::{ffi::c_void,fs::{self,File,OpenOptions},io::{Read,Write},
     os::windows::{ffi::OsStrExt,fs::OpenOptionsExt,io::AsRawHandle},
     path::{Component,Path,PathBuf,Prefix}};
@@ -71,10 +71,13 @@ pub(super) fn file(p:&Path,new:bool,write:bool,volume:u32)->Result<File>{
     Ok(f)
 }
 // Loader-compatible read sharing only; refuse concurrent writes/deletes.
-pub(super) fn pin_read_only_file(p:&Path,volume:u32)->Result<File>{
+pub(super) fn pin_read_only_file(p:&Path,volume:u32)->Result<File>{pinned(p,volume,|f|verify_private_acl(f,false))}
+/// The same for a program that Windows Installer laid.
+pub(super) fn pin_installed_file(p:&Path,volume:u32)->Result<File>{pinned(p,volume,verify_package_acl)}
+fn pinned(p:&Path,volume:u32,verify:fn(&File)->Result<()>)->Result<File>{
     let f=OpenOptions::new().read(true).share_mode(1).custom_flags(OPEN_REPARSE).open(p)?;
     inspect(&f,false,Some(volume))?;
-    verify_private_acl(&f,false)?;
+    verify(&f)?;
     Ok(f)
 }
 // Same-directory no-replace publication for a fresh private record.
@@ -109,9 +112,12 @@ fn read_bytes(f:&mut File)->Result<Vec<u8>>{
 // by ordinary file operations. The private installer ACL is still mandatory;
 // this is NOT a sandbox for adversarial same-user processes.
 pub(super) fn directory_chain(path:&Path)->Result<(Vec<File>,u32)>{
-    directory_chain_inner(path,true)
+    directory_chain_inner(path,verify_private_root)
 }
-fn directory_chain_inner(path:&Path,private_root:bool)->Result<(Vec<File>,u32)>{
+fn verify_private_root(f:&File)->Result<()>{verify_private_acl(f,true)}
+/// The folder of the installed programs (windows_acl::verify_package_acl).
+pub(super) fn package_chain(path:&Path)->Result<(Vec<File>,u32)>{directory_chain_inner(path,verify_package_acl)}
+fn directory_chain_inner(path:&Path,verify:fn(&File)->Result<()>)->Result<(Vec<File>,u32)>{
     if !path.is_absolute(){return Err(StoreError::UntrustedDirectory);}
     let mut components=path.components();
     if !matches!(components.next(),Some(Component::Prefix(p))
@@ -133,7 +139,7 @@ fn directory_chain_inner(path:&Path,private_root:bool)->Result<(Vec<File>,u32)>{
         volume=Some(info.volume);handles.push(f);
     }
     let dir=handles.last().ok_or(StoreError::UntrustedDirectory)?;
-    if private_root{verify_private_acl(dir,true)?;}
+    verify(dir)?;
     let mut fs_name=[0u16;32];let mut flags=0;
     if unsafe{GetVolumeInformationByHandleW(dir.as_raw_handle(),std::ptr::null_mut(),0,
         std::ptr::null_mut(),std::ptr::null_mut(),&mut flags,fs_name.as_mut_ptr(),fs_name.len() as u32)}==0||
@@ -147,12 +153,13 @@ fn directory_chain_inner(path:&Path,private_root:bool)->Result<(Vec<File>,u32)>{
  // case variations and alternate short names cannot hide overlap).
 pub(super) fn distinct_private_roots(paths:&[&Path])->Result<Vec<Vec<File>>>{
     if paths.len()!=4{return Err(StoreError::UntrustedDirectory);}
-    distinct_private_chains(paths)
+    distinct_chains(paths,true)
 }
-fn distinct_private_chains(paths:&[&Path])->Result<Vec<Vec<File>>>{
+// `package`: the last path is the folder of the installed programs.
+fn distinct_chains(paths:&[&Path],package:bool)->Result<Vec<Vec<File>>>{
     let mut chains=Vec::new();let mut ids=Vec::new();
-    for path in paths{
-        let (chain,_)=directory_chain(path)?;
+    for (n,path) in paths.iter().enumerate(){
+        let (chain,_)=if package&&n+1==paths.len(){package_chain(path)?}else{directory_chain(path)?};
         let mut current=Vec::new();
         for f in &chain{
             let i=inspect(f,true,None)?;
@@ -180,7 +187,7 @@ pub struct PinnedQualification{
 // `count` reads the number of raw reports named by the record; the record
 // itself is judged later by the caller, which re-derives it from these bytes.
 pub(super) fn pin_qualification(qualification:&Path,count:impl Fn(&[u8])->Option<usize>)->Result<PinnedQualification>{
-    let chains=distinct_private_chains(&[qualification])?;
+    let chains=distinct_chains(&[qualification],false)?;
     let volume=inspect(chains[0].last().ok_or(StoreError::UntrustedDirectory)?,true,None)?.volume;
     let mut pins=Vec::new();
     let mut read=|path:&Path,max:u64|->Result<Vec<u8>>{

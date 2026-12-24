@@ -409,6 +409,17 @@ mod native{
             },mark,owner);
         Ok(Turn::Ran(result))
     }
+    /// How long one look at the Hub may step over old calls: its status counts for 20 seconds (`recover_native_read_with_node`), and
+    /// what is not done by then is gone on with under a new one.
+    const CATCH_UP_MS:u64=10_000;
+    pub(crate) enum Opened{
+        /// The line, the head of the messages, the end of the consent.
+        Line(crate::windows_https::HintStream,u64,u64),
+        /// Old calls are left: at once again.
+        More,
+        /// The Hub opens no line now.
+        NotNow,
+    }
     /// Open the socket inside the existing sealed receipt callback and read
     /// the cursor head AFTER upgrade. Only the handle and numeric head escape;
     /// no bearer is returned to the host. Every later turn revalidates authority.
@@ -417,7 +428,7 @@ mod native{
         cursor:&mut aegis_node_core::device::windows_runtime::EventCursor,
         stored:&node_qualification::Stored,source:&mut S,clock:T,
         signals:&crate::windows_stream_signal::Signals,session_deadline:u64,
-        mut stop_clear:impl FnMut()->bool)->Result<Option<(crate::windows_https::HintStream,u64,u64)>,EnrollError>
+        mut stop_clear:impl FnMut()->bool)->Result<Opened,EnrollError>
     where T:Fn()->u64+Copy,S:crate::device_authority::DeviceConsentSource{
         if receipt_dir==key_dir||!stop_clear(){return Err(EnrollError::Invalid);}
         let fence=crate::windows_https::RequestFence::new(signals,session_deadline.saturating_sub(clock()))
@@ -436,7 +447,7 @@ mod native{
                 if expiry<=now{return Err(EnrollError::Invalid);}
                 let stream=match crate::windows_https::connect_hint_stream(origin_pin(),bearer,signals,expiry.saturating_sub(clock())).map_err(|_|EnrollError::Uncertain)?{
                     crate::windows_https::StreamOpen::Ready(stream)=>stream,
-                    crate::windows_https::StreamOpen::Retry=>return Ok(None),
+                    crate::windows_https::StreamOpen::Retry=>return Ok(Opened::NotNow),
                     crate::windows_https::StreamOpen::End=>return Err(EnrollError::Invalid),
                 };
                 if !stop_clear()||clock()>=expiry{return Err(EnrollError::Invalid);}
@@ -445,14 +456,24 @@ mod native{
                 // Read after the socket is open, so no hint is lost between the
                 // two. Twenty at a time; one alone when twenty are too large.
                 let mut after=cursor.confirmed().ok_or(EnrollError::Uncertain)?;
+                let from=after;let begun=std::time::Instant::now();let over=std::cell::Cell::new(false);
                 loop{
                     let page=|n|crate::windows_https::dispatch_events_fenced(origin_pin(),bearer,after,n,&catchup)
-                        .and_then(|raw|crate::windows_event_turn::skim(&raw,after));
+                        .and_then(|raw|crate::windows_event_turn::skim(&raw,after,|issue|{
+                            if begun.elapsed().as_millis() as u64>=CATCH_UP_MS{over.set(true);return true;}
+                            // Half a second between two: an agent may ask 120 questions a minute, and it has other computers.
+                            // No answer, or a mission that this computer could do: the turn reads it again and decides.
+                            std::thread::sleep(std::time::Duration::from_millis(500));
+                            crate::windows_https::dispatch_exact_issue_fenced(origin_pin(),bearer,issue,&catchup)
+                                .map_or(true,|raw|crate::exact_cpu_contract::parse_exact_cpu_data(&raw,issue).is_ok())
+                        }));
                     let seen=page(20).or_else(|_|page(1)).map_err(|_|EnrollError::Uncertain)?;
                     if !stop_clear()||clock()>=expiry{return Err(EnrollError::Invalid);}
                     if seen.to>after&&!cursor.skip(after,seen.to){return Err(EnrollError::Uncertain);}
                     after=seen.to;
-                    if seen.mission||after==seen.head{return Ok(Some((stream,seen.head,expiry)));}
+                    // Nothing done in the whole slice: the Hub is slow, and the rule for waits comes first.
+                    if over.get(){return Ok(if after>from{Opened::More}else{Opened::NotNow});}
+                    if seen.mission||after==seen.head{return Ok(Opened::Line(stream,seen.head,expiry));}
                 }
             })?;
         Ok(result)
@@ -717,7 +738,7 @@ mod native{
 
 // Internal trusted host entry points; no public remote or CLI signer API.
 #[cfg(windows)]
-pub(crate) use native::{follow_hub,pair_native,recover_native,recover_selected,recover_return,approved_event,report_qualification,open_hint_stream,recover_pending_event,read_permission};
+pub(crate) use native::{follow_hub,pair_native,recover_native,recover_selected,recover_return,approved_event,report_qualification,open_hint_stream,Opened,recover_pending_event,read_permission};
 
 #[cfg(test)]
 mod tests{

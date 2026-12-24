@@ -3,7 +3,7 @@
 //! never a digest read from the same executable or untrusted mission data.
 //! This is not Authenticode, package provenance or a DLL trust verifier.
 use super::snapshot::{Result,StoreError};
-use super::windows_snapshot::{directory_chain,pin_read_only_file};
+use super::windows_snapshot::{package_chain,pin_installed_file};
 use std::{ffi::c_void,fs::File,io::Read,path::{Path,PathBuf},ptr};
 
 const MAX_IMAGE:u64=64*1024*1024;
@@ -41,9 +41,9 @@ impl PinnedFixedImage{
     // package directory, never a claim-supplied path. No PATH search.
     pub(crate) fn open(dir:&Path,release_sha256:[u8;32])->Result<Self>{
         if release_sha256==[0;32]{return Err(StoreError::Corrupt);}
-        let (dirs,volume)=directory_chain(dir)?;
+        let (dirs,volume)=package_chain(dir)?;
         let path=dir.join("aegis-node-cpu-worker.exe");
-        let mut file=pin_read_only_file(&path,volume)?;
+        let mut file=pin_installed_file(&path,volume)?;
         let len=file.metadata()?.len();
         if !(1..=MAX_IMAGE).contains(&len){return Err(StoreError::Corrupt);}
         let mut bytes=Vec::new();
@@ -70,7 +70,7 @@ mod tests{
         let path=dir.join("aegis-node-cpu-worker.exe");
         // The production verifier must remain strict; stage this fixture
         // with the same explicit-owner create-new primitive.
-        let (_dirs,volume)=directory_chain(&dir).unwrap();
+        let (_dirs,volume)=package_chain(&dir).unwrap();
         {
             use std::io::Write;
             let mut f=super::super::windows_snapshot::file(&path,true,true,volume).unwrap();

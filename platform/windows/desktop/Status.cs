@@ -9,13 +9,12 @@ sealed class ResultLine {
     public string Code, Owner, Agent, Handle;
 }
 
-enum MainAction { None, Install, Connect, Start, Stop }
+enum MainAction { None, Connect, Start, Stop }
 
 sealed class ShellView {
     // Code: for AEGIS support only, shown small and only when something needs help; never part of the sentence.
     public string Sentence, Tooltip, Code = "";
     public MainAction Main;
-    public bool ConnectAgain;
 }
 
 // One parsed line of the frozen run contract (WINDOWS_RUN_CONTRACT_V1).
@@ -135,7 +134,7 @@ static class HostOutput {
 }
 
 static class Shell {
-    public const string NotInstalled = "not_installed", Ready = "ready_to_connect", WaitingBrowser = "waiting_browser",
+    public const string NotInstalled = "not_installed", Updating = "updating", Removing = "removing", CannotStart = "cannot_start", WaitingBrowser = "waiting_browser",
         Finishing = "finishing", Connected = "connected", Stopped = "stopped", Cancelled = "cancelled",
         NotConnected = "not_connected", SetupIncomplete = "setup_incomplete", AlreadyConnected = "already_connected",
         ClockWrong = "clock_wrong", Uncertain = "uncertain", InstallationUnverified = "installation_unverified", HostMissing = "host_missing",
@@ -143,9 +142,17 @@ static class Shell {
         CleanupPending = "cleanup_pending", ExitWait = "exit_wait", ConsentRefused = "consent_refused";
 
     public const string
-        RemoveFresh = "Remove AEGIS Node from this PC? The app you downloaded stays where it is.",
-        RemoveConnected = "Remove AEGIS Node from this PC, with its key and its records? This PC is then no longer connected, and a job whose result was not sent yet is lost. This cannot be undone.",
-        RemovedConnected = "AEGIS Node was removed from this PC. One step is left that only you can do: remove this PC on AEGIS Hub too (Command Center, Overview, Node resource capacity).";
+        RemoveFresh = "Remove AEGIS Node from this PC?",
+        GoesOnBeside = "AEGIS goes on beside the clock, and again after every restart of this PC. Stop ends it.",
+        Updated = "AEGIS Node was updated to {0}.",
+        TriesAgain = "AEGIS tries again by itself. Stop ends that.",
+        StartsNoMore = "You switched AEGIS Node off in the startup apps of Windows, so after a restart it begins only when you open it.",
+        NoRoom = "This PC has less than 100 MB of free disk space, so no new version can come. It comes by itself when there is room.",
+        InUseStopped = "AEGIS stopped this version. A repaired one comes by itself.",
+        RemoveConnected = "Remove AEGIS Node from this PC, with its key and its records? This PC is then no longer connected, and a job whose result was not sent yet is lost. This cannot be undone.\n\n" +
+            "One step stays that only you can do: remove this PC on AEGIS Hub too (Command Center, Overview, Node resource capacity).",
+        RemoveLater = "AEGIS Node could not be removed yet: a part of it still runs or is held by another program. Nothing was changed. Wait a minute, then press Remove again.",
+        ProgramsStay = "The connection of this PC is gone. Its programs could not be removed: do that in Windows, Settings, Apps, AEGIS Node.";
 
     // Every connect/local shell code.
     public static readonly string[] Codes = {
@@ -174,75 +181,77 @@ static class Shell {
     sealed class Entry {
         public readonly string Sentence, Label;
         public readonly MainAction Main;
-        public readonly bool Again, Coded;
-        public Entry(string sentence, string label, MainAction main, bool again, bool coded) {
-            Sentence = sentence; Label = label; Main = main; Again = again; Coded = coded;
+        public readonly bool Coded;
+        public Entry(string sentence, string label, MainAction main, bool coded) {
+            Sentence = sentence; Label = label; Main = main; Coded = coded;
         }
     }
 
     static readonly Dictionary<string, Entry> table = new Dictionary<string, Entry> {
-        {NotInstalled, new Entry("Install AEGIS Node to connect this PC to AEGIS Hub. Nothing is shared until you agree.", "Not installed", MainAction.Install, false, false)},
-        {Ready, new Entry("Ready to connect. Press Connect, then choose your agent on AEGIS Hub in your browser.", "Ready to connect", MainAction.Connect, false, false)},
-        {WaitingBrowser, new Entry("Waiting for your browser. Choose your agent on AEGIS Hub, then come back to this window.", "Waiting for browser", MainAction.Stop, false, false)},
-        {Finishing, new Entry("Finishing the connection. Keep this PC on; this takes a moment.", "Finishing", MainAction.None, false, false)},
-        {Connected, new Entry("Connected to AEGIS Hub. Press Start to let AEGIS run small jobs on this PC.", "Connected", MainAction.Start, false, false)},
-        {Stopped, new Entry("Paused. AEGIS is not using this PC now. Press Start to let it work again.", "Paused", MainAction.Start, false, false)},
-        {Cancelled, new Entry("Connection cancelled. Nothing was connected. Press Connect again to try once more.", "Cancelled", MainAction.Connect, true, false)},
-        {NotConnected, new Entry("Could not connect to AEGIS Hub. Check the internet connection, then try again.", "Not connected", MainAction.Connect, true, true)},
-        {ClockWrong, new Entry("This PC's clock is more than two minutes wrong. Turn on Set time automatically in Windows, then AEGIS can go on.", "Clock is wrong", MainAction.Connect, true, true)},
-        {SetupIncomplete, new Entry("Setup did not finish, so nothing is connected. Ask AEGIS for help; your data was kept.", "Setup incomplete", MainAction.None, false, true)},
-        {AlreadyConnected, new Entry("This PC is already connected to AEGIS Hub. Nothing was changed.", "Already connected", MainAction.None, false, true)},
-        {Uncertain, new Entry("The result is not certain. Nothing new was started. Ask AEGIS for help before you try again.", "Result not certain", MainAction.None, false, true)},
-        {InstallationUnverified, new Entry("The installed files could not be checked, so nothing was started. Remove AEGIS Node and install it again.", "Needs reinstall", MainAction.None, false, true)},
-        {HostMissing, new Entry("A required part of AEGIS Node is missing. Remove AEGIS Node and install it again.", "Needs reinstall", MainAction.None, false, true)},
-        {HostCrashed, new Entry("The process stopped without an answer. Nothing new was confirmed. Ask AEGIS for help before you try again.", "Connection stopped", MainAction.None, false, true)},
-        {Timeout, new Entry("The connection took too long and was stopped. Ask AEGIS for help before you try again.", "Timed out", MainAction.None, false, true)},
-        {AlreadyOpen, new Entry("AEGIS Node is already open. Use its icon in the notification area.", "Already open", MainAction.None, false, true)},
-        {SaveFailed, new Entry("Connected, but this window could not save the connection details. Ask AEGIS for help.", "Save failed", MainAction.None, false, true)},
-        {CleanupPending, new Entry("A previous step did not finish. Press Remove to clean it up; nothing else is changed.", "Cleanup pending", MainAction.None, false, false)},
-        {ExitWait, new Entry("Still finishing the connection. Try Exit again in a moment.", "Finishing", MainAction.None, false, false)},
+        {NotInstalled, new Entry("Let this PC do small jobs for AEGIS while you do not need it.", "Not connected", MainAction.Connect, false)},
+        {Updating, new Entry("A new version is put in place. This takes some seconds; nothing is needed from you.", "Updating", MainAction.None, false)},
+        {Removing, new Entry("Windows takes AEGIS Node away now. This window closes by itself.", "Removing", MainAction.None, false)},
+        {CannotStart, new Entry("AEGIS Node cannot start on this PC. Remove it in Windows, Settings, Apps, and get a new one from AEGIS Hub.", "Cannot start", MainAction.None, true)},
+        {WaitingBrowser, new Entry("Waiting for your browser. Choose your agent on AEGIS Hub and press Allow there.", "Waiting for browser", MainAction.Stop, false)},
+        {Finishing, new Entry("Finishing the connection. Keep this PC on; this takes a moment.", "Finishing", MainAction.None, false)},
+        {Connected, new Entry("Connected to AEGIS Hub. Press Start to let AEGIS run small jobs on this PC.", "Connected", MainAction.Start, false)},
+        {Stopped, new Entry("Paused. AEGIS is not using this PC now. Press Start to let it work again.", "Paused", MainAction.Start, false)},
+        {Cancelled, new Entry("Cancelled. Nothing was connected, and nothing stays on this PC.", "Cancelled", MainAction.Connect, false)},
+        {NotConnected, new Entry("Could not connect to AEGIS Hub, and nothing stays on this PC. Check the internet connection, then try again.", "Not connected", MainAction.Connect, true)},
+        {ClockWrong, new Entry("This PC's clock is more than two minutes wrong. Turn on Set time automatically in Windows, then AEGIS can go on.", "Clock is wrong", MainAction.Connect, true)},
+        {SetupIncomplete, new Entry("Setup did not finish, so nothing is connected. Ask AEGIS for help; your data was kept.", "Setup incomplete", MainAction.None, true)},
+        {AlreadyConnected, new Entry("This PC is already connected to AEGIS Hub. Nothing was changed.", "Already connected", MainAction.None, true)},
+        {Uncertain, new Entry("The result is not certain. Nothing new was started. Ask AEGIS for help before you try again.", "Result not certain", MainAction.None, true)},
+        {InstallationUnverified, new Entry("The installed files could not be checked, so nothing was started. Install AEGIS Node again over this one; your connection stays.", "Needs reinstall", MainAction.None, true)},
+        {HostMissing, new Entry("A required part of AEGIS Node is missing. Install AEGIS Node again over this one; your connection stays.", "Needs reinstall", MainAction.None, true)},
+        {HostCrashed, new Entry("The process stopped without an answer. Nothing new was confirmed. Ask AEGIS for help before you try again.", "Connection stopped", MainAction.None, true)},
+        {Timeout, new Entry("Nobody answered in the browser, so it was stopped. Nothing was connected, and nothing stays on this PC.", "Timed out", MainAction.Connect, true)},
+        {AlreadyOpen, new Entry("AEGIS Node is busy with a start or a removal. Open it again in a moment.", "Already open", MainAction.None, true)},
+        {SaveFailed, new Entry("Connected, but this window could not save the connection details. Ask AEGIS for help.", "Save failed", MainAction.None, true)},
+        {CleanupPending, new Entry("An earlier removal could not be finished. Restart this PC, then open AEGIS Node again.", "Cleanup pending", MainAction.None, true)},
+        {ExitWait, new Entry("Something is still finishing. Try again in a moment.", "Finishing", MainAction.None, false)},
 
         // Run states (WINDOWS_RUN_CONTRACT_V1).
-        {"measuring", new Entry("Measuring this PC so AEGIS knows what is safe for it (step {0} of 5).", "Measuring", MainAction.Stop, false, false)},
-        {"ready", new Entry("Connected and ready. AEGIS will take a small job when this PC is free.", "Ready", MainAction.Stop, false, false)},
-        {"working", new Entry("AEGIS is running a small job on this PC. Stop always works.", "Working", MainAction.Stop, false, false)},
-        {"gave_way", new Entry("You are using this PC, so AEGIS waits. It goes on by itself.", "Waiting for you", MainAction.Stop, false, false)},
-        {"not_accepting", new Entry("Connected, but AEGIS cannot take a job right now.", "Not accepting", MainAction.Stop, false, true)},
+        {"measuring", new Entry("Measuring this PC so AEGIS knows what is safe for it (step {0} of 5).", "Measuring", MainAction.Stop, false)},
+        {"ready", new Entry("Connected and ready. AEGIS will take a small job when this PC is free.", "Ready", MainAction.Stop, false)},
+        {"working", new Entry("AEGIS is running a small job on this PC. Stop always works.", "Working", MainAction.Stop, false)},
+        {"gave_way", new Entry("You are using this PC, so AEGIS waits. It goes on by itself.", "Waiting for you", MainAction.Stop, false)},
+        {"not_accepting", new Entry("Connected, but AEGIS cannot take a job right now.", "Not accepting", MainAction.Stop, true)},
 
         // Run codes: Blocked::code, measure codes, retry codes and RESULT codes.
-        {"not_measured", new Entry("This PC has not been checked yet. Press Stop, then Start, and AEGIS checks it again.", "Not checked", MainAction.Start, false, true)},
-        {"qualification_expired", new Entry("The check of this PC is too old. Press Stop, then Start, and AEGIS checks it again.", "Check expired", MainAction.Start, false, true)},
-        {"qualification_failed", new Entry("This PC did not pass its check. AEGIS cannot run jobs on it now.", "Check failed", MainAction.Start, false, true)},
-        {"qualification_failed_stop_too_slow", new Entry("This PC could not stop a test job fast enough, so AEGIS cannot run jobs here.", "Stop too slow", MainAction.Start, false, true)},
-        {"qualification_failed_limit_not_enforced", new Entry("A test job used more than its limit, so AEGIS cannot run jobs on this PC.", "Limit not held", MainAction.Start, false, true)},
-        {"qualification_failed_foreground_impact", new Entry("A test job slowed this PC too much, so AEGIS cannot run jobs here.", "Slows this PC", MainAction.Start, false, true)},
-        {"qualification_failed_yield_too_slow", new Entry("A test job did not give way fast enough, so AEGIS cannot run jobs here.", "Gives way slowly", MainAction.Start, false, true)},
-        {"qualification_measurement_failed", new Entry("The check of this PC could not finish. Press Stop, then Start, and AEGIS checks it again.", "Check unfinished", MainAction.Start, false, true)},
-        {"no_permission", new Entry("AEGIS Hub has not allowed this build to run jobs yet. Ask AEGIS for help.", "No permission", MainAction.Start, false, true)},
-        {"hub_refused", new Entry("AEGIS Hub refused this PC for jobs. Ask AEGIS for help.", "Hub refused", MainAction.Start, false, true)},
-        {"hub_build_unknown", new Entry("AEGIS Hub does not know this build yet. Ask AEGIS for help.", "Build unknown", MainAction.Start, false, true)},
-        {"hub_build_stopped", new Entry("AEGIS Hub has stopped jobs for this build. Ask AEGIS for help.", "Build stopped", MainAction.Start, false, true)},
-        {"hub_platform_mismatch", new Entry("AEGIS Hub does not allow this build for Windows. Ask AEGIS for help.", "Wrong platform", MainAction.Start, false, true)},
-        {"hub_qualification_missing", new Entry("AEGIS Hub has no check of this PC yet. Press Stop, then Start, to send it.", "Check missing", MainAction.Start, false, true)},
-        {"hub_qualification_failed", new Entry("AEGIS Hub says this PC did not pass its check. Ask AEGIS for help.", "Hub: check failed", MainAction.Start, false, true)},
-        {"hub_qualification_expired", new Entry("AEGIS Hub says this PC's check is too old. Press Stop, then Start, and AEGIS checks it again.", "Hub: check old", MainAction.Start, false, true)},
-        {"hub_device_removed", new Entry("AEGIS Hub does not know this PC any more: it was removed or replaced there. Press Stop, then Remove, and install it again.", "Removed on the Hub", MainAction.Start, false, true)},
-        {"hub_owner_stop", new Entry("Your agent is stopped on AEGIS Hub. Let it work again there, and AEGIS goes on here by itself.", "Stopped by you", MainAction.Start, false, true)},
-        {"hub_owner_paused", new Entry("Your agent is paused on AEGIS Hub. End the pause there, and AEGIS goes on here by itself.", "Paused", MainAction.Start, false, true)},
-        {"unit_below_measured_minimum", new Entry("The job is too small for this PC's safe limit. AEGIS waits for a larger job.", "Job too small", MainAction.Start, false, true)},
-        {"computer_too_busy_to_measure", new Entry("This PC is busy right now. AEGIS measures it later by itself.", "PC busy", MainAction.Start, false, true)},
-        {"package_not_its_manifest", new Entry("The program files do not match this build. Ask AEGIS for help.", "Files changed", MainAction.Start, false, true)},
-        {"qualification_dir_unverified", new Entry("The private check folder cannot be used. Ask AEGIS for help.", "Check folder", MainAction.Start, false, true)},
-        {"measurement_failed", new Entry("Checking this PC did not work. Press Stop, then Start, and AEGIS checks it again.", "Check failed", MainAction.Start, false, true)},
-        {"measurement_not_accepted", new Entry("The check of this PC could not be used. Press Stop, then Start, and AEGIS checks it again.", "Check unreadable", MainAction.Start, false, true)},
-        {"measure_inside_job_refused", new Entry("The check cannot run inside another job. Ask AEGIS for help.", "Check blocked", MainAction.Start, false, true)},
-        {"measured_pass", new Entry("This PC passed its check and can take small jobs safely.", "Check passed", MainAction.Start, false, true)},
-        {"hub_report_refused", new Entry("AEGIS Hub did not take this computer's report. AEGIS asks again by itself.", "Report not taken", MainAction.Start, false, true)},
-        {"hub_unreachable", new Entry("Cannot reach AEGIS Hub right now. AEGIS asks again by itself.", "Hub unreachable", MainAction.Start, false, true)},
-        {"allowance_used", new Entry("AEGIS has used its share of this PC for today. It goes on by itself at {0}.", "Used for today", MainAction.Start, false, true)},
-        {"recovery_required", new Entry("AEGIS has to finish its last job before it takes another. Ask AEGIS for help if this stays.", "Last job unfinished", MainAction.Start, false, true)},
-        {"on_battery", new Entry("This PC is on battery. AEGIS waits until it is plugged in.", "On battery", MainAction.Start, false, true)},
-        {"consent_refused", new Entry("You did not agree, so AEGIS did not start. Press Start if you agree.", "Not agreed", MainAction.Start, false, true)},
+        {"not_measured", new Entry("This PC has not been checked yet. Press Stop, then Start, and AEGIS checks it again.", "Not checked", MainAction.Start, true)},
+        {"qualification_expired", new Entry("The check of this PC is too old. Press Stop, then Start, and AEGIS checks it again.", "Check expired", MainAction.Start, true)},
+        {"qualification_failed", new Entry("This PC did not pass its check. AEGIS cannot run jobs on it now.", "Check failed", MainAction.Start, true)},
+        {"qualification_failed_stop_too_slow", new Entry("This PC could not stop a test job fast enough, so AEGIS cannot run jobs here.", "Stop too slow", MainAction.Start, true)},
+        {"qualification_failed_limit_not_enforced", new Entry("A test job used more than its limit, so AEGIS cannot run jobs on this PC.", "Limit not held", MainAction.Start, true)},
+        {"qualification_failed_foreground_impact", new Entry("A test job slowed this PC too much, so AEGIS cannot run jobs here.", "Slows this PC", MainAction.Start, true)},
+        {"qualification_failed_yield_too_slow", new Entry("A test job did not give way fast enough, so AEGIS cannot run jobs here.", "Gives way slowly", MainAction.Start, true)},
+        {"qualification_measurement_failed", new Entry("The check of this PC could not finish. Press Stop, then Start, and AEGIS checks it again.", "Check unfinished", MainAction.Start, true)},
+        {"no_permission", new Entry("AEGIS Hub has not allowed this build to run jobs yet. Ask AEGIS for help.", "No permission", MainAction.Start, true)},
+        {"hub_refused", new Entry("AEGIS Hub refused this PC for jobs. Ask AEGIS for help.", "Hub refused", MainAction.Start, true)},
+        {"hub_build_unknown", new Entry("AEGIS Hub does not know this build yet. Ask AEGIS for help.", "Build unknown", MainAction.Start, true)},
+        {"hub_build_stopped", new Entry("AEGIS Hub has stopped jobs for this build. Ask AEGIS for help.", "Build stopped", MainAction.Start, true)},
+        {"hub_platform_mismatch", new Entry("AEGIS Hub does not allow this build for Windows. Ask AEGIS for help.", "Wrong platform", MainAction.Start, true)},
+        {"hub_qualification_missing", new Entry("AEGIS Hub has no check of this PC yet. Press Stop, then Start, to send it.", "Check missing", MainAction.Start, true)},
+        {"hub_qualification_failed", new Entry("AEGIS Hub says this PC did not pass its check. Ask AEGIS for help.", "Hub: check failed", MainAction.Start, true)},
+        {"hub_qualification_expired", new Entry("AEGIS Hub says this PC's check is too old. Press Stop, then Start, and AEGIS checks it again.", "Hub: check old", MainAction.Start, true)},
+        {"hub_device_removed", new Entry("AEGIS Hub does not know this PC any more: it was removed or replaced there. Press Remove, then connect this PC again.", "Removed on the Hub", MainAction.Start, true)},
+        {"hub_owner_stop", new Entry("Your agent is stopped on AEGIS Hub. Let it work again there, and AEGIS goes on here by itself.", "Stopped by you", MainAction.Start, true)},
+        {"hub_owner_paused", new Entry("Your agent is paused on AEGIS Hub. End the pause there, and AEGIS goes on here by itself.", "Paused", MainAction.Start, true)},
+        {"unit_below_measured_minimum", new Entry("The job is too small for this PC's safe limit. AEGIS waits for a larger job.", "Job too small", MainAction.Start, true)},
+        {"computer_too_busy_to_measure", new Entry("This PC is busy right now. AEGIS measures it later by itself.", "PC busy", MainAction.Start, true)},
+        {"package_not_its_manifest", new Entry("The program files do not match this build. Ask AEGIS for help.", "Files changed", MainAction.Start, true)},
+        {"qualification_dir_unverified", new Entry("The private check folder cannot be used. Ask AEGIS for help.", "Check folder", MainAction.Start, true)},
+        {"measurement_failed", new Entry("Checking this PC did not work. Press Stop, then Start, and AEGIS checks it again.", "Check failed", MainAction.Start, true)},
+        {"measurement_not_accepted", new Entry("The check of this PC could not be used. Press Stop, then Start, and AEGIS checks it again.", "Check unreadable", MainAction.Start, true)},
+        {"measure_inside_job_refused", new Entry("The check cannot run inside another job. Ask AEGIS for help.", "Check blocked", MainAction.Start, true)},
+        {"measured_pass", new Entry("This PC passed its check and can take small jobs safely.", "Check passed", MainAction.Start, true)},
+        {"hub_report_refused", new Entry("AEGIS Hub did not take this computer's report. AEGIS asks again by itself.", "Report not taken", MainAction.Start, true)},
+        {"hub_unreachable", new Entry("Cannot reach AEGIS Hub right now. AEGIS asks again by itself.", "Hub unreachable", MainAction.Start, true)},
+        {"allowance_used", new Entry("AEGIS has used its share of this PC for today. It goes on by itself at {0}.", "Used for today", MainAction.Start, true)},
+        {"recovery_required", new Entry("AEGIS has to finish its last job before it takes another. Ask AEGIS for help if this stays.", "Last job unfinished", MainAction.Start, true)},
+        {"on_battery", new Entry("This PC is on battery. AEGIS waits until it is plugged in.", "On battery", MainAction.Start, true)},
+        {"consent_refused", new Entry("You did not agree, so AEGIS did not start. Press Start if you agree.", "Not agreed", MainAction.Start, true)},
     };
 
     // A key that is not in the table is shown as an uncertain result.
@@ -264,7 +273,6 @@ static class Shell {
             Code = e.Coded ? key : "",
             Tooltip = Clip("AEGIS Node: " + label),
             Main = e.Main,
-            ConnectAgain = e.Again,
         };
     }
 
@@ -304,33 +312,19 @@ static class Allowance {
     // 64 MiB, the fixed worker's existing memory pin.
     public const long MemoryBytes = 67108864L;
     public const int MaxLeases = 1;
-    public const int DaysValid = 30;
+    // The person's yes has no end by a date: it holds until Stop or Remove (Founder 3544). The host's words want a number: the last one they know.
+    public const long NoEndMs = 9007199254740991L;
 
-    public static DateTime EndsUtc(DateTime nowUtc) { return nowUtc.AddDays(DaysValid); }
-
-    public static long ExpiresMs(DateTime nowUtc) {
-        return (long)(EndsUtc(nowUtc) - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
-    }
-
-    public static string Summary(DateTime endsUtc) {
-        return string.Format(CultureInfo.InvariantCulture,
-            "Agreement: up to {0} minutes of CPU time each day, until {1}.", CpuUs / 60000000L,
-            endsUtc.ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-    }
+    static string Share { get { return string.Format(CultureInfo.InvariantCulture, "up to {0} minutes of processor time a day", CpuUs / 60000000L); } }
+    // The whole agreement, read above the one button before it is pressed.
+    public static string Words { get {
+        return "You agree to: " + Share + ", until you press Stop or Remove. AEGIS gives way as soon as you use this PC, begins again after a restart, and gets new versions by itself.\n" +
+            "The press opens your browser, where you choose your agent. At the same moment AEGIS begins to measure this PC; for about three minutes that uses the processor.";
+    } }
+    public static string Holds { get { return "Your agreement: " + Share + ", until you press Stop or Remove."; } }
     // The day of the agreement is the UTC day; a person reads when it begins by the clock on this PC.
     public static string NextDay(DateTime nowUtc) {
         return nowUtc.Date.AddDays(1).ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture);
-    }
-
-    public static string Consent(DateTime endsUtc) {
-        return "Connect this PC to AEGIS Hub?\n\n" + Summary(endsUtc) +
-            "\nNothing runs until you press Start and agree.";
-    }
-
-    // Shown once before the run host starts.
-    public static string RunConsent(DateTime endsUtc) {
-        return "Let AEGIS run small jobs on this PC?\n\n" + Summary(endsUtc) +
-            "\nThis PC gives way as soon as you need it.\nStop always works.";
     }
 }
 
@@ -350,9 +344,11 @@ static class Timing {
 // identifiers. Never a credential.
 static class ShellRecord {
     public const string Started = "pair_started_at", Connected = "pair_connected_at", Duration = "pair_duration_s",
-        Owner = "owner", Agent = "agent", Handle = "handle", Slot = "device_slot";
+        Owner = "owner", Agent = "agent", Handle = "handle", Slot = "device_slot",
+        // When the person agreed; the build that worked here last; "yes" while the person lets it work; "yes" once the person was told where it goes.
+        Agreed = "agreed_at", Build = "build", Working = "working", Told = "told_beside_clock";
     const string TimeFormat = "yyyy-MM-ddTHH:mm:ssZ";
-    static readonly string[] keys = { Slot, Started, Connected, Duration, Owner, Agent, Handle };
+    static readonly string[] keys = { Slot, Started, Agreed, Build, Connected, Duration, Owner, Agent, Handle, Working, Told };
 
     // This PC's own device slot: 32 random bytes drawn once at Install, as 64
     // lower-case hex. An identifier, not a key; it never comes from the build.
@@ -404,6 +400,9 @@ static class ShellRecord {
         DateTime t;
         if (!map.ContainsKey(Slot) || !ValidSlot(map[Slot])) return null;
         if (!map.ContainsKey(Started) || !TryTime(map[Started], out t)) return null;
+        if (!map.ContainsKey(Agreed) || !TryTime(map[Agreed], out t)) return null;
+        if (map.ContainsKey(Build) && !UpdateAnswer.Hash(map[Build])) return null;
+        foreach (string yes in new[] { Working, Told }) if (map.ContainsKey(yes) && map[yes] != "yes") return null;
         bool anyConnected = map.ContainsKey(Connected) || map.ContainsKey(Owner) || map.ContainsKey(Agent) || map.ContainsKey(Duration);
         if (anyConnected && (!IsConnected(map) || !map.ContainsKey(Connected) || !TryTime(map[Connected], out t))) return null;
         return map;
@@ -416,10 +415,13 @@ static class ShellRecord {
 }
 
 static class OwnFiles {
-    // Every name that the host writes below the installation (windows_credential.rs, windows_owner_consent.rs,
-    // windows_snapshot.rs, return_journal.rs). Remove takes these and nothing else. A record name is at most 256 letters there, then .next.
+    // Every name in the app's folder: what the app itself puts there (Node.cs), and below key, receipt and ledger what the host
+    // writes (windows_credential.rs, windows_owner_consent.rs, windows_snapshot.rs, return_journal.rs), below qualification
+    // windows_qualification.rs. Remove takes these and nothing else. A record name is at most 256 letters there, then .next.
     static readonly System.Text.RegularExpressions.Regex names = new System.Text.RegularExpressions.Regex(
-        @"\A(?:(?:key|receipt)\\enrollment\.(?:intent|sealed|next)" +
+        @"\A(?:key|receipt|ledger|qualification|get|get\\(?:node\.msi|change\.log|again\.exe)|(?:aegis-shell\.txt|update\.json)(?:\.new)?" +
+        @"|qualification\\(?:record|report-[0-9]{1,2})\.json(?:\.new)?" +
+        @"|(?:key|receipt)\\enrollment\.(?:intent|sealed|next)" +
         @"|receipt\\owner-consent-v1(?:\\(?:control\.lock|installation\.identity|generation-[0-9]{20}(?:\\(?:enrollment\.(?:intent|sealed|next)|owner\.stop))?))?" +
         @"|ledger\\(?:(?:device|event)\.(?:lock|state|next)|cpu-window-[0-9]+-[0-9]+\.state(?:\.next)?|return-[A-Za-z0-9_.-]{1,254}))\z",
         System.Text.RegularExpressions.RegexOptions.CultureInvariant);

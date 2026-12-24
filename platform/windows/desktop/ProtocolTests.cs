@@ -63,26 +63,27 @@ static class ProtocolTests {
             Check(v.Tooltip.Length < 64, "run tray length " + keyName);
             Check(seenSentences.Add(v.Sentence), "own sentence " + keyName);
         }
-        foreach (string local in new[] {Shell.NotInstalled, Shell.Ready, Shell.CleanupPending, Shell.ExitWait}) {
+        foreach (string local in new[] {Shell.NotInstalled, Shell.Updating, Shell.Removing, Shell.ExitWait}) {
             ShellView v = Shell.Describe(local, "");
             Check(v.Sentence.Length < 160 && v.Tooltip.Length < 64, "local sentence bounds " + local);
             Check(v.Code == "", "local state has no code " + local);
         }
 
-        // Connect again is offered only where nothing was exchanged.
-        var again = new List<string>();
+        // The one button is offered where nothing is on this PC, and nowhere else.
+        var press = new List<string>();
         foreach (string code in Shell.Codes)
-            if (Shell.Describe(code, "").ConnectAgain) again.Add(code);
-        Check(again.Count == 3 && again.Contains("clock_wrong") && again.Contains("cancelled") && again.Contains("not_connected"), "connect again codes");
-        Check(Shell.Describe(Shell.Ready, "").Main == MainAction.Connect, "ready offers Connect");
+            if (Shell.Describe(code, "").Main == MainAction.Connect) press.Add(code);
+        Check(press.Count == 4 && press.Contains("clock_wrong") && press.Contains("cancelled") && press.Contains("not_connected") && press.Contains("timeout"), "connect codes");
+        foreach (string code in new[] {"cancelled", "not_connected", "timeout"}) Check(Shell.Describe(code, "").Sentence.Contains("nothing stays on this PC"), "says that nothing stays: " + code);
 
         // The main button per state.
-        Check(Shell.Describe(Shell.NotInstalled, "").Main == MainAction.Install, "not installed offers Install");
+        Check(Shell.Describe(Shell.NotInstalled, "").Main == MainAction.Connect, "the first page offers Connect");
+        Check(Shell.Describe(Shell.Updating, "").Main == MainAction.None, "nothing to press while a version changes");
+        Check(Shell.Describe(Shell.Removing, "").Main == MainAction.None, "nothing to press while Windows takes it away");
         Check(Shell.Describe(Shell.WaitingBrowser, "").Main == MainAction.Stop, "waiting offers Stop");
         Check(Shell.Describe(Shell.Finishing, "").Main == MainAction.None, "finishing has no Stop");
         Check(Shell.Describe(Shell.Connected, "").Main == MainAction.Start, "connected offers Start");
         Check(Shell.Describe(Shell.Stopped, "").Main == MainAction.Start, "paused offers Start");
-        Check(Shell.Describe(Shell.Timeout, "").Main == MainAction.None && !Shell.Describe(Shell.Timeout, "").ConnectAgain, "timeout offers no Connect");
         Check(Shell.Describe(Shell.HostMissing, "").Main == MainAction.None, "host missing offers no Connect");
 
         // Unknown keys are shown as an uncertain result, never as success.
@@ -244,17 +245,20 @@ static class ProtocolTests {
                 "ledger\\device.lock", "ledger\\device.state", "ledger\\event.next", "ledger\\cpu-window-1798026803466-1800618768993.state", "ledger\\cpu-window-1-2.state.next",
                 "ledger\\return-lease_3bdededb8ca69c94-1-1.json", "ledger\\return-lease_3bdededb8ca69c94-1-1.json.receipt", "ledger\\return-given-up-ab12" })
             Check(OwnFiles.Is(ours), "the host's own: " + ours);
-        foreach (string other in new[] { null, "", "key", "key\\notes.txt", "key\\enrollment.sealed.bak", "key\\device.state", "receipt\\owner-consent-v2", "receipt\\owner-consent-v1\\generation-1",
+        foreach (string ours in new[] { "key", "receipt", "ledger", "get", "get\\node.msi", "get\\change.log", "get\\again.exe", "aegis-shell.txt", "aegis-shell.txt.new", "update.json", "update.json.new",
+                "qualification", "qualification\\record.json", "qualification\\report-12.json.new" })
+            Check(OwnFiles.Is(ours), "the app's own: " + ours);
+        foreach (string other in new[] { null, "", "photo.jpg", "AEGIS-Node.exe", "get\\x.msi", "get\\again.exe.new", "again.exe", "get\\node.zip", "builds", "versions", "qualification\\x", "qualification\\report-123.json", "key\\notes.txt", "key\\enrollment.sealed.bak", "key\\device.state", "receipt\\owner-consent-v2", "receipt\\owner-consent-v1\\generation-1",
                 "receipt\\owner-consent-v1\\generation-00000000000000000001\\photo.jpg", "receipt\\owner-consent-v1\\generation-00000000000000000001\\enrollment.sealed\\x", "ledger\\return-a\\b",
                 "ledger\\diary.txt", "ledger\\Device.State", "ledger\\device.state\n", "..\\key\\enrollment.sealed" })
             Check(!OwnFiles.Is(other), "not the host's: " + (other ?? "null"));
-        string slot = ShellRecord.NewSlot(), slotLine = "device_slot=" + slot + "\n";
+        string slot = ShellRecord.NewSlot(), slotLine = "device_slot=" + slot + "\nagreed_at=" + ShellRecord.Time(at) + "\n";
         Check(ShellRecord.ValidSlot(slot) && ShellRecord.NewSlot() != slot, "each install draws its own slot");
         foreach (string bad in new[] { null, "", new string('0', 64), new string('1', 63), new string('A', 64), new string('g', 64) })
             Check(!ShellRecord.ValidSlot(bad), "bad slot is refused");
         Check(ShellRecord.Parse("pair_started_at=" + ShellRecord.Time(at) + "\n") == null, "a record without its slot is refused");
         var fields = new Dictionary<string, string> {
-            {ShellRecord.Slot, slot},
+            {ShellRecord.Slot, slot}, {ShellRecord.Agreed, ShellRecord.Time(at)}, {ShellRecord.Build, new string('c', 64)}, {ShellRecord.Working, "yes"},
             {ShellRecord.Started, ShellRecord.Time(at)},
             {ShellRecord.Connected, ShellRecord.Time(at.AddSeconds(95))},
             {ShellRecord.Duration, "95"},
@@ -264,7 +268,11 @@ static class ProtocolTests {
         };
         var back = ShellRecord.Parse(ShellRecord.Format(fields));
         Check(back != null && back[ShellRecord.Handle] == "Ana B" && back[ShellRecord.Duration] == "95" && back[ShellRecord.Slot] == slot, "record round trip");
-        Check(ShellRecord.IsConnected(back), "record with ids is connected");
+        Check(ShellRecord.IsConnected(back) && back[ShellRecord.Working] == "yes", "record with ids is connected");
+        foreach (string bad in new[] {"0", "-1", "x", "", "1800000000000"}) Check(ShellRecord.Parse("device_slot=" + slot + "\nagreed_at=" + bad + "\npair_started_at=" + ShellRecord.Time(at) + "\n") == null, "bad agreement " + bad);
+        Check(ShellRecord.Parse("device_slot=" + slot + "\npair_started_at=" + ShellRecord.Time(at) + "\n") == null, "no agreement, no record");
+        Check(ShellRecord.Parse(slotLine + "build=x\npair_started_at=" + ShellRecord.Time(at) + "\n") == null, "a build is a hash");
+        Check(ShellRecord.Parse(slotLine + "pair_started_at=" + ShellRecord.Time(at) + "\nworking=no\n") == null, "working is yes or not there");
         Check(ShellRecord.Parse(slotLine + "pair_started_at=" + ShellRecord.Time(at) + "\nsecret=x\n") == null, "unknown key is refused");
         Check(ShellRecord.Parse(slotLine + "pair_started_at=" + ShellRecord.Time(at) + "\npair_started_at=" + ShellRecord.Time(at) + "\n") == null, "duplicate key is refused");
         Check(ShellRecord.Parse(slotLine + "pair_started_at=not-a-time\n") == null, "bad time is refused");
@@ -273,15 +281,16 @@ static class ProtocolTests {
         Check(ShellRecord.Parse(slotLine + "pair_started_at=" + ShellRecord.Time(at) + "\n") != null, "a fresh install record is read");
         Check(!ShellRecord.IsConnected(ShellRecord.Parse(slotLine + "pair_started_at=" + ShellRecord.Time(at) + "\n")), "start only is not connected");
 
-        // Consent and allowance: Connect names the CPU limit and end date; Start
-        // asks once and names daily CPU time, end date, yielding and Stop.
-        string consent = Allowance.Consent(new DateTime(2027, 1, 23, 18, 0, 0, DateTimeKind.Utc));
-        Check(consent.Contains("60 minutes of CPU") && consent.Contains("until " + new DateTime(2027, 1, 23, 18, 0, 0, DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "."), "consent shows limit and end");
-        string agreement = Allowance.RunConsent(new DateTime(2027, 1, 23, 18, 0, 0, DateTimeKind.Utc));
-        Check(agreement.Contains("60 minutes of CPU time each day"), "agreement names the day");
-        Check(agreement.Contains("until 2027-01-2") && !agreement.Contains("UTC"), "agreement names end date");
-        Check(agreement.Contains("gives way") && agreement.Contains("Stop always works"), "agreement names yielding and Stop");
-        Check(Allowance.ExpiresMs(at) > 0 && Allowance.ExpiresMs(at) > Allowance.ExpiresMs(at.AddDays(-1)), "expiry is in the future");
+        // The whole agreement stands above the button.
+        string words = Allowance.Words;
+        foreach (string part in new[] {"You agree to", "60 minutes of processor time a day", "until you press Stop or Remove", "gives way", "after a restart", "new versions by itself", "opens your browser", "measure this PC", "about three minutes", "uses the processor"})
+            Check(words.Contains(part), "the words above the button name: " + part);
+        Check(words.Length < 420 && !words.Contains("UTC") && !words.Contains("CPU"), "plain and short");
+        Check(Allowance.Holds.Contains("until you press Stop or Remove"), "how long it holds is named again");
+        // The host reads the number of its words as a whole number below 2^53.
+        Check(Allowance.NoEndMs == (1L << 53) - 1, "no end by a date");
+        // What only the person can take away stands in the question before Remove, and no old file is named there.
+        Check(Shell.RemoveConnected.Contains("remove this PC on AEGIS Hub too") && !Shell.RemoveFresh.Contains("downloaded"), "Remove says what stays");
         // A used-up day is one plain sentence and goes on by itself.
         var used = new RunState();
         Check(used.Apply("STATE not_accepting allowance_used"), "allowance_used applies");

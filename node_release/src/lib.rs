@@ -9,6 +9,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub mod keys;
 pub const SCHEMA: &str = "aegis.node.release/v1";
 /// The signature covers these bytes and then the file, byte for byte.
 pub const SIGNED_PREFIX: &[u8] = b"aegis.node.release/v1\n";

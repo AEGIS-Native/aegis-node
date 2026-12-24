@@ -727,6 +727,35 @@ mod native{
         if n as usize!=std::mem::size_of::<SystemTime>(){return None;}
         aegis_node_core::hub_clock::utc_ms(t.year,t.month,t.day,t.hour,t.minute,t.second)
     }
+    /// A public file of the Hub: no key, no cookie, nothing about this computer. The Hub may send an archive with a redirect
+    /// to its store (https only, Windows refuses a step down). `take` gets each piece; false ends it.
+    pub(crate) fn get_public(path:&str,max:u64,whole:Duration,mut take:impl FnMut(&[u8])->bool)->Result<u64,()>{
+        if !path.starts_with('/')||path.contains("..")||!path.bytes().all(|b|b.is_ascii_alphanumeric()||b"/._-".contains(&b)){return Err(());}
+        let start=Instant::now();let agent=wide("AegisNode-Windows/0.1");
+        let session=Handle::new(unsafe{WinHttpOpen(agent.as_ptr(),1,ptr::null(),ptr::null(),0)})?;
+        ok(unsafe{WinHttpSetTimeouts(session.0,8000,8000,8000,20000)})?;
+        option(&session,84,0x00000800|0x00002000)?;
+        let (host,port)=super::host_port(origin_pin()).ok_or(())?;let host=wide(host);
+        let connection=Handle::new(unsafe{WinHttpConnect(session.0,host.as_ptr(),port,0)})?;
+        let (method,path)=(wide("GET"),wide(path));
+        let request=Handle::new(unsafe{WinHttpOpenRequest(connection.0,method.as_ptr(),path.as_ptr(),ptr::null(),ptr::null(),ptr::null(),0x00800000)})?;
+        // Cookies, automatic authentication and keepalive off; redirects stay on.
+        option(&request,63,1|4|8)?;
+        ok(unsafe{WinHttpSendRequest(request.0,ptr::null(),0,ptr::null_mut(),0,0,0)})?;
+        ok(unsafe{WinHttpReceiveResponse(request.0,ptr::null_mut())})?;
+        let mut status=0u32;let mut n=4u32;
+        ok(unsafe{WinHttpQueryHeaders(request.0,19|0x20000000,ptr::null(),(&mut status as *mut u32).cast(),&mut n,ptr::null_mut())})?;
+        if n!=4||status!=200{return Err(());}
+        let (mut total,mut chunk)=(0u64,vec![0u8;65_536]);
+        loop{
+            if start.elapsed()>=whole{return Err(());}
+            let mut got=0u32;
+            ok(unsafe{WinHttpReadData(request.0,chunk.as_mut_ptr().cast(),chunk.len() as u32,&mut got)})?;
+            if got==0{return Ok(total);}
+            total+=u64::from(got);
+            if total>max||got as usize>chunk.len()||!take(&chunk[..got as usize]){return Err(());}
+        }
+    }
     fn post(endpoint:Endpoint,mut body:Body,bearer:Option<&str>)->Result<Vec<u8>,()>{
         if (!matches!(endpoint,Endpoint::Token))!=bearer.is_some(){return Err(());}
         let start=Instant::now();
@@ -797,7 +826,7 @@ mod native{
     }
 }
 #[cfg(windows)]
-pub(crate) use native::{hub_date_ms,dispatch,dispatch_give_back,dispatch_status,dispatch_agent_settings,dispatch_exact_issue,dispatch_return_receipt,dispatch_first_claim_controlled,dispatch_execution_binding_controlled,dispatch_first_return_controlled,dispatch_return_receipt_controlled,dispatch_qualification,connect_hint_stream,HintStream,StreamRead,StreamOpen,RequestFence,dispatch_status_fenced,dispatch_next_event_fenced,dispatch_events_fenced,dispatch_exact_issue_fenced,dispatch_running_controlled};
+pub(crate) use native::{get_public,hub_date_ms,dispatch,dispatch_give_back,dispatch_status,dispatch_agent_settings,dispatch_exact_issue,dispatch_return_receipt,dispatch_first_claim_controlled,dispatch_execution_binding_controlled,dispatch_first_return_controlled,dispatch_return_receipt_controlled,dispatch_qualification,connect_hint_stream,HintStream,StreamRead,StreamOpen,RequestFence,dispatch_status_fenced,dispatch_next_event_fenced,dispatch_events_fenced,dispatch_exact_issue_fenced,dispatch_running_controlled};
 #[cfg(test)]
 mod tests{
     #[test]fn a_refusal_keeps_the_code_word_only(){

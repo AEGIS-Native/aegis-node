@@ -34,6 +34,8 @@ impl Line{
 /// What one permission read says. `Blocked` carries a `Blocked::code`.
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum Permission{Allowed,Blocked(&'static str),HubUnreachable,OnBattery,ConsentGone,
+    /// The Hub answered "too many questions in this minute": no news for a person, asked again a little later.
+    Slower,
     /// The day's CPU is used up; the host asks again at this UTC time.
     AllowanceUsed{retry_at_ms:u64},
     /// The end of the last job is not known yet; the host looks again then.
@@ -67,6 +69,8 @@ pub enum StreamEnd{
     Unsettled,
     /// Err: the session could not finish its read or its local checks.
     Failed,
+    /// The Hub answered "too many questions in this minute" and took nothing.
+    Slower,
     /// The day's CPU is used up: the host asks again at this UTC time.
     AllowanceUsed{retry_at_ms:u64},
 }
@@ -76,6 +80,7 @@ pub enum StreamEnd{
 pub enum ReportEnd{Taken,Refused,Unreachable,Removed}
 /// A turn that ended without a proven end is unsettled, unless its last step stands before every claim.
 pub fn unsettled(stage:&str)->StreamEnd{
+    if says_slower(stage){return StreamEnd::Slower;}
     // Nothing was sent and nothing is held. What the next question will name is asked at once, all else is a busy moment.
     if let Some(why)=stage.strip_prefix(aegis_node_core::stage::NOT_BEGUN){
         let why=why.trim_start();
@@ -97,13 +102,19 @@ pub fn says_no(stage:&str)->bool{
     let mut words=stage.split_ascii_whitespace().skip_while(|w|*w!="hub").skip(1);
     words.next().is_some_and(|n|n.len()==3&&n.starts_with('4')&&!matches!(n,"408"|"425"|"429"))
 }
+/// One agent may ask 120 questions a minute. The Hub did nothing with this one.
+pub fn says_slower(stage:&str)->bool{
+    let mut words=stage.split_ascii_whitespace().skip_while(|w|*w!="hub").skip(1);words.next()==Some("429")
+}
+/// How a session ended that could not finish.
+pub fn failed(stage:&str)->StreamEnd{if says_slower(stage){StreamEnd::Slower}else{StreamEnd::Failed}}
 /// The same three answers when the owner's yes is made ready, whichever of its two looks at the Hub was refused.
 pub fn no_consent(stage:&str)->Consent{
-    match unanswered(stage){Permission::HubUnreachable=>Consent::HubUnreachable,Permission::Blocked(REMOVED)=>Consent::Removed,_=>Consent::Refused}
+    match unanswered(stage){Permission::HubUnreachable|Permission::Slower=>Consent::HubUnreachable,Permission::Blocked(REMOVED)=>Consent::Removed,_=>Consent::Refused}
 }
 /// What to say when a question brought no permission: the Hub's own no is not a Hub that can not be reached.
 pub fn unanswered(stage:&str)->Permission{
-    if says_removed(stage){Permission::Blocked(REMOVED)}else if says_no(stage){Permission::Blocked("hub_refused")}else{Permission::HubUnreachable}
+    if says_removed(stage){Permission::Blocked(REMOVED)}else if says_no(stage){Permission::Blocked("hub_refused")}else if says_slower(stage){Permission::Slower}else{Permission::HubUnreachable}
 }
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum Input{
@@ -129,6 +140,8 @@ pub struct Machine{
     retry:Option<(u64,Retry)>,
     gave_way:bool,
     strikes:u8,
+    /// Times in a row that the Hub said "too many questions".
+    slower:u8,
     /// Turns in a row whose end is not known. Each start of a session first
     /// settles what its ledger can prove; only what stays open needs a person.
     unsettled:u8,
@@ -150,7 +163,7 @@ const UNSETTLED_MAX:u8=3;
 /// Power is looked at on this computer only; no request leaves it on battery.
 const POWER_MS:u64=10_000;
 impl Machine{
-    pub fn new(node:&str)->Self{Self{node:node.to_owned(),empty:0,busy:0,state:State::Consent,last:None,retry:None,gave_way:false,strikes:0,unsettled:0,opened:0,worked:false}}
+    pub fn new(node:&str)->Self{Self{node:node.to_owned(),empty:0,busy:0,state:State::Consent,last:None,retry:None,gave_way:false,strikes:0,slower:0,unsettled:0,opened:0,worked:false}}
     pub fn start(&self)->Act{Act::Consent}
     /// True only where a unit may be claimed (`ready`) or is running.
     pub fn may_claim(&self)->bool{matches!(self.state,State::Ready|State::Working)}
@@ -212,6 +225,13 @@ impl Machine{
                 let retry=(code.starts_with("hub_")||code=="clock_wrong").then_some((LATER,Retry::Check));
                 self.blocked(code,retry,now,&mut out)
             }
+            (State::Checking,Input::Permission(Permission::Slower))|(State::Ready|State::Working,Input::StreamEnded(StreamEnd::Slower)) if !self.gave_way=>{
+                self.slower=self.slower.saturating_add(1);
+                // Five times in a row is more than one busy minute: then a person is told that nothing goes on.
+                if self.slower>=5{self.blocked("hub_unreachable",Some((LATER,Retry::Check)),now,&mut out)}
+                else{let at=now.saturating_add(next_look::until_next_look(&self.node,now,0));self.state=State::Checking;self.retry=Some((at,Retry::Check));Act::Wait(Some(at))}
+            }
+            (State::Ready|State::Working,Input::StreamEnded(StreamEnd::Slower))=>{self.state=State::WaitingIdle;Act::WaitOwnerIdle}
             (State::Checking,Input::Permission(Permission::HubUnreachable))=>{
                 self.blocked("hub_unreachable",Some((LATER,Retry::Check)),now,&mut out)
             }
@@ -222,13 +242,13 @@ impl Machine{
             (State::Checking,Input::Permission(Permission::LastJobOpen{retry_at_ms}))=>
                 self.blocked("recovery_required",Some((retry_at_ms.saturating_sub(now).max(1_000),Retry::Check)),now,&mut out),
             (State::Ready|State::Working,Input::Unit(UnitEvent::Working))=>{
-                self.strikes=0;self.empty=0;self.busy=0;self.worked=true;self.state=State::Working;self.emit(Line::Working,&mut out);Act::None
+                self.strikes=0;self.slower=0;self.empty=0;self.busy=0;self.worked=true;self.state=State::Working;self.emit(Line::Working,&mut out);Act::None
             }
             (State::Ready|State::Working,Input::Unit(UnitEvent::GaveWay))=>{
                 self.strikes=0;self.worked=true;self.gave_way=true;self.emit(Line::GaveWay,&mut out);Act::None
             }
             (State::Ready|State::Working,Input::StreamEnded(StreamEnd::Ended))=>{
-                self.strikes=0;self.unsettled=0;
+                self.strikes=0;self.slower=0;self.unsettled=0;
                 // While a line is open the Hub calls through it when there is work.
                 let lived=now>=self.opened.saturating_add(SESSION_MIN_MS);if lived{self.empty=0;}
                 if self.gave_way{self.state=State::WaitingIdle;Act::WaitOwnerIdle}
@@ -644,6 +664,25 @@ mod tests{
             assert_eq!(m.step(Input::StreamEnded(end),2).1,Act::WaitOwnerIdle,"{end:?}");
         }
     }
+    /// Seen on a PC (12-23): "Cannot reach AEGIS Hub" stood between two "ready", because an agent with many old calls asked more than
+    /// 120 questions in a minute.
+    #[test]fn too_many_questions_are_no_news_until_the_fifth_time(){
+        assert_eq!(failed("events.next hub 429 RATE_LIMITED"),StreamEnd::Slower);assert_eq!(unsettled("contract.get hub 429 RATE_LIMITED"),StreamEnd::Slower);
+        assert_eq!(failed("events.next hub 503"),StreamEnd::Failed);assert_eq!(failed(""),StreamEnd::Failed);
+        let mut m=ready(0);let mut at=0;
+        for n in 1..=4{
+            let (lines,act)=m.step(Input::StreamEnded(StreamEnd::Slower),at);assert_eq!(lines,vec![],"{n}");assert!(!m.may_claim());
+            assert_eq!(act,Act::Wait(Some(look(at,0))));at=look(at,0);assert_eq!(m.wake(at),Act::CheckPermission);
+            assert_eq!(m.step(Input::Permission(Permission::Allowed),at),(vec![],Act::Stream),"the word ready stands already");
+        }
+        assert_eq!(m.step(Input::StreamEnded(StreamEnd::Slower),at).0,vec![Line::NotAccepting("hub_unreachable")]);
+        // A line that lived makes them one busy minute again; a permission that was not read is the same.
+        let mut m=ready(0);let _=m.step(Input::StreamEnded(StreamEnd::Slower),1);at=look(1,0);let _=m.wake(at);
+        assert_eq!(m.step(Input::Permission(Permission::Slower),at).0,vec![]);assert_eq!(m.slower,2);
+        at=look(at,0);let _=m.wake(at);let _=m.step(Input::Permission(Permission::Allowed),at);let _=m.step(Input::StreamEnded(StreamEnd::Ended),at+1);assert_eq!(m.slower,0);
+        // The person comes first here too.
+        let mut m=ready(0);let _=m.step(Input::Unit(UnitEvent::GaveWay),1);assert_eq!(m.step(Input::StreamEnded(StreamEnd::Slower),2).1,Act::WaitOwnerIdle);
+    }
     #[test]fn a_used_up_day_is_said_and_asked_again_at_the_next_one(){
         let mut m=ready(0);
         let retry=86_400_000u64;let own=retry+next_look::own_moment(NODE,retry,60_000);
@@ -692,7 +731,7 @@ mod tests{
         for (stage,no) in [("identity.node.capacity.report hub 409 CONFLICT",true),("identity.node.capacity.report hub 400",true),("identity.node.capacity.report hub 429 RATE_LIMITED",false),
             ("identity.node.capacity.report hub 503",false),("report",false),("",false),("winhttp 4xx",false)]{assert_eq!(says_no(stage),no,"{stage}");}
         for (stage,answer) in [("identity.node.status hub 401 UNAUTHENTICATED_CLAIM",Permission::Blocked(REMOVED)),("identity.node.status hub 403 CAPABILITY_DENIED",Permission::Blocked("hub_refused")),
-            ("agent.settings.get hub 401 UNAUTHENTICATED_CLAIM",Permission::Blocked("hub_refused")),("identity.node.status hub 503",Permission::HubUnreachable),("identity.node.status hub 429",Permission::HubUnreachable),
+            ("agent.settings.get hub 401 UNAUTHENTICATED_CLAIM",Permission::Blocked("hub_refused")),("identity.node.status hub 503",Permission::HubUnreachable),("identity.node.status hub 429",Permission::Slower),
             ("permission",Permission::HubUnreachable)]{
             assert_eq!(unanswered(stage),answer,"{stage}");
             assert_eq!(no_consent(stage),match answer{Permission::Blocked(REMOVED)=>Consent::Removed,Permission::Blocked(_)=>Consent::Refused,_=>Consent::HubUnreachable},"{stage}");
