@@ -157,7 +157,10 @@ fn round(programs: &[Program; 3], target: usize, seed: [u8; 32], second: bool, p
     plant(&seed, second, &mut out);
     Round::Done(out, more)
 }
-/// Only in a build for the walk: a fault and a miscount that are known before.
+/// Only in a build for the walk: a fault and a miscount that are known before. The word is there for the app's build, which refuses such a worker for people.
+#[cfg(feature = "compare-walk")]
+#[used]
+static MARK: [u8; 27] = *b"AEGIS-COMPARE-WALK-PLANTED1";
 #[cfg(feature = "compare-walk")]
 fn plant(seed: &[u8; 32], second: bool, a: &mut [String; 3]) {
     if seed[0] == 0 || (seed[0] == 1 && !second) {

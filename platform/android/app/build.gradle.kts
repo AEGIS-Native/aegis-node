@@ -24,6 +24,7 @@ val ourKey = bytesOf("8fc2d832ba22f28c5ac181ff123a5784e50ea847a5b3a9799473d9482d
 val testKey = bytesOf("8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c")
 val aegisWalk = providers.gradleProperty("aegisWalk").orNull == "true"
 require(nativeText.contains(testKey) == aegisWalk && nativeText.contains(ourKey) != aegisWalk) { if (aegisWalk) "-PaegisWalk=true needs the library of build-native.sh android-walk" else "This library is for our walks: it knows the test keys" }
+require(workerFile.readBytes().toString(Charsets.ISO_8859_1).contains("AEGIS-COMPARE-WALK-PLANTED1") == aegisWalk) { "A worker with a planted fault goes into a walk build, and only there" }
 require(!aegisWalk || gradle.startParameter.taskNames.none { it.contains("beta", ignoreCase = true) }) { "A walk is a trial app, never the beta" }
 require(File(nativeDir).isAbsolute && nativeFile.isFile && nativeFile.length() > 0) {
     "Exact ABI-matching native library required"
@@ -45,7 +46,7 @@ android {
         applicationId = "aegis.node.platform.trial"
         minSdk = 29
         targetSdk = 35
-        versionCode = 7
+        versionCode = 8
         versionName = "0.1.0-trial-$trialSourceLabel"
         ndk { abiFilters += selectedAbi }
         manifestPlaceholders["appLabel"] = "AEGIS Node — Trial"
