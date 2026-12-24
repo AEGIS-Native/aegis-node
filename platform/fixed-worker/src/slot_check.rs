@@ -70,6 +70,19 @@ mod tests{
         assert_eq!(hex(&sha256(UNIT)),UNIT_SHA256);
         assert_eq!(compute_answer(OWN_SEED).as_deref(),Some(OWN_ANSWER));
     }
+    /// The whole way, with the child, its limits and the pipe. The folder and the worker in it belong to root, as in an installed app:
+    /// AEGIS_WORKER_DIR=/folder cargo test real_child -- --ignored
+    #[test]
+    #[ignore]
+    fn the_real_child_answers_and_a_stop_ends_it(){
+        let dir=std::path::PathBuf::from(std::env::var("AEGIS_WORKER_DIR").unwrap());
+        let mut f=ProbeDiagnostic::new();
+        let c=run(&dir,64<<20,20_000,OWN_SEED,||true,&mut f);
+        assert_eq!(c.as_ref().map(|c|c.answer.as_str()),Some(OWN_ANSWER),"{f:?}");
+        assert!((1..RESERVED_CPU_US).contains(&c.unwrap().used_cpu_us));
+        let t=Instant::now();
+        assert_eq!(run(&dir,64<<20,20_000,OWN_SEED,||t.elapsed().as_millis()<30,&mut ProbeDiagnostic::new()),None);
+    }
     #[test]
     fn another_seed_gives_another_answer_and_a_bad_one_none(){
         let other="ab".repeat(32);
