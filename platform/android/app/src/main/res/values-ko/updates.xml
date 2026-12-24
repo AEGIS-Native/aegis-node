@@ -25,4 +25,5 @@
     <string name="update_again">받지 못했습니다. 스스로 다시 시도합니다.</string>
     <string name="update_off">설정에서 껐습니다.</string>
     <string name="update_refused">파일이 올바르지 않아 쓰지 않았습니다.</string>
+    <string name="licences_title">오픈소스 라이선스</string>
 </resources>

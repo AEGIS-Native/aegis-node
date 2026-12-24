@@ -25,4 +25,5 @@
     <string name="update_again">It could not be loaded. It tries again by itself.</string>
     <string name="update_off">Turned off in Settings.</string>
     <string name="update_refused">The file was not right and was not used.</string>
+    <string name="licences_title">Open source licences</string>
 </resources>

@@ -152,21 +152,22 @@ internal class StepSettingsView(
         row(moreLimits.content, R.string.limits_power_saver, saverSwitch, noteText = R.string.settings_power_saver_note)
         updateSwitch = switch(R.string.updater_switch_title, UpdateStore.read(c).auto)
         seeSwitch = switch(R.string.see_switch_title, SeeLooks.byItself(c))
-        // A quiet line, no question: it opens Android's own page for whoever looks.
-        fun quiet(words: Int, page: () -> android.content.Intent) = TextView(c).apply {
+        // A quiet line, no question: it opens a page for whoever looks.
+        fun quiet(words: Int, open: () -> Unit) = TextView(c).apply {
             text = c.getString(words)
             words(13.5f, Palette.LINK)
             minimumHeight = c.dpInt(48)
             gravity = Gravity.CENTER_VERTICAL
-            setOnClickListener { runCatching { activity.startActivity(page()) } }
+            setOnClickListener { runCatching(open) }
         }
         row(moreLimits.content, R.string.updater_switch_title, updateSwitch, noteText = R.string.updater_switch_note)
-        updateBlocked = quiet(R.string.updater_perm_still_off) { installPage(activity) }
+        updateBlocked = quiet(R.string.updater_perm_still_off) { activity.startActivity(installPage(activity)) }
         moreLimits.content.addView(updateBlocked)
         row(moreLimits.content, R.string.see_switch_title, seeSwitch, noteText = R.string.see_switch_note)
         moreLimits.content.addView(hairline(c))
-        moreLimits.content.addView(quiet(R.string.sleep_line_title) { android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS) })
+        moreLimits.content.addView(quiet(R.string.sleep_line_title) { activity.startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) })
         moreLimits.content.addView(TextView(c).apply { text = c.getString(R.string.sleep_line_note); words(13.5f, Palette.NOTE) })
+        moreLimits.content.addView(quiet(R.string.licences_title) { Licences.show(activity) })
 
         saveBtn = Button(c).apply {
             text = c.getString(R.string.settings_save_start)
