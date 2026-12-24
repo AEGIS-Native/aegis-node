@@ -1,5 +1,11 @@
 # aegis-node change history
 
+## The common pool runs a project the way its makers test it
+
+A second kind, `node-project/1`: the project's own `npm test` from the base commit, after its own `prepare` and `build`, with the parts of its `package-lock.json`. The runner fetches each part from npm's registry and compares its SHA-512; npm lays them out inside the cage, without a network and without their scripts. A change can not turn its own judge off: `scripts` and `.npmrc` go back to the base. See docs/design/node-pool-project-v1.md.
+
+A repository is taken as its makers wrote it: every printable name, long ones too, and links that stay inside. Our own rule had shut out seven of twenty real projects for nothing.
+
 ## The common pool takes long work (Founder 3549)
 
 The project's own work has 30 minutes instead of 2, 2 GB of memory, 256 processes and 4 GB of disk; an archive may have 100 MB and 1 GB unpacked. Our own steps keep 2 minutes. While the project works, `live.log` beside the record holds the cleaned end of its log, new every 20 seconds. All of the log is kept until its tests are counted, no longer only the last 1 MB.

@@ -180,7 +180,7 @@ fn a_tree_with_a_way_out_is_refused() {
     fs::remove_file(p.join("a/h")).unwrap();
     for (json, want) in [("{\"dependencies\":{}}", Ok(())), ("{broken", Ok(())), ("{\"devDependencies\":{\"x\":\"1\"}}", Err(Stop::NeedsParts))] {
         fs::write(p.join("package.json"), json).unwrap();
-        assert_eq!(fetch::look(&p).map(|_| ()), want, "{json}");
+        assert_eq!(fetch::no_parts(&p), want, "{json}");
     }
     // A diff can make a folder of it. That is no failure of our machine.
     fs::remove_file(p.join("package.json")).unwrap();
@@ -226,7 +226,7 @@ fn an_archive_that_leads_out_is_refused() {
     assert_eq!(go("p-1/a/b.js", Regular, c), Ok(b"y".to_vec()));
     assert_eq!(go("p-1/a/b.js", Regular, &c.replace('4', "5")), Err(Stop::CommitNotFound));
     for (name, kind) in [("p-1/l", Symlink), ("p-1/l", Link), ("p-1/dev", Char), ("p-1/fifo", Fifo), ("p-1/../../x", Regular), ("/etc/x", Regular),
-        ("x", Regular), ("p-1/.git/config", Regular), ("p-1/readme.md", Regular)] {
+        ("x", Regular), ("p-1/.git/config", Regular), ("p-1/README.md", Regular)] {
         assert_eq!(go(name, kind, c), Err(Stop::Repository), "{name} {kind:?}");
     }
     fs::remove_dir_all(&base).unwrap();

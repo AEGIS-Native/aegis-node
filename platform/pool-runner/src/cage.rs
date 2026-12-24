@@ -69,7 +69,7 @@ impl Disk {
         fs::create_dir(&dir).map_err(|_| Stop::CageFailed)?;
         fs::File::create(&image).and_then(|f| f.set_len(size)).map_err(|_| Stop::CageFailed)?;
         let mut d = Disk { dir, mounted: false };
-        ours("/usr/sbin/mkfs.ext4", &["-q".as_ref(), "-m".as_ref(), "0".as_ref(), "-N".as_ref(), "200000".as_ref(), image.as_os_str()])?;
+        ours("/usr/sbin/mkfs.ext4", &["-q".as_ref(), "-m".as_ref(), "0".as_ref(), "-N".as_ref(), "400000".as_ref(), image.as_os_str()])?;
         ours("/usr/bin/mount", &["-o".as_ref(), "loop,nodev,nosuid,noatime".as_ref(), image.as_os_str(), d.dir.as_os_str()])?;
         d.mounted = true;
         for n in ["work", "tmp"] {

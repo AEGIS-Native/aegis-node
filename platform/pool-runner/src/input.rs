@@ -5,7 +5,10 @@ use sha2::{Digest, Sha256};
 
 pub const MAX_TEXT: usize = 32 * 1024;
 pub const MAX_FILES: usize = 64;
+/// `node --test`, and nothing else.
 pub const KIND: &str = "node-test/1";
+/// The project's own test command, with the parts of its lock file.
+pub const KIND_PROJECT: &str = "node-project/1";
 
 pub fn sha256_hex(b: &[u8]) -> String {
     Sha256::digest(b).iter().map(|v| format!("{v:02x}")).collect()
@@ -23,6 +26,7 @@ pub fn repository(s: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Input {
     pub ask_id: String,
+    pub kind: String,
     pub repository: String,
     pub commit: String,
     pub text: String,
@@ -46,16 +50,35 @@ impl Input {
         }
         let s = |k: &str| o.get(k)?.as_str().map(str::to_string);
         let (ask_id, kind) = (s("ask_id")?, s("kind")?);
-        let i = Input { ask_id, repository: s("repository")?, commit: s("commit")?, text: s("text")?, input_sha256: s("input_sha256")? };
+        let i = Input { ask_id, kind, repository: s("repository")?, commit: s("commit")?, text: s("text")?, input_sha256: s("input_sha256")? };
         let ask = !i.ask_id.is_empty() && i.ask_id.len() <= 96 && i.ask_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'));
-        (ask && kind == KIND && repository(&i.repository) && hex(&i.commit, 40) && i.text.len() <= MAX_TEXT
+        (ask && (i.kind == KIND || i.kind == KIND_PROJECT) && repository(&i.repository) && hex(&i.commit, 40) && i.text.len() <= MAX_TEXT
             && i.input_sha256 == input_sha256(&i.repository, &i.commit, &i.text))
         .then_some(i)
     }
 }
 
-/// A path inside the project. The same rule for the diff, for the archive and
-/// for the tree after the diff.
+/// A path of the repository: every printable name. The cage is the wall, not
+/// the name; here it only has to stay inside.
+pub fn tree_path(p: &str) -> bool {
+    !p.is_empty() && p.len() <= 1000 && !p.chars().any(char::is_control)
+        && p.split('/').all(|x| !x.is_empty() && x.len() <= 255 && x != "." && x != ".." && !x.eq_ignore_ascii_case(".git"))
+}
+/// Whether a link at `at` leads to something inside the project, read as it is
+/// written. Over other links it may lead elsewhere: so the runner follows none.
+pub fn leads_inside(at: &str, target: &str) -> bool {
+    let mut deep = at.split('/').count() - 1;
+    !target.is_empty() && target.len() <= 1000 && !target.starts_with('/') && !target.chars().any(char::is_control)
+        && target.split('/').all(|x| match x {
+            "" | "." => true,
+            ".." => deep.checked_sub(1).map(|d| deep = d).is_some(),
+            _ => {
+                deep += 1;
+                true
+            }
+        })
+}
+/// A path that a diff names. Few signs: git writes others in its own way.
 pub fn path(p: &str) -> bool {
     !p.is_empty() && p.len() <= 200
         && p.split('/').all(|x| !x.is_empty() && x != "." && x != ".." && !x.eq_ignore_ascii_case(".git"))

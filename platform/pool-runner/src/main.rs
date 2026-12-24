@@ -1,4 +1,4 @@
-use pool_runner::{cage, fetch, input::{self, Input}, record, Stop};
+use pool_runner::{cage, fetch, input::{self, Input}, parts, record, Stop};
 use std::{
     fs,
     io::Read,
@@ -42,10 +42,14 @@ fn whole(from: &str, to: &str, node: &Path) -> i32 {
     };
     let (started, at) = (Instant::now(), SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64));
     let took = |s: Instant| s.elapsed().as_millis() as u64;
-    let v = match one(&i, node, &Path::new(to).with_file_name("live.log")) {
-        Ok((r, found)) => record::ran(&i, &r, &found, at, took(started)),
+    let mut p = record::Project::default();
+    let mut v = match one(&i, node, &Path::new(to).with_file_name("live.log"), &mut p) {
+        Ok((r, found)) => record::ran(&i, &r, found.as_deref(), at, took(started)),
         Err(s) => record::stopped(&i, s, at, took(started)),
     };
+    if i.kind == input::KIND_PROJECT {
+        p.add(&mut v);
+    }
     let written = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(to).and_then(|mut f| std::io::Write::write_all(&mut f, v.to_string().as_bytes()));
     if written.is_ok() { 0 } else { 73 }
 }
@@ -66,7 +70,8 @@ fn tell(to: &Path, raw: &[u8]) {
         eprintln!("pool-runner: the log so far was not written");
     }
 }
-fn one(i: &Input, node: &Path, live: &Path) -> Result<(cage::Ran, Vec<(String, bool)>), Stop> {
+type Found = Option<Vec<(String, bool)>>;
+fn one(i: &Input, node: &Path, live: &Path, p: &mut record::Project) -> Result<(cage::Ran, Found), Stop> {
     let diff = input::diff(&i.text)?;
     // Where the seconds go, for the journal of the starter: names of ours and numbers, no word of the project.
     let mut last = Instant::now();
@@ -92,6 +97,10 @@ fn one(i: &Input, node: &Path, live: &Path) -> Result<(cage::Ran, Vec<(String, b
     step("try");
     fetch::unpack(&gz, &i.commit, &disk.work())?;
     step("unpack");
+    // Before the change: the base decides how its tests are called.
+    let own = if i.kind == input::KIND_PROJECT { parts::Own::of(&disk.work())? } else { None };
+    p.known = true;
+    p.own = own.as_ref().map(|o| o.text().to_string());
     // The cage has a user of its own: what it can not read or start is a fault
     // of this machine and never one of the text.
     cage::lay(&disk, &[(&patch, "--whitespace=nowarn"), (&counted, "--recount")])?;
@@ -101,6 +110,10 @@ fn one(i: &Input, node: &Path, live: &Path) -> Result<(cage::Ran, Vec<(String, b
         return Err(cage::failed("node in the cage"));
     }
     let files = fetch::look(&disk.work())?;
+    if let Some(own) = own {
+        return project(&own, &disk, node, live, p, &mut step).map(|r| (r, None));
+    }
+    fetch::no_parts(&disk.work())?;
     step("node");
     // The report of node goes to a file of its own on the run's disk; the log
     // is what the project printed. Both are the project's words.
@@ -110,5 +123,45 @@ fn one(i: &Input, node: &Path, live: &Path) -> Result<(cage::Ran, Vec<(String, b
     let r = cage::work(&cage::Seen { disk: &disk, files: &[(node, "/run/pool/node")] }, &["/run/pool/node", "--test", "--test-reporter=tap"], cage::LOG_MAX as usize, &[], clock)?;
     step("tests");
     let found = record::tests(&r.out, &files);
-    Ok((r, found))
+    Ok((r, Some(found)))
+}
+/// The project's own command. Every process of the cage has ended, and `look`
+/// has seen the tree: so what is written here is written into the project.
+fn project(own: &parts::Own, disk: &cage::Disk, node: &Path, live: &Path, p: &mut record::Project, step: &mut dyn FnMut(&str)) -> Result<cage::Ran, Stop> {
+    let work = disk.work();
+    p.scripts_set_back = Some(own.set_back(&work)?);
+    p.parts_changed = Some(own.other_parts(&work)?);
+    // npm comes with node, in the folder that holds both.
+    let home = fs::canonicalize(node).ok().and_then(|n| Some(n.parent()?.parent()?.to_path_buf())).ok_or(Stop::CageFailed)?;
+    let seen = cage::Seen { disk, files: &[(&home, "/run/pool/node")] };
+    const PATH: &str = "PATH=/run/pool/node/bin:/usr/bin:/bin";
+    const QUIET: [&str; 4] = [PATH, "npm_config_update_notifier=false", "npm_config_audit=false", "npm_config_fund=false"];
+    if cage::run(&seen, &[PATH, "npm", "--version"], 64, &[])?.end != cage::End::Exit(0) {
+        return Err(cage::failed("npm in the cage"));
+    }
+    let started = Instant::now();
+    let list = parts::list(&work)?;
+    (p.parts, p.parts_unbuilt) = (Some(list.as_ref().map_or(0, |l| l.parts.len())), Some(list.as_ref().map_or(0, |l| l.unbuilt)));
+    let mut seconds = cage::WORK_SECONDS;
+    if let Some(l) = &list {
+        parts::fetch(l, &disk.dir.join("fresh"), &disk.dir.join("tmp/parts"))?;
+        step("parts");
+        let store = format!("--cache={}", parts::STORE);
+        let laying = Instant::now();
+        let clock = cage::Clock { seconds: 600, every: cage::LIVE_EVERY, live: &mut |raw| tell(live, raw) };
+        let laid = cage::work(&seen, &[&QUIET[..], &["npm", "ci", "--offline", "--ignore-scripts", "--no-progress", &store]].concat(), 4096, &[], clock)?;
+        match laid.end {
+            cage::End::Exit(0) => {}
+            cage::End::NoCage => return Err(Stop::CageFailed),
+            cage::End::Limit(_) => return Err(Stop::PartsTooLarge),
+            _ => return Err(Stop::PartsDoNotFit),
+        }
+        seconds -= laying.elapsed().as_secs().min(600);
+        step("laid out");
+    }
+    eprintln!("pool-runner: {} parts, ready after {} ms", p.parts.unwrap_or(0), started.elapsed().as_millis());
+    let clock = cage::Clock { seconds, every: cage::LIVE_EVERY, live: &mut |raw| tell(live, raw) };
+    let r = cage::work(&seen, &[&QUIET[..], &["/usr/bin/sh", "-c", &own.command()]].concat(), cage::LOG_MAX as usize, &[], clock)?;
+    step("tests");
+    Ok(r)
 }

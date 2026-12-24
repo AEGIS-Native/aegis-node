@@ -1,6 +1,6 @@
 //! RP-FETCH: the repository at the commit, from one host, unpacked by us.
 //! Nothing of it is started here.
-use crate::{input::path, Stop};
+use crate::{input::{leads_inside, path, tree_path}, Stop};
 use std::{
     collections::HashSet,
     fs,
@@ -76,6 +76,10 @@ pub fn unpack(gz: &[u8], commit: &str, to: &Path) -> Result<(), Stop> {
     let mut tar = tar::Archive::new(plain);
     let mut seen = HashSet::new();
     let (mut size, mut entries, mut named) = (0u64, 0usize, false);
+    // Made last: so nothing is ever written through one.
+    let mut links = Vec::new();
+    // A name longer than 100 stands in an entry of its own before the file.
+    let mut long = Long::default();
     for e in tar.entries().map_err(|_| Stop::FetchFailed)?.raw(true) {
         let mut e = e.map_err(|_| Stop::FetchFailed)?;
         entries += 1;
@@ -90,11 +94,17 @@ pub fn unpack(gz: &[u8], commit: &str, to: &Path) -> Result<(), Stop> {
             named = s.contains(&format!("comment={commit}\n"));
             continue;
         }
-        if !matches!(kind, tar::EntryType::Regular | tar::EntryType::Directory) {
-            // A link, a device, or a name too long for the plain form.
+        if kind == tar::EntryType::XHeader {
+            let mut raw = Vec::new();
+            e.take(1 << 16).read_to_end(&mut raw).map_err(|_| Stop::FetchFailed)?;
+            long = Long::of(&raw).ok_or(Stop::Repository)?;
+            continue;
+        }
+        let long = std::mem::take(&mut long);
+        if !matches!(kind, tar::EntryType::Regular | tar::EntryType::Directory | tar::EntryType::Symlink) {
             return Err(Stop::Repository);
         }
-        let raw = e.path_bytes().into_owned();
+        let raw = long.path.unwrap_or_else(|| e.path_bytes().into_owned());
         let full = std::str::from_utf8(&raw).map_err(|_| Stop::Repository)?;
         // GitHub puts everything into one folder `name-commit/`.
         let Some((top, inside)) = full.split_once('/') else { return Err(Stop::Repository) };
@@ -105,8 +115,16 @@ pub fn unpack(gz: &[u8], commit: &str, to: &Path) -> Result<(), Stop> {
         if inside.is_empty() {
             continue;
         }
-        if !path(inside) || !seen.insert(inside.to_ascii_lowercase()) {
+        if !tree_path(inside) || !seen.insert(inside.to_string()) {
             return Err(Stop::Repository);
+        }
+        if kind == tar::EntryType::Symlink {
+            let target = long.link.or_else(|| e.link_name_bytes().map(|l| l.into_owned())).and_then(|l| String::from_utf8(l).ok()).ok_or(Stop::Repository)?;
+            if !leads_inside(inside, &target) {
+                return Err(Stop::Repository);
+            }
+            links.push((inside.to_string(), target));
+            continue;
         }
         let at = to.join(inside);
         if kind == tar::EntryType::Directory {
@@ -122,7 +140,41 @@ pub fn unpack(gz: &[u8], commit: &str, to: &Path) -> Result<(), Stop> {
         std::io::copy(&mut e, &mut f).and_then(|_| f.flush()).map_err(|_| Stop::FetchFailed)?;
         open_to_the_cage(&at, if run { 0o777 } else { 0o666 })?;
     }
+    for (inside, target) in links {
+        let at = to.join(inside);
+        if let Some(dir) = at.parent() {
+            fs::create_dir_all(dir).map_err(|_| Stop::Repository)?;
+        }
+        // Also when something lies there: no archive of git has that.
+        std::os::unix::fs::symlink(target, at).map_err(|_| Stop::Repository)?;
+    }
     if named { Ok(()) } else { Err(Stop::CommitNotFound) }
+}
+#[derive(Default)]
+struct Long {
+    path: Option<Vec<u8>>,
+    link: Option<Vec<u8>>,
+}
+impl Long {
+    /// Lines of the form `LENGTH key=value`, the length counting all of it.
+    fn of(mut raw: &[u8]) -> Option<Self> {
+        let mut l = Long::default();
+        while !raw.is_empty() {
+            let gap = raw.iter().position(|&b| b == b' ')?;
+            let n: usize = std::str::from_utf8(&raw[..gap]).ok()?.parse().ok()?;
+            let line = raw.get(gap + 1..n)?.strip_suffix(b"\n")?;
+            let is = line.iter().position(|&b| b == b'=')?;
+            match &line[..is] {
+                b"path" => l.path = Some(line[is + 1..].to_vec()),
+                b"linkpath" => l.link = Some(line[is + 1..].to_vec()),
+                // Another size than the one we count by is not taken.
+                b"size" => return None,
+                _ => {}
+            }
+            raw = &raw[n..];
+        }
+        Some(l)
+    }
 }
 fn open_to_the_cage(p: &Path, mode: u32) -> Result<(), Stop> {
     // The user of the cage exists only while it runs; the disk is its own.
@@ -145,11 +197,17 @@ pub fn look(root: &Path) -> Result<HashSet<String>, Stop> {
             if entries > MAX_ENTRIES || size > MAX_TREE {
                 return Err(Stop::RepositoryTooLarge);
             }
+            if !tree_path(inside) {
+                return Err(Stop::Path);
+            }
+            if m.file_type().is_symlink() {
+                if !fs::read_link(&at).is_ok_and(|t| t.to_str().is_some_and(|t| leads_inside(inside, t))) {
+                    return Err(Stop::Link);
+                }
+                continue;
+            }
             if !m.is_dir() && !m.is_file() || m.is_file() && m.nlink() != 1 {
                 return Err(Stop::Link);
-            }
-            if !path(inside) {
-                return Err(Stop::Path);
             }
             if m.is_dir() {
                 open.push(at);
@@ -158,18 +216,12 @@ pub fn look(root: &Path) -> Result<HashSet<String>, Stop> {
             }
         }
     }
-    parts(root)?;
     Ok(files)
 }
-/// S1 has no network and fetches no parts: a project that names some is told so.
-fn parts(root: &Path) -> Result<(), Stop> {
-    let at = root.join("package.json");
+/// `node-test/1` fetches no parts: a project that names some is told so.
+pub fn no_parts(root: &Path) -> Result<(), Stop> {
     // A folder of that name is no list of parts; node will say what it thinks of it.
-    if !at.is_file() {
-        return Ok(());
-    }
-    let mut raw = Vec::new();
-    fs::File::open(&at).map_err(|_| Stop::CageFailed)?.take(1 << 20).read_to_end(&mut raw).map_err(|_| Stop::CageFailed)?;
+    let Some(raw) = crate::parts::text(root, "package.json")? else { return Ok(()) };
     // A broken package.json is the project's fault; its own tests will say so.
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) else { return Ok(()) };
     let named = ["dependencies", "devDependencies", "optionalDependencies"]

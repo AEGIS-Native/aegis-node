@@ -2,7 +2,7 @@
 //! as the project's.
 use crate::{
     cage::{End, Ran},
-    input::{Input, KIND},
+    input::Input,
     Stop,
 };
 use serde_json::{json, Value};
@@ -17,10 +17,30 @@ const MAX_NAME: usize = 120;
 /// Text of a stranger for a person or an AI to read: no control signs, no
 /// signs that turn the direction of writing or stand there unseen.
 pub fn plain(raw: &[u8]) -> String {
-    String::from_utf8_lossy(raw)
+    without_colours(&String::from_utf8_lossy(raw))
         .chars()
         .filter(|&c| c == '\n' || c == '\t' || !(c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')))
         .collect()
+}
+/// `ESC [ ... letter` is colour or movement for a terminal, no word.
+fn without_colours(s: &str) -> String {
+    let mut parts = s.split("\u{1b}[");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for p in parts {
+        let end = p.char_indices().take(20).find(|(_, c)| !matches!(c, '0'..='9' | ';' | '?'));
+        out.push_str(match end {
+            Some((at, c)) if ('@'..='~').contains(&c) => &p[at + 1..],
+            _ => p,
+        });
+    }
+    out
+}
+/// node's own report says that no test ran, and no other of its reports in this
+/// log says something else. The command itself ends without an error then.
+pub fn none_ran(log: &[u8]) -> bool {
+    let mut counts = plain(log).lines().filter_map(|l| l.trim().strip_prefix("\u{2139} tests ").or(l.trim().strip_prefix("# tests ")).and_then(|n| n.parse::<u64>().ok())).collect::<Vec<_>>();
+    counts.dedup();
+    counts == [0]
 }
 /// The last part, at most `max` bytes, cut between signs.
 fn end_of(s: &str, max: usize) -> &str {
@@ -73,8 +93,30 @@ pub fn log_tail(raw: &[u8]) -> String {
     end_of(&plain(raw), crate::cage::LOG_TAIL).to_string()
 }
 fn base(i: &Input, started_at_ms: u64, took_ms: u64) -> Value {
-    json!({"v": "aegis-pool-record/v1", "ask_id": i.ask_id, "input_sha256": i.input_sha256, "kind": KIND, "runner_version": VERSION, "outcome": null, "reason": null,
+    json!({"v": "aegis-pool-record/v1", "ask_id": i.ask_id, "input_sha256": i.input_sha256, "kind": i.kind, "runner_version": VERSION, "outcome": null, "reason": null,
         "exit_code": null, "limit": null, "tests": null, "tests_seen": null, "tests_ok": null, "log_tail": "", "log_sha256": null, "log_bytes": 0, "started_at_ms": started_at_ms, "took_ms": took_ms, "machine": "aegis-labs"})
+}
+/// PJ-RECORD: what the kind `node-project/1` says besides. What was not reached
+/// is none.
+#[derive(Debug, Default, Clone)]
+pub struct Project {
+    /// The text of the project's own command, when it has one.
+    pub own: Option<String>,
+    pub scripts_set_back: Option<bool>,
+    pub parts_changed: Option<bool>,
+    pub parts: Option<usize>,
+    pub parts_unbuilt: Option<usize>,
+    pub known: bool,
+}
+impl Project {
+    pub fn add(&self, v: &mut Value) {
+        v["command"] = json!(self.known.then_some(if self.own.is_some() { "npm test" } else { "node --test" }));
+        v["command_text"] = json!(self.own.as_ref().map(|t| start_of(&plain(t.as_bytes()), 200).to_string()));
+        v["scripts_set_back"] = json!(self.scripts_set_back);
+        v["parts_changed"] = json!(self.parts_changed);
+        v["parts"] = json!(self.parts);
+        v["parts_unbuilt"] = json!(self.parts_unbuilt);
+    }
 }
 pub fn stopped(i: &Input, s: Stop, started_at_ms: u64, took_ms: u64) -> Value {
     let mut v = base(i, started_at_ms, took_ms);
@@ -82,10 +124,11 @@ pub fn stopped(i: &Input, s: Stop, started_at_ms: u64, took_ms: u64) -> Value {
     v["reason"] = json!(s.word());
     v
 }
-pub fn ran(i: &Input, r: &Ran, found: &[(String, bool)], started_at_ms: u64, took_ms: u64) -> Value {
+/// `found`: None when the project reports its tests in a way of its own.
+pub fn ran(i: &Input, r: &Ran, found: Option<&[(String, bool)]>, started_at_ms: u64, took_ms: u64) -> Value {
     let mut v = base(i, started_at_ms, took_ms);
     let (outcome, code, limit) = match &r.end {
-        End::Exit(0) if found.is_empty() => ("NO_TESTS", Some(0), None),
+        End::Exit(0) if found.map_or_else(|| none_ran(&r.out), <[_]>::is_empty) => ("NO_TESTS", Some(0), None),
         End::Exit(0) => ("ENDED_OK", Some(0), None),
         End::Exit(n) => ("ENDED_ERROR", Some(*n), None),
         End::Signal => ("ENDED_ERROR", None, None),
@@ -95,7 +138,7 @@ pub fn ran(i: &Input, r: &Ran, found: &[(String, bool)], started_at_ms: u64, too
     v["outcome"] = json!(outcome);
     v["exit_code"] = json!(code);
     v["limit"] = json!(limit);
-    if !found.is_empty() {
+    if let Some(found) = found.filter(|f| !f.is_empty()) {
         // Over all of them; only the first names are kept.
         v["tests_seen"] = json!(found.len());
         v["tests_ok"] = json!(found.iter().filter(|(_, ok)| *ok).count());

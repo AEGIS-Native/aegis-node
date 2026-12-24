@@ -26,6 +26,7 @@ fn a_run_has_one_form() {
     assert!(handed(|_| {}).is_some());
     let bad: &[(&str, &str)] = &[("input_sha256", "0"), ("kind", "node-test/2"), ("kind", "sh"), ("commit", "main"), ("commit", "4D00EBC2F0CA6B057CE9943C35392227893D659B"), ("ask_id", ""), ("ask_id", "a b"),
         ("repository", "one"), ("repository", "a/b/c"), ("repository", "../x"), ("repository", "a/.."), ("repository", "a/b?x=1"), ("repository", "a/b#"), ("repository", "a@evil.example/b"), ("repository", "a/")];
+    assert!(handed(|j| j["kind"] = "node-project/1".into()).is_some());
     for (k, v) in bad {
         assert_eq!(handed(|j| j[*k] = (*v).into()), None, "{k}={v}");
     }
@@ -67,7 +68,7 @@ fn paths_links_and_binaries_are_refused() {
 #[test]
 fn the_projects_words_stay_the_projects_words() {
     let evil = "ok\u{1b}[2J \u{202e}gnp\u{200b}.\u{feff}x\r\u{7}\n\tnext";
-    assert_eq!(record::plain(evil.as_bytes()), "ok[2J gnp.x\n\tnext");
+    assert_eq!(record::plain(evil.as_bytes()), "ok gnp.x\n\tnext");
     let tap = b"TAP version 13\n# ok 9 - printed by the project\nok 1 - a\n    ok 1 - inside\nnot ok 2 - b\nok x - no\nok 3 no dash\n";
     assert_eq!(names(tap, &[]), "a+ b-");
 }
@@ -115,7 +116,9 @@ fn the_longest_record_fits_into_what_the_machine_hands_out() {
         let found = record::tests(tap.as_bytes(), &Default::default());
         assert!(found.len() == 300 && found.iter().all(|(n, _)| n.len() <= 120), "{sign:?}");
         let r = Ran { end: End::Exit(0), out: sign.repeat(1 << 18).into(), log_sha256: "f".repeat(64), log_bytes: u64::MAX, took: Default::default() };
-        let s = record::ran(&i, &r, &found, u64::MAX, u64::MAX).to_string();
+        let mut v = record::ran(&i, &r, Some(&found), u64::MAX, u64::MAX);
+        record::Project { own: Some(sign.repeat(4000)), scripts_set_back: Some(false), parts_changed: Some(false), parts: Some(3000), parts_unbuilt: Some(3000), known: true }.add(&mut v);
+        let s = v.to_string();
         assert!(s.len() <= 64 * 1024, "{sign:?}: {}", s.len());
         assert!(s.contains("\"tests_seen\":300") && s.contains("\"tests_ok\":300"), "{sign:?}");
     }
