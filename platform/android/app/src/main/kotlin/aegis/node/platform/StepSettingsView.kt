@@ -309,6 +309,7 @@ internal class StepSettingsView(
     fun showLargeUpdate(s: UpdateState) {
         askedAt = s.askedAt
         if (pressedAt == s.askedAt) return // the press waits for its look; the line says so
+        if (s.word == "loading" && updateMobile.visibility == View.VISIBLE) { mobileBuild = ""; return } // it goes on: the words stay, the press is gone
         val waits = s.word == "only_wifi" && s.build.isNotEmpty()
         mobileBuild = if (waits) s.build else ""
         if (waits) updateMobile.text = updateMobile.context.getString(R.string.update_mobile, s.version, UpdatePlan.megabytes(s.bytes))

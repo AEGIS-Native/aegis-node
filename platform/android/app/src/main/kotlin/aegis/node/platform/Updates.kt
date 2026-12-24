@@ -75,6 +75,8 @@ internal object UpdatePlan {
         metered && press == UpdatePress.NONE && waitedMs < WIFI_WAIT_MS -> "waits_wifi"
         else -> null
     }
+    /** A load that runs is not begun anew by a look: Android would end it, and what came over mobile data was paid for nothing. Android itself ends a job after ten minutes. */
+    fun loads(word: String, askedAt: Long, now: Long): Boolean = word == "loading" && now - askedAt in 0 until 600_000L
     /** Whether the file that lies here ready stays: only while the newest word offers exactly this build. One that was stopped, or that a newer one follows, goes at once. */
     fun keeps(word: String, ready: String, build: String): Boolean = ready.isEmpty() || (word == "update" && ready == build)
     fun lowBattery(battery: Int, charging: Boolean) = battery in 0 until LOWEST_BATTERY && !charging

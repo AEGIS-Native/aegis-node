@@ -19,6 +19,7 @@
     <string name="update_newest">더 새로운 버전이 없습니다.</string>
     <string name="update_ready">버전 %1$s이 준비됐습니다.</string>
     <string name="update_soon">버전 %1$s이 곧 옵니다.</string>
+    <string name="update_loading">지금 받는 중: 버전 %1$s</string>
     <string name="update_wifi">버전 %1$s이 Wi-Fi를 기다립니다. 길어도 3일입니다.</string>
     <string name="update_only_wifi">버전 %1$s이 Wi-Fi를 기다립니다. 모바일 데이터로는 스스로 받지 않습니다.</string>
     <string name="update_mobile">버전 %1$s을 지금 모바일 데이터로 받기: %2$s MB</string>

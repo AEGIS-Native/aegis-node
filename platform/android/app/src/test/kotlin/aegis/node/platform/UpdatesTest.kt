@@ -62,11 +62,15 @@ class UpdatesTest {
     @Test fun bytesThatAreNoTextAreNoText() {
         assertEquals("ab\n", exactText("ab\n".toByteArray())); assertNull(exactText(byteArrayOf(0xC3.toByte(), 0x28)))
     }
+    @Test fun aLookDoesNotEndALoadThatRunsAndNothingIsLoadingForEver() {
+        assertTrue(UpdatePlan.loads("loading", 1_000, 1_000)); assertTrue(UpdatePlan.loads("loading", 1_000, 600_999)); assertFalse(UpdatePlan.loads("loading", 1_000, 601_000))
+        assertFalse("a clock that went back", UpdatePlan.loads("loading", 1_000, 999)); for (w in listOf("", "update", "only_wifi", "cut")) assertFalse(w, UpdatePlan.loads(w, 1_000, 1_000))
+    }
     @Test fun everyWordOfTheUpdaterHasItsLine() {
-        for (w in listOf("", "newest", "nothing_offered", "ready", "asks", "update", "later", "waits_job", "waits_wifi", "only_wifi", "battery", "no_room", "no_answer", "cut", "turned_off", "needs_yes",
+        for (w in listOf("", "newest", "nothing_offered", "ready", "asks", "update", "loading", "later", "waits_job", "waits_wifi", "only_wifi", "battery", "no_room", "no_answer", "cut", "turned_off", "needs_yes",
             "refused", "refused_file", "older", "other_app", "other_signer", "android_no", "android_refused", "failed_here", "stopped")) {
             val l = updateLine(w, "0.1.8"); detailRes(l.key)
-            assertEquals(w, l.key in setOf("update_ready", "update_soon", "update_wifi", "update_only_wifi", "update_battery", "update_room"), l.numbers.isNotEmpty())
+            assertEquals(w, l.key in setOf("update_ready", "update_soon", "update_loading", "update_wifi", "update_only_wifi", "update_battery", "update_room"), l.numbers.isNotEmpty())
         }
     }
     @Test fun aVersionThatWasCalledBackSaysSoAndWaits() {

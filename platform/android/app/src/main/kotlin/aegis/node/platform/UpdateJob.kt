@@ -18,6 +18,8 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.PersistableBundle
 import org.json.JSONObject
@@ -27,6 +29,7 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 import javax.net.ssl.HttpsURLConnection
 
 /**
@@ -37,9 +40,13 @@ class UpdateJob : JobService() {
     @Volatile private var ended = false
     override fun onStartJob(p: JobParameters): Boolean {
         Thread({
+            // One look at a time: the one of every five hours gives way to a load that runs, and a press waits for the look that it took the place of.
+            // Never the hand-over: it may wait for the person for minutes, and a look that takes the version back must not wait for it.
+            val look = p.jobId != HAND
+            if (look && !(if (p.jobId == EVERY) one.tryLock() else one.tryLock(60, TimeUnit.SECONDS))) { jobFinished(p, p.jobId != EVERY); return@Thread }
             val again = try {
                 if (p.jobId == HAND) UpdateHand.over(this, pressed(p)) { ended } else UpdateLook.look(this, pressed(p), p.extras.getString("mobile").orEmpty(), p.extras.getLong("mobile_at")) { ended }
-            } catch (e: Exception) { android.util.Log.w("AegisNode", "update: ${e.javaClass.simpleName} ${e.message}"); true }
+            } catch (e: Exception) { android.util.Log.w("AegisNode", "update: ${e.javaClass.simpleName} ${e.message}"); true } finally { if (look) one.unlock() }
             jobFinished(p, again)
         }, "aegis-update").start()
         return true
@@ -51,6 +58,7 @@ class UpdateJob : JobService() {
         private const val EVERY = 0x555001
         private const val NOW = 0x555002
         private const val HAND = 0x555003
+        private val one = ReentrantLock()
         private fun plan(c: Context, id: Int) = JobInfo.Builder(id, ComponentName(c, UpdateJob::class.java))
         private fun scheduler(c: Context) = c.getSystemService(JobScheduler::class.java)
         /** The look of every five hours stands, and one that is due begins. From the screen, from the Node's turn, after a restart and an update. */
@@ -77,7 +85,8 @@ internal object UpdateLook {
     fun look(c: Context, pressed: Boolean, mobile: String, mobileAt: Long, ended: () -> Boolean): Boolean {
         val own = OwnBuild.of(c)
         // Noted before the Hub is asked, so that a look without an answer counts too.
-        var s = UpdateStore.change(c) { it.copy(askedAt = System.currentTimeMillis(), askedBy = own) }
+        // A press on the line with the size is answered in the same breath: the button does not come back while the Hub is asked.
+        var s = UpdateStore.change(c) { it.copy(askedAt = System.currentTimeMillis(), askedBy = own, word = if (mobile.isNotEmpty()) "loading" else it.word) }
         fun say(word: String): UpdateState = UpdateStore.change(c) { it.copy(word = word) }
         if (!s.auto && !pressed) { say("turned_off"); return false }
         val from = source(c, UpdateRules.ask(s.rules, own, "read").getBoolean("walk")) ?: run { say("not_connected"); return false }
@@ -99,15 +108,19 @@ internal object UpdateLook {
         if (s.ready == s.build && UpdateStore.app(c).isFile) { say("ready"); UpdateJob.hand(c, pressed); return false }
         if (!c.packageManager.canRequestPackageInstalls()) { say("needs_yes"); return false }
         val (battery, charging) = power(c)
-        val metered = c.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered && !from.walk
+        // The network that is judged here is the one that loads, to the last byte: when it goes, the load is cut and never goes on over another one.
+        val nets = c.getSystemService(ConnectivityManager::class.java); val on = nets.activeNetwork
+        if (on == null && !from.walk) { say("no_answer"); return true }
+        val metered = !from.walk && nets.getNetworkCapabilities(on)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true
         val now = System.currentTimeMillis()
         val press = UpdatePlan.press(pressed, mobile, s.build, mobileAt, s.mobileUsed)
         UpdatePlan.mayLoad(press, metered, if (s.waits in 1..now) now - s.waits else 0, battery, charging, UpdateStore.dir(c).usableSpace, a.getLong("bytes"))?.let { why ->
             UpdateStore.change(c) { it.copy(word = why, waits = if (why == "waits_wifi" && it.waits !in 1..now) now else it.waits) }; return false }
         // Used up before the first byte: Android begins a job that it stopped again, with the same press in it.
         if (press == UpdatePress.MOBILE) UpdateStore.change(c) { it.copy(mobileUsed = mobileAt) }
+        say("loading")
         val part = File(UpdateStore.dir(c), "node.apk.part")
-        val got = try { from.load(a.getString("url"), a.getLong("bytes"), part, ended) } catch (e: java.io.IOException) {
+        val got = try { from.load(on, a.getString("url"), a.getLong("bytes"), part, ended) } catch (e: java.io.IOException) {
             part.delete(); say(if (UpdateStore.dir(c).usableSpace < a.getLong("bytes")) "no_room" else "cut"); return true
         }
         if (got != s.build || part.length() != a.getLong("bytes")) { part.delete(); say(if (got == null) "cut" else "refused_file"); return got == null }
@@ -134,7 +147,7 @@ internal object UpdateLook {
     private abstract class Source(val node: String, val walk: Boolean) {
         abstract fun small(name: String, max: Int): Got?
         /** The SHA-256 of what lies in `to`, or null when it was cut. */
-        abstract fun load(url: String, bytes: Long, to: File, ended: () -> Boolean): String?
+        abstract fun load(on: Network?, url: String, bytes: Long, to: File, ended: () -> Boolean): String?
     }
     /** `walk` is the native library's own word: only one that was built with the test keys says it, and none that is handed out is. */
     private fun source(c: Context, walk: Boolean): Source? {
@@ -143,7 +156,7 @@ internal object UpdateLook {
         if (walk) return object : Source(node, true) {
             val dir = File(c.filesDir, "update-walk")
             override fun small(name: String, max: Int) = File(dir, name).let { if (it.isFile) Got(200, it.readBytes().copyOf(minOf(it.length().toInt(), max))) else Got(404, ByteArray(0)) }
-            override fun load(url: String, bytes: Long, to: File, ended: () -> Boolean) = File(dir, "node.apk").inputStream().use { copy(it, bytes, to, ended) }
+            override fun load(on: Network?, url: String, bytes: Long, to: File, ended: () -> Boolean) = File(dir, "node.apk").inputStream().use { copy(it, bytes, to, ended) }
         }
         val vault = AndroidEnrollmentVault(c, node)
         if (!vault.hasExistingNode()) return null
@@ -161,21 +174,22 @@ internal object UpdateLook {
                     }
                 } finally { h.disconnect() }
             } catch (_: java.io.IOException) { null }
-            override fun load(url: String, bytes: Long, to: File, ended: () -> Boolean): String? {
+            override fun load(on: Network?, url: String, bytes: Long, to: File, ended: () -> Boolean): String? {
                 check(url.startsWith(BuildConfig.HUB_ORIGIN + "/"))
-                var h = open(url, key)
+                var h = open(url, key, on)
                 try {
                     if (h.responseCode == 302) {
                         val next = h.getHeaderField("Location"); h.disconnect()
                         if (!UpdatePlan.mayFollow(next)) return null
-                        h = open(next, null) // the key stays with the Hub
+                        h = open(next, null, on) // the key stays with the Hub
                     }
                     return if (h.responseCode != 200) null else h.inputStream.use { copy(it, bytes, to, ended) }
                 } finally { h.disconnect() }
             }
         }
     }
-    private fun open(address: String, key: String?): HttpsURLConnection = (URL(address).openConnection() as HttpsURLConnection).apply {
+    /** `on`: this network and no other; null: whatever the phone uses. */
+    private fun open(address: String, key: String?, on: Network? = null): HttpsURLConnection = ((on?.openConnection(URL(address)) ?: URL(address).openConnection()) as HttpsURLConnection).apply {
         instanceFollowRedirects = false; useCaches = false; connectTimeout = 15_000; readTimeout = 20_000
         setRequestProperty("Accept-Encoding", "identity"); setRequestProperty("Cache-Control", "no-store")
         if (key != null) setRequestProperty("Authorization", "Bearer $key")

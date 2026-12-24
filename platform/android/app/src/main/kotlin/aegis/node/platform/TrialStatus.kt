@@ -34,6 +34,7 @@ internal fun updateLine(word: String, version: String): DetailLine = when (word)
     "newest", "nothing_offered" -> DetailLine("update_newest")
     "ready", "asks" -> DetailLine("update_ready", listOf(version))
     "update", "later", "waits_job", "android_no" -> DetailLine("update_soon", listOf(version))
+    "loading" -> DetailLine("update_loading", listOf(version))
     "waits_wifi" -> DetailLine("update_wifi", listOf(version))
     "only_wifi" -> DetailLine("update_only_wifi", listOf(version))
     "battery" -> DetailLine("update_battery", listOf(version))
@@ -69,6 +70,7 @@ internal fun detailRes(key: String): Int = when (key) {
     "update_ready" -> R.string.update_ready
     "update_soon" -> R.string.update_soon
     "update_wifi" -> R.string.update_wifi
+    "update_loading" -> R.string.update_loading
     "update_only_wifi" -> R.string.update_only_wifi
     "update_battery" -> R.string.update_battery
     "update_room" -> R.string.update_room

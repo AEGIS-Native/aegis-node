@@ -577,7 +577,8 @@ class TrialActivity : Activity() {
     }
 
     private fun lookForVersion() {
-        UpdateJob.now(applicationContext, pressed = true)
+        val s = UpdateStore.read(this)
+        if (!UpdatePlan.loads(s.word, s.askedAt, System.currentTimeMillis())) UpdateJob.now(applicationContext, pressed = true)
         refresh()
     }
 

@@ -19,6 +19,7 @@
     <string name="update_newest">No newer version is offered.</string>
     <string name="update_ready">Version %1$s is ready.</string>
     <string name="update_soon">Version %1$s comes soon.</string>
+    <string name="update_loading">Version %1$s is being loaded now.</string>
     <string name="update_wifi">Version %1$s waits for Wi-Fi, three days at most.</string>
     <string name="update_only_wifi">Version %1$s waits for Wi-Fi. It does not come over mobile data by itself.</string>
     <string name="update_mobile">Load version %1$s now over mobile data: %2$s MB</string>
