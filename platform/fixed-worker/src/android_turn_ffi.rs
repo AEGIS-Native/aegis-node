@@ -274,6 +274,11 @@ fn run_turn(host: Host, raw: &[u8], stage: &mut TurnStage) -> Result<i32, ()> {
             host.report_eligibility(&[8]);
             return Ok(2);
         }
+        // Heat, the battery or Stop in this very moment. No worker began in this turn, and the next one asks the same again.
+        _ if !host.stop_clear() => {
+            *stage=TurnStage::Safety;
+            return Err(());
+        }
         _ => {
             return Err(());
         }

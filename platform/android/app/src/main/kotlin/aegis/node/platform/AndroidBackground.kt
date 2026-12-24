@@ -360,7 +360,8 @@ internal object AndroidBackground {
     }
 }
 
-internal enum class NativeTurnOutcome { SUBMITTED, IDLE, WAIT_FOR_SAFETY_CHANGE, LOOK_AGAIN, REFUSED }
+/** NOT_NOW: the phone or its owner's limits did not allow it at the moment it was to begin; nothing began. */
+internal enum class NativeTurnOutcome { SUBMITTED, IDLE, WAIT_FOR_SAFETY_CHANGE, LOOK_AGAIN, NOT_NOW, REFUSED }
 
 /** Single explicitly started, non-exported foreground service. No auto-restart
  * or background-start exemption. Stop keeps the runner slot until native reap. */
@@ -482,11 +483,18 @@ class NodeForegroundService : Service() {
                     AndroidBackground.updateTurnState(this,policy,run,NodeUiState.BLOCKED,HomeScreen.CALLED_BACK)
                     waitWhileActive(NodeWake.BLOCKED_MS);continue
                 }
-                AndroidBackground.record(this,policy,sample,run)
                 // Null: a new version is being handed to Android right now; this process ends in a moment.
                 val turn=try { TurnLock.take(this,60_000L) } catch (_: java.io.IOException) { AutoCloseable {} }
                 if(turn==null) { waitWhileActive(5_000L);continue }
-                val outcome=turn.use { AndroidNativeTurn.runNativeTurnOnce(this,policy,sample,now,run) }
+                val outcome=turn.use {
+                    // The waits above take up to a minute, and a reading of the phone is good for five seconds: it is read again here.
+                    val fresh=AndroidResources.read(this);val at=System.currentTimeMillis()
+                    if(fresh==null || observeBackground(policy,fresh,at)!=BackgroundObservation.SAFE_OBSERVED) NativeTurnOutcome.NOT_NOW
+                    else {
+                        AndroidBackground.record(this,policy,fresh,run)
+                        AndroidNativeTurn.runNativeTurnOnce(this,policy,fresh,at,run)
+                    }
+                }
                 failedLooks=if(outcome==NativeTurnOutcome.LOOK_AGAIN) minOf(failedLooks+1,5) else 0
                 if(outcome==NativeTurnOutcome.IDLE || outcome==NativeTurnOutcome.SUBMITTED) AndroidBackground.noteAnswer(this)
                 when(outcome) {
@@ -498,6 +506,8 @@ class NodeForegroundService : Service() {
                         if(active())AndroidBackground.note("resting",NodeTerminalLevel.WAIT,"next look in ${pause/60_000L} min")
                         waitWhileActive(pause)
                     }
+                    // The next round reads the phone and says what it waits for.
+                    NativeTurnOutcome.NOT_NOW -> waitWhileActive(1000L)
                     NativeTurnOutcome.REFUSED -> {failure="Turn refused or uncertain; reconcile before restart";break}
                 }
             }
@@ -697,12 +707,18 @@ internal object AndroidNativeTurn {
                         NativeTurnOutcome.WAIT_FOR_SAFETY_CHANGE
                     } else refuse(message)
                 }
+                TurnDiagnostics.LIMITS -> if (permitted()) {
+                    refuse(TurnDiagnostics.failure(rc,host.callbackFailure));NativeTurnOutcome.LOOK_AGAIN
+                } else NativeTurnOutcome.NOT_NOW
                 else -> {
                     val refused=refuse((listOf(TurnDiagnostics.failure(rc,host.callbackFailure))+host.eligibilityReasons).distinct().joinToString("; "))
                     if (TurnDiagnostics.looksAgain(rc)) NativeTurnOutcome.LOOK_AGAIN else refused
                 }
             }
-        } catch (_: Exception) {
+        } catch (_: NotPermittedNow) {
+            return NativeTurnOutcome.NOT_NOW
+        } catch (e: Exception) {
+            android.util.Log.i("AegisNode","turn ended at $stage: ${e.javaClass.simpleName}") // the kind alone, never its words
             return refuse("$stage refused; existing data preserved")
         } catch (_: LinkageError) {
             return refuse("Native entry unavailable; existing data preserved")

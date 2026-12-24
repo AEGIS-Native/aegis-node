@@ -29,7 +29,11 @@ internal data class WorkerQualificationDiagnostic(val reason:String,val uncertai
         return "Worker qualification: $reason$phaseText$waitText"+if(uncertain)"; reconciliation required" else ""
     }
 }
+/** Before the native entry: Stop, heat, the battery or another limit. Nothing began. */
+internal class NotPermittedNow : IllegalStateException("Paused or stopped")
 internal object TurnDiagnostics {
+    /** The native side stopped at the limits, before any worker. */
+    const val LIMITS = -11
     // TODO(3209): a Hub-side revoke reaches the app as -39 (ExecuteAuthority: verified status invalidated, connect_adapter/src/device_authority.rs invalidate_status), but -39 is also consent expiry and local stop, so no "disconnected in AEGIS Hub" sentence is shown. Add it when the native side returns a distinct rc.
     private val stages=mapOf(
         -10 to "Request validation", -11 to "Local safety / consent",

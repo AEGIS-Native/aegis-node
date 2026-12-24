@@ -269,7 +269,7 @@ internal class AndroidEnrollmentHost(
     /** One turn: settle what is owed, report, and the first check when it is asked for. It takes no mission. */
     fun runBackgroundTurn(request: ByteArray): Int = synchronized(lock) {
         require(request.size in 1..4096)
-        check(stopClear()) { "Paused or stopped" }
+        if (!stopClear()) throw NotPermittedNow()
         check(AndroidProofBridge.libraryLoaded())
         completedCpuUs = null
         firstCheckCpuUs = null

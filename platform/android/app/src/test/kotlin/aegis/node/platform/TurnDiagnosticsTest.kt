@@ -39,6 +39,7 @@ class TurnDiagnosticsTest {
         for (rc in listOf(-12,-14,-15,-17,-19,-22,-39,-41)) assertTrue("$rc",TurnDiagnostics.looksAgain(rc))
         // A worker that may still run, a store that is broken, a request that is wrong: never by itself.
         for (rc in listOf(-1,-10,-13,-16,-18,-20,-21,-24,-25,-28,-38,-44,-45,-46,-47)) assertFalse("$rc",TurnDiagnostics.looksAgain(rc))
+        assertEquals(-11,TurnDiagnostics.LIMITS) // the native word for "stopped at the limits": a pause, never the end of the Node
         assertEquals(listOf(1L,2L,5L,15L,30L,30L),(1..6).map{TurnDiagnostics.pauseMs(it)/60_000L})
         assertEquals(-15,TurnDiagnostics.code(TurnDiagnostics.failure(-15,null)+"; No matching CPU opportunity"))
         assertNull(TurnDiagnostics.code("low battery"));assertNull(TurnDiagnostics.code(null))
