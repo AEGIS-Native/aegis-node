@@ -92,7 +92,9 @@ internal object UpdateLook {
             old.copy(rules = a.optString("state").ifEmpty { old.rules }, word = a.getString("word"), version = a.getString("version"), build = a.getString("build"),
                 stopped = if (a.getBoolean("in_use_stopped")) own else "", noes = if (a.getString("build") == old.build) old.noes else 0, waits = if (a.getString("build") == old.build) old.waits else 0)
         }
-        if (s.word != "update") { if (s.ready.isNotEmpty() && s.ready != s.build) drop(c); return false }
+        // Before anything else: the job that hands over may be waiting for the lock or for the person right now, and it looks at `ready` alone.
+        if (!UpdatePlan.keeps(s.word, s.ready, s.build)) { drop(c); s = UpdateStore.read(c) }
+        if (s.word != "update") return false
         if (s.ready == s.build && UpdateStore.app(c).isFile) { say("ready"); UpdateJob.hand(c, pressed); return false }
         if (!c.packageManager.canRequestPackageInstalls()) { say("needs_yes"); return false }
         val (battery, charging) = power(c)
@@ -204,6 +206,7 @@ internal object UpdateHand {
         if (!pressed && inFront(c)) return true // it would close under the person's hand
         val lock = TurnLock.take(c, 20_000) ?: run { UpdateStore.change(c) { it.copy(word = "waits_job") }; return ask == null }
         lock.use {
+            if (UpdateStore.read(c).ready != s.ready) return false // the Hub took it back while we waited
             val said = LinkedBlockingQueue<Intent>()
             // A name nobody else can know: another app must not be able to answer in Android's place.
             val name = "${c.packageName}.UPDATE_ANSWER.${java.util.UUID.randomUUID()}"

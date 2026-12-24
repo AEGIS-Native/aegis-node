@@ -8,6 +8,13 @@ import org.junit.Test
 
 class UpdatesTest {
     private val day = 86_400_000L
+    @Test fun aFileThatWasTakenBackDoesNotWaitForItsTurn() {
+        assertTrue(UpdatePlan.keeps("update", "b", "b"))
+        assertFalse("the Hub stopped it", UpdatePlan.keeps("stopped", "b", "b"))
+        assertFalse("a newer one is offered and has to wait for Wi-Fi", UpdatePlan.keeps("update", "b", "c"))
+        for (word in listOf("refused", "newest", "failed_here", "later", "turned_off")) assertFalse(word, UpdatePlan.keeps(word, "b", "b"))
+        for (word in listOf("update", "stopped", "newest")) assertTrue("nothing lies here", UpdatePlan.keeps(word, "", "b"))
+    }
     @Test fun aVersionThatHasNotLookedLooksAtOnceThenEveryFiveHours() {
         val s = UpdateState(askedAt = 100 * day, askedBy = "a")
         assertFalse(UpdatePlan.due(s, "a", 100 * day + UpdatePlan.EVERY_MS - 1))
