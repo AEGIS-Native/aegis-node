@@ -40,14 +40,18 @@ internal object AndroidBackground {
     private fun prefs(c: Context) = c.getSharedPreferences("background-observation-v1", Context.MODE_PRIVATE)
     private fun scheduler(c: Context) = c.getSystemService(JobScheduler::class.java)
     private fun todayKey(nowMs: Long): Long = nowMs / 86_400_000L
-    private fun read(c: Context): BackgroundPolicy? {
+    private fun read(c: Context, mark: String = "enabled"): BackgroundPolicy? {
         val p = prefs(c)
-        if (!p.getBoolean("enabled", false) || p.getString("runner",null)!="foreground-v1") return null
+        if (!p.getBoolean(mark, false) || p.getString("runner",null)!="foreground-v1") return null
         return BackgroundPolicy(p.getLong("generation",0),p.getInt("battery",Int.MIN_VALUE),
             p.getBoolean("charging",true),p.getBoolean("saver",false),p.getLong("memory",0))
             .takeIf { it.valid() }
     }
     fun current(c: Context): BackgroundPolicy? = synchronized(lock) { read(c) }
+    /** The limits of a Node that ended by its own error, not by its owner's Stop: it begins again after an update, once (NR-A-WHEN). */
+    fun endedByError(c: Context): BackgroundPolicy? = synchronized(lock) { read(c, ENDED_BY_ERROR) }
+    private const val ENDED_BY_ERROR = "ended_by_error"
+    fun everStarted(c: Context): Boolean = prefs(c).getLong("generation", 0) > 0
     fun currentOwnerBattery(c: Context): Int = synchronized(lock) {
         // Preserve existing choice, including paused or legacy policy.
         prefs(c).getInt("battery",NO_OWNER_BATTERY_LIMIT).takeIf { validOwnerBatteryLimit(it) } ?: 100
@@ -77,7 +81,7 @@ internal object AndroidBackground {
                 .putBoolean("saver",saver).putLong("memory",memory)
                 .putInt("cpu_minutes", cpuMinutes)
                 .putString("ui_state", NodeUiState.WAITING.name)
-                .remove("blocked_reason").remove("active_mission")
+                .remove("blocked_reason").remove("active_mission").remove(ENDED_BY_ERROR)
                 .remove("active_job_id").remove("active_job_title")
                 .remove("active_started_ms").remove("active_cpu_used_us").remove("active_cpu_reserved_us")
                 .remove("last_time").remove("last_result").remove("count").commit()) return@synchronized false
@@ -98,7 +102,7 @@ internal object AndroidBackground {
     }
     fun pause(c: Context, cause: StopCause): Boolean = synchronized(lock) {
         if (!turns.stopCurrent()) serviceActive=false
-        val committed = prefs(c).edit().putBoolean("enabled",false)
+        val committed = prefs(c).edit().putBoolean("enabled",false).remove(ENDED_BY_ERROR)
             .putString("ui_state", NodeUiState.PAUSED.name)
             .remove("active_mission").remove("active_started_ms")
             .remove("active_job_id").remove("active_job_title")
@@ -164,7 +168,7 @@ internal object AndroidBackground {
         if (read(c) == expected && reason != null) {
             val p=prefs(c)
             val detail=if(p.getString("ui_state",null)==NodeUiState.BLOCKED.name) p.getString("blocked_reason",null) else null
-            p.edit().putBoolean("enabled",false)
+            p.edit().putBoolean("enabled",false).putBoolean(ENDED_BY_ERROR,true)
                 .putString("ui_state",NodeUiState.BLOCKED.name).putString("blocked_reason",detail ?: reason)
                 .remove("active_mission").remove("active_started_ms")
                 .remove("active_job_id").remove("active_job_title").commit()
@@ -267,8 +271,6 @@ internal object AndroidBackground {
     }
     /** When the Hub last answered; what stands on the screen is this and never the time a look began. */
     fun noteAnswer(c: Context) { prefs(c).edit().putLong("last_answer", System.currentTimeMillis()).apply() }
-    fun noteVeryLate(c: Context) { prefs(c).edit().putLong("very_late", System.currentTimeMillis()).apply() }
-    fun veryLate(c: Context): Boolean = prefs(c).getLong("very_late", 0L) > 0L
     fun readSnapshot(c: Context, nowMs: Long = System.currentTimeMillis()): NodeLiveSnapshot = synchronized(lock) {
         val p = prefs(c)
         val configured = read(c)
@@ -439,7 +441,6 @@ class NodeForegroundService : Service() {
             }
             val late=if(long) SystemClock.elapsedRealtime()-end else 0L // a phone that waits for its limits is not late
             NodeWake.sleptWords(0,late)?.let { AndroidBackground.note("slept",NodeTerminalLevel.WAIT,it) }
-            if(late>=NodeWake.VERY_LATE_MS) AndroidBackground.noteVeryLate(this)
         }
         // After a deep sleep the net needs a moment; a look that begins before it only fails, and the next is a long way off.
         fun waitForNet() {
@@ -475,8 +476,17 @@ class NodeForegroundService : Service() {
                 NodeWake.hold(this)
                 waitForNet()
                 if(!active())continue
+                UpdateJob.ensure(this)
+                if(UpdateStore.stopsThis(this)) {
+                    // NR-A-BACK: the Hub called this version back. It takes no work; the next version comes by itself.
+                    AndroidBackground.updateTurnState(this,policy,run,NodeUiState.BLOCKED,HomeScreen.CALLED_BACK)
+                    waitWhileActive(NodeWake.BLOCKED_MS);continue
+                }
                 AndroidBackground.record(this,policy,sample,run)
-                val outcome=AndroidNativeTurn.runNativeTurnOnce(this,policy,sample,now,run)
+                // Null: a new version is being handed to Android right now; this process ends in a moment.
+                val turn=try { TurnLock.take(this,60_000L) } catch (_: java.io.IOException) { AutoCloseable {} }
+                if(turn==null) { waitWhileActive(5_000L);continue }
+                val outcome=turn.use { AndroidNativeTurn.runNativeTurnOnce(this,policy,sample,now,run) }
                 failedLooks=if(outcome==NativeTurnOutcome.LOOK_AGAIN) minOf(failedLooks+1,5) else 0
                 if(outcome==NativeTurnOutcome.IDLE || outcome==NativeTurnOutcome.SUBMITTED) AndroidBackground.noteAnswer(this)
                 when(outcome) {

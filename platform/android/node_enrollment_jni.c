@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 typedef int32_t (*enroll_callback)(void*,uint32_t,const uint8_t*,size_t,uint8_t*,size_t);
 extern int32_t aegis_node_android_enroll_v1(void*,enroll_callback,const uint8_t*,size_t);
@@ -19,6 +20,22 @@ JNIEXPORT jint JNICALL Java_aegis_node_platform_AndroidEnrollmentVault_archiveFa
     if((*e)->ExceptionCheck(e))return -10;
     jint rc=aegis_node_android_archive_failed_marker_v1(p,(size_t)n,id,(size_t)m,(uint64_t)now);
     memset(p,0,sizeof p);memset(id,0,sizeof id);return rc;
+}
+extern int32_t aegis_node_android_update_v1(const uint8_t*,size_t,uint8_t*,size_t);
+/* The rules of an update: one question in JSON, one answer in JSON; NULL when there is none. Nothing secret passes here. */
+JNIEXPORT jbyteArray JNICALL Java_aegis_node_platform_UpdateRules_call(JNIEnv *e,jobject self,jbyteArray question){
+    (void)self;
+    enum {QUESTION=262144,ANSWER=131072};
+    if(!question)return NULL;
+    jsize n=(*e)->GetArrayLength(e,question);
+    if(n<1||n>QUESTION)return NULL;
+    uint8_t *q=malloc((size_t)n),*a=malloc(ANSWER);jbyteArray out=NULL;
+    if(q&&a){
+        (*e)->GetByteArrayRegion(e,question,0,n,(jbyte*)q);
+        int32_t m=(*e)->ExceptionCheck(e)?-1:aegis_node_android_update_v1(q,(size_t)n,a,ANSWER);
+        if(m>0&&m<=ANSWER&&(out=(*e)->NewByteArray(e,m)))(*e)->SetByteArrayRegion(e,out,0,m,(const jbyte*)a);
+    }
+    free(q);free(a);return out;
 }
 struct host { JNIEnv *env; jobject object; jmethodID op; int background; };
 static int32_t dispatch(void *opaque,uint32_t op,const uint8_t *input,size_t len,uint8_t *out,size_t cap){

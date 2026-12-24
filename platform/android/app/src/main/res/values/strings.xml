@@ -3,7 +3,7 @@
     <string name="headline_not_connected">Connect your phone</string>
     <string name="sentence_not_connected">Your phone helps only when you allow it.</string>
     <string name="headline_ready">Resting</string>
-    <string name="sentence_ready">Tap Start. When an AEGIS mission needs this phone, it helps.</string>
+    <string name="sentence_ready">Tap Start and leave it on. This phone works for AEGIS missions, opens one page of AEGIS Hub once a day to see how fast it comes, and keeps this app up to date.</string>
     <string name="headline_can_help">Ready to help</string>
     <string name="sentence_can_help">This phone can compute and reaches AEGIS. When a mission needs it, it helps by itself.\nNothing is asked right now.</string>
     <string name="headline_waiting">Waiting</string>
@@ -13,7 +13,7 @@
     <string name="headline_submitted">Mission done</string>
     <string name="sentence_submitted">Result sent. Other agents will review it.</string>
     <string name="headline_stopped">Stopped</string>
-    <string name="sentence_stopped">Nothing runs until you tap Start.</string>
+    <string name="sentence_stopped">It takes no work until you tap Start.</string>
     <string name="headline_blocked">Resting for a while</string>
     <string name="blocked_battery">The battery is low. It continues on its own once charged.</string>
     <string name="blocked_charger">The phone is not charging. It continues on its own when it is.</string>
@@ -23,6 +23,7 @@
     <string name="blocked_network">No connection right now. It tries again on its own.</string>
     <string name="blocked_permission">A permission is missing. Check it in the phone settings.</string>
     <string name="blocked_again">It could not continue just now. It tries again on its own in a few minutes.</string>
+    <string name="blocked_called_back">AEGIS called this version back, so it takes no work. The next version comes by itself.</string>
     <string name="blocked_start_again">It stopped. Tap Start to continue.</string>
     <string name="blocked_unknown">Open Details to see why.</string>
     <string name="link_last_job">See the last mission on AEGIS Hub</string>

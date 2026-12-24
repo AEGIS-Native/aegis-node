@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="start_means">Then leave it on. This phone works for AEGIS missions, opens one page of AEGIS Hub once a day to see how fast it comes, and keeps this app up to date.</string>
+    <string name="updater_perm_title">Keep this app up to date</string>
+    <string name="updater_perm_body">Let this app install its new versions from AEGIS Hub. Android will open Settings once so you can allow it. You can turn this off anytime.</string>
+    <string name="updater_perm_allow">Allow in Settings</string>
+    <string name="updater_perm_later">Not now</string>
+    <string name="updater_perm_still_off">Auto-update is off until allowed in Settings.</string>
+    <string name="updater_switch_title">Update by itself</string>
+    <string name="updater_switch_note">Downloads new versions from AEGIS Hub when idle. Off means nothing is downloaded.</string>
+    <string name="updater_ready_title">New version %1$s is ready</string>
+    <string name="updater_ready_install">Install now</string>
+    <string name="updater_look">Look for a new version</string>
+    <string name="see_switch_title">Look at AEGIS Hub once a day</string>
+    <string name="see_switch_note">Opens one page and times it. Nothing is sent; times and picture stay on this phone.</string>
+    <string name="sleep_line_title">Android\'s battery settings</string>
+    <string name="sleep_line_note">When the phone sleeps deeply, this app answers later. It works without any change here.</string>
+    <string name="update_line">New versions: %1$s Last look: %2$s</string>
+    <string name="update_never">It has not looked yet.</string>
+    <string name="update_newest">No newer version is offered.</string>
+    <string name="update_ready">Version %1$s is ready.</string>
+    <string name="update_soon">Version %1$s comes soon.</string>
+    <string name="update_wifi">Version %1$s waits for Wi-Fi, three days at most.</string>
+    <string name="update_battery">Version %1$s waits until the battery is charged.</string>
+    <string name="update_room">Version %1$s needs more free space.</string>
+    <string name="update_again">It could not be loaded. It tries again by itself.</string>
+    <string name="update_off">Turned off in Settings.</string>
+    <string name="update_refused">The file was not right and was not used.</string>
+</resources>

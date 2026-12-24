@@ -231,3 +231,6 @@ internal fun finishWords(v: android.view.View) {
     if (v is LinearLayout) v.clipChildren = false // the light around the button is wider than the button
     if (v is android.view.ViewGroup) for (i in 0 until v.childCount) finishWords(v.getChildAt(i))
 }
+
+/** Android's own page where this app may be allowed to put its new versions in. */
+internal fun installPage(c: Context) = android.content.Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, android.net.Uri.parse("package:${c.packageName}"))

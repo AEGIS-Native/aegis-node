@@ -9,7 +9,7 @@ import android.content.Context
 import android.content.Intent
 
 /** "Start again after a restart": on from the first Start, until the owner switches it off (Founder 3544).
- * It concerns only a node that was working. One the owner stopped, or that stopped with an error, stays off. */
+ * It concerns only a node that was working. One the owner stopped stays off; one that stopped with an error too, until an update. */
 internal object StartAgain {
     enum class Answer { NOT_CHOSEN, WAS_NOT_WORKING, WORKS_ALREADY, START }
     fun decide(chosen: Boolean, wasWorking: Boolean, active: Boolean): Answer = when {
@@ -19,7 +19,8 @@ internal object StartAgain {
         else -> Answer.START
     }
     fun after(c: Context, cause: StartCause) {
-        val policy = AndroidBackground.current(c)
+        // A repair must not arrive and lie still: after an update, and only then, one that its own error ended begins again.
+        val policy = AndroidBackground.current(c) ?: if (cause == StartCause.AFTER_UPDATE) AndroidBackground.endedByError(c) else null
         if (decide(SettingsStore(c).startAfterRestart(), policy != null, AndroidBackground.serviceActive) != Answer.START || policy == null) return
         // The same limits as before; Android may refuse a start nobody touched, then one tap is needed.
         if (!AndroidBackground.enable(c, policy.minimumBattery, policy.requireCharging, policy.allowPowerSaver,
@@ -51,7 +52,9 @@ class StartAgainReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         when (intent?.action) {
             Intent.ACTION_BOOT_COMPLETED -> StartAgain.after(context, StartCause.AFTER_RESTART)
-            Intent.ACTION_MY_PACKAGE_REPLACED -> StartAgain.after(context, StartCause.AFTER_UPDATE)
+            Intent.ACTION_MY_PACKAGE_REPLACED -> { UpdateHand.arrived(context); StartAgain.after(context, StartCause.AFTER_UPDATE) }
+            else -> return
         }
+        UpdateJob.ensure(context)
     }
 }

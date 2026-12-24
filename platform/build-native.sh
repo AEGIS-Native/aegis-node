@@ -11,6 +11,8 @@ out="$(cd "$AEGIS_NATIVE_OUT" && pwd -P)"
 export CARGO_TARGET_DIR="$out/rust"
 export CARGO_NET_OFFLINE=true
 export CARGO_INCREMENTAL=0
+walk=
+if [[ "${1:-}" = android-walk ]]; then walk=1; set -- android; fi
 case "${1:-}" in
 macos)
   [[ "$(uname -s)" = Darwin ]] || { echo "macOS SDK host required" >&2; exit 2; }
@@ -39,7 +41,8 @@ android)
   test -x "$linker"
   envkey="CARGO_TARGET_$(printf '%s' "$target" | tr '[:lower:]-' '[:upper:]_')_LINKER"
   export "$envkey=$linker"
-  cargo rustc --offline --locked --manifest-path "$root/platform/fixed-worker/Cargo.toml" --target "$target" --lib --release --crate-type staticlib
+  # android-walk: for our own walks of an update alone, with the test keys (node-release-v1 section 5).
+  cargo rustc --offline --locked --manifest-path "$root/platform/fixed-worker/Cargo.toml" --target "$target" ${walk:+--features update-walk} --lib --release --crate-type staticlib
   archive="$CARGO_TARGET_DIR/$target/release/libaegis_node_fixed_worker.a"
   test -s "$archive"
   cmake -S "$root/platform/android" -B "$out/ndk" -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI="$AEGIS_ANDROID_ABI" -DANDROID_PLATFORM=android-29 -DAEGIS_NODE_RUST_ARCHIVE="$archive" -DCMAKE_BUILD_TYPE=Release
@@ -51,6 +54,6 @@ android)
   # Native library only. Existing reviewed app module must compile Kotlin,
   # package the ABI library and sign the APK with its own approved signer.
   ;;
-*) echo "usage: bash platform/build-native.sh macos|android" >&2; exit 2;;
+*) echo "usage: bash platform/build-native.sh macos|android|android-walk" >&2; exit 2;;
 esac
 printf 'NATIVE_BUILD_ARTIFACTS %s\n' "$out"

@@ -29,6 +29,20 @@ internal fun waitLines(reason: String?): List<DetailLine> = reason.orEmpty().spl
         else -> "details_wait_check"
     }
 }.distinct().map { DetailLine(it) }
+/** The line about new versions: what the last look found, in a person's words. */
+internal fun updateLine(word: String, version: String): DetailLine = when (word) {
+    "newest", "nothing_offered" -> DetailLine("update_newest")
+    "ready", "asks" -> DetailLine("update_ready", listOf(version))
+    "update", "later", "waits_job", "android_no" -> DetailLine("update_soon", listOf(version))
+    "waits_wifi" -> DetailLine("update_wifi", listOf(version))
+    "battery" -> DetailLine("update_battery", listOf(version))
+    "no_room" -> DetailLine("update_room", listOf(version))
+    "no_answer", "cut" -> DetailLine("update_again")
+    "turned_off" -> DetailLine("update_off")
+    "needs_yes" -> DetailLine("updater_perm_still_off")
+    "", "not_connected" -> DetailLine("update_never")
+    else -> DetailLine("update_refused")
+}
 internal const val NOTHING_ASKED = "Nothing is asked of a phone right now"
 internal fun detailRes(key: String): Int = when (key) {
     "details_library_missing" -> R.string.details_library_missing
@@ -49,5 +63,16 @@ internal fun detailRes(key: String): Int = when (key) {
     "details_wait_last" -> R.string.details_wait_last
     "details_wait_report" -> R.string.details_wait_report
     "details_wait_check" -> R.string.details_wait_check
+    "update_never" -> R.string.update_never
+    "update_newest" -> R.string.update_newest
+    "update_ready" -> R.string.update_ready
+    "update_soon" -> R.string.update_soon
+    "update_wifi" -> R.string.update_wifi
+    "update_battery" -> R.string.update_battery
+    "update_room" -> R.string.update_room
+    "update_again" -> R.string.update_again
+    "update_off" -> R.string.update_off
+    "update_refused" -> R.string.update_refused
+    "updater_perm_still_off" -> R.string.updater_perm_still_off
     else -> throw IllegalArgumentException(key)
 }

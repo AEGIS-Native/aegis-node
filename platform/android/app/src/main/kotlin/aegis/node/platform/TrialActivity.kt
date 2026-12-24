@@ -113,6 +113,7 @@ class TrialActivity : Activity() {
             onOpenConnection = { openConnectionFromRunning() },
             onRefreshStatus = { refresh() },
             onRepairLedger = { confirmRepairLedger() },
+            onLookForVersion = { lookForVersion() },
             onOpenLastJob = { url -> openLastJob(url) }
         )
         contentHolder.addView(connectView.scrollView)
@@ -154,6 +155,7 @@ class TrialActivity : Activity() {
         if (restoreY > 0) {
             restoreScroll.post { restoreScroll.scrollTo(0, restoreY) }
         }
+        installIfAsked(intent)
         intent?.dataString?.let { dataUri ->
             if (dataUri.startsWith(ConnectCodeParser.HUB_ORIGIN + DevicePairing.RETURN_PATH)) {
                 connectView.handleReturnUri(dataUri)
@@ -285,9 +287,14 @@ class TrialActivity : Activity() {
     }
 
     private fun saveSettings(draft: SettingsDraft) {
+        val first = !AndroidBackground.everStarted(this)
         store.saveDraft(draft, setupConfirmed = true)
+        SeeLooks.setByItself(this, settingsView.seeByItself)
+        val auto = settingsView.updateByItself
+        if (auto != UpdateStore.read(this).auto) ioExecutor.execute { runCatching { UpdateStore.setAuto(applicationContext, auto) } }
         runningFlow = false
         goTo(AppStep.RUNNING)
+        if (first) { startNode(); return } // the button says "Save and start"
         // Limits belong to one start. A node that works now is stopped and starts again by itself with the new ones.
         val used = AndroidBackground.current(this)
         val changed = used != null && (used.minimumBattery != draft.ownerBatteryChoice() || used.requireCharging != draft.chargingOnly ||
@@ -457,7 +464,7 @@ class TrialActivity : Activity() {
         )
         val deviceStatus = (
             (if (unreadable) listOf(statusText) else (detailLines(loaded, sample, paired) + if (snap.state == NodeUiState.WAITING) waitLines(snap.blockedReason) else emptyList()).map { getString(detailRes(it.key), *it.numbers.toTypedArray()) }) +
-                getString(R.string.details_version, appVersion, ConnectCodeParser.HUB_ORIGIN.removePrefix("https://")) +
+                getString(R.string.details_version, appVersion, ConnectCodeParser.HUB_ORIGIN.removePrefix("https://")) + versionLine() +
                 listOfNotNull(frameMeter.last()?.let { getString(R.string.details_drawing, it.msEach, it.aSecond, it.percentOfACore) })
             ).joinToString("\n")
         val repairEnabled = !isRunning && !AndroidBackground.ledgerRepairActive &&
@@ -480,6 +487,12 @@ class TrialActivity : Activity() {
             tickerActive = true
             uiHandler.postDelayed(tickRunnable, 1000L)
         }
+    }
+
+    private fun versionLine(): String {
+        val s = UpdateStore.read(this); val line = updateLine(s.word, s.version)
+        val at = if (s.askedAt > 0) SimpleDateFormat("MM-dd HH:mm", Locale.US).format(Date(s.askedAt)) else "\u2013"
+        return getString(R.string.update_line, getString(detailRes(line.key), *line.numbers.toTypedArray()), at)
     }
 
     private fun startNode() {
@@ -505,6 +518,7 @@ class TrialActivity : Activity() {
             return
         }
         store.saveDraft(draft, setupConfirmed = true)
+        if (askToInstallOnce(thenStart = true)) return
         val bytes = draft.memoryMiB * 1048576L
         val ok = AndroidBackground.enable(
             this,
@@ -519,6 +533,34 @@ class TrialActivity : Activity() {
         restarting = false
         runningView.showMessage(msg)
         refresh()
+    }
+
+    /** Android's question about installing, once in the life of the app, together with Start. True: it is put now, and Start goes on in onResume. */
+    private fun askToInstallOnce(thenStart: Boolean): Boolean {
+        if (store.askedToInstall() || packageManager.canRequestPackageInstalls()) return false
+        store.noteAskedToInstall()
+        fun goOn() { store.takeStartWaits(0); if (thenStart) startNode() }
+        AlertDialog.Builder(this).setTitle(R.string.updater_perm_title).setMessage(R.string.updater_perm_body)
+            .setNegativeButton(R.string.updater_perm_later) { _, _ -> goOn() }
+            .setPositiveButton(R.string.updater_perm_allow) { _, _ ->
+                if (thenStart) store.startWaits(System.currentTimeMillis())
+                if (runCatching { startActivity(installPage(this)) }.isFailure) goOn()
+            }
+            .setOnCancelListener { goOn() }.show()
+        return true
+    }
+
+    private fun lookForVersion() {
+        UpdateJob.now(applicationContext, pressed = true)
+        refresh()
+    }
+
+    /** From the notice on a phone whose Android asks at every version: its question opens now. */
+    private fun installIfAsked(i: Intent?) {
+        if (i?.getBooleanExtra(UpdateHand.OPEN, false) != true) return
+        i.removeExtra(UpdateHand.OPEN)
+        val app = applicationContext
+        Thread({ runCatching { UpdateHand.over(app, pressed = true, ask = { q -> runOnUiThread { runCatching { startActivity(q) } } }) { false } } }, "aegis-install").start()
     }
 
     /** The owner has just said yes to notifications after tapping Start: go on, do not make them tap twice. */
@@ -567,6 +609,7 @@ class TrialActivity : Activity() {
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         setIntent(intent)
+        installIfAsked(intent)
         val dataUri = intent?.dataString ?: return
         if (dataUri.startsWith(ConnectCodeParser.HUB_ORIGIN + DevicePairing.RETURN_PATH)) {
             connectView.handleReturnUri(dataUri)
@@ -579,6 +622,11 @@ class TrialActivity : Activity() {
         super.onResume()
         frameMeter.begin()
         connectView.onResume()
+        settingsView.showInstallAllowed(packageManager.canRequestPackageInstalls())
+        if (store.takeStartWaits(System.currentTimeMillis())) startNode()
+        else if (AndroidBackground.serviceActive) askToInstallOnce(thenStart = false) // a phone that was started before there was this question
+        val app = applicationContext
+        ioExecutor.execute { UpdateJob.ensure(app) }
         refresh()
     }
 

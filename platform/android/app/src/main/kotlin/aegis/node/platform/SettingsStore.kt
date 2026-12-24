@@ -13,6 +13,17 @@ internal class SettingsStore(context: Context) {
 
     fun startAfterRestart(): Boolean = appPrefs.getBoolean(KEY_START_AGAIN, true)
 
+    /** Android's own question about installing is put once in the life of the app (one yes: Start). */
+    fun askedToInstall(): Boolean = appPrefs.getBoolean(KEY_ASKED_INSTALL, false)
+    fun noteAskedToInstall() { appPrefs.edit().putBoolean(KEY_ASKED_INSTALL, true).commit() }
+    /** Start was tapped and Android's settings are open: go on when the person comes back. Kept, because Android may end the app at that yes. */
+    fun startWaits(nowMs: Long) { appPrefs.edit().putLong(KEY_START_WAITS, nowMs).commit() }
+    fun takeStartWaits(nowMs: Long): Boolean {
+        val at = appPrefs.getLong(KEY_START_WAITS, 0)
+        if (at != 0L) appPrefs.edit().remove(KEY_START_WAITS).commit()
+        return at != 0L && nowMs - at in 0..600_000L
+    }
+
     fun setSetupConfirmed(confirmed: Boolean) {
         appPrefs.edit().putBoolean(KEY_SETUP_CONFIRMED, confirmed).apply()
     }
@@ -88,6 +99,8 @@ internal class SettingsStore(context: Context) {
     companion object {
         const val APP_PREFS = "android-node-ux-v1"
         const val BACKGROUND_PREFS = "background-observation-v1"
+        private const val KEY_ASKED_INSTALL = "asked_install"
+        private const val KEY_START_WAITS = "start_waits"
         private const val KEY_LIMITS_SAVED = "limits_saved"
         private const val KEY_SETUP_CONFIRMED = "setup_confirmed"
         private const val KEY_BATTERY_CAP = "battery_cap"

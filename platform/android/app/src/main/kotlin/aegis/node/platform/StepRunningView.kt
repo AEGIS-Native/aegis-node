@@ -30,6 +30,7 @@ internal class StepRunningView(
     private val onOpenConnection: () -> Unit,
     private val onRefreshStatus: () -> Unit,
     private val onRepairLedger: () -> Unit,
+    private val onLookForVersion: () -> Unit,
     private val onOpenLastJob: (String) -> Unit
 ) {
     val root: FrameLayout
@@ -62,6 +63,7 @@ internal class StepRunningView(
     private val deviceStatusText: TextView
     private val refreshBtn: Button
     private val repairBtn: Button
+    private val updateBtn: Button
 
     private var currentLastJobUrl: String? = null
     private var lastAction: HomeAction? = null
@@ -289,6 +291,12 @@ internal class StepRunningView(
             styleSecondaryButton(this, c)
             setOnClickListener { onRefreshStatus() }
         }
+        updateBtn = Button(c).apply {
+            text = c.getString(R.string.updater_look)
+            minimumHeight = c.dpInt(44)
+            styleSecondaryButton(this, c)
+            setOnClickListener { onLookForVersion() }
+        }
         repairBtn = Button(c).apply {
             text = c.getString(R.string.details_repair)
             minimumHeight = c.dpInt(44)
@@ -304,6 +312,7 @@ internal class StepRunningView(
         detailsFold.content.addView(limitsSummaryText)
         detailsFold.content.addView(deviceStatusText)
         detailsFold.content.addView(terminalText)
+        detailsFold.content.addView(updateBtn)
         detailsFold.content.addView(refreshBtn)
         detailsFold.content.addView(repairBtn)
 

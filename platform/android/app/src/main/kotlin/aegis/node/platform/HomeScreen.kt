@@ -6,7 +6,7 @@ import java.util.Locale
  * Pure Kotlin so every state and blocked reason is unit tested without Android. */
 internal enum class HomeAction { CONNECT, START, STOP }
 
-internal enum class BlockedKind { BATTERY, CHARGER, HEAT, POWER_SAVER, MEMORY, NETWORK, PERMISSION, AGAIN, UNKNOWN }
+internal enum class BlockedKind { BATTERY, CHARGER, HEAT, POWER_SAVER, MEMORY, NETWORK, PERMISSION, AGAIN, CALLED_BACK, UNKNOWN }
 
 /** One place says what goes on by itself: the words, the lamp and the headline all ask here. */
 internal fun goesOnByItself(kind: BlockedKind, serviceActive: Boolean): Boolean =
@@ -48,6 +48,8 @@ internal fun secondsOf(ms: Long): Int = ((ms + 999) / 1000).coerceIn(1, 600).toI
 
 internal object HomeScreen {
     const val DEFAULT_BATTERY_PERCENT = 30
+    /** The Hub stopped this version. */
+    const val CALLED_BACK = "This version was called back"
 
     fun effectiveBatteryPercent(ownerBatteryPercent: Int): Int =
         if (ownerBatteryPercent == NO_OWNER_BATTERY_LIMIT) DEFAULT_BATTERY_PERCENT
@@ -100,6 +102,7 @@ internal object HomeScreen {
     fun blockedKind(reason: String?): BlockedKind {
         val r = reason?.lowercase(Locale.ROOT)?.trim().orEmpty()
         if (r.isEmpty()) return BlockedKind.UNKNOWN
+        if (r == CALLED_BACK.lowercase(Locale.ROOT)) return BlockedKind.CALLED_BACK
         // The phone's own check: its "timeout" is no missing network and its "memory" is not the owner's limit.
         if (r.startsWith("worker qualification")) return BlockedKind.UNKNOWN
         // The end of a turn is known by its code, not by the words of its stage.
@@ -135,6 +138,7 @@ internal object HomeScreen {
         BlockedKind.NETWORK -> "blocked_network"
         BlockedKind.PERMISSION -> "blocked_permission"
         BlockedKind.AGAIN -> "blocked_again"
+        BlockedKind.CALLED_BACK -> "blocked_called_back"
         BlockedKind.UNKNOWN -> "blocked_unknown"
     }
 
@@ -230,6 +234,7 @@ internal fun homeStringRes(key: String): Int = when (key) {
     "blocked_network" -> R.string.blocked_network
     "blocked_permission" -> R.string.blocked_permission
     "blocked_again" -> R.string.blocked_again
+    "blocked_called_back" -> R.string.blocked_called_back
     "blocked_start_again" -> R.string.blocked_start_again
     "blocked_unknown" -> R.string.blocked_unknown
     "link_last_job" -> R.string.link_last_job

@@ -34,6 +34,10 @@ static _REEXPORT_ENROLL_FFI: (
 #[used]
 static _REEXPORT_EXCHANGE_FFI: unsafe extern "C" fn(u32, *mut std::ffi::c_void, Option<unsafe extern "C" fn(*mut std::ffi::c_void, u32, *const u8, usize, *mut u8, usize) -> i32>, *const u8, usize, *mut u8, usize) -> i32 =
     aegis_node_connect_adapter::native_ffi::aegis_node_native_device_exchange_proof_v1;
+#[cfg(target_os="android")]
+#[used]
+static _REEXPORT_UPDATE_FFI: unsafe extern "C" fn(*const u8, usize, *mut u8, usize) -> i32 =
+    aegis_node_connect_adapter::android_update::aegis_node_android_update_v1;
 pub const ANDROID_FIXED_QUALIFIED_CPU_US:u64=2_000_000;
 #[cfg(any(target_os="android",all(target_os="linux",target_arch="x86_64")))]
 pub mod slot_check;

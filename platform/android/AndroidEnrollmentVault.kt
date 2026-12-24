@@ -56,7 +56,13 @@ internal class AndroidEnrollmentVault(context: Context, private val nodeId: Stri
         // One app-private process lock plus an OS file lock across processes.
         synchronized(processLock) {
             RandomAccessFile(lock, "rw").use { f ->
-                f.channel.tryLock()?.use { return block() }
+                // The update's own process reads the key too, for a moment: wait for it instead of ending a turn.
+                val last = System.nanoTime() + 2_000_000_000L
+                while (true) {
+                    f.channel.tryLock()?.use { return block() }
+                    if (System.nanoTime() >= last) break
+                    Thread.sleep(50)
+                }
                 error("Enrollment slot busy")
             }
         }

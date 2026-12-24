@@ -6,6 +6,9 @@ publish = false
 
 [workspace]
 
+[features]
+update-walk = ["aegis-node-connect-adapter/update-walk"]
+
 [dependencies]
 aegis-node-core = { path = "../.." }
 aegis-node-connect-adapter = { path = "../../connect_adapter" }

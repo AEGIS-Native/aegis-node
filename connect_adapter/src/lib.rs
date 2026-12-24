@@ -33,8 +33,10 @@ mod windows_browser;
 mod windows_cancel;
 #[cfg(any(windows,test))]
 pub mod windows_connect;
-#[cfg(any(windows,test))]
+#[cfg(any(windows,target_os="android",test))]
 mod node_update;
+#[cfg(any(target_os="android",test))]
+pub mod android_update;
 #[cfg(windows)]
 pub mod windows_update;
 #[cfg(any(windows,test))]

@@ -5,7 +5,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import java.time.LocalDate
 
-/** The person's own looks at our Hub (phone-see-v1, PS-WHEN): one at a press, and one a day once the switch is on. Nothing is sent. */
+/** The person's own looks at our Hub (phone-see-v1, PS-WHEN): one at a press, and one a day while the Node is on, until its owner turns that off. Nothing is sent. */
 internal object SeeLooks {
     const val HUB = "https://hub.aegishome.org/missions"
     /** A press that waits for the Node's service: that one holds the visit, between two jobs. */
@@ -15,7 +15,7 @@ internal object SeeLooks {
     @Volatile var no: SeeNo? = null; private set
 
     private fun prefs(c: Context) = c.getSharedPreferences("see", Context.MODE_PRIVATE)
-    fun byItself(c: Context) = prefs(c).getBoolean("by_itself", false)
+    fun byItself(c: Context) = prefs(c).getBoolean("by_itself", true)
     fun setByItself(c: Context, on: Boolean) = prefs(c).edit().putBoolean("by_itself", on).apply()
     fun wifiOnly(c: Context) = prefs(c).getBoolean("wifi_only", false)
     fun setWifiOnly(c: Context, on: Boolean) = prefs(c).edit().putBoolean("wifi_only", on).apply()

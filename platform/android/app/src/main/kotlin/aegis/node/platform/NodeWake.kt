@@ -19,7 +19,6 @@ internal object NodeWake {
     /** While the limits say no, so often somebody looks whether they say yes again. */
     const val BLOCKED_MS = 600_000L
     const val LATE_MS = 120_000L
-    const val VERY_LATE_MS = 900_000L
 
     private var lock: PowerManager.WakeLock? = null
     private var alarmAt = 0L

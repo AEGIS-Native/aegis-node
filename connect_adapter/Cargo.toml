@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+# For our own walks of an update on Android, never in an app that is handed out: the test keys instead of ours.
+[features]
+update-walk = []
+
 [dependencies]
 aegis-node-core = { path = ".." }
 aegis-node-release = { path = "../node_release" }

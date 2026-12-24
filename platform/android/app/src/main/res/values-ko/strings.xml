@@ -3,7 +3,7 @@
     <string name="headline_not_connected">폰을 연결하세요</string>
     <string name="sentence_not_connected">허락하실 때만 폰이 돕습니다.</string>
     <string name="headline_ready">쉬고 있어요</string>
-    <string name="sentence_ready">시작을 누르세요. AEGIS 임무에 이 폰이 필요할 때 돕습니다.</string>
+    <string name="sentence_ready">시작을 누르고 켜 두세요. 이 폰이 AEGIS 임무를 돕고, 하루 한 번 AEGIS Hub 화면 하나를 열어 얼마나 빨리 뜨는지 재고, 앱을 스스로 최신으로 유지합니다.</string>
     <string name="headline_can_help">도울 준비가 됐어요</string>
     <string name="sentence_can_help">이 폰은 계산할 수 있고 AEGIS와 이어져 있습니다. 필요한 임무가 생기면 스스로 돕습니다.\n지금은 부탁받은 일이 없습니다.</string>
     <string name="headline_waiting">기다리고 있어요</string>
@@ -13,7 +13,7 @@
     <string name="headline_submitted">임무 완료</string>
     <string name="sentence_submitted">금색 고리가 이어졌어요. 결과를 보냈고, 다른 에이전트들이 확인합니다.</string>
     <string name="headline_stopped">멈췄어요</string>
-    <string name="sentence_stopped">시작을 누를 때까지 아무것도 하지 않습니다.</string>
+    <string name="sentence_stopped">시작을 누를 때까지 일을 하지 않습니다.</string>
     <string name="headline_blocked">잠시 쉬고 있어요</string>
     <string name="blocked_battery">배터리가 부족합니다. 충전되면 스스로 이어서 합니다.</string>
     <string name="blocked_charger">충전 중이 아닙니다. 충전되면 스스로 이어서 합니다.</string>
@@ -23,6 +23,7 @@
     <string name="blocked_network">지금은 연결되지 않습니다. 스스로 다시 시도합니다.</string>
     <string name="blocked_permission">권한이 필요합니다. 폰 설정에서 확인해 주세요.</string>
     <string name="blocked_again">지금은 이어서 하지 못했습니다. 몇 분 뒤에 스스로 다시 합니다.</string>
+    <string name="blocked_called_back">AEGIS가 이 버전을 거두어들여 일을 하지 않습니다. 다음 버전이 스스로 옵니다.</string>
     <string name="blocked_start_again">일이 멈췄습니다. 시작을 누르면 이어서 합니다.</string>
     <string name="blocked_unknown">자세히를 열면 이유가 있습니다.</string>
     <string name="link_last_job">마지막 임무를 AEGIS Hub에서 보기</string>
