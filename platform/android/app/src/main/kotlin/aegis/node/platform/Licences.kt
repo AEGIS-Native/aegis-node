@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Dialog
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowInsets
 import android.widget.BaseAdapter
 import android.widget.ListView
@@ -31,9 +32,19 @@ internal object Licences {
             }
             setOnApplyWindowInsetsListener { v, i -> v.setPadding(0, topOf(i), 0, bottomOf(i)); i }
         }
-        Dialog(activity, android.R.style.Theme_Material_NoActionBar).apply { setContentView(list); show() } // Back closes it
+        Dialog(activity, android.R.style.Theme_Material_NoActionBar).apply { // Back closes it
+            window?.night()
+            setContentView(list)
+            show()
+        }
     }
 
+    /** One color to all four edges, as on every other screen. */
+    @Suppress("DEPRECATION") private fun Window.night() = android.graphics.Color.parseColor(Palette.NIGHT).let {
+        setBackgroundDrawable(android.graphics.drawable.ColorDrawable(it))
+        statusBarColor = it
+        navigationBarColor = it
+    }
     @Suppress("DEPRECATION") private fun topOf(i: WindowInsets) = if (android.os.Build.VERSION.SDK_INT >= 30) i.getInsets(WindowInsets.Type.systemBars()).top else i.systemWindowInsetTop
     @Suppress("DEPRECATION") private fun bottomOf(i: WindowInsets) = if (android.os.Build.VERSION.SDK_INT >= 30) i.getInsets(WindowInsets.Type.systemBars()).bottom else i.systemWindowInsetBottom
 }
