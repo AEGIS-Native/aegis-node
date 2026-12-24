@@ -41,24 +41,38 @@ internal data class UpdateState(
     val noes: Int = 0,
     val told: String = "",
     /** This build was stopped by the Hub. */
-    val stopped: String = ""
+    val stopped: String = "",
+    /** The size of the version that the last word is about. */
+    val bytes: Long = 0,
+    /** The last press for mobile data that was used; one press is one load. */
+    val mobileUsed: Long = 0
 )
 
 internal data class AppFile(val name: String?, val code: Long, val signers: Set<String>)
+
+/** What a person asked for: nothing, a look, or this one large file over mobile data. */
+internal enum class UpdatePress { NONE, LOOK, MOBILE }
 
 /** Decisions without a phone, so that a test can read every case. */
 internal object UpdatePlan {
     const val EVERY_MS = 5 * 3_600_000L
     const val LOWEST_BATTERY = 20
-    /** After three days without Wi-Fi it comes on mobile data: 6 MB, and nobody is asked (ATLAS C4C9D531). */
+    /** After three days without Wi-Fi a small one comes on mobile data, and nobody is asked (ATLAS C4C9D531). */
     const val WIFI_WAIT_MS = 3 * 86_400_000L
+    /** A larger one never does by itself, and not at "Look for a new version" either: only at a press on the line that names its size (NR-A-LOAD). */
+    const val LARGE = 10_000_000L
     /** A version that has not looked yet looks at once; a clock that went back is no reason to wait. */
     fun due(s: UpdateState, inUse: String, now: Long): Boolean = s.askedBy != inUse || now - s.askedAt !in 0 until EVERY_MS
+    /** The press on the line with the size counts for the build that was offered when it was shown, and once. */
+    fun press(pressed: Boolean, mobile: String, build: String, at: Long, used: Long) = if (mobile.isNotEmpty() && mobile == build && at != used) UpdatePress.MOBILE else if (pressed) UpdatePress.LOOK else UpdatePress.NONE
+    /** Never less than it is. */
+    fun megabytes(bytes: Long): String = ((bytes + 999_999) / 1_000_000).toString()
     /** Why it does not load now; null when it does. */
-    fun mayLoad(pressed: Boolean, metered: Boolean, waitedMs: Long, battery: Int, charging: Boolean, free: Long, bytes: Long): String? = when {
+    fun mayLoad(press: UpdatePress, metered: Boolean, waitedMs: Long, battery: Int, charging: Boolean, free: Long, bytes: Long): String? = when {
         lowBattery(battery, charging) -> "battery"
         free < bytes * 3 -> "no_room"
-        metered && !pressed && waitedMs < WIFI_WAIT_MS -> "waits_wifi"
+        metered && press != UpdatePress.MOBILE && bytes > LARGE -> "only_wifi"
+        metered && press == UpdatePress.NONE && waitedMs < WIFI_WAIT_MS -> "waits_wifi"
         else -> null
     }
     /** Whether the file that lies here ready stays: only while the newest word offers exactly this build. One that was stopped, or that a newer one follows, goes at once. */
@@ -87,7 +101,7 @@ internal object UpdateStore {
     fun read(c: Context): UpdateState = runCatching {
         val o = JSONObject(file(c).readText())
         UpdateState(if (o.isNull("rules")) null else o.getString("rules"), o.optBoolean("auto", true), o.optLong("waits"), o.optLong("asked_at"),
-            o.optString("asked_by"), o.optString("word"), o.optString("version"), o.optString("build"), o.optString("ready"), o.optInt("noes"), o.optString("told"), o.optString("stopped"))
+            o.optString("asked_by"), o.optString("word"), o.optString("version"), o.optString("build"), o.optString("ready"), o.optInt("noes"), o.optString("told"), o.optString("stopped"), o.optLong("bytes"), o.optLong("mobile_used"))
     }.getOrDefault(UpdateState())
     @Synchronized fun change(c: Context, next: (UpdateState) -> UpdateState): UpdateState =
         RandomAccessFile(File(dir(c), "update.lock"), "rw").use { l -> l.channel.lock().use {
@@ -95,7 +109,7 @@ internal object UpdateStore {
             check(!file(c).exists() || runCatching { JSONObject(file(c).readText()) }.isSuccess) { "update.json can not be read" }
             val s = next(read(c)); val new = File(dir(c), "update.json.new")
             val o = JSONObject().put("rules", s.rules ?: JSONObject.NULL).put("auto", s.auto).put("waits", s.waits).put("asked_at", s.askedAt)
-                .put("asked_by", s.askedBy).put("word", s.word).put("version", s.version).put("build", s.build).put("ready", s.ready).put("noes", s.noes).put("told", s.told).put("stopped", s.stopped)
+                .put("asked_by", s.askedBy).put("word", s.word).put("version", s.version).put("build", s.build).put("ready", s.ready).put("noes", s.noes).put("told", s.told).put("stopped", s.stopped).put("bytes", s.bytes).put("mobile_used", s.mobileUsed)
             FileOutputStream(new).use { it.write(o.toString().toByteArray(Charsets.UTF_8)); it.fd.sync() }
             Files.move(new.toPath(), file(c).toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             s

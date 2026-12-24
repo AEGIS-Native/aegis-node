@@ -38,7 +38,7 @@ class UpdateJob : JobService() {
     override fun onStartJob(p: JobParameters): Boolean {
         Thread({
             val again = try {
-                if (p.jobId == HAND) UpdateHand.over(this, pressed(p)) { ended } else UpdateLook.look(this, pressed(p)) { ended }
+                if (p.jobId == HAND) UpdateHand.over(this, pressed(p)) { ended } else UpdateLook.look(this, pressed(p), p.extras.getString("mobile").orEmpty(), p.extras.getLong("mobile_at")) { ended }
             } catch (e: Exception) { android.util.Log.w("AegisNode", "update: ${e.javaClass.simpleName} ${e.message}"); true }
             jobFinished(p, again)
         }, "aegis-update").start()
@@ -60,8 +60,9 @@ class UpdateJob : JobService() {
                 .setPersisted(true).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).build())
             if (UpdatePlan.due(UpdateStore.read(c), OwnBuild.of(c), System.currentTimeMillis()) && scheduler(c).getPendingJob(NOW) == null) now(c, false)
         } }
-        fun now(c: Context, pressed: Boolean) { scheduler(c).schedule(plan(c, NOW).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-            .setBackoffCriteria(600_000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL).setExtras(extras(pressed)).build()) }
+        /** `mobile`: the one build that a person wants over mobile data, after they read its size; another build is not meant by that press. */
+        fun now(c: Context, pressed: Boolean, mobile: String = "") { scheduler(c).schedule(plan(c, NOW).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+            .setBackoffCriteria(600_000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL).setExtras(extras(pressed).apply { putString("mobile", mobile); putLong("mobile_at", System.currentTimeMillis()) }).build()) }
         private fun extras(pressed: Boolean) = PersistableBundle().apply { putInt("pressed", if (pressed) 1 else 0) }
         fun hand(c: Context, pressed: Boolean) { scheduler(c).schedule(plan(c, HAND).setMinimumLatency(0).setOverrideDeadline(60_000L)
             .setBackoffCriteria(180_000L, JobInfo.BACKOFF_POLICY_LINEAR).setExtras(extras(pressed)).build()) }
@@ -73,7 +74,7 @@ internal object UpdateLook {
     private class Got(val status: Int, val bytes: ByteArray)
 
     /** True: a reason that passes; look again soon. */
-    fun look(c: Context, pressed: Boolean, ended: () -> Boolean): Boolean {
+    fun look(c: Context, pressed: Boolean, mobile: String, mobileAt: Long, ended: () -> Boolean): Boolean {
         val own = OwnBuild.of(c)
         // Noted before the Hub is asked, so that a look without an answer counts too.
         var s = UpdateStore.change(c) { it.copy(askedAt = System.currentTimeMillis(), askedBy = own) }
@@ -89,7 +90,7 @@ internal object UpdateLook {
             a = UpdateRules.ask(old.rules, own, JSONObject().put("check", JSONObject().put("origin", BuildConfig.HUB_ORIGIN).put("now_ms", System.currentTimeMillis())
                 .put("slot", from.node).put("owner", pressed).put("file", text).put("signature", seal)))
             // The number of this file is the lower limit from now on, whatever comes of it.
-            old.copy(rules = a.optString("state").ifEmpty { old.rules }, word = a.getString("word"), version = a.getString("version"), build = a.getString("build"),
+            old.copy(rules = a.optString("state").ifEmpty { old.rules }, word = a.getString("word"), version = a.getString("version"), build = a.getString("build"), bytes = a.optLong("bytes"),
                 stopped = if (a.getBoolean("in_use_stopped")) own else "", noes = if (a.getString("build") == old.build) old.noes else 0, waits = if (a.getString("build") == old.build) old.waits else 0)
         }
         // Before anything else: the job that hands over may be waiting for the lock or for the person right now, and it looks at `ready` alone.
@@ -100,8 +101,11 @@ internal object UpdateLook {
         val (battery, charging) = power(c)
         val metered = c.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered && !from.walk
         val now = System.currentTimeMillis()
-        UpdatePlan.mayLoad(pressed, metered, if (s.waits in 1..now) now - s.waits else 0, battery, charging, UpdateStore.dir(c).usableSpace, a.getLong("bytes"))?.let { why ->
+        val press = UpdatePlan.press(pressed, mobile, s.build, mobileAt, s.mobileUsed)
+        UpdatePlan.mayLoad(press, metered, if (s.waits in 1..now) now - s.waits else 0, battery, charging, UpdateStore.dir(c).usableSpace, a.getLong("bytes"))?.let { why ->
             UpdateStore.change(c) { it.copy(word = why, waits = if (why == "waits_wifi" && it.waits !in 1..now) now else it.waits) }; return false }
+        // Used up before the first byte: Android begins a job that it stopped again, with the same press in it.
+        if (press == UpdatePress.MOBILE) UpdateStore.change(c) { it.copy(mobileUsed = mobileAt) }
         val part = File(UpdateStore.dir(c), "node.apk.part")
         val got = try { from.load(a.getString("url"), a.getLong("bytes"), part, ended) } catch (e: java.io.IOException) {
             part.delete(); say(if (UpdateStore.dir(c).usableSpace < a.getLong("bytes")) "no_room" else "cut"); return true

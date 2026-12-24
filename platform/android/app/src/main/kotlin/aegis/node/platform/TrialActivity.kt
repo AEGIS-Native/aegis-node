@@ -505,6 +505,7 @@ class TrialActivity : Activity() {
 
     private fun versionLine(): String {
         val s = UpdateStore.read(this); val line = updateLine(s.word, s.version)
+        settingsView.showLargeUpdate(s)
         val at = if (s.askedAt > 0) SimpleDateFormat("MM-dd HH:mm", Locale.US).format(Date(s.askedAt)) else "\u2013"
         return getString(R.string.update_line, getString(detailRes(line.key), *line.numbers.toTypedArray()), at)
     }

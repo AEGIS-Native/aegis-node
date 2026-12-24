@@ -20,6 +20,9 @@
     <string name="update_ready">Version %1$s is ready.</string>
     <string name="update_soon">Version %1$s comes soon.</string>
     <string name="update_wifi">Version %1$s waits for Wi-Fi, three days at most.</string>
+    <string name="update_only_wifi">Version %1$s waits for Wi-Fi. It does not come over mobile data by itself.</string>
+    <string name="update_mobile">Load version %1$s now over mobile data: %2$s MB</string>
+    <string name="update_mobile_on">It is being loaded. Details says how it goes.</string>
     <string name="update_battery">Version %1$s waits until the battery is charged.</string>
     <string name="update_room">Version %1$s needs more free space.</string>
     <string name="update_again">It could not be loaded. It tries again by itself.</string>

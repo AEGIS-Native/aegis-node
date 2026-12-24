@@ -25,13 +25,26 @@ class UpdatesTest {
     }
     @Test fun itLoadsWithoutAQuestionAndWithoutHarm() {
         fun may(pressed: Boolean = false, metered: Boolean = false, waited: Long = 0, battery: Int = 50, charging: Boolean = false, free: Long = 100) =
-            UpdatePlan.mayLoad(pressed, metered, waited, battery, charging, free, 10)
+            UpdatePlan.mayLoad(if (pressed) UpdatePress.LOOK else UpdatePress.NONE, metered, waited, battery, charging, free, 10)
         assertNull(may())
         assertEquals("waits_wifi", may(metered = true)); assertEquals("waits_wifi", may(metered = true, waited = 3 * day - 1))
         assertNull("three days without Wi-Fi are enough", may(metered = true, waited = 3 * day)); assertNull("a person presses", may(pressed = true, metered = true))
         assertEquals("battery", may(battery = 19)); assertEquals("battery", may(pressed = true, battery = 10)); assertNull(may(battery = 10, charging = true)); assertNull(may(battery = 20))
         assertNull("a battery that can not be read stops nothing", may(battery = -1))
         assertEquals("no_room", may(free = 29)); assertNull(may(free = 30))
+    }
+    @Test fun aLargeVersionComesOverMobileDataOnlyAtThePressThatNamesItsSize() {
+        fun may(press: UpdatePress, bytes: Long, metered: Boolean = true, waited: Long = 0, battery: Int = 50) = UpdatePlan.mayLoad(press, metered, waited, battery, false, 1_000_000_000, bytes)
+        val large = UpdatePlan.LARGE + 1
+        for (waited in listOf(0L, 3 * day, 300 * day)) for (press in listOf(UpdatePress.NONE, UpdatePress.LOOK)) assertEquals("only_wifi", may(press, large, waited = waited))
+        assertNull(may(UpdatePress.MOBILE, large)); assertNull("on Wi-Fi by itself", may(UpdatePress.NONE, large, metered = false))
+        assertEquals("the battery goes first", "battery", may(UpdatePress.MOBILE, large, battery = 10))
+        assertNull("exactly ten are small", may(UpdatePress.NONE, UpdatePlan.LARGE, waited = 3 * day)); assertEquals("waits_wifi", may(UpdatePress.NONE, UpdatePlan.LARGE))
+        assertEquals(UpdatePress.MOBILE, UpdatePlan.press(true, "a", "a", 7, 0))
+        assertEquals("Android began the job again with the same press", UpdatePress.LOOK, UpdatePlan.press(true, "a", "a", 7, 7))
+        assertEquals("another version came meanwhile: its size was never shown", UpdatePress.LOOK, UpdatePlan.press(true, "a", "b", 7, 0))
+        assertEquals(UpdatePress.LOOK, UpdatePlan.press(true, "", "", 7, 0)); assertEquals(UpdatePress.NONE, UpdatePlan.press(false, "", "a", 7, 0))
+        assertEquals("30", UpdatePlan.megabytes(29_900_001)); assertEquals("40", UpdatePlan.megabytes(40_000_000)); assertEquals("41", UpdatePlan.megabytes(40_000_001))
     }
     @Test fun onlyWhatWasReallyReadIsANo() {
         val ours = AppFile("a.b", 7, setOf("s"))
@@ -50,10 +63,10 @@ class UpdatesTest {
         assertEquals("ab\n", exactText("ab\n".toByteArray())); assertNull(exactText(byteArrayOf(0xC3.toByte(), 0x28)))
     }
     @Test fun everyWordOfTheUpdaterHasItsLine() {
-        for (w in listOf("", "newest", "nothing_offered", "ready", "asks", "update", "later", "waits_job", "waits_wifi", "battery", "no_room", "no_answer", "cut", "turned_off", "needs_yes",
+        for (w in listOf("", "newest", "nothing_offered", "ready", "asks", "update", "later", "waits_job", "waits_wifi", "only_wifi", "battery", "no_room", "no_answer", "cut", "turned_off", "needs_yes",
             "refused", "refused_file", "older", "other_app", "other_signer", "android_no", "android_refused", "failed_here", "stopped")) {
             val l = updateLine(w, "0.1.8"); detailRes(l.key)
-            assertEquals(w, l.key in setOf("update_ready", "update_soon", "update_wifi", "update_battery", "update_room"), l.numbers.isNotEmpty())
+            assertEquals(w, l.key in setOf("update_ready", "update_soon", "update_wifi", "update_only_wifi", "update_battery", "update_room"), l.numbers.isNotEmpty())
         }
     }
     @Test fun aVersionThatWasCalledBackSaysSoAndWaits() {

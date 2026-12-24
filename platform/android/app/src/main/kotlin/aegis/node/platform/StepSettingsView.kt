@@ -37,6 +37,10 @@ internal class StepSettingsView(
     private val updateSwitch: Switch
     private val seeSwitch: Switch
     private val updateBlocked: TextView
+    private lateinit var updateMobile: TextView
+    private var mobileBuild = ""
+    private var askedAt = 0L
+    private var pressedAt = -1L
     private val startMeans: TextView
     val updateByItself get() = updateSwitch.isChecked
     val seeByItself get() = seeSwitch.isChecked
@@ -163,6 +167,10 @@ internal class StepSettingsView(
         row(moreLimits.content, R.string.updater_switch_title, updateSwitch, noteText = R.string.updater_switch_note)
         updateBlocked = quiet(R.string.updater_perm_still_off) { activity.startActivity(installPage(activity)) }
         moreLimits.content.addView(updateBlocked)
+        updateMobile = quiet(R.string.update_mobile_on) {
+            if (mobileBuild.isNotEmpty()) { UpdateJob.now(c.applicationContext, pressed = true, mobile = mobileBuild); mobileBuild = ""; pressedAt = askedAt; updateMobile.text = c.getString(R.string.update_mobile_on) }
+        }.apply { visibility = View.GONE }
+        moreLimits.content.addView(updateMobile)
         row(moreLimits.content, R.string.see_switch_title, seeSwitch, noteText = R.string.see_switch_note)
         moreLimits.content.addView(hairline(c))
         moreLimits.content.addView(quiet(R.string.sleep_line_title) { activity.startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) })
@@ -295,6 +303,16 @@ internal class StepSettingsView(
     fun setFeedback(message: String) {
         feedback.setTextIfChanged(message)
         feedback.setVisibilityIfChanged(if (message.isEmpty()) View.GONE else View.VISIBLE)
+    }
+
+    /** One quiet line, only for a large version that waits for Wi-Fi: its size, and the one press that loads it over mobile data (NR-A-LOAD). */
+    fun showLargeUpdate(s: UpdateState) {
+        askedAt = s.askedAt
+        if (pressedAt == s.askedAt) return // the press waits for its look; the line says so
+        val waits = s.word == "only_wifi" && s.build.isNotEmpty()
+        mobileBuild = if (waits) s.build else ""
+        if (waits) updateMobile.text = updateMobile.context.getString(R.string.update_mobile, s.version, UpdatePlan.megabytes(s.bytes))
+        updateMobile.setVisibilityIfChanged(if (waits) View.VISIBLE else View.GONE)
     }
 
     /** Shown each time this screen opens; Android's page may have changed the answer. */
