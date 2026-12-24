@@ -39,4 +39,14 @@ class CageTest {
         assertEquals(CageEnd.MEMORY, CageRules.endOf(134)); assertEquals(CageEnd.MEMORY, CageRules.endOf(137)); assertEquals(CageEnd.WALL, CageRules.endOf(159))
         assertEquals(384, CageRules.heapMb(512)); assertEquals(64, CageRules.heapMb(10))
     }
+
+    @Test fun aRunWithoutAMeasurementIsChargedTheTimeItLasted() {
+        // no answer at all, a cage that died (FAILED without a time), and a stopped run
+        for (run in listOf(null, CageRun(CageEnd.FAILED, why = "DeadObjectException"), CageRun(CageEnd.STOPPED))) {
+            val charged = CageRules.charged(run, 4_000)
+            assertEquals(4_000L, charged.cpuMs); assertEquals(4_000L, charged.ms)
+        }
+        val measured = CageRun(CageEnd.ENDED, ms = 300, cpuMs = 200)
+        assertEquals(measured, CageRules.charged(measured, 4_000))
+    }
 }

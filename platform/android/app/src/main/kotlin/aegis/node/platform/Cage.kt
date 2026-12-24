@@ -28,6 +28,15 @@ internal data class CageRun(val end: CageEnd, val code: Int = 0, val ms: Long = 
 /** Decisions without a phone, so that a test can read every case. */
 internal object CageRules {
     const val WALL_MS = 60_000L
+    /**
+     * A run that brings no measurement of its own (stopped, no answer, a cage that died: FAILED without a time) is charged the time it lasted, so that the
+     * owner's daily limit sees it.
+     */
+    fun charged(run: CageRun?, lasted: Long): CageRun = when {
+        run == null -> CageRun(CageEnd.FAILED, ms = lasted, cpuMs = lasted, why = "the cage gave no answer")
+        run.end == CageEnd.STOPPED || run.end == CageEnd.FAILED && run.ms == 0L -> run.copy(ms = lasted, cpuMs = lasted)
+        else -> run
+    }
     const val KEPT = 200_000
     /** Calls of the try-out (cage/wallprobe.c): a file of Android must open; executable memory, writing, a program, a process and three kinds of socket must not. The last word is a planted file of the app. */
     fun tryOut(planted: String) = listOf("0", "3", "4", "5", "8", "10", "13", "14", "15", planted)
@@ -159,7 +168,7 @@ internal object Cage {
             if (!gone.await(5, TimeUnit.SECONDS)) { c.unbindService(line); bound = false; if (!gone.await(20, TimeUnit.SECONDS)) return CageRun(CageEnd.FAILED, ms = lasted, cpuMs = lasted, why = "the cage does not end") }
             call.join(2_000)
             val out = runCatching { said.get(2, TimeUnit.SECONDS) }.getOrDefault("")
-            return if (stopped) CageRun(CageEnd.STOPPED, ms = lasted, cpuMs = lasted, output = out) else (run ?: CageRun(CageEnd.FAILED, ms = lasted, cpuMs = lasted, why = "the cage gave no answer")).copy(output = out)
+            return CageRules.charged(if (stopped) CageRun(CageEnd.STOPPED) else run, lasted).copy(output = out)
         } finally { if (bound) runCatching { c.unbindService(line) }; pipe.forEach { runCatching { it.close() } }; hands.shutdown() }
     }
     private fun ask(b: IBinder, name: String, archive: File, memoryMb: Int, planted: String, out: ParcelFileDescriptor): CageRun {
