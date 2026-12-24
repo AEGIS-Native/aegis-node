@@ -11,9 +11,18 @@ import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.Signature
 
-// Candidate defaults from NE-13 T2; validated before use. OEM/OS stricter signals win.
-internal data class ThermalLimits(val stopTenths: Int = 450, val resumeTenths: Int = 420, val stableMs: Long = 60_000) {
-    fun valid() = stopTenths in 1..450 && resumeTenths in 0 until stopTenths && stableMs >= 60_000
+// Candidate defaults from NE-13 T2; validated before use. OEM/OS stricter signals win. The three below `stableMs`: Founder 3571.
+internal data class ThermalLimits(
+    val stopTenths: Int = 450, val resumeTenths: Int = 420, val stableMs: Long = 60_000,
+    /** At or under this at a start the phone is cool, and nobody waits. */
+    val coolTenths: Int = 380,
+    /** At a start between cool and `resumeTenths`: so much of steady readings. */
+    val startMs: Long = 10_000,
+    /** Heat that is younger than this is not forgotten by a restart. */
+    val rememberMs: Long = 600_000
+) {
+    fun valid() = stopTenths in 1..450 && resumeTenths in 0 until stopTenths && stableMs >= 60_000 &&
+        coolTenths in 0..resumeTenths && startMs in 10_000..stableMs && rememberMs >= 600_000
 }
 enum class ThermalMode { NORMAL, REDUCED, STOP, UNAVAILABLE }
 internal fun thermalMode(osStatus: Int?, batteryTenths: Int?, batteryOverheat: Boolean, limits: ThermalLimits): ThermalMode {
@@ -25,32 +34,49 @@ internal fun thermalMode(osStatus: Int?, batteryTenths: Int?, batteryOverheat: B
     return if (status == 2) ThermalMode.REDUCED else ThermalMode.NORMAL
 }
 
-/** Monotonic, sampled cooling evidence. A gap cannot count as observed stability. */
-internal class ThermalRecovery(private val limits: ThermalLimits = ThermalLimits()) {
-    // A new process must re-establish observed cooling evidence.
+/**
+ * Whether the phone is cool enough to work. A phone that was hot is watched for a minute; one that was not starts at once
+ * (Founder 3571: until version 6 everybody waited the minute). `heatBefore`: this phone was stopped by heat a short time ago, by another process.
+ */
+internal class ThermalRecovery(private val limits: ThermalLimits = ThermalLimits(), heatBefore: Boolean = false) {
     private var stopped = true
-    private var coolSince: Long? = null
+    /** So much coolness has to be seen; 0 = the next reading decides it. */
+    private var need = if (heatBefore) limits.stableMs else 0L
+    private var seen = 0L
+    private var coolNow = false
     private var last: Long? = null
-    /** Cool now, but not watched for long enough. It is not heat, and the owner is not told so. */
-    val settling: Boolean get() = stopped && coolSince != null
+    /** The last reading was real heat. */
+    var hot = false; private set
+    /** Cool now, but not watched for long enough: what is still to be seen. It is not heat, and the owner is not told so. */
+    val waitMs: Long get() = if (stopped && coolNow) (need - seen).coerceAtLeast(0) else 0
     fun update(os: Int?, temp: Int?, overheat: Boolean, elapsedMs: Long): ThermalMode {
         val raw = thermalMode(os, temp, overheat, limits)
         val previous = last
         last = elapsedMs
-        if (elapsedMs < 0 || (previous != null && elapsedMs < previous) || raw == ThermalMode.STOP || raw == ThermalMode.UNAVAILABLE) {
-            stopped = true; coolSince = null
-            return if (raw == ThermalMode.UNAVAILABLE) raw else ThermalMode.STOP
-        }
+        hot = raw == ThermalMode.STOP
+        if (hot) return again(limits.stableMs)
+        // No reading, or a clock that went back: no evidence. What was hot stays hot; for the others the next reading decides.
+        if (raw == ThermalMode.UNAVAILABLE) { again(need); return raw }
+        if (elapsedMs < 0 || (previous != null && elapsedMs < previous)) return again(need)
         if (!stopped) return raw
-        val validTemp = temp?.takeIf { it in -400..1000 }
-        val cool = raw == ThermalMode.NORMAL && (validTemp == null || validTemp <= limits.resumeTenths)
-        if (!cool) { coolSince = null; return ThermalMode.STOP }
-        if (coolSince == null || previous == null || elapsedMs - previous > 2000) coolSince = elapsedMs
-        if (elapsedMs - (coolSince ?: elapsedMs) < limits.stableMs) return ThermalMode.STOP
-        stopped = false; coolSince = null
-        return raw
+        val status = os?.takeIf { it in 0..6 }
+        val t = temp?.takeIf { it in -400..1000 }
+        if (raw != ThermalMode.NORMAL || (t != null && t > limits.resumeTenths)) return again(limits.stableMs)
+        if (need == 0L) {
+            if (if (t == null) status == 0 else t <= limits.coolTenths && status != null) return go(raw)
+            need = limits.startMs
+        }
+        // Of a long gap two seconds count: they are no proof for the rest, and they do not undo what was seen.
+        if (coolNow && previous != null) seen += minOf(elapsedMs - previous, 2_000)
+        coolNow = true
+        return if (seen < need) ThermalMode.STOP else go(raw)
     }
+    private fun go(raw: ThermalMode): ThermalMode { stopped = false; need = 0; seen = 0; coolNow = false; return raw }
+    private fun again(ms: Long): ThermalMode { stopped = true; need = ms; seen = 0; coolNow = false; return ThermalMode.STOP }
 }
+/** Heat as it was written down, by the clock on the wall and by the time since the phone started; either one is enough. A clock that was set back forgets nothing. */
+internal fun heatIsYoung(wallAt: Long, sinceStartAt: Long, wall: Long, sinceStart: Long, limits: ThermalLimits = ThermalLimits()): Boolean =
+    wallAt > 0 && (wall - wallAt < limits.rememberMs || sinceStart - sinceStartAt in 0 until limits.rememberMs)
 
 /** Independent protection: owner policy can only narrow permission.
  * A restart cannot clear the unplugged low-battery latch. */
@@ -79,7 +105,8 @@ data class AndroidResourceSample(
     val thermalMode: ThermalMode = if (thermalSafe) ThermalMode.NORMAL else ThermalMode.STOP,
     val thermalDuty: Int = if (thermalSafe) 100 else 0,
     val batterySafe: Boolean = charging || batteryPercent >= 30,
-    val thermalSettling: Boolean = false
+    /** Cool now, and so long still to be watched. */
+    val thermalWaitMs: Long = 0
 ) {
     // Explicit installer limits only. Memory availability is advisory,
     // never an enforced limit or a CPU-time observation.
@@ -100,7 +127,16 @@ data class AndroidResourceSample(
 internal fun onCharger(charging: Boolean, plugged: Int): Boolean = charging || plugged > 0
 
 object AndroidResources {
-    private val recovery = ThermalRecovery()
+    private var recovery: ThermalRecovery? = null
+    private var heatNoted = 0L
+    /** Heat is written down with its time, so that nobody gets round the wait by a restart. */
+    private fun recovery(c: Context, wall: Long, sinceStart: Long): ThermalRecovery = recovery ?: c.getSharedPreferences("heat", Context.MODE_PRIVATE).let {
+        ThermalRecovery(heatBefore = heatIsYoung(it.getLong("wall", 0), it.getLong("since_start", 0), wall, sinceStart))
+    }.also { recovery = it }
+    private fun noteHeat(c: Context, wall: Long, sinceStart: Long) {
+        if (heatNoted != 0L && sinceStart - heatNoted in 0 until 30_000) return
+        if (c.getSharedPreferences("heat", Context.MODE_PRIVATE).edit().putLong("wall", wall).putLong("since_start", sinceStart).commit()) heatNoted = sinceStart
+    }
     private val batteryRecovery = BatteryRecovery()
     @Synchronized fun read(context: Context): AndroidResourceSample? {
         return try {
@@ -120,7 +156,10 @@ object AndroidResources {
             val batteryTenths = batteryIntent?.takeIf { it.hasExtra(BatteryManager.EXTRA_TEMPERATURE) }
                 ?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
             val overheat = batteryIntent?.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN) == BatteryManager.BATTERY_HEALTH_OVERHEAT
-            val mode = recovery.update(osStatus, batteryTenths, overheat, android.os.SystemClock.elapsedRealtime())
+            val sinceStart = android.os.SystemClock.elapsedRealtime()
+            val heat = recovery(context, now, sinceStart)
+            val mode = heat.update(osStatus, batteryTenths, overheat, sinceStart)
+            if (heat.hot) noteHeat(context, now, sinceStart)
             val duty = when (mode) {
                 ThermalMode.NORMAL -> 100
                 ThermalMode.REDUCED -> if (batteryTenths != null && batteryTenths in 430..449) 25 else 50
@@ -131,7 +170,7 @@ object AndroidResources {
             activity.getMemoryInfo(mem)
             if (mem.availMem < 0 || mem.totalMem <= 0 || mem.availMem > mem.totalMem) return null
             AndroidResourceSample(now, percent, charging, thermal,
-                power.isPowerSaveMode, mem.availMem, mem.lowMemory, mode, duty, batterySafe, recovery.settling)
+                power.isPowerSaveMode, mem.availMem, mem.lowMemory, mode, duty, batterySafe, heat.waitMs)
         } catch (_: Exception) { null }
     }
 }

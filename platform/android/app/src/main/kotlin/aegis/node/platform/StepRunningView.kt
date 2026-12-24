@@ -340,12 +340,12 @@ internal class StepRunningView(
         fade.layoutParams = fade.layoutParams.apply { height = activity.dpInt(40) + px }
     }
 
-    fun renderHeader(headline: String, sentence: String, schedule: String) {
+    fun renderHeader(headline: String, sentence: String, schedule: String, spoken: String = sentence) {
         headlineText.setTextIfChanged(headline)
         sentenceText.setTextIfChanged(sentence)
         sentenceText.setVisibilityIfChanged(if (sentence.isEmpty()) View.GONE else View.VISIBLE)
         scheduleText.setTextIfChanged(schedule)
-        val description = listOf(headline, sentence).filter { it.isNotEmpty() }.joinToString(". ")
+        val description = listOf(headline, spoken).filter { it.isNotEmpty() }.joinToString(". ")
         if (lastHeaderDescription != description) {
             headlineGroup.contentDescription = description
             lastHeaderDescription = description

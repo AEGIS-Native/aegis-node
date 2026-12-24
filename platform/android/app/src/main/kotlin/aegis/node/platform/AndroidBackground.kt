@@ -343,7 +343,7 @@ internal object AndroidBackground {
             .apply { if (reason != null) putString("blocked_reason", reason) else remove("blocked_reason") }
             .commit()
         if (reason == null) note("check", NodeTerminalLevel.INFO, "reporting to the Hub")
-        else if (reason == SETTLING) note("resting", NodeTerminalLevel.WAIT, "watching temperature, 1 min")
+        else if (reason == SETTLING) note("resting", NodeTerminalLevel.WAIT, "watching temperature, ${secondsOf(sample?.thermalWaitMs ?: 0)} s")
         else note("blocked", NodeTerminalLevel.WARN, reason)
     }
     fun status(c: Context): String = synchronized(lock) {

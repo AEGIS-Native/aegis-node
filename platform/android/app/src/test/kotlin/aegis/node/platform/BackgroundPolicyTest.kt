@@ -32,27 +32,70 @@ class BackgroundPolicyTest {
         assertEquals(ThermalMode.STOP, thermalMode(0, 410, true, limits))
         assertEquals(ThermalMode.UNAVAILABLE, thermalMode(0, 410, false, ThermalLimits(460,420)))
     }
-    @Test fun coolingNeedsContinuousMonotonicEvidence() {
+    /** Feeds one reading a second (or `step`) and gives the time of the first one that lets work begin. */
+    private fun ThermalRecovery.readyAt(from: Long, temp: Int?, os: Int? = 0, step: Long = 1000, until: Long = 400_000): Long? {
+        for (t in from..until step step) if (update(os, temp, false, t) == ThermalMode.NORMAL) return t
+        return null
+    }
+    @Test fun aCoolPhoneStartsAtItsFirstReading() {
+        for ((os, temp) in listOf(0 to 250, 1 to 250, 0 to 380, 1 to 380, 0 to null, 0 to Int.MIN_VALUE)) {
+            val g = ThermalRecovery()
+            assertEquals("$os $temp", ThermalMode.NORMAL, g.update(os, temp, false, 5_000)); assertEquals(0L, g.waitMs)
+        }
+    }
+    @Test fun aWarmPhoneIsWatchedForTenSeconds() {
+        for ((os, temp) in listOf(0 to 381, 1 to 420, null to 250, 1 to null)) assertEquals("$os $temp", 10_000L, ThermalRecovery().readyAt(0, temp, os))
+        val g = ThermalRecovery(); g.update(0, 400, false, 0); assertEquals(10_000L, g.waitMs); g.update(0, 400, false, 2_000); assertEquals(8_000L, g.waitMs)
+    }
+    @Test fun aHotStartWaitsTheMinute() {
+        for ((os, temp) in listOf(0 to 421, 2 to 300, 3 to 300, 0 to 450)) {
+            val g = ThermalRecovery()
+            assertEquals("$os $temp", ThermalMode.STOP, g.update(os, temp, false, 0)); assertEquals(0L, g.waitMs) // it is heat, no waiting for a cool one
+            assertEquals("$os $temp", 61_000L, g.readyAt(1_000, 250))
+        }
+        assertEquals(null, ThermalRecovery().readyAt(0, 430)) // it stays hot, so it never begins
+    }
+    @Test fun heatInTheFirstSecondOfWorkStopsAndKeepsItsMinute() {
         val g = ThermalRecovery()
-        assertEquals(ThermalMode.STOP, g.update(3,450,false,0))
-        assertEquals(ThermalMode.STOP, g.update(0,430,false,1000))
-        for (t in 2000L..61000L step 1000) assertEquals(ThermalMode.STOP,g.update(null,420,false,t))
-        assertEquals(ThermalMode.NORMAL,g.update(null,420,false,62000))
-        assertEquals(ThermalMode.STOP,g.update(3,410,false,63000))
-        assertEquals(ThermalMode.STOP,g.update(0,410,false,64000))
-        assertEquals(ThermalMode.STOP,g.update(0,410,false,130000)) // gap is not evidence
-        assertEquals(ThermalMode.STOP,g.update(0,410,false,129999)) // clock regression
+        assertEquals(ThermalMode.NORMAL, g.update(0, 300, false, 0))
+        assertEquals(ThermalMode.STOP, g.update(0, 450, false, 250)); assertTrue(g.hot)
+        assertEquals(60_500L, g.readyAt(500, 300))
+        assertEquals(ThermalMode.STOP, g.update(3, 300, false, 61_000)); assertEquals(ThermalMode.STOP, g.update(0, 300, true, 61_500))
     }
-    @Test fun coldStartCannotBypassThermalRecovery() {
-        val g=ThermalRecovery()
-        for(t in 0L..59000L step 1000) assertEquals(ThermalMode.STOP,g.update(null,420,false,t))
-        assertEquals(ThermalMode.NORMAL,g.update(null,420,false,60000))
-        val restarted=ThermalRecovery()
-        assertEquals(ThermalMode.STOP,restarted.update(0,410,false,61000))
-        assertEquals(ThermalMode.STOP,restarted.update(0,410,false,121000))
-        for(t in 122000L..180000L step 1000) assertEquals(ThermalMode.STOP,restarted.update(0,410,false,t))
-        assertEquals(ThermalMode.NORMAL,restarted.update(0,410,false,181000))
+    @Test fun aRestartDoesNotShortenTheMinuteAfterHeat() {
+        assertEquals(60_000L, ThermalRecovery(heatBefore = true).readyAt(0, 250))
+        val min = 60_000L; val wall = 1_800_000_000_000L
+        assertTrue(heatIsYoung(wall, 100 * min, wall + 9 * min, 109 * min))
+        assertFalse(heatIsYoung(wall, 100 * min, wall + 10 * min, 110 * min))
+        assertTrue(heatIsYoung(wall, 100 * min, wall + 9 * min, 1 * min)) // the phone itself was restarted
+        assertTrue(heatIsYoung(wall, 100 * min, wall + 900 * min, 102 * min)) // the clock was set forward
+        assertTrue(heatIsYoung(wall, 100 * min, wall - 900 * min, 300 * min)) // and back
+        assertFalse(heatIsYoung(0, 0, wall, 5 * min)) // never hot
     }
+    @Test fun aGapCountsTwoSecondsAndUndoesNothing() {
+        val late = ThermalRecovery(); late.update(3, 460, false, 0)
+        assertEquals(155_000L, late.readyAt(5_000, 300, step = 5_000)) // thirty times two seconds; until version 6 this never ended
+        val g = ThermalRecovery(); g.update(3, 460, false, 0)
+        for (t in 1_000L..31_000L step 1_000) g.update(0, 300, false, t)
+        assertEquals(30_000L, g.waitMs)
+        g.update(0, 300, false, 900_000); assertEquals(28_000L, g.waitMs)
+        assertEquals(928_000L, g.readyAt(901_000, 300, until = 1_000_000))
+    }
+    @Test fun warmAgainWhileItIsWatchedBeginsAnew() {
+        val g = ThermalRecovery(); g.update(3, 460, false, 0)
+        for (t in 1_000L..50_000L step 1_000) g.update(0, 420, false, t)
+        assertEquals(ThermalMode.STOP, g.update(0, 421, false, 51_000))
+        assertEquals(112_000L, g.readyAt(52_000, 420))
+    }
+    @Test fun noReadingAndAClockThatGoesBackAreNoEvidence() {
+        val g = ThermalRecovery()
+        assertEquals(ThermalMode.UNAVAILABLE, g.update(null, null, false, 0)); assertEquals(ThermalMode.NORMAL, g.update(0, 300, false, 1_000))
+        assertEquals(ThermalMode.UNAVAILABLE, g.update(-1, Int.MIN_VALUE, false, 2_000)); assertEquals(ThermalMode.NORMAL, g.update(0, 300, false, 3_000))
+        assertEquals(ThermalMode.STOP, g.update(0, 300, false, 2_999)); assertEquals(ThermalMode.NORMAL, g.update(0, 300, false, 4_000))
+        g.update(3, 300, false, 5_000); g.update(null, null, false, 6_000)
+        assertEquals(67_000L, g.readyAt(7_000, 300)) // what was hot stays hot over a missing reading
+    }
+    @Test fun theSecondsAPersonReads() { assertEquals(listOf(1, 1, 1, 2, 60), listOf(0L, 1L, 1_000L, 1_001L, 60_000L).map(::secondsOf)) }
     @Test fun batteryFloorAndHysteresisAreIndependentOfOwnerThreshold() {
         val g=BatteryRecovery()
         assertFalse(g.update(29,false))

@@ -39,7 +39,7 @@ class ScreenPreviewActivity : Activity() {
             val view = StepRunningView(this, {}, {}, {}, {}, {}, {}, {})
             val copy = HomeScreen.decide(HomeScreenInput(true, state, active, reason, 12, 12, false, "Shield network test", "iss_1", "Shield network test", 30, false, ConnectCodeParser.HUB_ORIGIN, !intent.getBooleanExtra("first", false)))
             bar.show(HomeScreen.lampOf(true, state, reason, active))
-            view.renderHeader(getString(homeStringRes(copy.headlineKey)), copy.sentenceKey?.let { getString(homeStringRes(it)) } ?: copy.sentenceText.orEmpty(),
+            view.renderHeader(getString(homeStringRes(copy.headlineKey)), copy.sentenceKey?.let { getString(homeStringRes(it)).replace("%1\$d", "42") } ?: copy.sentenceText.orEmpty(),
                 getString(homeStringRes(copy.whenKey), copy.whenBatteryPercent))
             view.renderStage(HomeScreen.stageOf(true, state, reason))
             view.renderFacts(12, getString(R.string.fact_minutes, 4), "96%", copy.lastJobUrl)

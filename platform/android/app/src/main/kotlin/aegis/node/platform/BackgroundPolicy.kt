@@ -25,7 +25,7 @@ internal fun observeBackground(policy: BackgroundPolicy, sample: AndroidResource
         else -> BackgroundObservation.RESTRICTED
     }
 /** Closed display label for a restricted observation; same checks as permitsPowerThermal. */
-/** The first minute after a start or after heat: the temperature is watched before any work. */
+/** Cool again after heat, or warm at a start: the temperature is watched for a while before any work. A cool phone never comes here. */
 internal const val SETTLING = "settling"
 internal fun safetyRestrictionReason(policy: BackgroundPolicy, sample: AndroidResourceSample?, now: Long): String {
     if (sample == null || now <= 0 || sample.observedAtMs !in 1..now ||
@@ -39,7 +39,7 @@ internal fun safetyRestrictionReason(policy: BackgroundPolicy, sample: AndroidRe
         policy.minimumBattery != NO_OWNER_BATTERY_LIMIT &&
             sample.batteryPercent < policy.minimumBattery -> "battery"
         policy.requireCharging && !sample.charging -> "charger"
-        !sample.thermalSafe -> if (sample.thermalSettling) SETTLING else "heat"
+        !sample.thermalSafe -> if (sample.thermalWaitMs > 0) SETTLING else "heat"
         sample.powerSaveMode && !policy.allowPowerSaver -> "power saver"
         sample.lowMemory || sample.availableMemoryBytes < policy.minimumFreeMemory -> "memory"
         else -> "unavailable"

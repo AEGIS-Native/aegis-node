@@ -25,15 +25,13 @@ class StartAgainTest {
         assertFalse(onCharger(charging = false, plugged = 0))
     }
 
-    @Test fun theFirstMinuteIsNotCalledHeat() {
+    @Test fun watchingAWarmPhoneIsNotCalledHeat() {
         val r = ThermalRecovery()
-        assertEquals(ThermalMode.STOP, r.update(0, 250, false, 1_000L)); assertTrue(r.settling)
-        for (t in 2_000L..60_000L step 1_000L) r.update(0, 250, false, t)
-        assertEquals(ThermalMode.NORMAL, r.update(0, 250, false, 61_000L)); assertFalse(r.settling)
-        r.update(3, 460, false, 62_000L); assertFalse(r.settling)
+        assertEquals(ThermalMode.STOP, r.update(0, 400, false, 1_000L)); assertTrue(r.waitMs > 0)
+        r.update(3, 460, false, 2_000L); assertEquals(0L, r.waitMs)
         val now = 1_000_000L
         val policy = BackgroundPolicy(1L, 30, false, false, 1L)
-        fun sample(settling: Boolean) = AndroidResourceSample(now, 90, true, false, false, 100L, false, thermalSettling = settling)
+        fun sample(settling: Boolean) = AndroidResourceSample(now, 90, true, false, false, 100L, false, thermalWaitMs = if (settling) 9_000L else 0L)
         assertEquals(SETTLING, safetyRestrictionReason(policy, sample(true), now))
         assertEquals("heat", safetyRestrictionReason(policy, sample(false), now))
         assertFalse(policy.permits(sample(true), now))

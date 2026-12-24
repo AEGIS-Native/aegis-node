@@ -384,10 +384,14 @@ class TrialActivity : Activity() {
             )
         )
         val headline = getString(homeStringRes(copy.headlineKey))
-        val sentence = copy.sentenceKey?.let { getString(homeStringRes(it)) }
+        val left = secondsOf(sample?.thermalWaitMs ?: 0)
+        val settling = copy.sentenceKey == "sentence_settling"
+        val sentence = if (settling) getString(R.string.sentence_settling, left) else copy.sentenceKey?.let { getString(homeStringRes(it)) }
             ?: copy.sentenceText.orEmpty()
+        // The reader for the blind hears the seconds only every ten.
+        val spoken = if (settling) getString(R.string.sentence_settling, (left + 9) / 10 * 10) else sentence
         val schedule = getString(homeStringRes(copy.whenKey), copy.whenBatteryPercent)
-        runningView.renderHeader(headline, sentence, schedule)
+        runningView.renderHeader(headline, sentence, schedule, spoken)
         if (!HomeScreen.startMessageHolds(snap.state)) {
             runningView.dropMessage(getString(R.string.msg_started), getString(R.string.msg_new_settings))
         }

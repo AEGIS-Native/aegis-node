@@ -43,6 +43,9 @@ internal data class HomeScreenCopy(
     val blockedKind: BlockedKind?
 )
 
+/** What is left of a wait, for a person: never 0 while it lasts. */
+internal fun secondsOf(ms: Long): Int = ((ms + 999) / 1000).coerceIn(1, 600).toInt()
+
 internal object HomeScreen {
     const val DEFAULT_BATTERY_PERCENT = 30
 

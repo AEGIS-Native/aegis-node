@@ -78,7 +78,7 @@
     <string name="settings_battery_value">%1$d%%</string>
     <string name="settings_memory_value">%1$d MiB</string>
     <string name="headline_settling">준비하고 있어요</string>
-    <string name="sentence_settling">폰의 온도를 먼저 살핍니다.</string>
+    <string name="sentence_settling">폰의 온도를 %1$d초 더 살핍니다.</string>
     <string name="headline_look">확인이 필요해요</string>
     <string name="lamp_on">연결됨</string>
     <string name="lamp_before">연결 전</string>

@@ -78,7 +78,7 @@
     <string name="settings_battery_value">%1$d%%</string>
     <string name="settings_memory_value">%1$d MiB</string>
     <string name="headline_settling">Getting ready</string>
-    <string name="sentence_settling">It checks the phone\'s temperature first.</string>
+    <string name="sentence_settling">It watches the phone\'s temperature for another %1$d s.</string>
     <string name="headline_look">Needs your attention</string>
     <string name="lamp_on">Connected</string>
     <string name="lamp_before">Not connected</string>
