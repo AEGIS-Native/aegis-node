@@ -60,6 +60,14 @@ internal class AegisShieldStageView(context: Context) : View(context) {
         shader = ComposeShader(beam, band, BlendMode.DST_IN)
     }
     private val emblem = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { blendMode = BlendMode.LIGHTEN }
+    /** The homepage's own light (aegishome.org, shield-nucleus-glow): its colors, its place in the emblem, 3 s. */
+    private val nucleus = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = RadialGradient(
+            0f, 0f, NUCLEUS, intArrayOf(argb(0xEBFAFF, 0.92f), argb(0x94DCFF, 0.68f), argb(0x40A8FF, 0.36f), argb(0x1C6CDC, 0.12f), argb(0x1C6CDC, 0f)),
+            floatArrayOf(0f, 0.18f / 0.8f, 0.42f / 0.8f, 0.66f / 0.8f, 1f), Shader.TileMode.CLAMP
+        )
+        blendMode = BlendMode.SCREEN
+    }
     private val plain = Paint(Paint.FILTER_BITMAP_FLAG)
     private var filterLight = 1f
     private var filterSaturation = 1f
@@ -219,6 +227,13 @@ internal class AegisShieldStageView(context: Context) : View(context) {
         val up = FLOAT * StageMotion.swing(motion.floating)
         box.set(C - EMBLEM, C - EMBLEM - up, C + EMBLEM, C + EMBLEM - up)
         canvas.drawBitmap(emblemOf(context), null, box, emblem)
+        if (look.nucleus > 0f) {
+            val swell = StageMotion.swing(motion.nucleus)
+            canvas.translate(C - EMBLEM + 0.503f * 2 * EMBLEM, C - EMBLEM + 0.52f * 2 * EMBLEM - up)
+            canvas.scale(0.84f + 0.28f * swell, 0.84f + 0.28f * swell)
+            nucleus.alpha = byte(look.nucleus * (0.3f + 0.7f * swell))
+            canvas.drawCircle(0f, 0f, NUCLEUS, nucleus)
+        }
         canvas.restore()
     }
 
@@ -277,6 +292,7 @@ internal class AegisShieldStageView(context: Context) : View(context) {
         private const val SWEEP = 205f
         private const val EMBLEM = 150f
         private const val FLOAT = 7.6f
+        private const val NUCLEUS = 0.24f * 2 * EMBLEM * CORNER * 0.8f // 48 % of the emblem wide, to where its light is nothing
         private const val OUTER = 204f
         private const val INNER = 174f
         private const val DOTS = 107

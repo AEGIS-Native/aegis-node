@@ -22,12 +22,14 @@ internal data class StageLook(
     val signals: Float,
     val light: Float,
     val saturation: Float,
-    val amber: Float
+    val amber: Float,
+    /** The light in the middle of the shield: only while the phone works (Founder 3547). */
+    val nucleus: Float
 ) {
     companion object {
         private val SEARCH = StageLook(
             outer = 1 / 44f, inner = 1 / 30f, sweepSpeed = 1 / 11f, ringSpeed = 1 / 4.6f, signalSpeed = 1 / 3.2f, haloSpeed = 1 / 6f,
-            gold = 0f, arc = 22f, sweep = 1f, rings = 1f, signals = 1f, light = 1f, saturation = 1f, amber = 0f
+            gold = 0f, arc = 22f, sweep = 1f, rings = 1f, signals = 1f, light = 1f, saturation = 1f, amber = 0f, nucleus = 0f
         )
         private val REST = SEARCH.copy(
             outer = 0f, inner = 0f, sweepSpeed = 0f, ringSpeed = 0f, signalSpeed = 0f,
@@ -39,7 +41,7 @@ internal data class StageLook(
             StageMode.LISTEN -> SEARCH.copy(sweep = 0f) // it waits to be called, it does not look around
             StageMode.WORK -> SEARCH.copy(
                 outer = 1 / 12f, inner = 1 / 8f, sweepSpeed = 1 / 2.8f, signalSpeed = 1 / 1.4f, haloSpeed = 1 / 2.6f,
-                gold = 1f, light = 1.18f, saturation = 1.12f
+                gold = 1f, light = 1.18f, saturation = 1.12f, nucleus = 1f
             )
             StageMode.DONE -> SEARCH.copy(ringSpeed = 1 / 1.8f, gold = 1f, arc = 100f, light = 1.25f)
             StageMode.REST -> REST
@@ -64,6 +66,7 @@ internal class StageMotion(mode: StageMode) {
     var halo = 0f; private set
     var floating = 0f; private set
     var gold = 0f; private set
+    var nucleus = 0f; private set
     private var goldSpeed = if (mode == StageMode.WORK) GOLD_SPEED else 0f
 
     /** At rest and arrived there: nothing turns any more. */
@@ -101,7 +104,8 @@ internal class StageMotion(mode: StageMode) {
             signals = near(from.signals, to.signals, soft),
             light = near(from.light, to.light, soft),
             saturation = near(from.saturation, to.saturation, soft),
-            amber = near(from.amber, to.amber, soft)
+            amber = near(from.amber, to.amber, soft),
+            nucleus = near(from.nucleus, to.nucleus, soft)
         )
         goldSpeed = near(goldSpeed, if (mode == StageMode.WORK) GOLD_SPEED else 0f, slow)
         outer = turn(outer, look.outer, dt)
@@ -112,6 +116,7 @@ internal class StageMotion(mode: StageMode) {
         halo = turn(halo, look.haloSpeed, dt)
         floating = turn(floating, 1 / 7f, dt)
         gold = turn(gold, goldSpeed, dt)
+        nucleus = turn(nucleus, 1 / 3f, dt)
     }
 
     companion object {

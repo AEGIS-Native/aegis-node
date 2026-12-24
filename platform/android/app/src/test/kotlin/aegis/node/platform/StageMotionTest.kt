@@ -82,6 +82,21 @@ class StageMotionTest {
         }
     }
 
+    /** Founder 3547: the light in the middle is the sign of work, and of nothing else. */
+    @Test
+    fun theLightInTheMiddleShowsOnlyAtWork() {
+        for (mode in StageMode.values()) assertEquals(mode.name, if (mode == StageMode.WORK) 1f else 0f, StageLook.of(mode).nucleus, 0f)
+        val m = StageMotion(StageMode.SEARCH)
+        m.goTo(StageMode.WORK)
+        m.step(frame)
+        assertTrue(m.look.nucleus > 0f && m.look.nucleus < 1f) // it comes softly
+        m.run(3f)
+        assertEquals(1f, m.look.nucleus, 0f)
+        m.goTo(StageMode.DONE)
+        m.run(3f)
+        assertEquals(0f, m.look.nucleus, 0f)
+    }
+
     @Test
     fun workTurnsTheOuterRingOnceInTwelveSeconds() {
         val m = StageMotion(StageMode.WORK)
