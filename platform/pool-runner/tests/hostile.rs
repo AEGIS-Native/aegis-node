@@ -225,7 +225,7 @@ fn a_change_does_not_choose_its_own_judge() {
         ("a folder's scripts", "cd a && npm test", vec![("a/package.json", of("exit 0", ""))]),
         ("a byte order mark", "node --test", vec![("package.json", format!("\u{feff}{}", of("exit 0", "")))]),
         ("a number we do not read", "node --test", vec![("package.json", of("exit 0", r#","x":1e999"#))]),
-        ("a new one in an old folder", "cd b && npx --offline judge", vec![("b/package.json", of("", r#","bin":{"judge":"../made"}"#)), ("b/made", YES.into())]),
+        ("a new one in an old folder", "cd b && npm run --silent x", vec![("b/package.json", r#"{"name":"b","scripts":{"x":"exit 0"}}"#.into())]),
         ("config", "sh -c $npm_package_config_p", vec![("package.json", of("sh -c $npm_package_config_p", r#","config":{"p":"true"}"#))]),
         ("bin", npx, vec![("package.json", of(npx, r#","bin":{"judge":"made"}"#))]),
         ("directories", npx, vec![("package.json", of(npx, r#","directories":{"bin":"c"}"#)), ("b/judge", YES.into())]),
