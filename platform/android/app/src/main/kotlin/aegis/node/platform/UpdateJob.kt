@@ -28,7 +28,9 @@ import java.io.FileOutputStream
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantLock
 import javax.net.ssl.HttpsURLConnection
 
@@ -37,22 +39,24 @@ import javax.net.ssl.HttpsURLConnection
  * whose Node does not start is still repaired by the next one.
  */
 class UpdateJob : JobService() {
-    @Volatile private var ended = false
+    /** One flag for each job that runs: Android may keep this service, and a job that it ended must not end the one after it. */
+    private val stops = ConcurrentHashMap<Int, AtomicBoolean>()
     override fun onStartJob(p: JobParameters): Boolean {
+        val stop = AtomicBoolean().also { stops[p.jobId] = it }
         Thread({
             // One look at a time: the one of every five hours gives way to a load that runs, and a press waits for the look that it took the place of.
             // Never the hand-over: it may wait for the person for minutes, and a look that takes the version back must not wait for it.
             val look = p.jobId != HAND
             if (look && !(if (p.jobId == EVERY) one.tryLock() else one.tryLock(60, TimeUnit.SECONDS))) { jobFinished(p, p.jobId != EVERY); return@Thread }
             val again = try {
-                if (p.jobId == HAND) UpdateHand.over(this, pressed(p)) { ended } else UpdateLook.look(this, pressed(p), p.extras.getString("mobile").orEmpty(), p.extras.getLong("mobile_at")) { ended }
+                if (p.jobId == HAND) UpdateHand.over(this, pressed(p)) { stop.get() } else UpdateLook.look(this, pressed(p), p.extras.getString("mobile").orEmpty(), p.extras.getLong("mobile_at")) { stop.get() }
             } catch (e: Exception) { android.util.Log.w("AegisNode", "update: ${e.javaClass.simpleName} ${e.message}"); true } finally { if (look) one.unlock() }
             jobFinished(p, again)
         }, "aegis-update").start()
         return true
     }
     private fun pressed(p: JobParameters) = p.extras.getInt("pressed") == 1
-    override fun onStopJob(p: JobParameters): Boolean { ended = true; return true }
+    override fun onStopJob(p: JobParameters): Boolean { stops[p.jobId]?.set(true); return true }
 
     companion object {
         private const val EVERY = 0x555001
@@ -120,7 +124,7 @@ internal object UpdateLook {
         if (press == UpdatePress.MOBILE) UpdateStore.change(c) { it.copy(mobileUsed = mobileAt) }
         say("loading")
         val part = File(UpdateStore.dir(c), "node.apk.part")
-        val got = try { from.load(on, a.getString("url"), a.getLong("bytes"), part, ended) } catch (e: java.io.IOException) {
+        val got = try { from.load(on, a.getString("url"), a.getLong("bytes"), part) { ended() || (on != null && !metered && !from.walk && costs(c, on)) } } catch (e: java.io.IOException) {
             part.delete(); say(if (UpdateStore.dir(c).usableSpace < a.getLong("bytes")) "no_room" else "cut"); return true
         }
         if (got != s.build || part.length() != a.getLong("bytes")) { part.delete(); say(if (got == null) "cut" else "refused_file"); return got == null }
@@ -198,6 +202,8 @@ internal object UpdateLook {
         if (key != null) setRequestProperty("Authorization", "Bearer $key")
     }
     /** The SHA-256 of what came, or null when it was cut. */
+    /** Whether this network costs by the byte, or is gone. A VPN stays the same network while what carries it goes from Wi-Fi to mobile data; so it is asked again at every piece. */
+    fun costs(c: Context, on: Network): Boolean = c.getSystemService(ConnectivityManager::class.java).getNetworkCapabilities(on)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true
     fun copy(from: java.io.InputStream, bytes: Long, to: File, ended: () -> Boolean): String? {
         val sum = MessageDigest.getInstance("SHA-256"); var n = 0L; val last = System.nanoTime() + 480_000_000_000L // Android ends a job after ten minutes
         FileOutputStream(to).use { o ->

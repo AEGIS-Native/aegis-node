@@ -160,7 +160,7 @@ internal object TestsHub {
                 if (h.responseCode != 302) return false
                 val next = h.getHeaderField("Location"); h.disconnect(); if (!UpdatePlan.mayFollow(next)) return false
                 h = UpdateLook.open(next, null, on); if (h.responseCode != 200) return false
-                h.inputStream.use { UpdateLook.copy(it, list.bytes, part, ended) }
+                h.inputStream.use { UpdateLook.copy(it, list.bytes, part) { ended() || UpdateLook.costs(c, on) } }
             } finally { h.disconnect() }
             if (got != list.sha256 || part.length() != list.bytes) return false
             val open = File(part.parentFile, "bundle.open"); var n = 0L
