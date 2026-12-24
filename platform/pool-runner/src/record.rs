@@ -10,6 +10,8 @@ use std::collections::HashSet;
 
 pub const VERSION: &str = concat!("pool-runner/", env!("CARGO_PKG_VERSION"));
 const MAX_TESTS: usize = 200;
+/// Bytes, not signs: with 200 names of nothing but quotes a record still fits
+/// into the 64 KB that the machine hands out.
 const MAX_NAME: usize = 120;
 
 /// Text of a stranger for a person or an AI to read: no control signs, no
@@ -27,6 +29,13 @@ fn end_of(s: &str, max: usize) -> &str {
         at += 1;
     }
     &s[at..]
+}
+fn start_of(s: &str, max: usize) -> &str {
+    let mut at = s.len().min(max);
+    while !s.is_char_boundary(at) {
+        at -= 1;
+    }
+    &s[..at]
 }
 /// The tests at the outermost level of node's TAP report. What the project
 /// prints itself stands there behind a `#`, so it can not pass for a line.
@@ -54,7 +63,7 @@ pub fn tests(tap: &[u8], files: &HashSet<String>) -> Vec<(String, bool)> {
         }
         let held = std::mem::take(&mut inner);
         if ran && !(suite && ok && held == 0) && !(ok && files.contains(name)) {
-            found.push((plain(name.as_bytes()).chars().take(MAX_NAME).collect(), ok));
+            found.push((start_of(&plain(name.as_bytes()), MAX_NAME).to_string(), ok));
         }
     }
     found

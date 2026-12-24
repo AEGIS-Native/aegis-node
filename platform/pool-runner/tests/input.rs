@@ -106,3 +106,16 @@ fn empty_lines_and_line_ends_are_no_part_of_a_hunk() {
     let own = a.replace("+x\n", "+x\r\n");
     assert_eq!(read(&own), own);
 }
+#[test]
+fn the_longest_record_fits_into_what_the_machine_hands_out() {
+    use pool_runner::cage::{End, Ran};
+    let i = Input { ask_id: "a".repeat(96), ..handed(|_| {}).unwrap() };
+    for sign in ["\"", "\\", "\u{1f6e1}", "\u{ac00}", "x", "\u{0}"] {
+        let tap: String = (1..=300).map(|n| format!("ok {n} - {}\n", sign.repeat(4000))).collect();
+        let found = record::tests(tap.as_bytes(), &Default::default());
+        assert!(found.len() == 300 && found.iter().all(|(n, _)| n.len() <= 120), "{sign:?}");
+        let r = Ran { end: End::Exit(0), out: sign.repeat(1 << 18).into(), log_sha256: "f".repeat(64), log_bytes: u64::MAX, took: Default::default() };
+        let s = record::ran(&i, &r, &found, u64::MAX, u64::MAX).to_string();
+        assert!(s.len() <= 64 * 1024, "{sign:?}: {}", s.len());
+    }
+}
