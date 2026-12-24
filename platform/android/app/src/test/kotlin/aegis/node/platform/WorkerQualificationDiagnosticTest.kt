@@ -21,7 +21,8 @@ class WorkerQualificationDiagnosticTest {
         assertEquals("Worker qualification: resident memory limit exceeded [completion probe]; child signal 9",
             WorkerQualificationDiagnostic.parse(16,0,1,2,9)!!.text())
         assertEquals("resident memory measurement unavailable",WorkerQualificationDiagnostic.parse(17,0)!!.reason)
-        assertNull(WorkerQualificationDiagnostic.parse(18,0))
+        assertEquals("the first check gave a wrong answer",WorkerQualificationDiagnostic.parse(18,0,3)!!.reason)
+        assertNull(WorkerQualificationDiagnostic.parse(19,0))
         assertNull(WorkerQualificationDiagnostic.parse(1,2))
     }
 

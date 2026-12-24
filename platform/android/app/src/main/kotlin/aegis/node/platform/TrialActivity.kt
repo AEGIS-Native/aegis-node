@@ -378,7 +378,8 @@ class TrialActivity : Activity() {
                 lastJobTitle = snap.lastJobTitle,
                 ownerBatteryPercent = limits.ownerBatteryChoice(),
                 requireCharging = limits.chargingOnly,
-                hubOrigin = ConnectCodeParser.HUB_ORIGIN
+                hubOrigin = ConnectCodeParser.HUB_ORIGIN,
+                checked = AndroidBackground.firstCheckDone(this)
             )
         )
         val headline = getString(homeStringRes(copy.headlineKey))

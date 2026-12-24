@@ -8,7 +8,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 
-/** "Start again after a restart" (CLO POST-9F79E0B5): the owner's own choice, off until they make it.
+/** "Start again after a restart": on from the first Start, until the owner switches it off (Founder 3544).
  * It concerns only a node that was working. One the owner stopped, or that stopped with an error, stays off. */
 internal object StartAgain {
     enum class Answer { NOT_CHOSEN, WAS_NOT_WORKING, WORKS_ALREADY, START }

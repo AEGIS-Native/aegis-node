@@ -33,7 +33,7 @@ internal data class SettingsDraft(
     val cpuMinutes: Int = RECOMMENDED_CPU_MINUTES,
     val allowPowerSaver: Boolean = false,
     /** Never recommended silently: it stays off until the owner turns it on. */
-    val startAfterRestart: Boolean = false
+    val startAfterRestart: Boolean = true
 ) {
     companion object {
         const val RECOMMENDED_BATTERY_PERCENT = 30
@@ -153,7 +153,7 @@ internal object SettingsResolver {
             cpuCap = cpuCap,
             cpuMinutes = cpuMinutes,
             allowPowerSaver = owner.allowPowerSaver ?: recommended.allowPowerSaver,
-            startAfterRestart = owner.startAfterRestart ?: false
+            startAfterRestart = owner.startAfterRestart ?: true
         )
     }
 }

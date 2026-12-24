@@ -88,7 +88,7 @@ impl Host {
     }
     /// Closed local reason codes; no remote titles, text, IDs or secrets.
     pub fn report_eligibility(&self,reasons:&[u8]){
-        if !reasons.is_empty()&&reasons.len()<=11&&reasons.iter().all(|&r|(1..=11).contains(&r)){
+        if !reasons.is_empty()&&reasons.len()<=12&&reasons.iter().all(|&r|(1..=12).contains(&r)){
             let _=self.op(21,reasons,0);
         }
     }
@@ -354,6 +354,9 @@ pub struct TurnRequest {
     pub consent_expires_at_ms: u64,
     #[serde(default)]
     pub owner_policy_generation: Option<u64>,
+    /// This phone has not yet shown that it computes the real program rightly.
+    #[serde(default)]
+    pub first_check: bool,
 }
 
 impl TurnRequest {

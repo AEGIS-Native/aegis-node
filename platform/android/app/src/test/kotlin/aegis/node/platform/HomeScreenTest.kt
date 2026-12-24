@@ -24,7 +24,8 @@ class HomeScreenTest {
         lastJobTitle: String? = null,
         ownerBatteryPercent: Int = NO_OWNER_BATTERY_LIMIT,
         requireCharging: Boolean = false,
-        hubOrigin: String = "https://hub.example"
+        hubOrigin: String = "https://hub.example",
+        checked: Boolean = true
     ) = HomeScreenInput(
         connected = connected,
         state = state,
@@ -38,7 +39,8 @@ class HomeScreenTest {
         lastJobTitle = lastJobTitle,
         ownerBatteryPercent = ownerBatteryPercent,
         requireCharging = requireCharging,
-        hubOrigin = hubOrigin
+        hubOrigin = hubOrigin,
+        checked = checked
     )
 
     @Test fun notConnectedLeadsToConnect() {
@@ -79,17 +81,13 @@ class HomeScreenTest {
         assertEquals("headline_working", workingUnknownTitle.headlineKey)
         assertNull(workingUnknownTitle.sentenceText)
 
-        val first = HomeScreen.decide(input(state = NodeUiState.WAITING, totalJobs = 0L))
-        assertEquals("headline_waiting_first", first.headlineKey)
-        assertEquals("sentence_waiting_first", first.sentenceKey)
-
-        val one = HomeScreen.decide(input(state = NodeUiState.WAITING, totalJobs = 1L))
-        assertEquals("headline_waiting_one", one.headlineKey)
-        assertEquals("sentence_waiting_again", one.sentenceKey)
-
-        val many = HomeScreen.decide(input(state = NodeUiState.WAITING, totalJobs = 7L))
-        assertEquals("headline_waiting_more", many.headlineKey)
-        assertEquals("sentence_waiting_again", many.sentenceKey)
+        // It says that it can compute only after it has; earlier missions are no proof for this version.
+        for (total in listOf(0L, 1L, 7L)) {
+            val can = HomeScreen.decide(input(state = NodeUiState.WAITING, totalJobs = total))
+            assertEquals("headline_can_help" to "sentence_can_help", can.headlineKey to can.sentenceKey)
+            val notYet = HomeScreen.decide(input(state = NodeUiState.WAITING, totalJobs = total, checked = false))
+            assertEquals("headline_waiting" to "sentence_not_checked", notYet.headlineKey to notYet.sentenceKey)
+        }
     }
 
     @Test fun checkingHasItsOwnWords() {
@@ -99,24 +97,17 @@ class HomeScreenTest {
             assertEquals("sentence_checking", checking.sentenceKey)
         }
         // CHECKING is a short check, never the waiting/resting headline.
-        assertFalse(HomeScreen.decide(input(state = NodeUiState.CHECKING)).headlineKey == "headline_waiting_more")
+        assertFalse(HomeScreen.decide(input(state = NodeUiState.CHECKING)).headlineKey == "headline_can_help")
     }
 
     @Test fun stagePillFollowsState() {
     }
 
-    @Test fun updatedAppWithPriorJobRestsNeverFirstJob() {
-        // Old build stored missions_today > 0 without jobs_total: total 0, legacy marker true.
-        val migrated = HomeScreen.decide(input(totalJobs = 0L, legacyJobDone = true))
-        assertEquals("headline_waiting_more", migrated.headlineKey)
-        assertEquals("sentence_waiting_again", migrated.sentenceKey)
-        assertFalse(migrated.headlineKey == "headline_waiting_first")
-        // After the first job under the new build total is 1, but a prior job still existed.
-        val migratedAfterOne = HomeScreen.decide(input(totalJobs = 1L, legacyJobDone = true))
-        assertEquals("headline_waiting_more", migratedAfterOne.headlineKey)
-        // Without the legacy marker, a single job is "First job done".
-        val freshOne = HomeScreen.decide(input(totalJobs = 1L, legacyJobDone = false))
-        assertEquals("headline_waiting_one", freshOne.headlineKey)
+    @Test fun aFailedCheckIsNeverBlamedOnTheNetwork() {
+        for (code in 1..18) for (phase in 0..3) {
+            val text = WorkerQualificationDiagnostic.parse(code, 0, phase)!!.text() + "; existing data preserved"
+            assertEquals(text, BlockedKind.UNKNOWN, HomeScreen.blockedKind(text))
+        }
     }
 
     @Test fun everyBlockedReasonHasWords() {
@@ -262,7 +253,7 @@ class HomeScreenTest {
         assertTrue(Happened.lastLookFailed(lost))
         assertTrue(Happened.lastLookFailed(lost + e(4, "check")))
         assertTrue(Happened.lastLookFailed(lost + e(4, "resting", "next look in 1 min") + e(5, "check")))
-        assertFalse(Happened.lastLookFailed(lost + e(4, "check") + e(5, "resting", "no job, next look in 5 min")))
+        assertFalse(Happened.lastLookFailed(lost + e(4, "check") + e(5, "resting", "no job, next report in 5 min")))
         assertFalse(Happened.lastLookFailed(lost + e(4, "blocked", "heat")))
         assertFalse(Happened.lastLookFailed(emptyList()))
     }

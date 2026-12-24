@@ -35,6 +35,8 @@ static _REEXPORT_ENROLL_FFI: (
 static _REEXPORT_EXCHANGE_FFI: unsafe extern "C" fn(u32, *mut std::ffi::c_void, Option<unsafe extern "C" fn(*mut std::ffi::c_void, u32, *const u8, usize, *mut u8, usize) -> i32>, *const u8, usize, *mut u8, usize) -> i32 =
     aegis_node_connect_adapter::native_ffi::aegis_node_native_device_exchange_proof_v1;
 pub const ANDROID_FIXED_QUALIFIED_CPU_US:u64=2_000_000;
+#[cfg(any(target_os="android",all(target_os="linux",target_arch="x86_64")))]
+pub mod slot_check;
 mod workload;
 pub use workload::{WORKLOAD,artifact,compute};
 use workload::compute_checked;
@@ -44,6 +46,7 @@ use workload::hex;
 const WORKER:&str="libaegis_node_cpu_worker.so";
 #[cfg(target_os="macos")]
 const WORKER:&str="aegis-node-cpu-worker";
+const SLOT_MODE:&str="slot-v1";
 fn guard_us(reserved:u64)->Option<u32>{
     if reserved>JSON_SAFE_MAX{return None;}
     // Same whole-second guard and >=1-second margin as Linux.
@@ -159,7 +162,7 @@ fn trusted_worker(dir:&Path)->Option<std::path::PathBuf>{
 }
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 #[repr(u8)]
-pub enum ProbeFailure { Unknown=1, Missing=2, UnsafePath=3, ExecDenied=4, ExecFormat=5, Limits=6, ChildExit=7, Timeout=8, Measurement=9, StopProof=10, ImageChanged=11, Safety=12, Clock=13, Budget=14, Uncertain=15, RssExceeded=16, RssUnavailable=17 }
+pub enum ProbeFailure { Unknown=1, Missing=2, UnsafePath=3, ExecDenied=4, ExecFormat=5, Limits=6, ChildExit=7, Timeout=8, Measurement=9, StopProof=10, ImageChanged=11, Safety=12, Clock=13, Budget=14, Uncertain=15, RssExceeded=16, RssUnavailable=17, WrongAnswer=18 }
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 enum WorkerWaitStatus { None, Exit(u8), Signal(u8) }
 impl WorkerWaitStatus {
@@ -255,12 +258,22 @@ fn read_child_rss(pid:libc::pid_t,page:u64)->Option<u64>{
     parse_statm(&data[..n],page)
 }
 fn run_bounded_diagnosed(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
-    mut safe:impl FnMut()->bool,mut duty:Option<impl FnMut()->u8>,failure:&mut ProbeDiagnostic)->(CpuWorkerResult,bool){
+    safe:impl FnMut()->bool,duty:Option<impl FnMut()->u8>,failure:&mut ProbeDiagnostic)->(CpuWorkerResult,bool){
+    #[cfg(target_os="android")]
+    if duty.is_none(){failure.reason=ProbeFailure::Limits;return (CpuWorkerResult::ProvenStopped,false);}
+    let mode:&[&str]=if duty.is_some(){&["duty-v1"]}else{&[]};
+    run_child(dir,reserved,deadline.saturating_sub(now),memory,mode,safe,duty,failure,
+        |_|||Some(Sha256::digest(artifact().as_bytes()).into()))
+}
+// One spawn for every child. `mode` is a fixed word of ours, never a text of a mission.
+fn run_child<V:FnOnce()->Option<[u8;32]>>(dir:&Path,reserved:u64,wall:u64,memory:u64,mode:&[&str],
+    mut safe:impl FnMut()->bool,mut duty:Option<impl FnMut()->u8>,failure:&mut ProbeDiagnostic,
+    verify:impl FnOnce(&mut std::process::Child)->V)->(CpuWorkerResult,bool){
     use CpuWorkerResult::*;
     #[cfg(target_os="macos")]
     if duty.is_some(){return (ProvenStopped,false);}
     let Some(guard)=guard_us(reserved)else{failure.reason=ProbeFailure::Budget;return (ProvenStopped,false);};
-    let wall=deadline.saturating_sub(now).min(60_000);
+    let wall=wall.min(60_000);
     let path=match trusted_worker_diagnosed(dir){Ok(p)=>p,Err(e)=>{failure.reason=e;return (ProvenStopped,false);}};
     if wall==0||memory==0||!safe(){failure.reason=ProbeFailure::Safety;return (ProvenStopped,false);}
     let end=Instant::now()+Duration::from_millis(wall);
@@ -270,12 +283,11 @@ fn run_bounded_diagnosed(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
     let page=match u64::try_from(unsafe{libc::sysconf(libc::_SC_PAGESIZE)}){
         Ok(n) if n>0=>n,_=>{failure.reason=ProbeFailure::RssUnavailable;return (ProvenStopped,false);}
     };
-    #[cfg(target_os="android")]
-    if duty.is_none(){failure.reason=ProbeFailure::Limits;return (ProvenStopped,false);}
     let mut command=Command::new(path);
     command.args([std::process::id().to_string(),guard.to_string(),memory.to_string(),wall.to_string()]);
-    if duty.is_some(){command.arg("duty-v1").stdin(Stdio::piped());}else{command.stdin(Stdio::null());}
-    let child=match command.env_clear().stdout(Stdio::null()).stderr(Stdio::null()).spawn(){
+    command.args(mode).stdin(if duty.is_some(){Stdio::piped()}else{Stdio::null()})
+        .stdout(if mode.first()==Some(&SLOT_MODE){Stdio::piped()}else{Stdio::null()});
+    let mut child=match command.env_clear().stderr(Stdio::null()).spawn(){
         Ok(c)=>c,Err(e)=>{
             failure.reason=match e.raw_os_error(){Some(libc::EACCES)|Some(libc::EPERM)=>ProbeFailure::ExecDenied,
                 Some(libc::ENOENT)=>ProbeFailure::Missing,Some(libc::ENOEXEC)=>ProbeFailure::ExecFormat,
@@ -284,9 +296,9 @@ fn run_bounded_diagnosed(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
             return (Uncertain,false);
         }
     };
+    let verify=verify(&mut child);
     wait_bounded(child,reserved,end,memory,&mut ||{},safe,duty,failure,
-        #[cfg(target_os="android")] page,
-        ||Some(Sha256::digest(artifact().as_bytes()).into()))
+        #[cfg(target_os="android")] page,verify)
 }
 
 // One wait owner for both fixed operations. The output verifier runs only

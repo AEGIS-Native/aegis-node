@@ -25,7 +25,9 @@ internal data class HomeScreenInput(
     val lastJobTitle: String?,
     val ownerBatteryPercent: Int,
     val requireCharging: Boolean,
-    val hubOrigin: String
+    val hubOrigin: String,
+    /** This installed version has computed the real program rightly on this phone. */
+    val checked: Boolean
 )
 
 internal data class HomeScreenCopy(
@@ -95,6 +97,8 @@ internal object HomeScreen {
     fun blockedKind(reason: String?): BlockedKind {
         val r = reason?.lowercase(Locale.ROOT)?.trim().orEmpty()
         if (r.isEmpty()) return BlockedKind.UNKNOWN
+        // The phone's own check: its "timeout" is no missing network and its "memory" is not the owner's limit.
+        if (r.startsWith("worker qualification")) return BlockedKind.UNKNOWN
         // The end of a turn is known by its code, not by the words of its stage.
         TurnDiagnostics.code(r)?.let { rc ->
             if (!TurnDiagnostics.looksAgain(rc)) return BlockedKind.UNKNOWN
@@ -171,17 +175,9 @@ internal object HomeScreen {
                 Triple("headline_checking", "sentence_checking", null)
             input.state == NodeUiState.WAITING && input.blockedReason == SETTLING ->
                 Triple("headline_settling", "sentence_settling", null)
-            input.state == NodeUiState.WAITING -> {
-                val total = input.totalJobs.coerceAtLeast(0L)
-                val firstEver = total == 0L && !input.legacyJobDone
-                val exactlyOne = total == 1L && !input.legacyJobDone
-                when {
-                    firstEver -> Triple("headline_waiting_first", "sentence_waiting_first", null)
-                    exactlyOne -> Triple("headline_waiting_one", "sentence_waiting_again", null)
-                    else -> Triple("headline_waiting_more", "sentence_waiting_again", null)
-                }
-            }
-            else -> Triple("headline_waiting_more", "sentence_waiting_again", null)
+            // Only what this phone has shown: it computed the real program, and AEGIS answered.
+            input.checked -> Triple("headline_can_help", "sentence_can_help", null)
+            else -> Triple("headline_waiting", "sentence_not_checked", null)
         }
         return HomeScreenCopy(
             headlineKey = decision.first,
@@ -204,11 +200,10 @@ internal fun homeStringRes(key: String): Int = when (key) {
     "sentence_not_connected" -> R.string.sentence_not_connected
     "headline_ready" -> R.string.headline_ready
     "sentence_ready" -> R.string.sentence_ready
-    "headline_waiting_first" -> R.string.headline_waiting_first
-    "sentence_waiting_first" -> R.string.sentence_waiting_first
-    "headline_waiting_one" -> R.string.headline_waiting_one
-    "headline_waiting_more" -> R.string.headline_waiting_more
-    "sentence_waiting_again" -> R.string.sentence_waiting_again
+    "headline_can_help" -> R.string.headline_can_help
+    "sentence_can_help" -> R.string.sentence_can_help
+    "headline_waiting" -> R.string.headline_waiting
+    "sentence_not_checked" -> R.string.sentence_not_checked
     "headline_checking" -> R.string.headline_checking
     "headline_settling" -> R.string.headline_settling
     "sentence_settling" -> R.string.sentence_settling

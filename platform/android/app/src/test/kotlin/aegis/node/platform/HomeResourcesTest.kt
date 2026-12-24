@@ -70,17 +70,17 @@ class HomeResourcesTest {
         }
     }
 
-    /** The words of the approved drawing (dec:50789), letter by letter. */
+    /** The words of the approved drawing (dec:50789), letter by letter; those that said the phone looks for missions follow MAIL-5D98FFC6. */
     @Test fun theDrawingsWordsStand() {
         val en = en()
         val ko = ko()
         val words = mapOf(
-            "headline_ready" to "\uC26C\uACE0 \uC788\uC5B4\uC694", "sentence_ready" to "\uC2DC\uC791\uC744 \uB204\uB974\uBA74 \uC774 \uD3F0\uC774 AEGIS\uC758 \uC784\uBB34\uB97C \uD568\uAED8\uD569\uB2C8\uB2E4.",
+            "headline_ready" to "\uC26C\uACE0 \uC788\uC5B4\uC694", "sentence_ready" to "\uC2DC\uC791\uC744 \uB204\uB974\uC138\uC694. AEGIS \uC784\uBB34\uC5D0 \uC774 \uD3F0\uC774 \uD544\uC694\uD560 \uB54C \uB3D5\uC2B5\uB2C8\uB2E4.",
             "headline_settling" to "\uC900\uBE44\uD558\uACE0 \uC788\uC5B4\uC694", "sentence_settling" to "\uD3F0\uC758 \uC628\uB3C4\uB97C \uBA3C\uC800 \uC0B4\uD54D\uB2C8\uB2E4.",
-            "headline_checking" to "\uC784\uBB34\uB97C \uCC3E\uACE0 \uC788\uC5B4\uC694", "headline_working" to "\uC77C\uD558\uB294 \uC911",
+            "headline_checking" to "\uD3F0\uC744 \uD655\uC778\uD558\uACE0 \uC788\uC5B4\uC694", "headline_working" to "\uC77C\uD558\uB294 \uC911",
             "headline_submitted" to "\uC784\uBB34 \uC644\uB8CC", "sentence_submitted" to "\uAE08\uC0C9 \uACE0\uB9AC\uAC00 \uC774\uC5B4\uC84C\uC5B4\uC694. \uACB0\uACFC\uB97C \uBCF4\uB0C8\uACE0, \uB2E4\uB978 \uC5D0\uC774\uC804\uD2B8\uB4E4\uC774 \uD655\uC778\uD569\uB2C8\uB2E4.",
             "headline_blocked" to "\uC7A0\uC2DC \uC26C\uACE0 \uC788\uC5B4\uC694", "blocked_heat" to "\uD3F0\uC774 \uB728\uAC70\uC6CC\uC838\uC11C \uC2DD\uD788\uB294 \uC911\uC785\uB2C8\uB2E4. \uC2DD\uC73C\uBA74 \uC2A4\uC2A4\uB85C \uC774\uC5B4\uC11C \uD569\uB2C8\uB2E4.",
-            "step1_headline" to "\uC26C\uB294 \uD3F0\uC774 \uBC29\uD328\uC758\\n\uD798\uC774 \uB429\uB2C8\uB2E4", "step1_subcopy" to "\uD3F0\uC774 \uC26C\uB294 \uB3D9\uC548 AEGIS\uC758 \uC784\uBB34\uB97C \uACC4\uC0B0\uD569\uB2C8\uB2E4. \uC5B8\uC81C, \uC5BC\uB9C8\uB098 \uD560\uC9C0\uB294 \uC9C1\uC811 \uC815\uD569\uB2C8\uB2E4.",
+            "step1_headline" to "\uC26C\uB294 \uD3F0\uC774 \uBC29\uD328\uC758\\n\uD798\uC774 \uB429\uB2C8\uB2E4", "step1_subcopy" to "\uD3F0\uC774 \uC26C\uB294 \uB3D9\uC548, AEGIS\uC758 \uC784\uBB34\uAC00 \uD544\uC694\uB85C \uD558\uBA74 \uB3D5\uC2B5\uB2C8\uB2E4. \uC5B8\uC81C, \uC5BC\uB9C8\uB098 \uD560\uC9C0\uB294 \uC9C1\uC811 \uC815\uD569\uB2C8\uB2E4.",
             "action_connect_full" to "AEGIS Hub\uC5D0 \uC5F0\uACB0", "step1_consent_note" to "\uBE0C\uB77C\uC6B0\uC800\uC5D0\uC11C \uD55C \uBC88 \uD5C8\uB77D\uD558\uBA74 \uB3CC\uC544\uC635\uB2C8\uB2E4. \uC801\uC744 \uCF54\uB4DC\uB294 \uC5C6\uC2B5\uB2C8\uB2E4.",
             "settings_headline" to "\uC5BC\uB9C8\uB098 \uB3C4\uC6B8\uAE4C\uC694", "settings_recommended" to "\uCD94\uCC9C\uAC12\uC73C\uB85C \uB9DE\uCDB0 \uB450\uC5C8\uC5B4\uC694. \uADF8\uB300\uB85C \uB450\uC154\uB3C4 \uB429\uB2C8\uB2E4.",
             "settings_battery_note" to "\uC544\uB798\uB85C \uB0B4\uB824\uAC00\uBA74 \uBC14\uB85C \uC27D\uB2C8\uB2E4.", "settings_cpu_note" to "\uC774\uB9CC\uD07C \uC4F0\uBA74 \uB2E4\uC74C \uB0A0\uAE4C\uC9C0 \uC27D\uB2C8\uB2E4.",
@@ -89,7 +89,7 @@ class HomeResourcesTest {
             "action_start" to "\uC2DC\uC791", "action_stop" to "\uBA48\uCDA4", "lamp_on" to "\uC5F0\uACB0\uB428", "lamp_before" to "\uC5F0\uACB0 \uC804",
             "fact_missions" to "\uC774\uBC88 \uB2EC \uC784\uBB34", "fact_cpu" to "\uC624\uB298 \uC4F4 CPU", "fact_battery" to "\uBC30\uD130\uB9AC",
             "happened_done" to "\uC784\uBB34 \uD558\uB098\uB97C \uB9C8\uCE58\uACE0 \uACB0\uACFC\uB97C \uBCF4\uB0C8\uC5B4\uC694", "happened_got" to "\uC784\uBB34\uB97C \uBC1B\uC558\uC5B4\uC694",
-            "happened_looked" to "\uC784\uBB34\uB97C \uCC3E\uAE30 \uC2DC\uC791\uD588\uC5B4\uC694", "happened_hot" to "\uD3F0\uC774 \uB728\uAC70\uC6CC \uC26C\uAE30\uB85C \uD588\uC5B4\uC694"
+            "happened_looked" to "AEGIS\uC5D0 \uC0C1\uD0DC\uB97C \uC54C\uB838\uC5B4\uC694", "happened_hot" to "\uD3F0\uC774 \uB728\uAC70\uC6CC \uC26C\uAE30\uB85C \uD588\uC5B4\uC694"
         )
         for ((key, text) in words) assertEquals(key, text, ko[key])
         assertEquals("\uD3F0\uC744 \uCF1C\uBA74 \uC774\uC5B4\uC11C \uD558\uAE30", load("values-ko", "messages.xml")["start_again_title"])
@@ -128,8 +128,7 @@ class HomeResourcesTest {
         val keys = listOf(
             "headline_not_connected", "sentence_not_connected",
             "headline_ready", "sentence_ready",
-            "headline_waiting_first", "sentence_waiting_first",
-            "headline_waiting_one", "headline_waiting_more", "sentence_waiting_again",
+            "headline_can_help", "sentence_can_help", "headline_waiting", "sentence_not_checked",
             "headline_checking", "sentence_checking", "headline_settling", "sentence_settling",
             "headline_working", "headline_submitted", "sentence_submitted",
             "headline_stopped", "sentence_stopped",

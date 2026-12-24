@@ -110,6 +110,9 @@ internal class AndroidEnrollmentHost(
     // Per invocation only; never an authorization or a second CPU ledger.
     var completedCpuUs: Long? = null
         private set
+    /** CPU of the first check, once this phone has computed the real program rightly. */
+    var firstCheckCpuUs: Long? = null
+        private set
     // Called synchronously by JNI. Return lengths are checked by C/Rust.
     private var backgroundActive=false
     private var enrollmentActive=false
@@ -208,7 +211,7 @@ internal class AndroidEnrollmentHost(
             byteArrayOf()
         }
         21 -> {
-            check(backgroundActive && data.size in 1..11)
+            check(backgroundActive && data.size in 1..12)
             eligibilityReasons=(eligibilityReasons+data.map { when(it.toInt()) {
                 1 -> "No matching CPU opportunity"
                 2 -> "Discovery page partial"
@@ -222,6 +225,7 @@ internal class AndroidEnrollmentHost(
                 10 -> eligibilityReasons.firstOrNull{it.startsWith("CPU availability report:")}
                     ?: "CPU availability report: transport or receipt unavailable"
                 11 -> "Worker CPU reservation not qualified"
+                12 -> "No mission can use a phone yet"
                 else -> error("Invalid eligibility reason")
             }}).distinct()
             byteArrayOf()
@@ -233,6 +237,12 @@ internal class AndroidEnrollmentHost(
                 data[2].toInt() and 255,data[3].toInt() and 255,data[4].toInt() and 255,
                 if (data.size==6) data[5].toInt() and 255 else 0)
             check(workerDiagnostic!=null)
+            byteArrayOf()
+        }
+        24 -> {
+            val used = if (data.size == 8) ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).long else 0L
+            check(backgroundActive && used > 0 && firstCheckCpuUs == null)
+            firstCheckCpuUs = used
             byteArrayOf()
         }
         else -> error("Unsupported native operation")
@@ -257,12 +267,13 @@ internal class AndroidEnrollmentHost(
             requireNativeEnrollment({ enrollmentFailure }) { enroll(request) }
         } finally { enrollmentActive=false; enrollmentFailure=null; request.fill(0) }
     }
-    /** Execute at most one bounded claim/execute/return turn per wake via native personal_execution. */
+    /** One turn: settle what is owed, report, and the first check when it is asked for. It takes no mission. */
     fun runBackgroundTurn(request: ByteArray): Int = synchronized(lock) {
         require(request.size in 1..4096)
         check(stopClear()) { "Paused or stopped" }
         check(AndroidProofBridge.libraryLoaded())
         completedCpuUs = null
+        firstCheckCpuUs = null
         callbackFailure=null
         eligibilityReasons=emptyList()
         workerDiagnostic=null

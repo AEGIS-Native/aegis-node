@@ -11,7 +11,7 @@ internal class SettingsStore(context: Context) {
 
     fun setupConfirmed(): Boolean = appPrefs.getBoolean(KEY_SETUP_CONFIRMED, false)
 
-    fun startAfterRestart(): Boolean = appPrefs.getBoolean(KEY_START_AGAIN, false)
+    fun startAfterRestart(): Boolean = appPrefs.getBoolean(KEY_START_AGAIN, true)
 
     fun setSetupConfirmed(confirmed: Boolean) {
         appPrefs.edit().putBoolean(KEY_SETUP_CONFIRMED, confirmed).apply()
@@ -96,7 +96,9 @@ internal class SettingsStore(context: Context) {
         private const val KEY_MEMORY_MIB = "memory_mib"
         private const val KEY_CPU_CAP = "cpu_cap"
         private const val KEY_CPU_MINUTES = "cpu_minutes"
-        private const val KEY_START_AGAIN = "start_after_restart"
+        // Once on, always on (Founder 3544). Up to version code 4 "off" was the default and was stored with every
+        // save, so it is nobody's choice; an "off" under this key is made by hand and is kept.
+        private const val KEY_START_AGAIN = "start_after_restart_chosen"
         private const val KEY_ALLOW_POWER_SAVER = "allow_power_saver"
     }
 }

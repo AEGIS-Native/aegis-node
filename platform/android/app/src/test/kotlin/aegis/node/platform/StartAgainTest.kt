@@ -13,10 +13,10 @@ class StartAgainTest {
         assertEquals(StartAgain.Answer.WORKS_ALREADY, StartAgain.decide(chosen = true, wasWorking = true, active = true))
     }
 
-    @Test fun theChoiceIsOffUntilTheOwnerMakesIt() {
-        assertFalse(SettingsDraft.recommended(8192L).startAfterRestart)
-        assertFalse(SettingsResolver.resolve(OwnerSavedLimits(batteryPercent = 40), 8192L).startAfterRestart)
-        assertTrue(SettingsResolver.resolve(OwnerSavedLimits(startAfterRestart = true), 8192L).startAfterRestart)
+    @Test fun onceOnItStaysOnUntilTheOwnerSwitchesItOff() {
+        assertTrue(SettingsDraft.recommended(8192L).startAfterRestart)
+        assertTrue(SettingsResolver.resolve(OwnerSavedLimits(batteryPercent = 40), 8192L).startAfterRestart)
+        assertFalse(SettingsResolver.resolve(OwnerSavedLimits(startAfterRestart = false), 8192L).startAfterRestart)
     }
 
     @Test fun theCableCountsAsTheCharger() {

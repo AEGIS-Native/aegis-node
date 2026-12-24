@@ -234,6 +234,14 @@ internal object AndroidBackground {
             else -> Unit
         }
     }
+    /** An update brings another program, so every installed version is checked once. */
+    private fun installed(c: Context): String =
+        c.packageManager.getPackageInfo(c.packageName, 0).let { "${it.longVersionCode}:${it.lastUpdateTime}" }
+    fun firstCheckDone(c: Context): Boolean = prefs(c).getString("first_check", null) == installed(c)
+    fun noteFirstCheck(c: Context, cpuUs: Long) {
+        prefs(c).edit().putString("first_check", installed(c)).commit()
+        note("checked", NodeTerminalLevel.DONE, String.format(java.util.Locale.US, "a real program computed rightly, %.1f s CPU", cpuUs / 1_000_000.0))
+    }
     /** Display-only note of the job claimed by the current turn. */
     fun noteSelectedJob(
         c: Context,
@@ -332,7 +340,7 @@ internal object AndroidBackground {
             .putString("ui_state", nextUiState.name)
             .apply { if (reason != null) putString("blocked_reason", reason) else remove("blocked_reason") }
             .commit()
-        if (reason == null) note("check", NodeTerminalLevel.INFO, "asking the Hub for a job")
+        if (reason == null) note("check", NodeTerminalLevel.INFO, "reporting to the Hub")
         else if (reason == SETTLING) note("resting", NodeTerminalLevel.WAIT, "watching temperature, 1 min")
         else note("blocked", NodeTerminalLevel.WARN, reason)
     }
@@ -442,7 +450,7 @@ class NodeForegroundService : Service() {
                 failedLooks=if(outcome==NativeTurnOutcome.LOOK_AGAIN) minOf(failedLooks+1,5) else 0
                 when(outcome) {
                     NativeTurnOutcome.SUBMITTED -> idleMs=60_000L
-                    NativeTurnOutcome.IDLE -> {if(active())AndroidBackground.note("resting",NodeTerminalLevel.WAIT,"no job, next look in ${idleMs/60_000L} min");waitWhileActive(idleMs);idleMs=minOf(idleMs*2,300_000L)}
+                    NativeTurnOutcome.IDLE -> {if(active())AndroidBackground.note("resting",NodeTerminalLevel.WAIT,"no job, next report in ${idleMs/60_000L} min");waitWhileActive(idleMs);idleMs=minOf(idleMs*2,300_000L)}
                     NativeTurnOutcome.WAIT_FOR_SAFETY_CHANGE -> {waitingForSafetyChange=true;waitWhileActive(1000L)}
                     NativeTurnOutcome.LOOK_AGAIN -> {
                         val pause=TurnDiagnostics.pauseMs(failedLooks)
@@ -572,6 +580,7 @@ internal object AndroidNativeTurn {
             // The provider still qualifies the exact finite fixed workload.
             val perWakeCpuUs = allocatedCpuUs
             val workerMemoryBytes = (policy.minimumFreeMemory.coerceAtMost(128L * 1024L * 1024L)).coerceAtLeast(16L * 1024L * 1024L)
+            val firstCheck = !AndroidBackground.firstCheckDone(c)
             // record() already shows CHECKING. RUNNING is written when the worker starts, not before a job exists.
             val req = org.json.JSONObject()
                 .put("origin", ConnectCodeParser.HUB_ORIGIN)
@@ -593,10 +602,15 @@ internal object AndroidNativeTurn {
                 .put("day_end_ms", dayEndMs)
                 .put("consent_checked_at_ms", sample.observedAtMs)
                 .put("consent_expires_at_ms", now + 300_000L)
+                .put("first_check", firstCheck)
                 .toString()
                 .toByteArray(Charsets.UTF_8)
+            // The check computes for a few seconds; a sleeping phone would let it run out of time.
+            if (firstCheck) wake=c.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"aegis.node:check")
+                .apply { setReferenceCounted(false); acquire(60_000L) }
             stage="Native entry / local safety"
             val rc = host.runBackgroundTurn(req)
+            host.firstCheckCpuUs?.let { AndroidBackground.noteFirstCheck(c, it) }
             return when (rc) {
                 0 -> {
                     val measured = host.completedCpuUs
@@ -615,7 +629,8 @@ internal object AndroidNativeTurn {
                 }
                 1 -> {
                     AndroidBackground.updateTurnState(c,policy,stop,NodeUiState.WAITING,
-                        blockedReason=host.eligibilityReasons.takeIf{it.isNotEmpty()}?.joinToString("; "))
+                        blockedReason=host.eligibilityReasons.takeIf{it.isNotEmpty()}?.joinToString("; "),
+                        cpuUsedUs=host.firstCheckCpuUs ?: 0L)
                     NativeTurnOutcome.IDLE
                 }
                 2 -> {

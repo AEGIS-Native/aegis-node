@@ -10,6 +10,7 @@ internal object Happened {
         "check" -> "happened_looked"
         "working" -> "happened_got"
         "done" -> "happened_done"
+        "checked" -> "happened_checked"
         "ended" -> "happened_ended" // the runner is gone until Start
         "blocked" -> {
             val kind = HomeScreen.blockedKind(event.message)
@@ -47,6 +48,7 @@ internal object Happened {
         "happened_looked" -> R.string.happened_looked
         "happened_got" -> R.string.happened_got
         "happened_done" -> R.string.happened_done
+        "happened_checked" -> R.string.happened_checked
         "happened_hot" -> R.string.happened_hot
         "happened_offline" -> R.string.happened_offline
         "happened_rested" -> R.string.happened_rested

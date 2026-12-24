@@ -9,7 +9,8 @@ internal data class WorkerQualificationDiagnostic(val reason:String,val uncertai
             "child exit or workload mismatch","timeout","CPU or memory measurement",
             "stop proof failed","worker identity / evidence changed","local safety",
             "clock / observation expired","diagnostic budget","child outcome uncertain",
-            "resident memory limit exceeded","resident memory measurement unavailable")
+            "resident memory limit exceeded","resident memory measurement unavailable",
+            "the first check gave a wrong answer")
         private val stops=listOf("","the phone clock moved back","the time for this job ended","the last safety reading is too old",
             "the phone or its owner's limits do not allow work right now","the permission for this job ended","the CPU check is too old")
         fun parse(code:Int,uncertainty:Int,phase:Int=0,waitKind:Int=0,waitValue:Int=0,stopCheck:Int=0):WorkerQualificationDiagnostic? =

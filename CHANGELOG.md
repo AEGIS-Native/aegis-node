@@ -9,6 +9,11 @@ A download that stalls is given up after 12 seconds and asked again from the beg
 ## A runner for the common pool (node-pool-s1)
 
 One program for a fresh Linux machine: it takes the text an AI handed in, lays its diff over the mission's repository and runs the project's own tests in a cage without a network. Before every run it tries to get out of its own cage and does not start when it can. See docs/design/node-pool-s1-v1.md and platform/pool-runner/tests/hostile.rs.
+## Android: the phone says what it can do, and shows it first (MAIL-5D98FFC6)
+
+The phone no longer answers missions with a fixed calculation: that was no answer to anybody. After an install or an update it computes one unit of a real program (S1, ML-KEM) in the program slot, inside the app's own child and limits, and compares the answer with the known one. Only then it says that it can help. No mission can use a phone yet, and the screen says so. A claim that an older version still holds is left to its lease.
+
+Once started it stays on: after a restart of the phone and after an update the app goes on by itself, until its owner taps Stop or switches that off (Founder 3544).
 
 What the cage can not read or start is a fault of the machine and is said as one: with a caller that keeps new files to itself a good diff was called one that does not fit.
 
