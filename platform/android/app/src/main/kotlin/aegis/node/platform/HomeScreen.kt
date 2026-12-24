@@ -51,7 +51,9 @@ internal data class HomeScreenCopy(
     val mission: CompareMission? = null,
     val missionUrl: String? = null,
     /** On since before the words of this version: they stand on the screen, with a Start of their own beside Stop. */
-    val asksStart: Boolean = false
+    val asksStart: Boolean = false,
+    /** The three short lines of what Start means stand on the screen. */
+    val card: Boolean = false
 )
 
 /** What is left of a wait, for a person: never 0 while it lasts. */
@@ -213,7 +215,7 @@ internal object HomeScreen {
         val decision: Triple<String, String?, String?> = when {
             asksStart -> Triple("headline_new_words", "sentence_ready", null)
             workWords != null ->
-                Triple("headline_working", workWords.first, null)
+                Triple("headline_testing", workWords.first, null)
             !input.connected ->
                 Triple("headline_not_connected", "sentence_not_connected", null)
             input.state == NodeUiState.PAUSED ->
@@ -250,7 +252,9 @@ internal object HomeScreen {
             sentenceNumbers = workWords?.second.orEmpty(),
             mission = mission,
             missionUrl = mission?.let { input.hubOrigin.trimEnd('/') + it.path },
-            asksStart = asksStart
+            asksStart = asksStart,
+            // Start is never offered to somebody who has not read the words without the short form of them on the screen.
+            card = decision.second == "sentence_ready" || asksStart || (input.connected && action == HomeAction.START && !input.wordsRead)
         )
     }
 }
@@ -271,6 +275,7 @@ internal fun homeStringRes(key: String): Int = when (key) {
     "sentence_settling" -> R.string.sentence_settling
     "sentence_checking" -> R.string.sentence_checking
     "headline_working" -> R.string.headline_working
+    "headline_testing" -> R.string.headline_testing
     "sentence_compare" -> R.string.sentence_compare
     "sentence_compare_first" -> R.string.sentence_compare_first
     "sentence_compare_odd" -> R.string.sentence_compare_odd

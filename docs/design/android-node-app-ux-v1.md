@@ -151,3 +151,11 @@ Layout order top-to-bottom (strictly non-overlapping zones):
 3. **An updated phone keeps its limits.** A connected phone that has saved limits opens on Step 3. The recommended values never replace a choice the owner made.
 4. **First job.** `First job done` is only for the first job ever. An app updated from a build that did not count says `Resting`.
 5. **Words.** The sentences of NEO's card (MAIL-D088000B) win where they differ from the examples above; English and Korean, by the phone's language. The build never says signed, XP, reward or earned.
+
+## 5. v11 home and Details (ARGON MAIL-32D03FD2; ATLAS MAIL-996C765E, MAIL-1556437D)
+
+- Card: where Start is offered before the words of this version were read, and wherever the long Start text stood, three short lines stand instead (CLO, MAIL-B8AC2B68). With "only while charging" the first line says that in place of the battery part.
+- Read all: one tap, before and after Start, opens the whole Start text unchanged in a sheet from below. The words number (START_TEXT) stays 2: nobody is asked again.
+- Words: the headline and the button speak of work (Founder 3647). "Testing open-source security" stands only for the work between two questions, never for a mission of the Hub.
+- Shield: never smaller than 220 dp (240 dp on a screen of 840 dp or more), 260 dp while the Node is on; the largest stays 330 dp. A change of size is drawn as a short growth, not a jump. Its motion stays as approved (dec:50789): breathing light, the two rings turning against each other and the core light are there already.
+- Details: four figures (missions of the month, CPU today, cases today, battery and heat) and a terminal of its own height under them. It shows the engine's lines and, from a second log, one line for each run of cases and each report the Hub took. The second log is read by the terminal only, so the three lines of the home screen and the lamp see what they saw before. Only what happened is written; the numbers are the counted ones.

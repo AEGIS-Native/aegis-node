@@ -158,6 +158,11 @@ internal class BrightGround(context: Context) : Drawable() {
 internal class StageScroll(context: Context) : ScrollView(context) {
     private var kept = Int.MAX_VALUE
     var stage: AegisShieldStageView? = null
+    /** The shield gives way no further than this. */
+    var floorDp = SMALLEST_DP
+        set(value) {
+            if (field != value) { field = value; fitAnew() }
+        }
     var button: View? = null
     var barPx = 0
         set(value) {
@@ -193,7 +198,7 @@ internal class StageScroll(context: Context) : ScrollView(context) {
         }
         val over = foot + context.dpInt(12) + barPx - h
         if (over <= 0) return
-        val next = (shield.measuredHeight - over).coerceAtLeast(context.dpInt(SMALLEST_DP))
+        val next = (shield.measuredHeight - over).coerceAtLeast(context.dpInt(floorDp))
         if (next >= shield.measuredHeight) return
         kept = next
         shield.mostPx = next

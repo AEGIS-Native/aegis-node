@@ -25,6 +25,10 @@ internal object AndroidBackground {
     val terminal = NodeTerminalLog()
     fun note(tag: String, level: NodeTerminalLevel, message: String) =
         terminal.append(System.currentTimeMillis(), tag, level, message)
+    /** Lines of the work, for the terminal of Details only: the home screen and the lamp do not read them. */
+    val workLog = NodeTerminalLog(maxEntries = 100)
+    fun noteWork(tag: String, level: NodeTerminalLevel, message: String) =
+        workLog.append(System.currentTimeMillis(), tag, level, message)
     private const val JOB = 0x414547
     const val DEFAULT_CPU_MINUTES_PER_DAY = ContinuousAllocation.NO_OWNER_CAP
     val turns = BackgroundTurnGate()

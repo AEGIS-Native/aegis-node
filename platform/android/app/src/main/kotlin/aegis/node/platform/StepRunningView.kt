@@ -1,6 +1,7 @@
 package aegis.node.platform
 
 import android.app.Activity
+import android.app.Dialog
 import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
 import android.graphics.text.LineBreaker
@@ -10,6 +11,8 @@ import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.View
+import android.view.Window
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -61,6 +64,14 @@ internal class StepRunningView(
     private val wakeSummary: TextView
     private val countersText: TextView
     private val cpuProgressBar: ProgressBar
+    private val card: LinearLayout
+    private val cardLines: List<TextView>
+    private val readAll: TextView
+    private val consent: LinearLayout
+    private val terminalScroll: ScrollView
+    private val hud: List<TextView>
+    private var startText = ""
+    private var followTerminal = true
     private val activeMissionText: TextView
     private val limitsSummaryText: TextView
     private val deviceStatusText: TextView
@@ -120,6 +131,37 @@ internal class StepRunningView(
         sentenceText.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         headlineGroup.addView(headlineText)
         headlineGroup.addView(sentenceText, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        cardLines = List(3) {
+            TextView(c).apply {
+                words(12.5f, Palette.SUB)
+                setLineSpacing(0f, 1.1f)
+                setPadding(0, c.dpInt(3), 0, c.dpInt(3))
+            }
+        }
+        card = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedDrawable(Palette.CARD, 4, Palette.CARD_LINE, context = c)
+            setPadding(c.dpInt(12), c.dpInt(6), c.dpInt(12), c.dpInt(6))
+            visibility = View.GONE
+            cardLines.forEach { addView(it) }
+        }
+        readAll = TextView(c).apply {
+            text = c.getString(R.string.card_read_all)
+            words(14f, Palette.LINK)
+            paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
+            minimumHeight = c.dpInt(44)
+            gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { showStartText() }
+        }
+        consent = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(card, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            addView(readAll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
 
         fun fact(name: Int): Pair<LinearLayout, TextView> {
             val value = TextView(c).apply {
@@ -186,17 +228,47 @@ internal class StepRunningView(
 
         terminalText = TextView(c).apply {
             typeface = Typeface.MONOSPACE
-            textSize = 11.5f
+            textSize = 11f
             setTextColor(color(Palette.TERMINAL_TEXT))
-            background = roundedDrawable(Palette.TERMINAL, 4, Palette.HAIRLINE, context = c)
             setPadding(c.dpInt(12), c.dpInt(12), c.dpInt(12), c.dpInt(12))
             setLineSpacing(0f, 1.15f)
             contentDescription = c.getString(R.string.terminal_content_desc)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = c.dpInt(12); bottomMargin = c.dpInt(12) }
         }
+        terminalScroll = ScrollView(c).apply {
+            background = roundedDrawable("#04080F", 4, Palette.HAIRLINE, context = c)
+            addView(terminalText)
+            // A finger on the terminal moves the terminal while it has somewhere to go, not the page under it.
+            setOnTouchListener { view, _ ->
+                view.parent.requestDisallowInterceptTouchEvent(canScrollVertically(1) || canScrollVertically(-1))
+                view.post { followTerminal = !view.canScrollVertically(1) }
+                false
+            }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, c.dpInt(240))
+                .apply { topMargin = c.dpInt(12); bottomMargin = c.dpInt(12) }
+        }
+        val values = ArrayList<TextView>()
+        fun cell(name: Int): LinearLayout = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedDrawable("#04080F", 4, Palette.HAIRLINE, context = c)
+            setPadding(c.dpInt(10), c.dpInt(8), c.dpInt(10), c.dpInt(8))
+            addView(TextView(c).apply { text = c.getString(name); words(11f, Palette.NOTE) })
+            addView(TextView(c).apply {
+                typeface = Typeface.MONOSPACE
+                textSize = 15f
+                setTextColor(color(Palette.TEXT))
+                values.add(this)
+            })
+        }
+        val hudRows = listOf(listOf(R.string.fact_missions, R.string.fact_cpu), listOf(R.string.hud_cases, R.string.hud_heat)).map { names ->
+            LinearLayout(c).apply {
+                orientation = LinearLayout.HORIZONTAL
+                names.forEachIndexed { i, name ->
+                    addView(cell(name), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply { if (i > 0) marginStart = c.dpInt(6) })
+                }
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = c.dpInt(6) }
+            }
+        }
+        hud = values
 
         actionButton = Button(c).apply {
             setPadding(c.dpInt(12), c.dpInt(12), c.dpInt(12), c.dpInt(12))
@@ -327,13 +399,14 @@ internal class StepRunningView(
             setOnClickListener { onRepairLedger() }
         }
         detailsFold.content.addView(stateBadge)
+        hudRows.forEach { detailsFold.content.addView(it) }
+        detailsFold.content.addView(terminalScroll)
         detailsFold.content.addView(wakeSummary)
         detailsFold.content.addView(countersText)
         detailsFold.content.addView(cpuProgressBar)
         detailsFold.content.addView(activeMissionText)
         detailsFold.content.addView(limitsSummaryText)
         detailsFold.content.addView(deviceStatusText)
-        detailsFold.content.addView(terminalText)
         detailsFold.content.addView(updateBtn)
         detailsFold.content.addView(refreshBtn)
         detailsFold.content.addView(repairBtn)
@@ -344,6 +417,7 @@ internal class StepRunningView(
             .apply { gravity = Gravity.CENTER_HORIZONTAL })
         body.addView(headlineGroup, wide(16))
         body.addView(missionLink, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        body.addView(consent, wide(8))
         body.addView(hairline(c).apply { layoutParams = wide(16).apply { height = c.dpInt(1).coerceAtLeast(1) } })
         body.addView(facts, wide(0))
         body.addView(hairline(c))
@@ -366,6 +440,52 @@ internal class StepRunningView(
         root.addView(scrollView)
         root.addView(fade, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, c.dpInt(40), Gravity.BOTTOM))
     }
+
+    /** The three short lines (design s5) and the way to the whole text, which stands for every connected phone. */
+    fun renderCard(connected: Boolean, show: Boolean, batteryPercent: Int, chargingOnly: Boolean) {
+        startText = activity.getString(R.string.sentence_ready, batteryPercent)
+        val work = if (chargingOnly) activity.getString(R.string.card_work_charging) else activity.getString(R.string.card_work, batteryPercent)
+        listOf(work, activity.getString(R.string.card_warm), activity.getString(R.string.card_told)).forEachIndexed { i, words -> cardLines[i].setTextIfChanged(words) }
+        val cardNow = if (connected && show) View.VISIBLE else View.GONE
+        val linkNow = if (connected) View.VISIBLE else View.GONE
+        if (card.visibility != cardNow || readAll.visibility != linkNow) page.fitAnew()
+        card.setVisibilityIfChanged(cardNow)
+        readAll.setVisibilityIfChanged(linkNow)
+        headlineGroup.minimumHeight = if (cardNow == View.VISIBLE) 0 else activity.dpInt(94)
+    }
+
+    /** The Start text as it is, in a sheet from below. */
+    private fun showStartText() {
+        val c = activity
+        val sheet = Dialog(c)
+        sheet.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val page = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(color(Palette.NIGHT))
+            setPadding(c.dpInt(20), c.dpInt(16), c.dpInt(20), c.dpInt(12))
+        }
+        page.addView(ScrollView(c).apply {
+            addView(TextView(c).apply {
+                text = startText
+                words(15f, Palette.TEXT)
+                setLineSpacing(0f, 1.25f)
+            })
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        page.addView(Button(c).apply {
+            text = c.getString(R.string.card_close)
+            styleSecondaryButton(this, c)
+            setOnClickListener { sheet.dismiss() }
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = c.dpInt(10) })
+        sheet.setContentView(page)
+        sheet.show()
+        sheet.window?.apply {
+            setGravity(Gravity.BOTTOM)
+            setLayout(WindowManager.LayoutParams.MATCH_PARENT, (c.resources.displayMetrics.heightPixels * 0.85).toInt())
+        }
+    }
+
+    fun renderHud(missions: String, cpu: String, cases: String, heat: String) =
+        listOf(missions, cpu, cases, heat).forEachIndexed { i, words -> hud[i].setTextIfChanged(words) }
 
     fun setBottomBar(px: Int) {
         page.barPx = px
@@ -439,6 +559,12 @@ internal class StepRunningView(
     }
 
     fun renderAction(action: HomeAction, actionText: String, enabled: Boolean) {
+        // design s5: the shield's floor. It is larger while the Node is on, and on a tall screen.
+        page.floorDp = when {
+            action == HomeAction.STOP -> 260
+            activity.resources.configuration.screenHeightDp >= 840 -> 240
+            else -> 220
+        }
         actionButton.setTextIfChanged(actionText)
         if (lastAction != action) {
             lastAction = action
@@ -451,8 +577,10 @@ internal class StepRunningView(
     }
 
     fun renderTerminal() {
-        val events = AndroidBackground.terminal.recent(5)
-        val signature = events.joinToString("\n") { "${it.timestampMs}|${it.tag}|${it.level}|${it.message}" }
+        val events = TerminalView.lines(AndroidBackground.terminal.recent(20), AndroidBackground.workLog.recent(100))
+        // The newest line comes into view, unless the person has scrolled up to read an older one.
+        if (followTerminal && terminalScroll.canScrollVertically(1)) terminalScroll.scrollTo(0, terminalText.height)
+        val signature = events.joinToString("\n") { "${it.timestampMs}|${it.tag}|${it.message}" }
         if (signature == lastTerminalSignature) return
         lastTerminalSignature = signature
         if (events.isEmpty()) {
@@ -464,13 +592,14 @@ internal class StepRunningView(
         val format = SimpleDateFormat("HH:mm:ss", Locale.US)
         events.forEachIndexed { index, event ->
             if (index > 0) builder.append('\n')
-            val timestamp = format.format(Date(event.timestampMs))
-            appendColor(builder, "$timestamp  ", color(Palette.TERMINAL_DIM))
-            appendColor(builder, event.tag.padEnd(8, ' ') + " ", event.level.colorHex)
-            appendColor(builder, event.message, color(Palette.TERMINAL_TEXT))
+            val kind = TerminalView.kindOf(event)
+            appendColor(builder, format.format(Date(event.timestampMs)) + " ", color(Palette.TERMINAL_DIM))
+            appendColor(builder, kind.label.padEnd(8, ' '), kind.color)
+            appendColor(builder, event.message, if (event.level == NodeTerminalLevel.WARN) event.level.colorHex else color(Palette.TERMINAL_TEXT))
         }
         terminalText.setTextColor(color(Palette.TERMINAL_TEXT))
         terminalText.text = builder
+        if (followTerminal) terminalScroll.post { terminalScroll.scrollTo(0, terminalText.height) }
     }
 
     private fun appendColor(builder: SpannableStringBuilder, text: String, colorInt: Int) {

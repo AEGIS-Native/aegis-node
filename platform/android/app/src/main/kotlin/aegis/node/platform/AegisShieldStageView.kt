@@ -147,6 +147,14 @@ internal class AegisShieldStageView(context: Context) : View(context) {
         setMeasuredDimension(side, side)
     }
 
+    /** Another size is grown into, not jumped to. */
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        if (oldw <= 0 || w <= 0 || oldw == w || !motionWanted()) return
+        val from = oldw.toFloat() / w
+        scaleX = from; scaleY = from
+        animate().scaleX(1f).scaleY(1f).setDuration(GROW_MS).start()
+    }
+
     override fun onDraw(canvas: Canvas) {
         val side = min(width, height).toFloat()
         if (side <= 0f) return
@@ -284,6 +292,7 @@ internal class AegisShieldStageView(context: Context) : View(context) {
 
     companion object {
         const val LARGEST_DP = 330f
+        private const val GROW_MS = 350L
         private const val FRAME_PAUSE_MS = 25L // with the wait for the screen's next beat: 33 ms at 60 and at 120 a second
         private const val BREATH_PAUSE_MS = 75L // 12 a second: at rest nothing moves but the light and the slow float
         private const val C = 250f

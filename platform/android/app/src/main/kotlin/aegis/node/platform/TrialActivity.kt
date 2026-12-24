@@ -398,7 +398,7 @@ class TrialActivity : Activity() {
         val headline = getString(homeStringRes(copy.headlineKey))
         val left = secondsOf(sample?.thermalWaitMs ?: 0)
         val settling = copy.sentenceKey == "sentence_settling"
-        val sentence = if (settling) getString(R.string.sentence_settling, left) else if (copy.sentenceKey == "sentence_ready") getString(R.string.sentence_ready, copy.whenBatteryPercent) else copy.sentenceKey?.let {
+        val sentence = if (settling) getString(R.string.sentence_settling, left) else if (copy.sentenceKey == "sentence_ready") "" else copy.sentenceKey?.let {
             // The day of the counts is one of UTC; a person reads the hour of their own clock.
             if (it in HomeScreen.withHour) getString(homeStringRes(it), android.text.format.DateFormat.getTimeFormat(this).format(Date(CompareState.nextDayMs(System.currentTimeMillis()))))
             else getString(homeStringRes(it), *copy.sentenceNumbers.toTypedArray())
@@ -411,6 +411,7 @@ class TrialActivity : Activity() {
         val schedule = getString(homeStringRes(copy.whenKey), copy.whenBatteryPercent)
         runningView.renderHeader(headline, sentence, schedule, spoken)
         runningView.renderNewWords(copy.asksStart)
+        runningView.renderCard(paired, copy.card, copy.whenBatteryPercent, limits.chargingOnly)
         runningView.renderMission(copy.mission?.let { getString(R.string.link_mission, it.number, it.title) }, copy.missionUrl)
         if (!HomeScreen.startMessageHolds(snap.state)) {
             runningView.dropMessage(getString(R.string.msg_started), getString(R.string.msg_new_settings))
@@ -426,6 +427,13 @@ class TrialActivity : Activity() {
             copy.lastJobUrl
         )
         runningView.renderHappened()
+        runningView.renderHud(
+            copy.monthCount.toString(),
+            getString(homeStringRes(cpuKey), *cpuNumbers.toTypedArray()),
+            String.format(Locale.getDefault(), "%,d", work.casesToday),
+            (sample?.let { "${it.batteryPercent}%" } ?: "\u2013") + " · " + getString(
+                if (snap.state == NodeUiState.BLOCKED && HomeScreen.blockedKind(snap.blockedReason) == BlockedKind.HEAT) R.string.hud_hot else R.string.hud_ok)
+        )
         val actionEnabled = when (copy.action) {
             HomeAction.START -> !isRunning && !AndroidBackground.ledgerRepairActive && !unreadable
             HomeAction.STOP -> isRunning || AndroidBackground.current(this) != null

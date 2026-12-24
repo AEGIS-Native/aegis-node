@@ -2,10 +2,10 @@
 <resources>
     <string name="headline_not_connected">폰을 연결하세요</string>
     <string name="sentence_not_connected">허락하실 때만 폰이 돕습니다.</string>
-    <string name="headline_ready">쉬고 있어요</string>
+    <string name="headline_ready">일할 준비가 됐어요</string>
     <string name="headline_new_words">읽고 시작을 한 번 눌러 주세요</string>
     <string name="sentence_ready">일이 있는 동안 화면이 켜져 있든 꺼져 있든, 충전 중이 아닐 때도 배터리가 %1$d%%가 될 때까지 폰이 쉬지 않고 일합니다. 이 기준은 바꿀 수 있습니다.\n앱 안에서 오픈소스 보안 소프트웨어의 오류를 검사하는 일입니다. 내 파일, 메시지, 사진은 읽지 않습니다.\n폰이 따뜻해지고 배터리를 더 쓰며, 오래 쓰면 배터리 수명이 빨리 줄 수 있습니다. 너무 뜨거워지면 스스로 멈춥니다.\n언제든 멈춤을 누르면 멈춥니다.\nAEGIS 임무에 이 폰이 필요하면 그 일을 먼저 합니다. 하루 한 번 우리 웹 페이지인 AEGIS Hub의 임무 목록을 열어 살펴보고, 스스로 최신 버전으로 유지합니다. 켜져 있는 동안 몇 분마다 Hub에 일이 있는지 묻습니다. Hub에는 앱 버전, 정해 둔 하루 한도, 오늘 더 일할 수 있는 양, 검사한 수, 발견한 차이를 알립니다. 몇 시간마다 새 버전이 있는지도 묻습니다. 그 페이지를 열 때는 여느 브라우저처럼 이 폰의 기종, Android 버전, 브라우저 버전이 함께 전해지고, 페이지는 걸린 시간, 화면 크기, 네트워크 속도를 잴 수 있습니다. 앱이 찍은 그 페이지의 사진은 이 폰에만 남습니다.</string>
-    <string name="headline_can_help">도울 준비가 됐어요</string>
+    <string name="headline_can_help">일할 준비가 됐어요</string>
     <string name="sentence_can_help">이 폰은 계산할 수 있고 AEGIS와 이어져 있습니다. 필요한 임무가 생기면 스스로 돕습니다.\n지금은 부탁받은 일이 없습니다.</string>
     <string name="headline_waiting">기다리고 있어요</string>
     <string name="sentence_not_checked">계산할 수 있는지 아직 확인하지 못했어요. 스스로 다시 해 봅니다.</string>
@@ -38,8 +38,8 @@
     <string name="fold_open_desc">%1$s, 열림</string>
     <string name="fold_closed_desc">%1$s, 닫힘</string>
     <string name="action_connect">연결</string>
-    <string name="action_start">시작</string>
-    <string name="action_stop">멈춤</string>
+    <string name="action_start">작업 시작</string>
+    <string name="action_stop">작업 멈춤</string>
     <string name="action_connect_again">다시 연결</string>
     <string name="action_connect_full">AEGIS Hub에 연결</string>
     <string name="connection_connected_as">@%1$s 계정으로 연결됨</string>
@@ -121,4 +121,15 @@
     <string name="sentence_rest_stopped">AEGIS가 이 검사를 잠시 끝냈습니다. 다시 시작하는지 하루 한 번 물어봅니다.</string>
     <string name="sentence_rest_trouble">검사를 실행하지 못했습니다. 스스로 다시 시도합니다.</string>
     <string name="spoken_compare">양자내성암호를 검사하고 있습니다. 오늘 센 수는 화면에 있습니다.</string>
+    <string name="headline_testing">오픈소스 보안 검사 실행 중</string>
+    <string name="card_work">일이 있는 동안 폰이 쉬지 않고 오픈소스 보안 소프트웨어를 검사합니다. 배터리로도 %1$d%%까지 일합니다.</string>
+    <string name="card_work_charging">일이 있는 동안 폰이 쉬지 않고 오픈소스 보안 소프트웨어를 검사합니다. 충전 중에만 일합니다.</string>
+    <string name="card_warm">폰이 따뜻해지고 배터리를 더 쓰며, 배터리 수명이 빨리 줄 수 있습니다. 너무 뜨겁거나 멈춤을 누르면 멈춥니다.</string>
+    <string name="card_told">검사 결과, 정해 둔 한도, 폰의 종류를 AEGIS Hub에 알립니다. 내 파일, 메시지, 사진은 읽지 않습니다.</string>
+    <string name="card_read_all">모두 읽기</string>
+    <string name="card_close">닫기</string>
+    <string name="hud_cases">오늘 검사한 경우</string>
+    <string name="hud_heat">배터리와 온도</string>
+    <string name="hud_hot">뜨거움</string>
+    <string name="hud_ok">정상</string>
 </resources>
