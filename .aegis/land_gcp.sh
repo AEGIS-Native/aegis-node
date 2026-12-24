@@ -24,7 +24,7 @@ build() { # NAME ARGS... : one build on its own machine; a file in done_dir only
   build fixed-worker aegis-node-fixed-worker --bin aegis-node-cpu-worker --dir platform/fixed-worker &&
   build pool-runner aegis-node-pool-runner --bin aegis-pool-runner --dir platform/pool-runner ) & c=$!
 rc=0
-for lane in "$a" "$b" "$c"; do wait "$lane" || { r=$?; [ "$rc" != 0 ] || rc=$r; }; done   # the first number that is not 0 goes out: land reads "no quota" from it
+for lane in "$a" "$b" "$c"; do wait "$lane" || { r=$?; case $rc in 0|75) rc=$r;; esac; }; done   # 75 (no quota: land waits and comes again) goes out only when no lane is red
 n=$(find "$done_dir" -type f | wc -l)
 echo "land lanes: $n of 7 builds green"
 [ "$rc" = 0 ] || exit "$rc"
