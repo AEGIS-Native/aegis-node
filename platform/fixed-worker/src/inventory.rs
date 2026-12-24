@@ -415,6 +415,7 @@ fn supervise_inventory(
         },
         None::<fn() -> u8>,
         diag,
+        0,
         || {
             let rx = rx?;
             if !super::set_nonblocking(rx.as_raw_fd()) {

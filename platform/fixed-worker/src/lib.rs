@@ -179,7 +179,7 @@ fn trusted_worker(dir:&Path)->Option<std::path::PathBuf>{
 }
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 #[repr(u8)]
-pub enum ProbeFailure { Unknown=1, Missing=2, UnsafePath=3, ExecDenied=4, ExecFormat=5, Limits=6, ChildExit=7, Timeout=8, Measurement=9, StopProof=10, ImageChanged=11, Safety=12, Clock=13, Budget=14, Uncertain=15, RssExceeded=16, RssUnavailable=17, WrongAnswer=18 }
+pub enum ProbeFailure { Unknown=1, Missing=2, UnsafePath=3, ExecDenied=4, ExecFormat=5, Limits=6, ChildExit=7, Timeout=8, Measurement=9, StopProof=10, ImageChanged=11, Safety=12, Clock=13, Budget=14, Uncertain=15, RssExceeded=16, RssUnavailable=17, WrongAnswer=18, ControlLost=19 }
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 enum WorkerWaitStatus { None, Exit(u8), Signal(u8) }
 impl WorkerWaitStatus {
@@ -233,7 +233,7 @@ fn run_bounded_inner(dir:&Path,reserved:u64,now:u64,deadline:u64,memory:u64,
     safe:impl FnMut()->bool,duty:Option<impl FnMut()->u8>)->(CpuWorkerResult,bool){
     run_bounded_diagnosed(dir,reserved,now,deadline,memory,safe,duty,&mut ProbeDiagnostic::new())
 }
-#[cfg(any(target_os="android",test))]
+#[cfg(any(target_os="linux",target_os="android"))]
 fn rss_guard(read:impl FnOnce()->Option<u64>,memory:u64)->Result<(),ProbeFailure>{
     match read(){
         Some(rss) if rss>0 && rss<=memory=>Ok(()),
@@ -241,21 +241,19 @@ fn rss_guard(read:impl FnOnce()->Option<u64>,memory:u64)->Result<(),ProbeFailure
         _=>Err(ProbeFailure::RssUnavailable)
     }
 }
-// A completed child may have zero resident pages before it is reaped.
-// Recheck the exact child once, never accept missing RSS on a live child.
-#[cfg(any(target_os="android",test))]
-fn rss_or_reap(read:impl FnOnce()->Option<u64>,memory:u64,
-    recheck:impl FnOnce()->libc::pid_t)->Result<Option<libc::pid_t>,ProbeFailure>{
-    match rss_guard(read,memory){
-        Ok(())=>Ok(None),
-        Err(ProbeFailure::RssUnavailable)=>{
-            let rc=recheck();
-            if rc==0{Err(ProbeFailure::RssUnavailable)}else{Ok(Some(rc))}
-        }
-        Err(e)=>Err(e)
+/// A child that ends gives back its memory and closes its pipe FIRST, and counts as ended only when both are taken apart: the more it held
+/// and the slower its core, the longer. So a child without a size, or whose pipe nobody reads, may simply be leaving. It is looked at again
+/// until it can be reaped; one that stays like that for longer than any end takes is stopped, for then nobody guards its memory.
+const LEAVING:Duration=Duration::from_millis(500);
+struct Leaving(Option<Instant>);
+impl Leaving{
+    /// `sign`: what was missing in this look. The answer: why the child has to be stopped now, or None.
+    fn look(&mut self,sign:Option<ProbeFailure>,now:Instant)->Option<ProbeFailure>{
+        let Some(why)=sign else{self.0=None;return None;};
+        (now.saturating_duration_since(*self.0.get_or_insert(now))>=LEAVING).then_some(why)
     }
 }
-#[cfg(any(target_os="android",test))]
+#[cfg(any(target_os="linux",target_os="android"))]
 fn parse_statm(data:&[u8],page:u64)->Option<u64>{
     if page==0{return None;}
     let s=std::str::from_utf8(data).ok()?;
@@ -265,7 +263,7 @@ fn parse_statm(data:&[u8],page:u64)->Option<u64>{
     if resident==0||resident>size{return None;}
     resident.checked_mul(page)
 }
-#[cfg(target_os="android")]
+#[cfg(any(target_os="linux",target_os="android"))]
 fn read_child_rss(pid:libc::pid_t,page:u64)->Option<u64>{
     use std::io::Read;
     let mut data=[0u8;256];
@@ -314,15 +312,17 @@ fn run_child<V:FnOnce()->Option<[u8;32]>>(dir:&Path,reserved:u64,wall:u64,memory
         }
     };
     let verify=verify(&mut child);
-    wait_bounded(child,reserved,end,memory,&mut ||{},safe,duty,failure,
-        #[cfg(target_os="android")] page,verify)
+    #[cfg(not(target_os="android"))]
+    let page=0;
+    wait_bounded(child,reserved,end,memory,&mut ||{},safe,duty,failure,page,verify)
 }
 
 // One wait owner for both fixed operations. The output verifier runs only
 // after successful wait4 on this exact child and measured budget checks.
+// `page`: the size of a page where this function also watches the child's memory (Android), else 0.
 fn wait_bounded(mut child:std::process::Child,reserved:u64,end:Instant,memory:u64,before_kill:&mut dyn FnMut(),
     mut safe:impl FnMut()->bool,mut duty:Option<impl FnMut()->u8>,failure:&mut ProbeDiagnostic,
-    #[cfg(target_os="android")] page:u64,
+    page:u64,
     verify:impl FnOnce()->Option<[u8;32]>)->(CpuWorkerResult,bool){
     use CpuWorkerResult::*;
     let pid=child.id() as libc::pid_t;
@@ -332,25 +332,15 @@ fn wait_bounded(mut child:std::process::Child,reserved:u64,end:Instant,memory:u6
     let pipe_ready=pipe.as_ref().is_some_and(|p|{use std::os::fd::AsRawFd;set_nonblocking(p.as_raw_fd())});
     #[cfg(target_os="macos")]
     let pipe_ready=false;
-    let mut control_ok=duty.is_none()||pipe_ready;
+    let control_ok=duty.is_none()||pipe_ready;
     // Child handle is retained; only this function waits on its PID.
-    let mut killed=false;let mut kill_sent=false;let mut stop_by=None;
-    let mut memory_failure:Option<ProbeFailure>=None;
+    // `why`: what made us stop it; the record names it.
+    let mut why:Option<ProbeFailure>=None;let mut kill_sent=false;let mut stop_by=None;
+    let mut leaving=Leaving(None);
     loop{
         let mut status=0;
         let mut usage=std::mem::MaybeUninit::<libc::rusage>::zeroed();
-        let mut rc=unsafe{libc::wait4(pid,&mut status,libc::WNOHANG,usage.as_mut_ptr())};
-        let permitted=rc==0&&!killed&&Instant::now()<end&&safe();
-        #[cfg(target_os="android")]
-        if permitted&&control_ok{
-            match rss_or_reap(||read_child_rss(pid,page),memory,||
-                unsafe{libc::wait4(pid,&mut status,libc::WNOHANG,usage.as_mut_ptr())}){
-                Ok(Some(reaped))=>rc=reaped,
-                Ok(None)=>{},
-                Err(e)=>{memory_failure=Some(e);control_ok=false;}
-            }
-        }
-        // Both wait calls share this single reap and measurement path.
+        let rc=unsafe{libc::wait4(pid,&mut status,libc::WNOHANG,usage.as_mut_ptr())};
         if rc==pid{
             failure.wait=WorkerWaitStatus::from_wait(status);
             let usage=unsafe{usage.assume_init()};
@@ -362,7 +352,10 @@ fn wait_bounded(mut child:std::process::Child,reserved:u64,end:Instant,memory:u6
             #[cfg(not(target_os="macos"))]
             let within=memory>0;
             drop(child);
-            if !killed&&Instant::now()<end&&safe()&&libc::WIFEXITED(status)&&libc::WEXITSTATUS(status)==0&&
+            let (in_time,permitted)=(Instant::now()<end,safe());
+            let ended_well=libc::WIFEXITED(status)&&libc::WEXITSTATUS(status)==0;
+            // A child that ended by itself with 0 is judged by its answer, its time and its own peak, also when our signal was on the way.
+            if in_time&&permitted&&ended_well&&why!=Some(ProbeFailure::RssExceeded)&&
                 used.is_some_and(|u|u>0&&u<=reserved)&&within{
                 if let Some(digest)=verify(){
                     return (Completed{digest,used_cpu_us:used.unwrap()},false);
@@ -371,39 +364,49 @@ fn wait_bounded(mut child:std::process::Child,reserved:u64,end:Instant,memory:u6
                 return (ProvenStopped,false);
             }
             let stop_reaped=kill_sent&&libc::WIFSIGNALED(status)&&libc::WTERMSIG(status)==libc::SIGKILL;
-            failure.reason=if killed{if stop_reaped{memory_failure.unwrap_or(ProbeFailure::StopProof)}else{ProbeFailure::Uncertain}}
-                else if Instant::now()>=end{ProbeFailure::Timeout}
+            failure.reason=if let Some(w)=why.filter(|_|stop_reaped||ended_well){w}
+                else if !in_time{ProbeFailure::Timeout}
                 else if libc::WIFEXITED(status){match libc::WEXITSTATUS(status){
+                    0 if !permitted=>ProbeFailure::Safety,
                     0=>ProbeFailure::Measurement,22|23=>ProbeFailure::Limits,PEAK_EXCEEDED=>ProbeFailure::RssExceeded,PEAK_UNKNOWN=>ProbeFailure::RssUnavailable,24=>ProbeFailure::ChildExit,_=>ProbeFailure::ChildExit}}
                 else{ProbeFailure::ChildExit};
             return (ProvenStopped,stop_reaped);
         }
         if rc<0{
             if std::io::Error::last_os_error().raw_os_error()!=Some(libc::EINTR){failure.reason=ProbeFailure::Uncertain;return (Uncertain,false);}
-        }else if rc==0&&!killed{
-            if permitted&&control_ok{
-                if let Some(get)=duty.as_mut(){
-                    let d=get();
-                    if !valid_duty(d){control_ok=false;}
-                    else if d!=last_duty{
-                        use std::io::Write;
-                        control_ok=pipe.as_mut().is_some_and(|p|p.write_all(&[d]).is_ok());
-                        if control_ok{last_duty=d;}
+        }else if rc==0&&why.is_none(){
+            why=if Instant::now()>=end{Some(ProbeFailure::Timeout)}
+                else if !safe(){Some(ProbeFailure::Safety)}
+                else if !control_ok{Some(ProbeFailure::Limits)}
+                else{
+                    let mut sign=None;let mut over=false;
+                    #[cfg(any(target_os="linux",target_os="android"))]
+                    if page>0{match rss_guard(||read_child_rss(pid,page),memory){
+                        Ok(())=>{},Err(ProbeFailure::RssExceeded)=>over=true,Err(e)=>sign=Some(e),
+                    }}
+                    let mut odd=false;
+                    if let (Some(get),false,None)=(duty.as_mut(),over,sign){
+                        let d=get();
+                        if !valid_duty(d){odd=true;}
+                        else if d!=last_duty{
+                            use std::io::Write;
+                            if pipe.as_mut().is_some_and(|p|p.write_all(&[d]).is_ok()){last_duty=d;}else{sign=Some(ProbeFailure::ControlLost);}
+                        }
                     }
-                }
-            }
-            if !permitted||!control_ok{
+                    if over{Some(ProbeFailure::RssExceeded)}else if odd{Some(ProbeFailure::Safety)}else{leaving.look(sign,Instant::now())}
+                };
+            if why.is_some(){
             before_kill();
             // Exact child is still unreaped; never signal a recovered bare PID.
             if unsafe{libc::kill(pid,libc::SIGKILL)}!=0{
                 // It may have exited in the interim; only wait for reap.
                 if std::io::Error::last_os_error().raw_os_error()!=Some(libc::ESRCH){failure.reason=ProbeFailure::Uncertain;return (Uncertain,false);}
             }else{kill_sent=true;}
-            killed=true;stop_by=Some(Instant::now()+Duration::from_secs(2));
+            stop_by=Some(Instant::now()+Duration::from_secs(2));
             }
         }
         if stop_by.is_some_and(|t|Instant::now()>=t){failure.reason=ProbeFailure::Uncertain;return (Uncertain,false);}
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(if leaving.0.is_some()&&why.is_none(){1}else{10}));
     }
 }
 #[cfg(any(target_os="macos",test))]
@@ -657,12 +660,51 @@ mod tests{
         assert_eq!(rss_guard(||None,4096),Err(ProbeFailure::RssUnavailable));
         assert_eq!(rss_guard(||Some(0),4096),Err(ProbeFailure::RssUnavailable));
     }
-    #[test]fn rss_missing_after_exit_reaps_once_but_live_child_is_denied(){
-        assert_eq!(rss_or_reap(||None,4096,||123),Ok(Some(123)));
-        assert_eq!(rss_or_reap(||Some(0),4096,||0),Err(ProbeFailure::RssUnavailable));
-        assert_eq!(rss_or_reap(||None,4096,||-1),Ok(Some(-1)));
-        assert_eq!(rss_or_reap(||Some(4097),4096,||panic!("over limit must stop")),Err(ProbeFailure::RssExceeded));
-        assert_eq!(rss_or_reap(||Some(4096),4096,||panic!("no redundant reap")),Ok(None));
+    #[test]fn a_child_that_leaves_is_waited_for_and_one_that_only_hides_is_stopped(){
+        let t=Instant::now();let at=|ms|t+Duration::from_millis(ms);let gone=Some(ProbeFailure::RssUnavailable);
+        let mut l=Leaving(None);
+        assert_eq!(l.look(None,at(0)),None);
+        for ms in [10,11,200,509]{assert_eq!(l.look(gone,at(ms)),None,"{ms}");}
+        assert_eq!(l.look(gone,at(510)),gone);
+        // Seen again in between: the time begins anew.
+        let mut l=Leaving(None);
+        assert_eq!(l.look(gone,at(0)),None);assert_eq!(l.look(None,at(400)),None);assert_eq!(l.look(gone,at(600)),None);
+        assert_eq!(l.look(Some(ProbeFailure::ControlLost),at(1100)),Some(ProbeFailure::ControlLost));
+    }
+    // The child of the test below, never a test of its own: it fills much memory and ends with 0.
+    #[cfg(target_os="linux")]
+    #[test]#[ignore]fn a_big_child(){
+        if std::env::var_os("AEGIS_BIG_CHILD").is_none(){return;}
+        let mut v=vec![0u8;192<<20];for p in v.chunks_mut(4096){p[0]=1;}
+        std::hint::black_box(&v);
+        unsafe{libc::_exit(0)};
+    }
+    // Founder's phone, 2026-12-24: "child outcome uncertain; child exit 0". Every look falls anywhere into the end of the child.
+    #[cfg(target_os="linux")]
+    #[test]fn a_big_child_that_ends_well_is_never_taken_for_one_that_hides(){
+        let me=std::env::current_exe().unwrap();let page=unsafe{libc::sysconf(libc::_SC_PAGESIZE)} as u64;
+        let runs=std::env::var("AEGIS_BIG_CHILD_RUNS").ok().and_then(|n|n.parse().ok()).unwrap_or(12);
+        for n in 0..runs{
+            let child=Command::new(&me).args(["--ignored","--exact","tests::a_big_child"]).env("AEGIS_BIG_CHILD","1")
+                .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+            let mut f=ProbeDiagnostic::new();let mut turn=0u32;
+            let (done,_)=wait_bounded(child,60_000_000,Instant::now()+Duration::from_secs(20),1<<30,&mut ||{},||true,
+                Some(||{turn+=1;[25,50,100][turn as usize%3]}),&mut f,page,||Some([7;32]));
+            assert!(matches!(done,CpuWorkerResult::Completed{..}),"run {n}: {f:?}");
+        }
+    }
+    #[cfg(target_os="linux")]
+    #[test]fn a_live_child_that_is_stopped_says_why(){
+        let run=|memory:u64,safe:bool,end_ms:u64|{
+            let child=Command::new("/bin/sleep").arg("20").stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap();
+            let mut f=ProbeDiagnostic::new();
+            let (done,reaped)=wait_bounded(child,60_000_000,Instant::now()+Duration::from_millis(end_ms),memory,&mut ||{},||safe,
+                None::<fn()->u8>,&mut f,4096,||None);
+            assert!(matches!(done,CpuWorkerResult::ProvenStopped)&&reaped);f.reason
+        };
+        assert_eq!(run(1<<30,true,60),ProbeFailure::Timeout);
+        assert_eq!(run(1<<30,false,5000),ProbeFailure::Safety);
+        assert_eq!(run(4096,true,5000),ProbeFailure::RssExceeded);
     }
     #[test]fn wait_status_diagnostics_preserve_exit_signal_and_phase(){
         let mut d=ProbeDiagnostic::new();d.reason=ProbeFailure::ChildExit;d.phase=1;

@@ -104,7 +104,7 @@ class HomeScreenTest {
     }
 
     @Test fun aFailedCheckIsNeverBlamedOnTheNetwork() {
-        for (code in 1..18) for (phase in 0..3) {
+        for (code in 1..19) for (phase in 0..3) {
             val text = WorkerQualificationDiagnostic.parse(code, 0, phase)!!.text() + "; existing data preserved"
             assertEquals(text, BlockedKind.UNKNOWN, HomeScreen.blockedKind(text))
         }
