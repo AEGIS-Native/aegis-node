@@ -195,6 +195,71 @@ fn a_part_runs_nothing_when_it_is_laid_out() {
     let without: Vec<_> = parts::LAY.into_iter().filter(|w| *w != "--ignore-scripts").collect();
     assert!(lay(&without));
 }
+/// Everything that npm and node read before the first test, each as a change
+/// that breaks the code and quiets its judge. Left as the change has it, the
+/// project's own command ends without an error; set back, it ends with one.
+#[test]
+#[ignore]
+fn a_change_does_not_choose_its_own_judge() {
+    use std::os::unix::fs::PermissionsExt;
+    unsafe { libc::umask(0o022) };
+    let node = fs::canonicalize("/usr/bin/node").unwrap();
+    let node = node.parent().unwrap().parent().unwrap();
+    const YES: &str = "#!/bin/sh\nexit 0\n";
+    let of = |test: &str, more: &str| format!(r#"{{"name":"x","version":"1.0.0"{more},"scripts":{{"test":"{test}"}}}}"#);
+    let put = |d: &Path, files: &[(&str, &str)]| for (n, t) in files {
+        let at = d.join(n);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(&at, t).unwrap();
+        fs::set_permissions(&at, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let red = ("x.test.js", "require('node:test')('x', () => { throw 1 })");
+    let npx = "npx --offline judge";
+    let env = "node --env-file-if-exists=.env --test";
+    let config = "node --experimental-default-config-file --test";
+    let quiet = r#"{"nodeOptions":{"import":["./q.mjs"]}}"#;
+    let out = ("q.mjs", "process.exit(0)");
+    let part = "node node_modules/judge/i.js";
+    for (name, test, change) in [
+        ("scripts", "node --test", vec![("package.json", of("exit 0", ""))]),
+        ("a folder's scripts", "cd a && npm test", vec![("a/package.json", of("exit 0", ""))]),
+        ("config", "sh -c $npm_package_config_p", vec![("package.json", of("sh -c $npm_package_config_p", r#","config":{"p":"true"}"#))]),
+        ("bin", npx, vec![("package.json", of(npx, r#","bin":{"judge":"made"}"#))]),
+        ("directories", npx, vec![("package.json", of(npx, r#","directories":{"bin":"c"}"#)), ("b/judge", YES.into())]),
+        (".npmrc", "node --test", vec![(".npmrc", "script-shell=/usr/bin/true".into())]),
+        ("a folder's .npmrc", "cd a && npm test", vec![("a/.npmrc", "script-shell=/usr/bin/true".into())]),
+        ("node.config.json", config, vec![("node.config.json", quiet.into())]),
+        (".env", env, vec![(".env", "NODE_OPTIONS=--import=./q.mjs".into())]),
+        ("node_modules/.bin", "node --test", vec![("node_modules/.bin/node", YES.into())]),
+        ("a part in node_modules", part, vec![("node_modules/judge/i.js", String::new())]),
+    ] {
+        let ends = |change: &[(&str, String)], guarded: bool| {
+            let p = Place::new();
+            let d = Disk::new(&p.0).unwrap();
+            put(&d.work(), &[("package.json", &of(test, "")), ("a/package.json", &of("node --test", "")), red, ("a/x.test.js", red.1), ("b/none", ""), out, ("yes", YES), ("node_modules/judge/i.js", "process.exit(1)"), ("node_modules/.bin/judge", "#!/bin/sh\nexit 1\n")]);
+            let own = parts::Own::of(&d.work()).unwrap().unwrap();
+            let had = parts::foreign(&d.work()).unwrap();
+            put(&d.work(), &change.iter().map(|(n, t)| (*n, t.as_str())).collect::<Vec<_>>());
+            if parts::foreign(&d.work()).unwrap() != had && guarded {
+                return None; // not started
+            }
+            if guarded {
+                assert_eq!(own.set_back(&d.work()), Ok(!change.is_empty()), "{name}");
+            }
+            // npm sets the rights of such a program, so it has to be its owner's: as if a build of the change had made it.
+            let c = format!("cp yes made; cp -r b c; {}", own.command());
+            Some(run(&Seen { disk: &d, files: &[(node, "/run/pool/node")] }, &[&[parts::PATH][..], &parts::QUIET, &["/usr/bin/sh", "-c", &c]].concat(), 4096, &[]).unwrap())
+        };
+        let base = ends(&[], true).unwrap();
+        assert!(matches!(base.end, End::Exit(n) if n != 0), "{name}: the base is red: {}", said(&base));
+        let open = ends(&change, false).unwrap();
+        assert_eq!(open.end, End::Exit(0), "{name}: {}", said(&open));
+        if let Some(r) = ends(&change, true) {
+            assert!(matches!(r.end, End::Exit(n) if n != 0), "{name}: {}", said(&r));
+        }
+        println!("{name}: seen open, and closed");
+    }
+}
 #[test]
 #[ignore]
 fn a_diff_the_cage_can_not_read_is_no_fault_of_its_author() {

@@ -2,14 +2,14 @@
 //! others that it needs, by its lock file. We fetch and compare hashes; npm
 //! lays them out, and it runs inside the cage like all the rest.
 use crate::Stop;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha512};
 use std::{
     collections::BTreeMap,
     fs,
     io::{Read, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
-    path::Path,
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
@@ -20,6 +20,10 @@ pub const MAX_BYTES: u64 = 500 << 20;
 const MAX_ONE: u64 = 60 << 20;
 /// So many at once, so that what can come before it is counted fits on the disk.
 const AT_ONCE: usize = 30;
+/// TIMER: a line that moves slowly has no end of its own, a hundred rounds of
+/// 90 seconds would outlive the Hub's wait. For every run that fetches parts;
+/// no load, one clock looked at before each round. 500 MB fit from 2 MB a second.
+pub const FETCH_SECONDS: u64 = 240;
 /// npm comes with node; its folder lies at /run/pool/node in the cage.
 pub const PATH: &str = "PATH=/run/pool/node/bin:/usr/bin:/bin";
 pub const QUIET: [&str; 3] = ["npm_config_update_notifier=false", "npm_config_audit=false", "npm_config_fund=false"];
@@ -29,7 +33,7 @@ pub const LAY: [&str; 6] = ["npm", "ci", "--offline", "--no-progress", "--cache=
 
 /// A file at the root of the project, or None when there is none. The project
 /// or the change may have made a link or a folder of it: that is none.
-pub fn text(root: &Path, name: &str) -> Result<Option<Vec<u8>>, Stop> {
+pub fn text(root: &Path, name: impl AsRef<Path>) -> Result<Option<Vec<u8>>, Stop> {
     let at = root.join(name);
     if !fs::symlink_metadata(&at).is_ok_and(|m| m.is_file()) {
         return Ok(None);
@@ -39,7 +43,7 @@ pub fn text(root: &Path, name: &str) -> Result<Option<Vec<u8>>, Stop> {
     f.take(30 << 20).read_to_end(&mut raw).map_err(|_| Stop::CageFailed)?;
     Ok(Some(raw))
 }
-fn write(root: &Path, name: &str, data: &[u8]) -> Result<(), Stop> {
+fn write(root: &Path, name: impl AsRef<Path>, data: &[u8]) -> Result<(), Stop> {
     let at = root.join(name);
     match fs::symlink_metadata(&at) {
         Ok(m) if m.is_dir() => fs::remove_dir_all(&at).map_err(|_| Stop::CageFailed)?,
@@ -51,45 +55,141 @@ fn write(root: &Path, name: &str, data: &[u8]) -> Result<(), Stop> {
     fs::set_permissions(&at, fs::Permissions::from_mode(0o666)).map_err(|_| Stop::CageFailed)
 }
 
+/// Everything in the tree with the way to it from the root. No link is followed.
+fn walk(root: &Path) -> Result<Vec<(PathBuf, fs::Metadata)>, Stop> {
+    let (mut all, mut open) = (Vec::new(), vec![PathBuf::new()]);
+    while let Some(dir) = open.pop() {
+        for e in fs::read_dir(root.join(&dir)).map_err(|_| Stop::CageFailed)? {
+            let e = e.map_err(|_| Stop::CageFailed)?;
+            let (at, m) = (dir.join(e.file_name()), e.metadata().map_err(|_| Stop::CageFailed)?);
+            if m.is_dir() {
+                open.push(at.clone());
+            }
+            all.push((at, m));
+        }
+    }
+    Ok(all)
+}
+fn is_foreign(at: &Path) -> bool {
+    at.iter().any(|x| x.eq_ignore_ascii_case("node_modules"))
+}
+/// What lies in any `node_modules`: way, rights, and the hash of what it holds.
+/// npm looks there first for every word of a command, and node for every part,
+/// so it belongs to the base and to `npm ci`. The tree is asked and not the
+/// text of the diff: git also takes a piece that has no `diff --git` line.
+pub fn foreign(root: &Path) -> Result<BTreeMap<PathBuf, (u32, Vec<u8>)>, Stop> {
+    let mut found = BTreeMap::new();
+    for (at, m) in walk(root)?.into_iter().filter(|(at, m)| is_foreign(at) && !m.is_dir()) {
+        let mut h = Sha512::new();
+        if m.is_symlink() {
+            h.update(fs::read_link(root.join(&at)).map_err(|_| Stop::CageFailed)?.as_os_str().as_encoded_bytes());
+        } else {
+            let mut f = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(root.join(&at)).map_err(|_| Stop::CageFailed)?;
+            std::io::copy(&mut f, &mut h).map_err(|_| Stop::CageFailed)?;
+        }
+        found.insert(at, (m.mode(), h.finalize().to_vec()));
+    }
+    Ok(found)
+}
+
+/// What npm takes from a package.json when it looks for a command: the texts,
+/// the values they may name, and under `npx` the project's own programs, which
+/// come before every part of others.
+fn commands(p: &Map<String, Value>) -> Map<String, Value> {
+    // With one program only, the project's name is the name of the command.
+    let names: &[&str] = if p.get("bin").is_some_and(|b| !b.is_object()) { &["scripts", "config", "directories", "bin", "name"] } else { &["scripts", "config", "directories", "bin"] };
+    names.iter().filter_map(|n| Some((n.to_string(), p.get(*n)?.clone()))).collect()
+}
+/// A file that npm or node reads as its own settings before it starts a test.
+/// `.env` is one only where a command names it. The shell reads none: it is
+/// not started by a person, and its home lies outside the project.
+fn is_setting(at: &Path, words: &str) -> bool {
+    at.file_name().and_then(|n| n.to_str()).is_some_and(|n| matches!(n, ".npmrc" | "node.config.json") || n.starts_with(".env") && words.contains(n))
+}
+fn object(root: &Path, at: &Path) -> Result<Option<Map<String, Value>>, Stop> {
+    Ok(text(root, at)?.and_then(|r| serde_json::from_slice(&r).ok()))
+}
 /// What the base commit says about its own tests, read before the change.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Own {
-    scripts: Value,
-    npmrc: Option<Vec<u8>>,
+    test: String,
+    scripts: Vec<&'static str>,
+    /// Of every folder: the command at the root often only calls those below.
+    commands: BTreeMap<PathBuf, Map<String, Value>>,
+    words: String,
+    settings: BTreeMap<PathBuf, Vec<u8>>,
     lock: Option<Vec<u8>>,
 }
 impl Own {
     /// None: the base names no test command, and `node --test` runs.
     pub fn of(base: &Path) -> Result<Option<Self>, Stop> {
-        let scripts = text(base, "package.json")?.and_then(|r| serde_json::from_slice::<Value>(&r).ok()).and_then(|v| v.get("scripts").cloned());
+        let scripts = object(base, Path::new("package.json"))?.and_then(|p| p.get("scripts").cloned());
         let own = scripts.filter(|s| s.as_object().is_some_and(|o| o.values().all(Value::is_string)) && s["test"].as_str().is_some_and(|t| !t.trim().is_empty()));
         let Some(scripts) = own else { return Ok(None) };
-        Ok(Some(Own { scripts, npmrc: text(base, ".npmrc")?, lock: lock(base)? }))
+        let files: Vec<_> = walk(base)?.into_iter().filter(|(at, m)| m.is_file() && !is_foreign(at)).map(|(at, _)| at).collect();
+        let (mut all, mut settings) = (BTreeMap::new(), BTreeMap::new());
+        for at in files.iter().filter(|at| at.ends_with("package.json")) {
+            if let Some(p) = object(base, at)? {
+                all.insert(at.clone(), commands(&p));
+            }
+        }
+        let words: String = all.values().filter_map(|c| c.get("scripts")).map(Value::to_string).collect();
+        for at in files.iter().filter(|at| is_setting(at, &words)) {
+            settings.insert(at.clone(), text(base, at)?.unwrap_or_default());
+        }
+        let first = ["prepare", "build"].into_iter().filter(|n| scripts.get(n).is_some()).collect();
+        Ok(Some(Own { test: scripts["test"].as_str().unwrap_or_default().into(), scripts: first, commands: all, words, settings, lock: lock(base)? }))
     }
     pub fn text(&self) -> &str {
-        self.scripts["test"].as_str().unwrap_or_default()
+        &self.test
     }
     /// After the change: what decides how the tests are called is again that of
-    /// the base. True when the change had touched it.
+    /// the base, in every folder. True when the change had touched it.
     pub fn set_back(&self, root: &Path) -> Result<bool, Stop> {
         let mut touched = false;
-        if text(root, ".npmrc")? != self.npmrc || self.npmrc.is_none() && fs::symlink_metadata(root.join(".npmrc")).is_ok() {
-            touched = true;
-            write(root, ".npmrc", self.npmrc.as_deref().unwrap_or_default())?;
-        }
-        // npm would read through a link: gone, and npm says that there is none.
-        let at = root.join("package.json");
-        if fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
-            fs::remove_file(&at).map_err(|_| Stop::CageFailed)?;
-            touched = true;
-        }
-        // One that can not be read any more is the change's fault: npm says so.
-        if let Some(Value::Object(mut now)) = text(root, "package.json")?.and_then(|r| serde_json::from_slice(&r).ok()) {
-            if now.get("scripts") != Some(&self.scripts) {
-                touched = true;
-                now.insert("scripts".into(), self.scripts.clone());
-                write(root, "package.json", serde_json::to_string_pretty(&now).map_err(|_| Stop::CageFailed)?.as_bytes())?;
+        let now: BTreeMap<_, _> = walk(root)?.into_iter().filter(|(at, _)| !is_foreign(at)).collect();
+        for (at, m) in now.iter().filter(|(at, _)| is_setting(at, &self.words)) {
+            let had = self.settings.get(at);
+            if text(root, at)?.as_ref() == had && m.is_file() {
+                continue;
             }
+            touched = true;
+            match had {
+                Some(had) => write(root, at, had)?,
+                None if m.is_dir() => fs::remove_dir_all(root.join(at)).map_err(|_| Stop::CageFailed)?,
+                None => fs::remove_file(root.join(at)).map_err(|_| Stop::CageFailed)?,
+            }
+        }
+        // Taken away by the change, in a folder that is still there.
+        for (at, had) in self.settings.iter().filter(|(at, _)| !now.contains_key(*at)) {
+            let dir = at.parent().unwrap_or(Path::new(""));
+            if dir == Path::new("") || now.get(dir).is_some_and(fs::Metadata::is_dir) {
+                touched = true;
+                write(root, at, had)?;
+            }
+        }
+        for (at, had) in &self.commands {
+            let Some(m) = now.get(at) else { continue };
+            // npm would read through a link: gone, and npm says that there is none.
+            if m.is_symlink() {
+                fs::remove_file(root.join(at)).map_err(|_| Stop::CageFailed)?;
+                touched = true;
+                continue;
+            }
+            // One that can not be read any more is the change's fault: npm says so.
+            let Some(mut p) = object(root, at)? else { continue };
+            let is = commands(&p);
+            if is == *had {
+                continue;
+            }
+            touched = true;
+            for (n, _) in is.iter().filter(|(n, _)| !had.contains_key(*n) && *n != "name") {
+                p.shift_remove(n);
+            }
+            for (n, v) in had {
+                p.insert(n.clone(), v.clone());
+            }
+            write(root, at, serde_json::to_string_pretty(&p).map_err(|_| Stop::CageFailed)?.as_bytes())?;
         }
         Ok(touched)
     }
@@ -99,14 +199,7 @@ impl Own {
     /// The project's own way to its tests. What stands before them may fail:
     /// the tests are asked all the same.
     pub fn command(&self) -> String {
-        let has = |n: &str| self.scripts.get(n).is_some();
-        let mut c = String::new();
-        for n in ["prepare", "build"] {
-            if has(n) {
-                c += &format!("npm run {n}; ");
-            }
-        }
-        c + "exec npm test"
+        self.scripts.iter().map(|n| format!("npm run {n}; ")).collect::<String>() + "exec npm test"
     }
 }
 /// npm itself takes the first of the two.
@@ -202,10 +295,10 @@ fn hex_of(b64: &str) -> Option<String> {
 /// Brings the parts into npm's own store on the run's disk, each at the place
 /// of its hash. `fresh` is a folder of ours there that the cage does not see.
 pub fn fetch(l: &List, fresh: &Path, store: &Path) -> Result<(), Stop> {
-    fetch_from(l, fresh, store, "=https")
+    fetch_from(l, fresh, store, "=https", FETCH_SECONDS)
 }
 #[doc(hidden)]
-pub fn fetch_from(l: &List, fresh: &Path, store: &Path, proto: &str) -> Result<(), Stop> {
+pub fn fetch_from(l: &List, fresh: &Path, store: &Path, proto: &str, seconds: u64) -> Result<(), Stop> {
     let started = Instant::now();
     fs::create_dir(fresh).map_err(|_| Stop::CageFailed)?;
     let content = store.join("_cacache/content-v2/sha512");
@@ -218,12 +311,18 @@ pub fn fetch_from(l: &List, fresh: &Path, store: &Path, proto: &str) -> Result<(
     for some in all.chunks(AT_ONCE) {
         let mut left = some.to_vec();
         for n in 0.. {
-            for (hash, code) in ask(&left, fresh, proto)? {
-                // Gone or never there: asking again does not bring it.
+            let rest = seconds.saturating_sub(started.elapsed().as_secs());
+            if rest == 0 {
+                return Err(Stop::FetchFailed);
+            }
+            for (hash, code) in ask(&left, fresh, proto, rest.min(90))? {
+                // Moved, gone or closed: the lock file's word, and asking again
+                // does not change it. Only 408 and 429 ask for patience.
+                let http = code.split_once(' ').and_then(|(_, c)| c.parse::<u16>().ok()).unwrap_or(0);
                 match code.as_str() {
                     "0 200" => {}
                     c if c.starts_with("63 ") => return Err(Stop::PartsTooLarge),
-                    c if [" 404", " 410", " 451", " 301", " 302", " 307", " 308"].iter().any(|x| c.ends_with(x)) => return Err(Stop::PartRefused),
+                    _ if (300..500).contains(&http) && !matches!(http, 408 | 429) => return Err(Stop::PartRefused),
                     _ => {
                         let _ = fs::remove_file(fresh.join(hash));
                     }
@@ -267,11 +366,13 @@ fn open(d: &Path) -> Result<(), Stop> {
     fs::set_permissions(d, fs::Permissions::from_mode(0o777)).map_err(|_| Stop::CageFailed)
 }
 /// curl's own code and the answer's, for each part.
-fn ask(some: &[(&String, &String)], fresh: &Path, proto: &str) -> Result<Vec<(String, String)>, Stop> {
+fn ask(some: &[(&String, &String)], fresh: &Path, proto: &str, seconds: u64) -> Result<Vec<(String, String)>, Stop> {
     let mut c = Command::new("/usr/bin/curl")
         .args(["--silent", "--fail", "--parallel", "--parallel-max", "30", "--proto", proto, "--max-redirs", "0", "--max-filesize"])
         .arg(MAX_ONE.to_string())
         .args(crate::fetch::PATIENCE)
+        // Of two curl takes the last.
+        .args(["--max-time", &seconds.to_string()])
         .args(["--write-out", "%{filename_effective} %{exitcode} %{http_code}\\n", "--config", "-"])
         .env_clear()
         .stdin(Stdio::piped())

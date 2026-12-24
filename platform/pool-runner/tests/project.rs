@@ -11,9 +11,13 @@ impl Dir {
         let p = std::env::temp_dir().join(format!("aegis-pool-project-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         fs::create_dir(&p).unwrap();
         for (n, t) in files {
+            fs::create_dir_all(p.join(n).parent().unwrap()).unwrap();
             fs::write(p.join(n), t).unwrap();
         }
         Dir(p)
+    }
+    fn has(&self, n: &str) -> bool {
+        fs::symlink_metadata(self.0.join(n)).is_ok()
     }
     fn read(&self, n: &str) -> String {
         fs::read_to_string(self.0.join(n)).unwrap()
@@ -50,17 +54,83 @@ fn a_change_can_not_turn_its_own_judge_off() {
     assert_eq!(own.set_back(&two.0), Ok(true));
     assert!(!two.read("package.json").contains("exit 0"));
     let shell = Dir::new(&[("package.json", BASE), (".npmrc", "script-shell=/usr/bin/true\n")]);
-    assert_eq!((own.set_back(&shell.0), shell.read(".npmrc").as_str()), (Ok(true), ""));
+    assert_eq!((own.set_back(&shell.0), shell.has(".npmrc")), (Ok(true), false));
     // As a link to a file of the change it would be read by npm all the same.
     let link = Dir::new(&[("package.json", BASE), ("mine", "script-shell=/usr/bin/true\n")]);
     symlink("mine", link.0.join(".npmrc")).unwrap();
-    assert_eq!((own.set_back(&link.0), link.read(".npmrc").as_str(), link.read("mine").len()), (Ok(true), "", 27));
+    assert_eq!((own.set_back(&link.0), link.has(".npmrc"), link.read("mine").len()), (Ok(true), false, 27));
     // The base's own settings stay, and come back when the change removes them.
     let had = Dir::new(&[("package.json", BASE), (".npmrc", "legacy-peer-deps=true\n")]);
     let own = Own::of(&had.0).unwrap().unwrap();
     assert_eq!(own.set_back(&had.0), Ok(false));
     fs::remove_file(had.0.join(".npmrc")).unwrap();
     assert_eq!((own.set_back(&had.0), had.read(".npmrc").as_str()), (Ok(true), "legacy-peer-deps=true\n"));
+}
+/// The command at the root often only calls those of the folders below.
+#[test]
+fn a_change_can_not_turn_the_judge_of_a_folder_off() {
+    let (a, b) = (r#"{"name":"a","scripts":{"test":"node --test"}}"#, r#"{"name":"b"}"#);
+    let all = [("package.json", BASE), ("packages/a/package.json", a), ("packages/a/.npmrc", "x=1\n"), ("packages/b/package.json", b)];
+    let base = Dir::new(&all);
+    let own = Own::of(&base.0).unwrap().unwrap();
+    assert_eq!((own.set_back(&base.0), base.read("packages/a/package.json").as_str()), (Ok(false), a));
+    for (n, t, back) in [("packages/a/package.json", r#"{"name":"a","scripts":{"test":"exit 0"}}"#, "node --test"), ("packages/a/.npmrc", "script-shell=/usr/bin/true\n", "x=1\n"), ("packages/b/package.json", r#"{"name":"b","scripts":{"test":"exit 0"}}"#, "\"b\"")] {
+        let d = Dir::new(&all);
+        fs::write(d.0.join(n), t).unwrap();
+        assert_eq!(own.set_back(&d.0), Ok(true), "{n}");
+        let now = d.read(n);
+        assert!(now.contains(back) && !now.contains("exit 0") && !now.contains("script-shell"), "{n}: {now}");
+    }
+    let d = Dir::new(&all);
+    fs::write(d.0.join("packages/b/.npmrc"), "script-shell=/usr/bin/true\n").unwrap();
+    assert_eq!((own.set_back(&d.0), d.has("packages/b/.npmrc")), (Ok(true), false));
+    // A folder that the change brings has a judge of its own; one that it takes away stays away.
+    let d = Dir::new(&[all[0], ("packages/c/package.json", a)]);
+    assert_eq!((own.set_back(&d.0), d.0.join("packages/a").exists()), (Ok(false), false));
+}
+/// Each of these made a red `npm test` green by itself, tried with npm 11.8.0
+/// and node 24.13.1 on 2026-12-24.
+#[test]
+fn whatever_npm_and_node_read_first_is_that_of_the_base() {
+    let of = |more: &str| format!(r#"{{"name":"x"{more},"scripts":{{"test":"npx judge && node --env-file=.env --test","p":"$npm_package_config_p"}}}}"#);
+    let base = of("");
+    let own = Own::of(&Dir::new(&[("package.json", &base)]).0).unwrap().unwrap();
+    for more in [r#","bin":{"judge":"f.sh"}"#, r#","bin":["judge"]"#, r#","bin":"f.sh""#, r#","directories":{"bin":"b"}"#, r#","config":{"p":"true"}"#] {
+        let d = Dir::new(&[("package.json", &of(more))]);
+        assert_eq!(own.set_back(&d.0), Ok(true), "{more}");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&d.read("package.json")).unwrap(), serde_json::from_str::<serde_json::Value>(&base).unwrap(), "{more}");
+    }
+    for n in ["node.config.json", ".env", "sub/.env"] {
+        let d = Dir::new(&[("package.json", &base), (n, "NODE_OPTIONS=--import=./q.mjs")]);
+        assert_eq!((own.set_back(&d.0), d.has(n)), (Ok(true), false), "{n}");
+    }
+    // One program: its command has the name of the project.
+    let one = of(r#","bin":"cli.js""#);
+    let own = Own::of(&Dir::new(&[("package.json", &one)]).0).unwrap().unwrap();
+    let d = Dir::new(&[("package.json", &one.replace(r#""name":"x""#, r#""name":"judge""#))]);
+    assert_eq!((own.set_back(&d.0), d.read("package.json").contains("judge\",")), (Ok(true), false));
+    // What does not call a test stays as the change has it.
+    let plain = Own::of(&Dir::new(&[("package.json", BASE)]).0).unwrap().unwrap();
+    let d = Dir::new(&[("package.json", &BASE.replace(r#""name":"x""#, r#""name":"y","type":"module","version":"2.0.0""#)), (".env.example", "A=1")]);
+    assert_eq!((plain.set_back(&d.0), d.has(".env.example")), (Ok(false), true));
+}
+#[test]
+fn what_lies_in_node_modules_is_seen_whole() {
+    use std::os::unix::fs::PermissionsExt;
+    let all = [("a.js", "1"), ("p/node_modules/x/i.js", "1")];
+    let had = parts::foreign(&Dir::new(&all).0).unwrap();
+    assert_eq!(had.len(), 1);
+    let after = |f: &dyn Fn(&PathBuf)| {
+        let d = Dir::new(&all);
+        f(&d.0);
+        parts::foreign(&d.0).unwrap() == had
+    };
+    assert!(after(&|_| ()) && after(&|d| fs::write(d.join("a.js"), "2").unwrap()));
+    assert!(!after(&|d| fs::write(d.join("p/node_modules/x/i.js"), "2").unwrap()));
+    assert!(!after(&|d| fs::set_permissions(d.join("p/node_modules/x/i.js"), fs::Permissions::from_mode(0o755)).unwrap()));
+    assert!(!after(&|d| fs::remove_file(d.join("p/node_modules/x/i.js")).unwrap()));
+    assert!(!after(&|d| symlink("a.js", d.join("node_modules")).unwrap()));
+    assert!(!after(&|d| { fs::create_dir_all(d.join("node_modules/.bin")).unwrap(); fs::write(d.join("node_modules/.bin/node"), "#!/bin/sh\nexit 0\n").unwrap() }));
 }
 #[test]
 fn package_json_as_a_link_leads_nowhere() {
@@ -131,6 +201,13 @@ fn a_part_lies_in_the_store_under_its_own_hash_or_nowhere() {
             let asked = String::from_utf8_lossy(&b[..n]).into_owned();
             let _ = match asked.split(' ').nth(1).unwrap_or("") {
                 "/gone" => s.write_all(b"HTTP/1.1 404 No\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+                "/closed" => s.write_all(b"HTTP/1.1 403 No\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+                "/busy" => s.write_all(b"HTTP/1.1 429 No\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+                // It moves, and has no end.
+                "/slow" => (0..60).try_for_each(|n| {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    s.write_all(if n == 0 { b"HTTP/1.1 200 OK\r\nContent-Length: 4000\r\n\r\n" } else { b"part" })
+                }),
                 "/moved" => s.write_all(b"HTTP/1.1 302 No\r\nLocation: /good\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
                 // Cut off in the middle, once.
                 "/late" if std::mem::take(&mut first) => s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\npa"),
@@ -142,13 +219,18 @@ fn a_part_lies_in_the_store_under_its_own_hash_or_nowhere() {
         let d = Dir::new(&[]);
         let (fresh, store) = (d.0.join("fresh"), d.0.join("store"));
         let l = List { parts: BTreeMap::from([(hash.clone(), format!("http://{host}{path}"))]), unbuilt: 0 };
-        parts::fetch_from(&l, &fresh, &store, "=http").map(|_| fs::read(store.join(format!("_cacache/content-v2/sha512/{}/{}/{}", &hash[..2], &hash[2..4], &hash[4..]))).unwrap())
+        parts::fetch_from(&l, &fresh, &store, "=http", 3).map(|_| fs::read(store.join(format!("_cacache/content-v2/sha512/{}/{}/{}", &hash[..2], &hash[2..4], &hash[4..]))).unwrap())
     };
     assert_eq!(bring("/good", hex(b"part")), Ok(b"part".to_vec()));
     assert_eq!(bring("/late", hex(b"part")), Ok(b"part".to_vec()));
     assert_eq!(bring("/good", hex(b"other")), Err(Stop::PartRefused));
     assert_eq!(bring("/gone", hex(b"part")), Err(Stop::PartRefused));
     assert_eq!(bring("/moved", hex(b"part")), Err(Stop::PartRefused));
+    assert_eq!(bring("/closed", hex(b"part")), Err(Stop::PartRefused));
+    assert_eq!(bring("/busy", hex(b"part")), Err(Stop::FetchFailed));
+    let started = std::time::Instant::now();
+    assert_eq!(bring("/slow", hex(b"part")), Err(Stop::FetchFailed));
+    assert!(started.elapsed().as_secs() < 8);
 }
 
 #[test]

@@ -97,6 +97,7 @@ fn one(i: &Input, node: &Path, live: &Path, p: &mut record::Project) -> Result<(
     step("unpack");
     // Before the change: the base decides how its tests are called.
     let own = if i.project() { parts::Own::of(&disk.work())? } else { None };
+    let foreign = if i.project() { Some(parts::foreign(&disk.work())?) } else { None };
     p.known = true;
     p.own = own.as_ref().map(|o| o.text().to_string());
     // The cage has a user of its own: what it can not read or start is a fault
@@ -112,6 +113,10 @@ fn one(i: &Input, node: &Path, live: &Path, p: &mut record::Project) -> Result<(
         return Err(cage::failed("node in the cage"));
     }
     let files = fetch::look(&disk.work())?;
+    // A program there would stand before the project's own judge.
+    if foreign.is_some_and(|had| parts::foreign(&disk.work()) != Ok(had)) {
+        return Err(Stop::Path);
+    }
     if let Some(own) = own {
         return project(&own, &disk, node, live, p, &mut step).map(|r| (r, None));
     }
