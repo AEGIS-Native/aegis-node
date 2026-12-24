@@ -178,13 +178,15 @@ internal class StepSettingsView(
         }
         startMeans = TextView(c).apply {
             words(13.5f, Palette.SUB)
-            setPadding(0, c.dpInt(10), 0, c.dpInt(4))
+            setLineSpacing(0f, 1.15f)
+            setPadding(0, 0, 0, c.dpInt(8))
         }
         feedback = TextView(c).apply {
             words(13.5f, Palette.SUB)
             visibility = View.GONE
             setPadding(0, c.dpInt(6), 0, 0)
         }
+        body.addView(startMeans)
         body.addView(rows)
         body.addView(hairline(c))
         body.addView(moreLimits.card)
@@ -197,7 +199,6 @@ internal class StepSettingsView(
         foot = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
             addView(saveBtn)
-            addView(startMeans)
             addView(feedback)
         }
         root = LinearLayout(c).apply {
@@ -308,7 +309,7 @@ internal class StepSettingsView(
         val unknown = c.getString(R.string.limits_unknown)
         val draft = currentDraft()
         introText.setTextIfChanged(c.getString(if (draft.isRecommended(totalRamMiB)) R.string.settings_recommended else R.string.settings_own))
-        startMeans.setTextIfChanged(c.getString(R.string.start_means, draft.effectiveBatteryPercent()))
+        startMeans.setTextIfChanged(c.getString(R.string.sentence_ready, draft.effectiveBatteryPercent()))
         batteryValue.setTextIfChanged(c.getString(R.string.settings_battery_from, draft.effectiveBatteryPercent()))
         cpuValue.setTextIfChanged(
             if (!cpuCap) c.getString(R.string.settings_cpu_no_limit)

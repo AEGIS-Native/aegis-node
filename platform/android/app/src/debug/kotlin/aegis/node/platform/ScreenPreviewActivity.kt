@@ -36,7 +36,7 @@ class ScreenPreviewActivity : Activity() {
                 AndroidBackground.terminal.append(now - (4 - i) * 60_000L, tag, NodeTerminalLevel.INFO, words)
             }
             if (state == NodeUiState.BLOCKED) AndroidBackground.terminal.append(now, "blocked", NodeTerminalLevel.WARN, reason ?: "x")
-            val view = StepRunningView(this, {}, {}, {}, {}, {}, {}, {})
+            val view = StepRunningView(this, {}, {}, {}, {}, {}, {}, {}, {})
             val copy = HomeScreen.decide(HomeScreenInput(true, state, active, reason, 12, 12, false, "Shield network test", "iss_1", "Shield network test", 30, false, ConnectCodeParser.HUB_ORIGIN, !intent.getBooleanExtra("first", false)))
             bar.show(HomeScreen.lampOf(true, state, reason, active))
             view.renderHeader(getString(homeStringRes(copy.headlineKey)), copy.sentenceKey?.let { getString(homeStringRes(it)).replace("%1\$d", "42") } ?: copy.sentenceText.orEmpty(),
