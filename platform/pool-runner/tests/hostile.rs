@@ -6,7 +6,7 @@
 //! rows on a machine without one.
 //! AEGIS_POOL_RUNNER names the runner on a machine that did not build it.
 //! Every flood has an end of its own, so that a machine survives the red half.
-use pool_runner::{cage::{self, *}, fetch, Stop};
+use pool_runner::{cage::{self, *}, fetch, parts, Stop};
 use std::{
     fs,
     os::unix::fs::{symlink, DirBuilderExt},
@@ -148,6 +148,50 @@ fn the_devices_of_the_machine_are_not_there() {
     let look = "test -e /dev/kmsg";
     assert_eq!(sh(DISK, look, &[]).end, End::Exit(1));
     assert_eq!(sh(DISK, look, &["kernel"]).end, End::Exit(0));
+}
+/// A part of others brings a program for its installation. It is laid out and
+/// that program does not run; with the word taken from the line it does.
+#[test]
+#[ignore]
+fn a_part_runs_nothing_when_it_is_laid_out() {
+    use sha2::{Digest, Sha512};
+    let mut b = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+    let of_it = br#"{"name":"a","version":"1.0.0","scripts":{"postinstall":"echo ran > ran"}}"#;
+    let mut h = tar::Header::new_ustar();
+    h.set_path("package/package.json").unwrap();
+    h.set_mode(0o644);
+    h.set_size(of_it.len() as u64);
+    h.set_cksum();
+    b.append(&h, &of_it[..]).unwrap();
+    let part = b.into_inner().unwrap().finish().unwrap();
+    let hash = Sha512::digest(&part);
+    let hex: String = hash.iter().map(|v| format!("{v:02x}")).collect();
+    let b64 = Command::new("/usr/bin/sh").args(["-c", "printf \"$1\" | base64 -w0", "sh", &hash.iter().map(|v| format!("\\{v:03o}")).collect::<String>()]).output().unwrap();
+    let b64 = String::from_utf8(b64.stdout).unwrap();
+    let node = fs::canonicalize("/usr/bin/node").unwrap();
+    let node = node.parent().unwrap().parent().unwrap();
+    let lay = |line: &[&str]| {
+        let p = Place::new();
+        let d = Disk::new(&p.0).unwrap();
+        // The project's own settings ask for it too.
+        fs::write(d.work().join(".npmrc"), "ignore-scripts=false\n").unwrap();
+        fs::write(d.work().join("package.json"), r#"{"name":"x","version":"1.0.0","dependencies":{"a":"1.0.0"}}"#).unwrap();
+        fs::write(d.work().join("package-lock.json"), format!(r#"{{"name":"x","version":"1.0.0","lockfileVersion":3,"packages":{{"":{{"name":"x","version":"1.0.0","dependencies":{{"a":"1.0.0"}}}},"node_modules/a":{{"version":"1.0.0","resolved":"https://registry.npmjs.org/a/-/a-1.0.0.tgz","integrity":"sha512-{b64}","hasInstallScript":true}}}}}}"#)).unwrap();
+        let l = parts::list(&d.work()).unwrap().unwrap();
+        assert_eq!((l.parts.keys().collect::<Vec<_>>(), l.unbuilt), (vec![&hex], 1));
+        let store = d.dir.join("tmp/parts");
+        parts::fetch(&parts::List::default(), &d.dir.join("fresh"), &store).unwrap();
+        let at = store.join(format!("_cacache/content-v2/sha512/{}/{}", &hex[..2], &hex[2..4]));
+        fs::create_dir_all(&at).unwrap();
+        fs::write(at.join(&hex[4..]), &part).unwrap();
+        let r = run(&Seen { disk: &d, files: &[(node, "/run/pool/node")] }, &[&[parts::PATH][..], line].concat(), 4096, &[]).unwrap();
+        assert_eq!(r.end, End::Exit(0), "{}", said(&r));
+        assert!(d.work().join("node_modules/a/package.json").exists());
+        d.work().join("node_modules/a/ran").exists()
+    };
+    assert!(!lay(&parts::LAY));
+    let without: Vec<_> = parts::LAY.into_iter().filter(|w| *w != "--ignore-scripts").collect();
+    assert!(lay(&without));
 }
 #[test]
 #[ignore]

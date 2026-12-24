@@ -20,8 +20,12 @@ pub const MAX_BYTES: u64 = 500 << 20;
 const MAX_ONE: u64 = 60 << 20;
 /// So many at once, so that what can come before it is counted fits on the disk.
 const AT_ONCE: usize = 30;
-/// Where npm finds them inside: the cage's /tmp.
-pub const STORE: &str = "/tmp/parts";
+/// npm comes with node; its folder lies at /run/pool/node in the cage.
+pub const PATH: &str = "PATH=/run/pool/node/bin:/usr/bin:/bin";
+pub const QUIET: [&str; 3] = ["npm_config_update_notifier=false", "npm_config_audit=false", "npm_config_fund=false"];
+/// The store is the cage's /tmp/parts. What stands on the line is stronger than
+/// an .npmrc of the project.
+pub const LAY: [&str; 6] = ["npm", "ci", "--offline", "--no-progress", "--cache=/tmp/parts", "--ignore-scripts"];
 
 /// A file at the root of the project, or None when there is none. The project
 /// or the change may have made a link or a folder of it: that is none.

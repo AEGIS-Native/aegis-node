@@ -134,9 +134,8 @@ fn project(own: &parts::Own, disk: &cage::Disk, node: &Path, live: &Path, p: &mu
     // npm comes with node, in the folder that holds both.
     let home = fs::canonicalize(node).ok().and_then(|n| Some(n.parent()?.parent()?.to_path_buf())).ok_or(Stop::CageFailed)?;
     let seen = cage::Seen { disk, files: &[(&home, "/run/pool/node")] };
-    const PATH: &str = "PATH=/run/pool/node/bin:/usr/bin:/bin";
-    const QUIET: [&str; 4] = [PATH, "npm_config_update_notifier=false", "npm_config_audit=false", "npm_config_fund=false"];
-    if cage::run(&seen, &[PATH, "npm", "--version"], 64, &[])?.end != cage::End::Exit(0) {
+    let npm = |more: &[&'static str]| [&[parts::PATH][..], &parts::QUIET, more].concat();
+    if cage::run(&seen, &npm(&["npm", "--version"]), 64, &[])?.end != cage::End::Exit(0) {
         return Err(cage::failed("npm in the cage"));
     }
     let started = Instant::now();
@@ -146,10 +145,9 @@ fn project(own: &parts::Own, disk: &cage::Disk, node: &Path, live: &Path, p: &mu
     if let Some(l) = &list {
         parts::fetch(l, &disk.dir.join("fresh"), &disk.dir.join("tmp/parts"))?;
         step("parts");
-        let store = format!("--cache={}", parts::STORE);
         let laying = Instant::now();
         let clock = cage::Clock { seconds: 600, every: cage::LIVE_EVERY, live: &mut |raw| tell(live, raw) };
-        let laid = cage::work(&seen, &[&QUIET[..], &["npm", "ci", "--offline", "--ignore-scripts", "--no-progress", &store]].concat(), 4096, &[], clock)?;
+        let laid = cage::work(&seen, &npm(&parts::LAY), 4096, &[], clock)?;
         match laid.end {
             cage::End::Exit(0) => {}
             cage::End::NoCage => return Err(Stop::CageFailed),
@@ -161,7 +159,7 @@ fn project(own: &parts::Own, disk: &cage::Disk, node: &Path, live: &Path, p: &mu
     }
     eprintln!("pool-runner: {} parts, ready after {} ms", p.parts.unwrap_or(0), started.elapsed().as_millis());
     let clock = cage::Clock { seconds, every: cage::LIVE_EVERY, live: &mut |raw| tell(live, raw) };
-    let r = cage::work(&seen, &[&QUIET[..], &["/usr/bin/sh", "-c", &own.command()]].concat(), cage::LOG_MAX as usize, &[], clock)?;
+    let r = cage::work(&seen, &[&npm(&["/usr/bin/sh", "-c"])[..], &[&own.command()]].concat(), cage::LOG_MAX as usize, &[], clock)?;
     step("tests");
     Ok(r)
 }
