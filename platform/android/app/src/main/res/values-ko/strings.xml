@@ -91,6 +91,7 @@
     <string name="fact_cpu">오늘 쓴 CPU</string>
     <string name="fact_battery">배터리</string>
     <string name="fact_seconds">%1$d초</string>
+    <string name="fact_under_second">1초 미만</string>
     <string name="fact_minutes">%1$d분</string>
     <string name="fact_hours">%1$d시간 %2$d분</string>
     <string name="happened_started">시작했어요</string>

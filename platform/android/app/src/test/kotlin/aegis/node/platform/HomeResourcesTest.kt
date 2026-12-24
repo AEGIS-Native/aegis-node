@@ -149,7 +149,7 @@ class HomeResourcesTest {
             "sentence_compare", "sentence_compare_first", "sentence_compare_odd", "sentence_compare_find", "sentence_rest_limit", "sentence_rest_miscounts",
             "sentence_rest_reached", "sentence_rest_stopped", "sentence_rest_trouble",
             "headline_stopped", "sentence_stopped",
-            "headline_blocked", "headline_look", "fact_seconds", "fact_minutes", "fact_hours", "fact_hours_even",
+            "headline_blocked", "headline_look", "fact_seconds", "fact_under_second", "fact_minutes", "fact_hours", "fact_hours_even",
             "blocked_battery", "blocked_charger", "blocked_heat",
             "blocked_power_saver", "blocked_memory", "blocked_network",
             "blocked_permission", "blocked_again", "blocked_start_again", "blocked_unknown",

@@ -124,6 +124,7 @@ internal object HomeScreen {
     fun cpuWords(usedUs: Long): Pair<String, List<Int>> {
         val seconds = (usedUs.coerceAtLeast(0L) / 1_000_000L).toInt()
         return when {
+            seconds == 0 && usedUs > 0 -> "fact_under_second" to emptyList()
             seconds < 60 -> "fact_seconds" to listOf(seconds)
             seconds < 3600 -> "fact_minutes" to listOf(seconds / 60)
             seconds % 3600 < 60 -> "fact_hours_even" to listOf(seconds / 3600)
@@ -286,6 +287,7 @@ internal fun homeStringRes(key: String): Int = when (key) {
     "headline_blocked" -> R.string.headline_blocked
     "headline_look" -> R.string.headline_look
     "fact_seconds" -> R.string.fact_seconds
+    "fact_under_second" -> R.string.fact_under_second
     "fact_minutes" -> R.string.fact_minutes
     "fact_hours" -> R.string.fact_hours
     "fact_hours_even" -> R.string.fact_hours_even

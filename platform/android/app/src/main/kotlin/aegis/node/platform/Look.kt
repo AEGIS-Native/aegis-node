@@ -166,6 +166,9 @@ internal class StageScroll(context: Context) : ScrollView(context) {
     private var lastWidth = 0
     private var lastHeight = 0
 
+    /** Other words stand on the page: the shield is fitted to them anew, so it grows back where it had given way to longer ones. */
+    fun fitAnew() { kept = Int.MAX_VALUE; requestLayout() }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val shield = stage
         val last = button
@@ -175,7 +178,7 @@ internal class StageScroll(context: Context) : ScrollView(context) {
         if (w != lastWidth || h != lastHeight) {
             lastWidth = w
             lastHeight = h
-            kept = Int.MAX_VALUE // another screen: ask again; on the same one it never grows back, so that words do not move it
+            kept = Int.MAX_VALUE // another screen: ask again; between two headlines it never grows back, so that changing numbers do not move it
         }
         shield?.mostPx = kept
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)

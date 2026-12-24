@@ -266,6 +266,7 @@ class HomeScreenTest {
     @Test fun cpuOfTheDayInItsOwnUnit() {
         assertEquals("fact_seconds" to listOf(0), HomeScreen.cpuWords(-1L))
         assertEquals("fact_seconds" to listOf(59), HomeScreen.cpuWords(59_999_999L))
+        assertEquals("fact_under_second" to emptyList<Int>(), HomeScreen.cpuWords(200_000L))
         assertEquals("fact_minutes" to listOf(1), HomeScreen.cpuWords(60_000_000L))
         assertEquals("fact_minutes" to listOf(59), HomeScreen.cpuWords(3_599_000_000L))
         assertEquals("fact_hours" to listOf(1, 5), HomeScreen.cpuWords(3_900_000_000L))

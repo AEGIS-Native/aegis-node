@@ -542,7 +542,7 @@ class TrialActivity : Activity() {
             draft.allowPowerSaver,
             bytes,
             draft.ownerCpuChoice(),
-            if (restarting) StartCause.NEW_SETTINGS else StartCause.TAPPED_START
+            if (agreed) StartCause.NEW_WORDS else if (restarting) StartCause.NEW_SETTINGS else StartCause.TAPPED_START
         )
         if (ok && (!restarting || agreed)) store.noteStartTextRead()
         val msg = getString(if (!ok) R.string.msg_start_refused else if (restarting && !agreed) R.string.msg_new_settings else R.string.msg_started)
@@ -555,7 +555,7 @@ class TrialActivity : Activity() {
     /** The Node is on since before these words. It stops and starts once more under them, so the work begins at once. */
     private fun startUnderNewWords() {
         if (restarting) return
-        restarting = AndroidBackground.pause(this, StopCause.SETTINGS_CHANGED)
+        restarting = AndroidBackground.pause(this, StopCause.NEW_WORDS)
         agreed = restarting
         if (!restarting) runningView.showMessage(getString(R.string.msg_restart_not_saved))
         refresh()

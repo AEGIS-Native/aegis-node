@@ -374,6 +374,7 @@ internal class StepRunningView(
     }
 
     fun renderHeader(headline: String, sentence: String, schedule: String, spoken: String = sentence) {
+        if (headlineText.text.toString() != headline) page.fitAnew()
         headlineText.setTextIfChanged(headline)
         sentenceText.setTextIfChanged(sentence)
         sentenceText.setVisibilityIfChanged(if (sentence.isEmpty()) View.GONE else View.VISIBLE)

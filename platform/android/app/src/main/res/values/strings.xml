@@ -91,6 +91,7 @@
     <string name="fact_cpu">CPU today</string>
     <string name="fact_battery">Battery</string>
     <string name="fact_seconds">%1$d s</string>
+    <string name="fact_under_second">&lt;1 s</string>
     <string name="fact_minutes">%1$d min</string>
     <string name="fact_hours">%1$d h %2$d min</string>
     <string name="happened_started">Started</string>
