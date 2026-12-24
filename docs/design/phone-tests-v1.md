@@ -1,4 +1,4 @@
-# A phone runs a project's tests (FORGE, 2026-12-24; Founder 3599, ATLAS MAIL-5C34FF18, MAIL-65A22F67, MAIL-89A4139B)
+# A phone runs a project's tests (FORGE, 2026-12-24; Founder 3599, ATLAS MAIL-5C34FF18, MAIL-65A22F67, MAIL-89A4139B, MAIL-276AA78B)
 
 Outcome: a phone does real development work with other people's test files in a cage, and its owner is asked nothing after the first Start under the words that name that cage.
 
@@ -17,7 +17,7 @@ PT-PROOF: before every run: a small try-out of our own in the same cage: the net
 PT-END: the app asks the cage's service to kill Node.js, then lets go of it, and holds the run for ended only when Android says that the process is gone. Stop, heat, battery and a new version each end a run in its middle.
 
 ## How work comes and goes
-PT-HUB-ONLY: the package holds Node.js and the wall, never a test file, because a package goes to every phone. Files come from the Hub to a Node that showed its own key, never by a bare address or a hash alone. Nothing secret, nothing of a person, nothing private is in them.
+PT-HUB-ONLY: the package holds Node.js and the wall, never a test file, because a package goes to every phone. Files come from the Hub to a Node that showed its own key, never by a bare address or a hash alone. Nothing secret, nothing of a person, nothing private is in them. Our own files come from a commit that anybody can read without a login; the source of our Hub is private and goes to no phone. They come over Wi-Fi alone, lie in the app's own folder, which Android does not back up, and are deleted when this kind is switched off, when the Node is removed, and when other files take their place.
 PT-WHO: the kind is off in the app. At first the Hub gives this work to the Nodes that are named in its config, and gives them our own files. A stranger's file goes to no phone before a second reader from another model family has read the cage, and hostile tests on a fresh cloud machine got nothing out.
 PT-HINT: the answer of a phone stands beside our own run and is never the word. It changes no review, no XP and no count. Later: two phones of different Commanders for the same file; when they differ, our own machine runs it. A file that needs a second program or the net goes to no phone.
 PT-SAID: the file's name; ended right, ended wrong, or not run and why; milliseconds, processor time, most memory; heat state and battery. The service measures it, never the test's own output. A run that a limit or the owner ended is "not run", never "wrong".
