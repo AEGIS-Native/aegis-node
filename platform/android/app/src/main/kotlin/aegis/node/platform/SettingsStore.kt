@@ -13,6 +13,9 @@ internal class SettingsStore(context: Context) {
 
     fun startAfterRestart(): Boolean = appPrefs.getBoolean(KEY_START_AGAIN, true)
 
+    /** Which version of the words beside Start this owner has read and pressed on. A later version turns nothing on that needs newer words. */
+    fun startTextRead(): Int = appPrefs.getInt(KEY_START_TEXT, 0)
+    fun noteStartTextRead() { appPrefs.edit().putInt(KEY_START_TEXT, START_TEXT).commit() }
     /** Android's own question about installing is put once in the life of the app (one yes: Start). */
     fun askedToInstall(): Boolean = appPrefs.getBoolean(KEY_ASKED_INSTALL, false)
     fun noteAskedToInstall() { appPrefs.edit().putBoolean(KEY_ASKED_INSTALL, true).commit() }
@@ -99,6 +102,9 @@ internal class SettingsStore(context: Context) {
     companion object {
         const val APP_PREFS = "android-node-ux-v1"
         const val BACKGROUND_PREFS = "background-observation-v1"
+        /** 1: work without rest, also on battery; a page of the Hub once a day; updates by itself (CLO, version 7). Goes up when the words promise more. */
+        const val START_TEXT = 1
+        private const val KEY_START_TEXT = "start_text_read"
         private const val KEY_ASKED_INSTALL = "asked_install"
         private const val KEY_START_WAITS = "start_waits"
         private const val KEY_LIMITS_SAVED = "limits_saved"

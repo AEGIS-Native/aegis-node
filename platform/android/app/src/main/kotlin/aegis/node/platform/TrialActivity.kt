@@ -529,6 +529,7 @@ class TrialActivity : Activity() {
             draft.ownerCpuChoice(),
             if (restarting) StartCause.NEW_SETTINGS else StartCause.TAPPED_START
         )
+        if (ok && !restarting) store.noteStartTextRead()
         val msg = getString(if (!ok) R.string.msg_start_refused else if (restarting) R.string.msg_new_settings else R.string.msg_started)
         restarting = false
         runningView.showMessage(msg)

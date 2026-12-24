@@ -3,7 +3,7 @@
     <string name="headline_not_connected">폰을 연결하세요</string>
     <string name="sentence_not_connected">허락하실 때만 폰이 돕습니다.</string>
     <string name="headline_ready">쉬고 있어요</string>
-    <string name="sentence_ready">일이 있는 동안 폰은 쉬지 않고 일합니다. 화면이 꺼져 있어도, 배터리로도 %1$d%%까지 합니다. 이 한계는 바꿀 수 있습니다.\n공개된 보안 소프트웨어에 결함이 있는지 앱 안에서 시험하는 일입니다. 파일, 메시지, 사진은 읽지 않습니다.\n폰이 따뜻해지고 전기를 더 쓰며, 많이 쓰면 배터리가 더 빨리 낡을 수 있습니다. 너무 뜨거우면 스스로 멈춥니다.\n멈춤을 누르면 언제든 5초 안에 멈춥니다.\nAEGIS 임무에 이 폰이 필요하면 그 일을 먼저 합니다. 하루 한 번 AEGIS Hub 화면을 열어 시간을 재고, 앱을 스스로 최신으로 유지합니다. 결함 시험은 스스로 오는 다음 버전부터 시작합니다.</string>
+    <string name="sentence_ready">일이 있는 동안 화면이 켜져 있든 꺼져 있든, 충전 중이 아닐 때도 배터리가 %1$d%%가 될 때까지 폰이 쉬지 않고 일합니다. 이 기준은 바꿀 수 있습니다.\n앱 안에서 오픈소스 보안 소프트웨어의 오류를 검사하는 일입니다. 내 파일, 메시지, 사진은 읽지 않습니다.\n폰이 따뜻해지고 배터리를 더 쓰며, 오래 쓰면 배터리 수명이 빨리 줄 수 있습니다. 너무 뜨거워지면 스스로 멈춥니다.\n언제든 멈춤을 누르면 5초 안에 멈춥니다.\nAEGIS 임무에 이 폰이 필요하면 그 일을 먼저 합니다. 하루 한 번 AEGIS Hub 화면도 살펴보고 스스로 최신 버전으로 유지합니다. 오류 검사는 스스로 오는 다음 버전부터 시작합니다.</string>
     <string name="headline_can_help">도울 준비가 됐어요</string>
     <string name="sentence_can_help">이 폰은 계산할 수 있고 AEGIS와 이어져 있습니다. 필요한 임무가 생기면 스스로 돕습니다.\n지금은 부탁받은 일이 없습니다.</string>
     <string name="headline_waiting">기다리고 있어요</string>
