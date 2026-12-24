@@ -155,6 +155,8 @@ fn the_devices_of_the_machine_are_not_there() {
 #[ignore]
 fn a_part_runs_nothing_when_it_is_laid_out() {
     use sha2::{Digest, Sha512};
+    // As the runner does: the cage reads what is written here.
+    unsafe { libc::umask(0o022) };
     let mut b = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
     let of_it = br#"{"name":"a","version":"1.0.0","scripts":{"postinstall":"echo ran > ran"}}"#;
     let mut h = tar::Header::new_ustar();
