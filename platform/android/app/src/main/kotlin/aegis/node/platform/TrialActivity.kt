@@ -26,7 +26,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 
-/** Host for the three guided steps (dec:48441, docs/design/android-node-app-ux-v1.md):
+/** Host for the three guided steps (dec:48441, android-node-app-ux-v1):
  * Connect, Settings and Running. Each step owns its own ScrollView and views so the
  * 1-second refresh only changes text that changed and layout state stays put. */
 class TrialActivity : Activity() {

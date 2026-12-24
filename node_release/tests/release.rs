@@ -1,4 +1,4 @@
-//! The rules of docs/design/node-release-v1.md, and the shared vectors.
+//! The rules of node-release-v1, and the shared vectors.
 use aegis_node_release::*;
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{json, Value};

@@ -1,6 +1,6 @@
 package aegis.node.platform
 
-/** The three guided app steps (dec:48441, docs/design/android-node-app-ux-v1.md). */
+/** The three guided app steps (dec:48441, android-node-app-ux-v1). */
 internal enum class AppStep { CONNECT, SETTINGS, RUNNING }
 
 /** One pure decision for which step a phone shows. */

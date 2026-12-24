@@ -1,5 +1,5 @@
 //! aegis-node-qualify: measures this computer, method linux-rlimit-reap/v1
-//! (docs/design/node-pairing-shared-v1.md 4A.2). One run, about half a minute,
+//! (node-pairing-shared-v1 4A.2). One run, about half a minute,
 //! one JSON line: the Report that connect_adapter's node_qualification judges.
 //! It judges nothing, writes no file and uses no network. The unit is this
 //! program itself, `--spin`, under the same guard and kill as a real unit.

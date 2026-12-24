@@ -1,4 +1,4 @@
-//! This computer's own qualification (docs/design/node-pairing-shared-v1.md 4A.2).
+//! This computer's own qualification (node-pairing-shared-v1 4A.2).
 //! Windows-only: the platform reads (package hash, host id, OS build, processor
 //! count), the pinned load of the stored record and the measuring run. Every
 //! decision is in node_qualification, which is tested on Linux.

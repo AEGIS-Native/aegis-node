@@ -1,5 +1,5 @@
 //! May this computer run jobs for this exact build? One rule for every platform
-//! (docs/design/node-pairing-shared-v1.md 4A; dec 47755).
+//! (node-pairing-shared-v1 4A; dec 47755).
 //!
 //! A platform only MEASURES: it writes raw reports. The record is derived from
 //! those raw bytes, and a stored record counts only while deriving it again

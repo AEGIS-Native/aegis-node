@@ -3,7 +3,7 @@ package aegis.node.platform
 import java.net.URI
 
 /**
- * SEE, the part without a phone (docs/design/phone-see-v1.md): which address may be opened, what the pictures say about time,
+ * SEE, the part without a phone (phone-see-v1): which address may be opened, what the pictures say about time,
  * and the record of one run. Nothing here opens, draws or stores anything.
  */
 internal object SeeAsk {

@@ -49,7 +49,7 @@ import android.webkit.WebViewClient
 import java.io.File
 import java.security.MessageDigest
 
-/** SEE from the side of the app: when a run begins and how it is ended (docs/design/phone-see-v1.md). */
+/** SEE from the side of the app: when a run begins and how it is ended (phone-see-v1). */
 internal object See {
     private const val ONCE = "https://hub.aegishome.org/missions"
     /** A trial build looks at our Hub once after it was installed, so that a phone can be tried before the Hub hands out such runs. */
@@ -147,7 +147,7 @@ class SeeService : Service() {
             javaScriptEnabled = true; domStorageEnabled = true
             useWideViewPort = true; loadWithOverviewMode = true // as Chrome lays a page out
             allowFileAccess = false; allowContentAccess = false; setGeolocationEnabled(false)
-            setSupportMultipleWindows(true); javaScriptCanOpenWindowsAutomatically = false
+            setSupportMultipleWindows(true); javaScriptCanOpenWindowsAutomatically = true // asked for, refused below and noted
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
         v.setDownloadListener { _, _, _, _, _ -> refused += "download" }

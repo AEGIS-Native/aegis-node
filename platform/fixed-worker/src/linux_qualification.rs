@@ -1,4 +1,4 @@
-//! This computer's own qualification on Linux (docs/design/node-pairing-shared-v1.md
+//! This computer's own qualification on Linux (node-pairing-shared-v1
 //! 4A.2): what the platform reads, and where the record lies. Every decision
 //! is in connect_adapter's node_qualification, one for all platforms.
 use crate::hex;

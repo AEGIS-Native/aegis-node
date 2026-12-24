@@ -6,7 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** docs/design/phone-see-v1.md, the part without a phone. */
+/** phone-see-v1, the part without a phone. */
 class SeeRecordTest {
     private val hosts = setOf("hub.example.org")
 

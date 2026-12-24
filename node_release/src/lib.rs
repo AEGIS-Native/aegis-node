@@ -1,4 +1,4 @@
-//! Which build may this node install? (docs/design/node-release-v1.md)
+//! Which build may this node install? (node-release-v1)
 //! One answer for Linux, Windows and Android. The platform reads the clock,
 //! the network and the disk and hands the values in; nothing here does.
 //!
