@@ -61,46 +61,7 @@ class HomeResourcesTest {
         val en = en()
         val ko = ko()
         assertEquals(en.keys, ko.keys)
-        val required = listOf(
-            "headline_not_connected", "sentence_not_connected",
-            "headline_ready", "sentence_ready",
-            "headline_waiting_first", "sentence_waiting_first",
-            "headline_waiting_one", "headline_waiting_more", "sentence_waiting_again",
-            "headline_checking", "sentence_checking",
-            "headline_working",
-            "headline_submitted", "sentence_submitted",
-            "headline_stopped", "sentence_stopped",
-            "headline_blocked",
-            "blocked_battery", "blocked_charger", "blocked_heat",
-            "blocked_power_saver", "blocked_memory", "blocked_network",
-            "blocked_permission", "blocked_again", "blocked_start_again", "blocked_unknown",
-            "month_jobs_one", "month_jobs_other",
-            "link_last_job",
-            "when_any_charger", "when_charger_only",
-            "title_when", "title_limits", "title_connection", "title_details",
-            "fold_open_desc", "fold_closed_desc",
-            "action_connect", "action_start", "action_stop",
-            "action_connect_again", "action_connect_full",
-            "connection_connected_as", "connection_connected", "connection_not_connected",
-            "limits_set_battery", "limits_battery_label", "limits_battery_label_none",
-            "limits_memory_label", "limits_set_cpu", "limits_cpu_label",
-            "limits_cpu_label_none", "limits_charging", "limits_power_saver",
-            "limits_unknown",
-            "details_refresh", "details_repair", "details_manual_codes",
-            "step1_headline", "step1_subcopy", "step1_consent_note", "step1_continue",
-            "action_settings", "recommended_badge",
-            "settings_battery_title", "settings_power_mode", "settings_power_allow",
-            "settings_power_charger_only", "settings_power_note",
-            "settings_thermal_guard", "settings_thermal_standard", "settings_thermal_note",
-            "settings_cpu_title", "settings_cpu_note", "settings_more_limits",
-            "settings_memory_title", "settings_memory_note",
-            "settings_power_saver_title", "settings_power_saver_off", "settings_power_saver_on",
-            "settings_power_saver_note", "settings_save_start", "settings_save_changes",
-            "stage_pill_off", "terminal_empty", "terminal_content_desc",
-            "details_limits_summary",
-            "settings_value_none", "settings_value_yes", "settings_value_no",
-            "settings_cpu_value", "settings_battery_value", "settings_memory_value"
-        )
+        val required = en.keys
         for (key in required) {
             assertTrue("English missing $key", en.containsKey(key))
             assertTrue("Korean missing $key", ko.containsKey(key))
@@ -109,82 +70,35 @@ class HomeResourcesTest {
         }
     }
 
-    @Test fun exactRequiredWordsInEnglish() {
+    /** The words of the approved drawing (dec:50789), letter by letter. */
+    @Test fun theDrawingsWordsStand() {
         val en = en()
-        assertEquals("Connect your phone", en["headline_not_connected"])
-        assertEquals("Your phone helps only when you allow it.", en["sentence_not_connected"])
-        assertEquals("Ready to start", en["headline_ready"])
-        assertEquals("Tap Start. You can stop at any time.", en["sentence_ready"])
-        assertEquals("Waiting for the first job", en["headline_waiting_first"])
-        assertEquals("Nothing to do right now, so your phone rests.", en["sentence_waiting_first"])
-        assertEquals("First job done \u2713", en["headline_waiting_one"])
-        assertEquals("Resting", en["headline_waiting_more"])
-        assertEquals("It starts again by itself when there is a job.", en["sentence_waiting_again"])
-        assertEquals("Looking for a job", en["headline_checking"])
-        assertEquals("This takes a moment.", en["sentence_checking"])
-        assertEquals("Working", en["headline_working"])
-        assertEquals("Job done \u2713", en["headline_submitted"])
-        assertEquals("The result is on AEGIS Hub.", en["sentence_submitted"])
-        assertEquals("Stopped", en["headline_stopped"])
-        assertEquals("Nothing runs until you tap Start.", en["sentence_stopped"])
-        assertEquals("Not working now", en["headline_blocked"])
-        assertEquals("The battery is low. It goes on by itself.", en["blocked_battery"])
-        assertEquals("Something needs a look. Open Details.", en["blocked_unknown"])
-        assertEquals("This month: %d job", en["month_jobs_one"])
-        assertEquals("This month: %d jobs", en["month_jobs_other"])
-        assertEquals("See this job on AEGIS Hub", en["link_last_job"])
-        assertEquals("Works when the battery has %d percent or more and the phone is not hot. A charger is not needed.",
-            en["when_any_charger"])
-        assertEquals("Works when the battery has %d percent or more and the phone is not hot. Only on the charger.",
-            en["when_charger_only"])
-        assertEquals("When it works", en["title_when"])
-        assertEquals("Limits", en["title_limits"])
-        assertEquals("Connection", en["title_connection"])
-        assertEquals("Details", en["title_details"])
-        assertEquals("This month: 1 job", String.format(Locale.US, en.getValue("month_jobs_one"), 1L))
-        assertEquals("This month: 2 jobs", String.format(Locale.US, en.getValue("month_jobs_other"), 2L))
+        val ko = ko()
+        val words = mapOf(
+            "headline_ready" to "\uC26C\uACE0 \uC788\uC5B4\uC694", "sentence_ready" to "\uC2DC\uC791\uC744 \uB204\uB974\uBA74 \uC774 \uD3F0\uC774 AEGIS\uC758 \uC784\uBB34\uB97C \uD568\uAED8\uD569\uB2C8\uB2E4.",
+            "headline_settling" to "\uC900\uBE44\uD558\uACE0 \uC788\uC5B4\uC694", "sentence_settling" to "\uD3F0\uC758 \uC628\uB3C4\uB97C \uBA3C\uC800 \uC0B4\uD54D\uB2C8\uB2E4.",
+            "headline_checking" to "\uC784\uBB34\uB97C \uCC3E\uACE0 \uC788\uC5B4\uC694", "headline_working" to "\uC77C\uD558\uB294 \uC911",
+            "headline_submitted" to "\uC784\uBB34 \uC644\uB8CC", "sentence_submitted" to "\uAE08\uC0C9 \uACE0\uB9AC\uAC00 \uC774\uC5B4\uC84C\uC5B4\uC694. \uACB0\uACFC\uB97C \uBCF4\uB0C8\uACE0, \uB2E4\uB978 \uC5D0\uC774\uC804\uD2B8\uB4E4\uC774 \uD655\uC778\uD569\uB2C8\uB2E4.",
+            "headline_blocked" to "\uC7A0\uC2DC \uC26C\uACE0 \uC788\uC5B4\uC694", "blocked_heat" to "\uD3F0\uC774 \uB728\uAC70\uC6CC\uC838\uC11C \uC2DD\uD788\uB294 \uC911\uC785\uB2C8\uB2E4. \uC2DD\uC73C\uBA74 \uC2A4\uC2A4\uB85C \uC774\uC5B4\uC11C \uD569\uB2C8\uB2E4.",
+            "step1_headline" to "\uC26C\uB294 \uD3F0\uC774 \uBC29\uD328\uC758\\n\uD798\uC774 \uB429\uB2C8\uB2E4", "step1_subcopy" to "\uD3F0\uC774 \uC26C\uB294 \uB3D9\uC548 AEGIS\uC758 \uC784\uBB34\uB97C \uACC4\uC0B0\uD569\uB2C8\uB2E4. \uC5B8\uC81C, \uC5BC\uB9C8\uB098 \uD560\uC9C0\uB294 \uC9C1\uC811 \uC815\uD569\uB2C8\uB2E4.",
+            "action_connect_full" to "AEGIS Hub\uC5D0 \uC5F0\uACB0", "step1_consent_note" to "\uBE0C\uB77C\uC6B0\uC800\uC5D0\uC11C \uD55C \uBC88 \uD5C8\uB77D\uD558\uBA74 \uB3CC\uC544\uC635\uB2C8\uB2E4. \uC801\uC744 \uCF54\uB4DC\uB294 \uC5C6\uC2B5\uB2C8\uB2E4.",
+            "settings_headline" to "\uC5BC\uB9C8\uB098 \uB3C4\uC6B8\uAE4C\uC694", "settings_recommended" to "\uCD94\uCC9C\uAC12\uC73C\uB85C \uB9DE\uCDB0 \uB450\uC5C8\uC5B4\uC694. \uADF8\uB300\uB85C \uB450\uC154\uB3C4 \uB429\uB2C8\uB2E4.",
+            "settings_battery_note" to "\uC544\uB798\uB85C \uB0B4\uB824\uAC00\uBA74 \uBC14\uB85C \uC27D\uB2C8\uB2E4.", "settings_cpu_note" to "\uC774\uB9CC\uD07C \uC4F0\uBA74 \uB2E4\uC74C \uB0A0\uAE4C\uC9C0 \uC27D\uB2C8\uB2E4.",
+            "limits_charging" to "\uCDA9\uC804 \uC911\uC5D0\uB9CC", "settings_thermal_guard" to "\uBC1C\uC5F4 \uBCF4\uD638", "settings_thermal_standard" to "\uD56D\uC0C1 \uCF1C\uC9D0",
+            "settings_thermal_note" to "\uD3F0\uC774 \uB728\uAC70\uC6CC\uC9C0\uBA74 \uC2A4\uC2A4\uB85C \uC27D\uB2C8\uB2E4.", "settings_save_start" to "\uC800\uC7A5\uD558\uACE0 \uC2DC\uC791",
+            "action_start" to "\uC2DC\uC791", "action_stop" to "\uBA48\uCDA4", "lamp_on" to "\uC5F0\uACB0\uB428", "lamp_before" to "\uC5F0\uACB0 \uC804",
+            "fact_missions" to "\uC774\uBC88 \uB2EC \uC784\uBB34", "fact_cpu" to "\uC624\uB298 \uC4F4 CPU", "fact_battery" to "\uBC30\uD130\uB9AC",
+            "happened_done" to "\uC784\uBB34 \uD558\uB098\uB97C \uB9C8\uCE58\uACE0 \uACB0\uACFC\uB97C \uBCF4\uB0C8\uC5B4\uC694", "happened_got" to "\uC784\uBB34\uB97C \uBC1B\uC558\uC5B4\uC694",
+            "happened_looked" to "\uC784\uBB34\uB97C \uCC3E\uAE30 \uC2DC\uC791\uD588\uC5B4\uC694", "happened_hot" to "\uD3F0\uC774 \uB728\uAC70\uC6CC \uC26C\uAE30\uB85C \uD588\uC5B4\uC694"
+        )
+        for ((key, text) in words) assertEquals(key, text, ko[key])
+        assertEquals("\uD3F0\uC744 \uCF1C\uBA74 \uC774\uC5B4\uC11C \uD558\uAE30", load("values-ko", "messages.xml")["start_again_title"])
         assertEquals("Works when the battery has 30 percent or more and the phone is not hot. Only on the charger.",
             String.format(Locale.US, en.getValue("when_charger_only"), 30))
-    }
-
-    @Test fun exactRequiredWordsInKorean() {
-        val ko = ko()
-        assertEquals("\uD3F0\uC744 \uC5F0\uACB0\uD558\uC138\uC694", ko["headline_not_connected"])
-        assertEquals("\uD5C8\uB77D\uD558\uC2E4 \uB54C\uB9CC \uD3F0\uC774 \uB3D5\uC2B5\uB2C8\uB2E4.", ko["sentence_not_connected"])
-        assertEquals("\uC2DC\uC791\uD560 \uC900\uBE44\uAC00 \uB410\uC5B4\uC694", ko["headline_ready"])
-        assertEquals("\uC2DC\uC791\uC744 \uB204\uB974\uC138\uC694. \uC5B8\uC81C\uB4E0 \uBA48\uCD9C \uC218 \uC788\uC5B4\uC694.", ko["sentence_ready"])
-        assertEquals("\uCCAB \uC791\uC5C5\uC744 \uAE30\uB2E4\uB9AC\uACE0 \uC788\uC5B4\uC694", ko["headline_waiting_first"])
-        assertEquals("\uC9C0\uAE08\uC740 \uD560 \uC77C\uC774 \uC5C6\uC5B4 \uD3F0\uC774 \uC26C\uACE0 \uC788\uC5B4\uC694.", ko["sentence_waiting_first"])
-        assertEquals("\uCCAB \uC791\uC5C5 \uC644\uB8CC \u2713", ko["headline_waiting_one"])
-        assertEquals("\uC26C\uACE0 \uC788\uC5B4\uC694", ko["headline_waiting_more"])
-        assertEquals("\uC791\uC5C5\uC774 \uC0DD\uAE30\uBA74 \uC2A4\uC2A4\uB85C \uB2E4\uC2DC \uC2DC\uC791\uD574\uC694.", ko["sentence_waiting_again"])
-        assertEquals("\uC791\uC5C5\uC744 \uCC3E\uACE0 \uC788\uC5B4\uC694", ko["headline_checking"])
-        assertEquals("\uC7A0\uC2DC\uBA74 \uB3FC\uC694.", ko["sentence_checking"])
-        assertEquals("\uC791\uC5C5 \uC911\uC774\uC5D0\uC694", ko["headline_working"])
-        assertEquals("\uC791\uC5C5 \uC644\uB8CC \u2713", ko["headline_submitted"])
-        assertEquals("\uACB0\uACFC\uB97C AEGIS Hub\uC5D0 \uBCF4\uB0C8\uC5B4\uC694.", ko["sentence_submitted"])
-        assertEquals("\uBA48\uCDC4\uC5B4\uC694", ko["headline_stopped"])
-        assertEquals("\uC2DC\uC791\uC744 \uB204\uB97C \uB54C\uAE4C\uC9C0 \uC544\uBB34\uAC83\uB3C4 \uD558\uC9C0 \uC54A\uC544\uC694.", ko["sentence_stopped"])
-        assertEquals("\uC9C0\uAE08\uC740 \uC77C\uD558\uC9C0 \uC54A\uC544\uC694", ko["headline_blocked"])
-        assertEquals("\uBC30\uD130\uB9AC\uAC00 \uBD80\uC871\uD574\uC694. \uCDA9\uC804\uB418\uBA74 \uC2A4\uC2A4\uB85C \uC774\uC5B4\uC11C \uD574\uC694.", ko["blocked_battery"])
-        assertEquals("\uD655\uC778\uC774 \uD544\uC694\uD574\uC694. \uC790\uC138\uD788\uB97C \uC5F4\uC5B4 \uBCF4\uC138\uC694.", ko["blocked_unknown"])
-        assertEquals("\uC774\uBC88 \uB2EC: \uC791\uC5C5 %d\uAC1C", ko["month_jobs_one"])
-        assertEquals("\uC774\uBC88 \uB2EC: \uC791\uC5C5 %d\uAC1C", ko["month_jobs_other"])
-        assertEquals("AEGIS Hub\uC5D0\uC11C \uC774 \uC791\uC5C5 \uBCF4\uAE30", ko["link_last_job"])
-        assertEquals("\uBC30\uD130\uB9AC\uAC00 %d%% \uC774\uC0C1\uC774\uACE0 \uD3F0\uC774 \uB728\uAC81\uC9C0 \uC54A\uC744 \uB54C \uC77C\uD574\uC694. \uCDA9\uC804\uAE30\uB294 \uC5C6\uC5B4\uB3C4 \uB3FC\uC694.",
-            ko["when_any_charger"])
-        assertEquals("\uBC30\uD130\uB9AC\uAC00 %d%% \uC774\uC0C1\uC774\uACE0 \uD3F0\uC774 \uB728\uAC81\uC9C0 \uC54A\uC744 \uB54C \uC77C\uD574\uC694. \uCDA9\uC804 \uC911\uC5D0\uB9CC \uC77C\uD574\uC694.",
-            ko["when_charger_only"])
-        assertEquals("\uC5B8\uC81C \uC77C\uD558\uB098\uC694", ko["title_when"])
-        assertEquals("\uC81C\uD55C", ko["title_limits"])
-        assertEquals("\uC5F0\uACB0", ko["title_connection"])
-        assertEquals("\uC790\uC138\uD788", ko["title_details"])
-        assertEquals("\uC774\uBC88 \uB2EC: \uC791\uC5C5 1\uAC1C",
-            String.format(Locale.KOREA, ko.getValue("month_jobs_one"), 1L))
-        assertEquals("\uC774\uBC88 \uB2EC: \uC791\uC5C5 2\uAC1C",
-            String.format(Locale.KOREA, ko.getValue("month_jobs_other"), 2L))
-        assertEquals("\uBC30\uD130\uB9AC\uAC00 30% \uC774\uC0C1\uC774\uACE0 \uD3F0\uC774 \uB728\uAC81\uC9C0 \uC54A\uC744 \uB54C \uC77C\uD574\uC694. \uCDA9\uC804 \uC911\uC5D0\uB9CC \uC77C\uD574\uC694.",
-            String.format(Locale.KOREA, ko.getValue("when_charger_only"), 30))
+        assertEquals("\uBC30\uD130\uB9AC\uAC00 30% \uC774\uC0C1\uC774\uACE0 \uD3F0\uC774 \uB728\uAC81\uC9C0 \uC54A\uC744 \uB54C, \uCDA9\uC804 \uC911\uC5D0\uB9CC \uC77C\uD569\uB2C8\uB2E4.", String.format(Locale.KOREA, ko.getValue("when_charger_only"), 30))
+        // One word for one thing: the Hub calls it a mission.
+        assertEquals(emptyList<String>(), ko.filterValues { it.contains("\uC791\uC5C5") }.keys.toList())
+        assertEquals(emptyList<String>(), en.filterValues { Regex("\\bjobs?\\b").containsMatchIn(it) }.keys.toList())
     }
 
     @Test fun oneTapNoticeNamesTheUpdateWhenTheAppWasUpdated() {
@@ -216,14 +130,14 @@ class HomeResourcesTest {
             "headline_ready", "sentence_ready",
             "headline_waiting_first", "sentence_waiting_first",
             "headline_waiting_one", "headline_waiting_more", "sentence_waiting_again",
-            "headline_checking", "sentence_checking", "stage_pill_off",
+            "headline_checking", "sentence_checking", "headline_settling", "sentence_settling",
             "headline_working", "headline_submitted", "sentence_submitted",
             "headline_stopped", "sentence_stopped",
-            "headline_blocked",
+            "headline_blocked", "headline_look", "fact_seconds", "fact_minutes", "fact_hours",
             "blocked_battery", "blocked_charger", "blocked_heat",
             "blocked_power_saver", "blocked_memory", "blocked_network",
             "blocked_permission", "blocked_again", "blocked_start_again", "blocked_unknown",
-            "month_jobs_one", "month_jobs_other", "link_last_job",
+            "link_last_job",
             "when_any_charger", "when_charger_only",
             "title_when", "title_limits", "title_connection", "title_details",
             "action_connect", "action_start", "action_stop"

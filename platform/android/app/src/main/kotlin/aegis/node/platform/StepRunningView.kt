@@ -3,7 +3,6 @@ package aegis.node.platform
 import android.app.Activity
 import android.graphics.Paint
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
@@ -36,11 +35,14 @@ internal class StepRunningView(
 
     private val headlineGroup: LinearLayout
     private val headlineText: TextView
+    private val missionsFact: TextView
+    private val cpuFact: TextView
+    private val batteryFact: TextView
+    private val happened: LinearLayout
+    private var lastHappened: List<Happened.Line>? = null
     private val sentenceText: TextView
     private val scheduleText: TextView
     private val stageView: AegisShieldStageView
-    private val stagePill: TextView
-    private val monthText: TextView
     private val lastJobLink: TextView
     private val terminalText: TextView
     private val actionButton: Button
@@ -56,7 +58,6 @@ internal class StepRunningView(
     private val repairBtn: Button
 
     private var currentLastJobUrl: String? = null
-    private var lastStageState: NodeUiState? = null
     private var lastAction: HomeAction? = null
     private var lastActionEnabled: Boolean? = null
     private var lastTerminalSignature: String? = null
@@ -78,79 +79,73 @@ internal class StepRunningView(
         }
         body = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(c.dpInt(16), c.dpInt(14), c.dpInt(16), c.dpInt(24))
+            setPadding(c.dpInt(20), c.dpInt(8), c.dpInt(20), c.dpInt(24))
         }
 
+        stageView = AegisShieldStageView(c)
         headlineText = TextView(c).apply {
-            textSize = 18f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(color(Palette.HEADLINE))
+            words(25f, Palette.HEADLINE, 700)
+            letterSpacing = -0.02f
+            gravity = Gravity.CENTER
         }
         sentenceText = TextView(c).apply {
-            textSize = 14f
-            setTextColor(color(Palette.SUB))
-            setPadding(0, c.dpInt(4), 0, 0)
-        }
-        scheduleText = TextView(c).apply {
-            textSize = 13f
-            setTextColor(color(Palette.SUB))
-            setPadding(0, c.dpInt(4), 0, 0)
+            words(15f, Palette.SUB)
+            setLineSpacing(0f, 1.2f)
+            gravity = Gravity.CENTER
+            maxWidth = c.dpInt(300)
+            setPadding(0, c.dpInt(6), 0, 0)
         }
         headlineGroup = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            minimumHeight = c.dpInt(86) // two lines of words do not move the button
             isFocusable = true
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-            setPadding(0, 0, 0, c.dpInt(12))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         headlineText.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         sentenceText.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        scheduleText.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         headlineGroup.addView(headlineText)
         headlineGroup.addView(sentenceText)
-        headlineGroup.addView(scheduleText)
 
-        val stageCard = LinearLayout(c).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            minimumHeight = c.dpInt(172)
-            setPadding(c.dpInt(12), c.dpInt(12), c.dpInt(12), c.dpInt(12))
-            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(
-                color(Palette.STAGE_TOP), color(Palette.STAGE_BOTTOM)
-            )).apply { cornerRadius = c.dpInt(18).toFloat() }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = c.dpInt(14) }
-        }
-        stageView = AegisShieldStageView(c).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
+        fun fact(name: Int): Pair<LinearLayout, TextView> {
+            val value = TextView(c).apply {
+                words(20f, Palette.TEXT, 600)
+                fontFeatureSettings = "tnum"
+                gravity = Gravity.CENTER
             }
+            val cell = LinearLayout(c).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(c.dpInt(4), c.dpInt(12), c.dpInt(4), c.dpInt(12))
+                addView(value)
+                addView(TextView(c).apply {
+                    text = c.getString(name)
+                    words(12.5f, Palette.NOTE)
+                    gravity = Gravity.CENTER
+                })
+            }
+            return cell to value
         }
-        stagePill = TextView(c).apply {
-            textSize = 13f
-            setTypeface(null, Typeface.BOLD)
-            setPadding(c.dpInt(12), c.dpInt(4), c.dpInt(12), c.dpInt(4))
-            background = roundedDrawable(Palette.CHIP, 99, context = c)
-            setTextColor(color(Palette.SUB))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = c.dpInt(4) }
+        val facts = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL }
+        val (missionsCell, missions) = fact(R.string.fact_missions)
+        val (cpuCell, cpu) = fact(R.string.fact_cpu)
+        val (batteryCell, battery) = fact(R.string.fact_battery)
+        missionsFact = missions
+        cpuFact = cpu
+        batteryFact = battery
+        listOf(missionsCell, cpuCell, batteryCell).forEachIndexed { i, cell ->
+            if (i > 0) facts.addView(hairline(c), LinearLayout.LayoutParams(c.dpInt(1).coerceAtLeast(1), LinearLayout.LayoutParams.MATCH_PARENT))
+            facts.addView(cell, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
         }
-        stageCard.addView(stageView)
-        stageCard.addView(stagePill)
 
-        val contributionCard = makeCardBase(c)
-        monthText = TextView(c).apply {
-            textSize = 14f
-            setTextColor(color(Palette.ACCENT))
-            setPadding(0, 0, 0, c.dpInt(2))
+        happened = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            minimumHeight = c.dpInt(112) // three lines: what stands below does not move while they arrive
         }
         lastJobLink = TextView(c).apply {
             text = c.getString(R.string.link_last_job)
-            textSize = 14f
-            setTextColor(color(Palette.LINK))
+            words(14f, Palette.LINK)
             paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
             minimumHeight = c.dpInt(48)
             gravity = Gravity.CENTER_VERTICAL
@@ -159,27 +154,26 @@ internal class StepRunningView(
             visibility = View.GONE
             setOnClickListener { currentLastJobUrl?.let(onOpenLastJob) }
         }
-        contributionCard.addView(monthText)
-        contributionCard.addView(lastJobLink)
+        scheduleText = TextView(c).apply {
+            words(13.5f, Palette.NOTE)
+            setPadding(0, c.dpInt(4), 0, c.dpInt(4))
+        }
 
         terminalText = TextView(c).apply {
-            minLines = 5 // the Stop button below does not move while lines arrive
             typeface = Typeface.MONOSPACE
             textSize = 11.5f
             setTextColor(color(Palette.TERMINAL_TEXT))
-            background = roundedDrawable(Palette.TERMINAL, 12, context = c)
+            background = roundedDrawable(Palette.TERMINAL, 4, Palette.HAIRLINE, context = c)
             setPadding(c.dpInt(12), c.dpInt(12), c.dpInt(12), c.dpInt(12))
             setLineSpacing(0f, 1.15f)
             contentDescription = c.getString(R.string.terminal_content_desc)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = c.dpInt(14) }
+            ).apply { topMargin = c.dpInt(12); bottomMargin = c.dpInt(12) }
         }
 
         actionButton = Button(c).apply {
-            textSize = 18f
-            minimumHeight = c.dpInt(50)
             setPadding(c.dpInt(12), c.dpInt(12), c.dpInt(12), c.dpInt(12))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -195,9 +189,9 @@ internal class StepRunningView(
             }
         }
         feedback = TextView(c).apply {
-            textSize = 12f
-            setTextColor(color(Palette.SUB))
-            setPadding(0, c.dpInt(4), 0, 0)
+            words(13.5f, Palette.NOTE)
+            gravity = Gravity.CENTER
+            setPadding(0, c.dpInt(8), 0, 0)
         }
         val secondaryRow = LinearLayout(c).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -300,15 +294,23 @@ internal class StepRunningView(
         detailsFold.content.addView(activeMissionText)
         detailsFold.content.addView(limitsSummaryText)
         detailsFold.content.addView(deviceStatusText)
+        detailsFold.content.addView(terminalText)
         detailsFold.content.addView(refreshBtn)
         detailsFold.content.addView(repairBtn)
 
-        body.addView(headlineGroup)
-        body.addView(stageCard)
-        body.addView(contributionCard)
-        body.addView(terminalText)
-        body.addView(actionButton)
-        body.addView(feedback)
+        fun wide(top: Int) = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = c.dpInt(top) }
+        body.addView(stageView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            .apply { gravity = Gravity.CENTER_HORIZONTAL })
+        body.addView(headlineGroup, wide(16))
+        body.addView(hairline(c).apply { layoutParams = wide(16).apply { height = c.dpInt(1).coerceAtLeast(1) } })
+        body.addView(facts, wide(0))
+        body.addView(hairline(c))
+        body.addView(actionButton, wide(16))
+        body.addView(feedback, wide(0))
+        body.addView(happened, wide(8))
+        body.addView(lastJobLink)
+        body.addView(scheduleText)
         body.addView(secondaryRow)
         body.addView(detailsFold.card)
         scrollView.addView(body)
@@ -319,46 +321,63 @@ internal class StepRunningView(
         sentenceText.setTextIfChanged(sentence)
         sentenceText.setVisibilityIfChanged(if (sentence.isEmpty()) View.GONE else View.VISIBLE)
         scheduleText.setTextIfChanged(schedule)
-        scheduleText.setVisibilityIfChanged(if (schedule.isEmpty()) View.GONE else View.VISIBLE)
-        val description = listOf(headline, sentence, schedule).filter { it.isNotEmpty() }.joinToString(" ")
+        val description = listOf(headline, sentence).filter { it.isNotEmpty() }.joinToString(". ")
         if (lastHeaderDescription != description) {
             headlineGroup.contentDescription = description
             lastHeaderDescription = description
         }
     }
 
-    fun renderStage(mode: StageMode, state: NodeUiState, pillText: String) {
-        stageView.setMode(mode)
-        stagePill.setTextIfChanged(pillText)
-        if (lastStageState != state) {
-            lastStageState = state
-            val (bg, fg) = Palette.chipOf(state)
-            stagePill.setTextColor(color(fg))
-            stagePill.background = roundedDrawable(bg, 99, context = activity)
-        }
-    }
+    fun renderStage(mode: StageMode) = stageView.setMode(mode)
 
-    fun renderContribution(monthLine: String, lastJobUrl: String?) {
-        monthText.setTextIfChanged(monthLine)
+    fun renderFacts(missions: Long, cpu: String, battery: String, lastJobUrl: String?) {
+        missionsFact.setTextIfChanged(missions.toString())
+        cpuFact.setTextIfChanged(cpu)
+        batteryFact.setTextIfChanged(battery)
         currentLastJobUrl = lastJobUrl
         lastJobLink.setVisibilityIfChanged(if (lastJobUrl == null) View.GONE else View.VISIBLE)
+    }
+
+    /** The last three things that happened, newest first and brightest. */
+    fun renderHappened() {
+        val lines = Happened.latest(AndroidBackground.terminal.recent(20))
+        if (lines == lastHappened) return
+        lastHappened = lines
+        happened.removeAllViews()
+        val clock = SimpleDateFormat("HH:mm", Locale.US)
+        if (lines.isEmpty()) happened.addView(TextView(activity).apply {
+            text = activity.getString(R.string.terminal_empty)
+            words(14f, Palette.NOTE)
+            setPadding(0, activity.dpInt(8), 0, activity.dpInt(8))
+        })
+        lines.forEachIndexed { i, line ->
+            if (i > 0) happened.addView(hairline(activity))
+            happened.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, activity.dpInt(8), 0, activity.dpInt(8))
+                addView(TextView(activity).apply {
+                    text = clock.format(Date(line.timestampMs))
+                    words(12.5f, Palette.NOTE)
+                    fontFeatureSettings = "tnum"
+                    setPadding(0, activity.dpInt(1), activity.dpInt(12), 0)
+                })
+                addView(TextView(activity).apply {
+                    text = activity.getString(Happened.res(line.key))
+                    words(14f, if (i == 0) Palette.TEXT else Palette.SUB)
+                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            })
+        }
+        finishWords(happened)
     }
 
     fun renderAction(action: HomeAction, actionText: String, enabled: Boolean) {
         actionButton.setTextIfChanged(actionText)
         if (lastAction != action) {
             lastAction = action
-            val stop = action == HomeAction.STOP
-            stylePrimaryButton(
-                actionButton,
-                if (stop) Palette.STOP else Palette.PRIMARY,
-                if (stop) Palette.STOP_TEXT else Palette.ON_PRIMARY,
-                activity,
-                if (stop) Palette.STOP_TEXT else null
-            )
+            styleMainButton(actionButton, activity, quiet = action == HomeAction.STOP)
         }
         if (lastActionEnabled != enabled) {
-            actionButton.isEnabled = enabled
+            actionButton.setPressable(enabled)
             lastActionEnabled = enabled
         }
     }
@@ -459,7 +478,7 @@ internal class StepRunningView(
 
     fun setActionEnabled(enabled: Boolean) {
         if (lastActionEnabled != enabled) {
-            actionButton.isEnabled = enabled
+            actionButton.setPressable(enabled)
             lastActionEnabled = enabled
         }
     }

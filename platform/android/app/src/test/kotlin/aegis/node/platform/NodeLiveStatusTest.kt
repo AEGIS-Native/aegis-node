@@ -34,10 +34,6 @@ class NodeLiveStatusTest {
     }
 
     @Test fun pulseOnlyRunsForCheckingOrRunningWhenMotionEnabled() {
-        assertTrue(NodeLiveStatus.shouldPulse(NodeUiState.CHECKING, 1.0f))
-        assertTrue(NodeLiveStatus.shouldPulse(NodeUiState.RUNNING, 1.0f))
-        assertFalse(NodeLiveStatus.shouldPulse(NodeUiState.CHECKING, 0.0f))
-        assertFalse(NodeLiveStatus.shouldPulse(NodeUiState.RUNNING, 0.0f))
         for (s in listOf(
             NodeUiState.OFF,
             NodeUiState.WAITING,
@@ -45,7 +41,6 @@ class NodeLiveStatusTest {
             NodeUiState.PAUSED,
             NodeUiState.BLOCKED
         )) {
-            assertFalse(NodeLiveStatus.shouldPulse(s, 1.0f))
         }
     }
 

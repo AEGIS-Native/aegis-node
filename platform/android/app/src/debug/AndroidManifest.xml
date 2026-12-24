@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Only in a debug build: the stage alone, in the state it is asked for. The app a person gets is built without it. -->
+<!-- Only in a debug build: the stage alone, and the screens, in the state they are asked for. The app a person gets is built without it. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
         <activity android:name=".StagePreviewActivity" android:exported="true"
             android:theme="@android:style/Theme.Material.NoActionBar" />
+        <activity android:name=".ScreenPreviewActivity" android:exported="true"
+            android:theme="@style/Night" />
     </application>
 </manifest>

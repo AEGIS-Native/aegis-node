@@ -1,47 +1,47 @@
 package aegis.node.platform
 
 /** Every color of the screens, once, by what it is for and not by how it looks: a new look changes this file alone.
- * Two names may hold one value today (a card and the words on a button are both white); they are two names because they will not stay one.
+ * The values are those of the approved drawing (dec:50789). Two names may hold one value; they are two because they need not stay one.
  * The shield draws with its own colors (AegisShieldStageView), a line of the engine's log with its level's (NodeTerminalLevel). */
 internal object Palette {
     // the bar on top, the same on every step
-    const val BAR = "#1D2644"
-    const val BAR_TEXT = "#FFFFFF"
-    const val BAR_SUB = "#C7CEEF"
-    const val LAMP_ON = "#A8E7D1"
-    const val LAMP_OFF = "#94A3B8"
-    const val LAMP_WAIT = "#FDE68A"
-    const val LAMP_BLOCKED = "#FCA5A5"
+    const val BAR_TEXT = "#F5F9FF"
+    const val BAR_SUB = "#C8D8EE"
+    const val LAMP_ON = "#58C4A8"
+    const val LAMP_OFF = "#5F7799"
+    const val LAMP_CHECK = "#E0A06A"
 
-    // the page, a card on it, a chip on either
-    const val PAGE = "#F4F7FC"
-    const val CARD = "#FFFFFF"
-    const val CARD_LINE = "#C7D5EF"
-    const val CHIP = "#EEF2F7"
+    // a panel, its edge, the thin line between two things, a chip
+    const val CARD = "#0A1630"
+    const val CARD_LINE = "#233655"
+    const val HAIRLINE = "#15233C"
+    const val CHIP = "#0F2747"
 
     // words, from the loudest to the quietest
-    const val HEADLINE = "#0F1F3D"
-    const val TEXT = "#132238"
-    const val LABEL = "#233653"
-    const val SUB = "#4C5C77"
-    const val NOTE = "#556781"
-    const val ACCENT = "#2C43A8"
-    const val ACCENT_SOFT = "#E9EFFF"
-    const val LINK = "#2B59C3"
+    const val HEADLINE = "#F5F9FF"
+    const val TEXT = "#F5F9FF"
+    const val LABEL = "#C8D8EE"
+    const val SUB = "#C8D8EE"
+    const val NOTE = "#90A8C8"
+    const val ACCENT = "#8AD0FF"
+    const val ACCENT_SOFT = "#0F2747"
+    const val LINK = "#8AD0FF"
 
     // the one button of a screen: to go on, and to stop
-    const val PRIMARY = "#4B5AE8"
-    const val ON_PRIMARY = "#FFFFFF"
-    const val STOP = "#FEE2E2"
-    const val STOP_TEXT = "#DC2626"
+    const val PRIMARY = "#FFFFFF"
+    const val PRIMARY_LOW = "#D7E8FF"
+    const val ON_PRIMARY = "#06122C"
+    const val STOP = "#061027"
+    const val STOP_LINE = "#31608F"
+    const val STOP_TEXT = "#F5F9FF"
 
     // the state of the engine as a chip
-    const val WORK = "#DCE8FF"
-    const val WORK_TEXT = "#1B368F"
-    const val DONE = "#E6F6EC"
-    const val DONE_TEXT = "#176B3A"
-    const val BLOCKED = "#FDECEC"
-    const val BLOCKED_TEXT = "#A62626"
+    const val WORK = "#123A78"
+    const val WORK_TEXT = "#F5F9FF"
+    const val DONE = "#0D2A2C"
+    const val DONE_TEXT = "#58C4A8"
+    const val BLOCKED = "#2A1D14"
+    const val BLOCKED_TEXT = "#E0A06A"
 
     // the night behind the shield, from the top down, and the light in it
     const val NIGHT_TOP = "#030814"
@@ -49,12 +49,11 @@ internal object Palette {
     const val NIGHT = "#030713"
     const val NIGHT_LIGHT = "#1C66E0"
 
-    // where the shield stands, and the engine's log
-    const val STAGE_TOP = "#0B1426"
-    const val STAGE_BOTTOM = "#132445"
-    const val TERMINAL = "#0D1628"
-    const val TERMINAL_TEXT = "#E2E8F0"
-    const val TERMINAL_DIM = "#64748B"
+    // the engine's log, and what a slider and a switch are made of
+    const val TERMINAL = "#02040C"
+    const val TERMINAL_TEXT = "#C8D8EE"
+    const val TERMINAL_DIM = "#90A8C8"
+    const val CONTROL = "#4EA8FF"
 
     /** Ground and words of the chip that names a state. */
     fun chipOf(state: NodeUiState): Pair<String, String> = when (state) {

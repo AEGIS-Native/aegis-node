@@ -382,7 +382,7 @@ class NodeForegroundService : Service() {
                 .setAction(STOP).putExtra("generation",policy.generation),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             val open=PendingIntent.getActivity(this,NOTICE,Intent(this,TrialActivity::class.java),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            val notice=Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_notify_sync)
+            val notice=Notification.Builder(this,CHANNEL).setSmallIcon(R.drawable.ic_shield)
                 .setContentTitle("AEGIS Node").setContentText(getString(R.string.service_notice))
                 .setContentIntent(open).setOngoing(true).addAction(Notification.Action.Builder(null,getString(R.string.service_stop),stop).build()).build()
             if (Build.VERSION.SDK_INT>=34) startForeground(NOTICE,notice,ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)

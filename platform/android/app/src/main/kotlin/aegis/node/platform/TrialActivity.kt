@@ -1,8 +1,6 @@
 package aegis.node.platform
 
 import android.Manifest
-import android.animation.ObjectAnimator
-import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.ActivityManager
 import android.app.AlertDialog
@@ -15,15 +13,12 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
-import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.TextView
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
@@ -37,15 +32,11 @@ import java.util.concurrent.Executors
 class TrialActivity : Activity() {
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val uiHandler = Handler(Looper.getMainLooper())
-    private var pulseAnimator: ObjectAnimator? = null
     private var tickerActive = false
 
     private lateinit var store: SettingsStore
     private lateinit var rootContainer: LinearLayout
-    private lateinit var topBar: LinearLayout
-    private lateinit var topStatusIcon: TextView
-    private lateinit var stepIndicator: TextView
-    private lateinit var topSettingsButton: TextView
+    private lateinit var topBar: TopBar
     private lateinit var contentHolder: FrameLayout
     private lateinit var connectView: StepConnectView
     private lateinit var settingsView: StepSettingsView
@@ -60,7 +51,6 @@ class TrialActivity : Activity() {
     private var topBarBasePaddingLeft: Int = 0
     private var topBarBasePaddingTop: Int = 0
     private var topBarBasePaddingRight: Int = 0
-    private var lastDotHex: String? = null
     private val savedScroll = mutableMapOf<AppStep, Int>()
 
     private val tickRunnable = object : Runnable {
@@ -92,66 +82,17 @@ class TrialActivity : Activity() {
 
         rootContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(color(Palette.BAR))
+            background = NightGround(resources.displayMetrics.density)
         }
 
-        topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dpInt(44)
-            setBackgroundColor(color(Palette.BAR))
-            setPadding(dpInt(12), 0, dpInt(12), 0)
-        }
-        topStatusIcon = TextView(this).apply {
-            text = "\u25CF"
-            textSize = 10f
-            gravity = Gravity.CENTER
-            setTextColor(color(Palette.LAMP_ON))
-            layoutParams = LinearLayout.LayoutParams(dpInt(14), dpInt(14)).apply {
-                marginEnd = dpInt(8)
-            }
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        val topTitle = TextView(this).apply {
-            text = "AEGIS Node"
-            textSize = 14f
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(color(Palette.BAR_TEXT))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        stepIndicator = TextView(this).apply {
-            text = "1 / 3"
-            textSize = 12f
-            setTextColor(color(Palette.BAR_SUB))
-            gravity = Gravity.CENTER
-            minimumHeight = dpInt(44)
-            setPadding(dpInt(8), 0, dpInt(8), 0)
-        }
-        topSettingsButton = TextView(this).apply {
-            text = getString(R.string.action_settings)
-            textSize = 13f
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(color(Palette.BAR_TEXT))
-            gravity = Gravity.CENTER
-            minWidth = dpInt(44)
-            minimumHeight = dpInt(44)
-            setPadding(dpInt(8), 0, dpInt(8), 0)
-            isClickable = true
-            isFocusable = true
-            visibility = View.GONE
-            setOnClickListener { openSettingsFromRunning() }
-        }
-        topBar.addView(topStatusIcon)
-        topBar.addView(topTitle)
-        topBar.addView(stepIndicator)
-        topBar.addView(topSettingsButton)
+        topBar = TopBar(this)
         topBarBasePaddingLeft = topBar.paddingLeft
         topBarBasePaddingTop = topBar.paddingTop
         topBarBasePaddingRight = topBar.paddingRight
         rootContainer.addView(topBar)
+        rootContainer.addView(hairline(this))
 
         contentHolder = FrameLayout(this).apply {
-            setBackgroundColor(color(Palette.BAR))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
@@ -173,14 +114,11 @@ class TrialActivity : Activity() {
             onRepairLedger = { confirmRepairLedger() },
             onOpenLastJob = { url -> openLastJob(url) }
         )
-        connectView.scrollView.setBackgroundColor(color(Palette.PAGE))
-        settingsView.scrollView.setBackgroundColor(color(Palette.PAGE))
-        runningView.scrollView.setBackgroundColor(color(Palette.PAGE))
         contentHolder.addView(connectView.scrollView)
         contentHolder.addView(settingsView.scrollView)
         contentHolder.addView(runningView.scrollView)
 
-        breakBetweenWords(rootContainer)
+        finishWords(rootContainer)
         setContentView(rootContainer)
 
         val restoredStep = savedInstanceState?.getString(KEY_STEP)?.let { name ->
@@ -278,10 +216,6 @@ class TrialActivity : Activity() {
         connectView.scrollView.visibility = if (currentStep == AppStep.CONNECT) View.VISIBLE else View.GONE
         settingsView.scrollView.visibility = if (currentStep == AppStep.SETTINGS) View.VISIBLE else View.GONE
         runningView.scrollView.visibility = if (currentStep == AppStep.RUNNING) View.VISIBLE else View.GONE
-        val onboarding = currentStep != AppStep.RUNNING
-        stepIndicator.visibility = if (onboarding) View.VISIBLE else View.GONE
-        stepIndicator.text = if (currentStep == AppStep.CONNECT) "1 / 3" else "2 / 3"
-        topSettingsButton.visibility = if (currentStep == AppStep.RUNNING) View.VISIBLE else View.GONE
     }
 
     private fun scrollFor(step: AppStep): ScrollView = when (step) {
@@ -396,8 +330,6 @@ class TrialActivity : Activity() {
             uiHandler.post { if (restarting && !AndroidBackground.serviceActive) startNode() }
         }
 
-        updateTopBar(snap)
-
         val pairing = readPairing()
         val unreadable = pairing == null
         val hasNode = pairing?.hasNode == true
@@ -449,13 +381,16 @@ class TrialActivity : Activity() {
         if (!HomeScreen.startMessageHolds(snap.state)) {
             runningView.dropMessage(getString(R.string.msg_started), getString(R.string.msg_new_settings))
         }
-        runningView.renderStage(
-            HomeScreen.stageOf(paired, snap.state, snap.blockedReason),
-            snap.state,
-            getString(homeStringRes(HomeScreen.stagePillKey(snap.state, snap.blockedReason)))
+        topBar.show(HomeScreen.lampOf(paired, snap.state, snap.blockedReason, isRunning))
+        runningView.renderStage(HomeScreen.stageOf(paired, snap.state, snap.blockedReason))
+        val (cpuKey, cpuNumbers) = HomeScreen.cpuWords(snap.cpuUsedUsToday)
+        runningView.renderFacts(
+            copy.monthCount,
+            getString(homeStringRes(cpuKey), *cpuNumbers.toTypedArray()),
+            sample?.let { "${it.batteryPercent}%" } ?: "\u2013",
+            copy.lastJobUrl
         )
-        val monthLine = getString(homeStringRes(copy.monthKey), copy.monthCount)
-        runningView.renderContribution(monthLine, copy.lastJobUrl)
+        runningView.renderHappened()
         val actionEnabled = when (copy.action) {
             HomeAction.START -> !isRunning && !AndroidBackground.ledgerRepairActive && !unreadable
             HomeAction.STOP -> isRunning || AndroidBackground.current(this) != null
@@ -551,38 +486,6 @@ class TrialActivity : Activity() {
         if ((isRunning || restarting) && !tickerActive) {
             tickerActive = true
             uiHandler.postDelayed(tickRunnable, 1000L)
-        }
-    }
-
-    private fun updateTopBar(snap: NodeLiveSnapshot) {
-        val dotHex = when (snap.state) {
-            NodeUiState.OFF -> Palette.LAMP_OFF
-            NodeUiState.PAUSED, NodeUiState.WAITING -> Palette.LAMP_WAIT
-            NodeUiState.BLOCKED -> Palette.LAMP_BLOCKED
-            NodeUiState.CHECKING, NodeUiState.RUNNING, NodeUiState.SUBMITTED -> Palette.LAMP_ON
-        }
-        if (lastDotHex != dotHex) {
-            lastDotHex = dotHex
-            topStatusIcon.setTextColor(color(dotHex))
-        }
-        val glyph = if (snap.state == NodeUiState.PAUSED) "\u25A0" else "\u25CF"
-        if (topStatusIcon.text?.toString() != glyph) topStatusIcon.text = glyph
-        val scale = runCatching {
-            Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1.0f)
-        }.getOrDefault(1.0f)
-        if (NodeLiveStatus.shouldPulse(snap.state, scale)) {
-            if (pulseAnimator == null) {
-                pulseAnimator = ObjectAnimator.ofFloat(topStatusIcon, "alpha", 1f, 0.35f).apply {
-                    duration = 900L
-                    repeatMode = ValueAnimator.REVERSE
-                    repeatCount = ValueAnimator.INFINITE
-                    start()
-                }
-            }
-        } else {
-            pulseAnimator?.cancel()
-            pulseAnimator = null
-            topStatusIcon.alpha = 1f
         }
     }
 
@@ -686,9 +589,6 @@ class TrialActivity : Activity() {
     override fun onPause() {
         tickerActive = false
         uiHandler.removeCallbacks(tickRunnable)
-        pulseAnimator?.cancel()
-        pulseAnimator = null
-        topStatusIcon.alpha = 1f
         rememberScroll()
         super.onPause()
     }

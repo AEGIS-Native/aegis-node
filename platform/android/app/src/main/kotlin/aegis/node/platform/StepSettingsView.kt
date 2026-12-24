@@ -1,10 +1,9 @@
 package aegis.node.platform
 
 import android.app.Activity
-import android.graphics.Typeface
+import android.view.Gravity
 import android.view.View
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -12,7 +11,7 @@ import android.widget.Switch
 import android.widget.TextView
 
 /** Step 2: Settings. Recommended values fill only fields the owner never set,
- * and the Recommended badge stands beside a value only while it is the recommended one. */
+ * and the sentence under the title says whether these are the recommended ones. */
 internal class StepSettingsView(
     private val activity: Activity,
     private val totalRamMiB: Long,
@@ -23,36 +22,15 @@ internal class StepSettingsView(
     val body: LinearLayout
     val moreLimits: FoldSection
 
-    private val batteryTitle: TextView
-    private val batteryCheck: CheckBox
-    private val batteryLabel: TextView
-    private val batteryChip: TextView
+    private val introText: TextView
+    private val batteryValue: TextView
     private val batterySeek: SeekBar
-    private val powerTitle: TextView
-    private val powerValue: TextView
-    private val powerChip: TextView
     private val chargingSwitch: Switch
-    private val powerNote: TextView
-    private val thermalTitle: TextView
-    private val thermalValue: TextView
-    private val thermalChip: TextView
-    private val thermalNote: TextView
-    private val cpuTitle: TextView
-    private val cpuCheck: CheckBox
-    private val cpuLabel: TextView
-    private val cpuChip: TextView
+    private val cpuValue: TextView
     private val cpuSeek: SeekBar
-    private val cpuNote: TextView
-    private val memoryTitle: TextView
     private val memoryLabel: TextView
-    private val memoryChip: TextView
     private val memorySeek: SeekBar
-    private val memoryNote: TextView
-    private val saverTitle: TextView
-    private val saverValue: TextView
-    private val saverChip: TextView
     private val saverSwitch: Switch
-    private val saverNote: TextView
     private val saveBtn: Button
     private val feedback: TextView
 
@@ -75,6 +53,7 @@ internal class StepSettingsView(
         scrollView = ScrollView(c).apply {
             isFillViewport = true
             clipToPadding = false
+            overScrollMode = View.OVER_SCROLL_NEVER
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.MATCH_PARENT
@@ -82,265 +61,125 @@ internal class StepSettingsView(
         }
         body = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(c.dpInt(16), c.dpInt(14), c.dpInt(16), c.dpInt(24))
+            setPadding(c.dpInt(20), c.dpInt(22), c.dpInt(20), c.dpInt(24))
         }
         body.addView(TextView(c).apply {
-            text = c.getString(R.string.action_settings)
-            textSize = 20f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(color(Palette.HEADLINE))
-            setPadding(0, 0, 0, c.dpInt(10))
+            text = c.getString(R.string.settings_headline)
+            words(25f, Palette.HEADLINE, 700)
+            letterSpacing = -0.02f
         })
+        introText = TextView(c).apply {
+            words(15f, Palette.SUB)
+            setLineSpacing(0f, 1.2f)
+            setPadding(0, c.dpInt(6), 0, c.dpInt(12))
+        }
+        body.addView(introText)
 
-        val card = makeCardBase(c)
+        // One limit: its name, its value or switch at the right, a slider under both, one quiet sentence.
+        fun row(into: LinearLayout, name: Int, right: View?, slider: SeekBar? = null, noteText: Int? = null) {
+            if (into.childCount > 0 && into !== body) into.addView(hairline(c))
+            into.addView(LinearLayout(c).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, c.dpInt(16), 0, c.dpInt(16))
+                addView(LinearLayout(c).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(TextView(c).apply {
+                        text = c.getString(name)
+                        words(16f, Palette.TEXT, 600)
+                        if (right is Switch) importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO // the switch says its name itself
+                    }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = c.dpInt(14) })
+                    if (right != null) addView(right)
+                })
+                if (slider != null) {
+                    slider.contentDescription = c.getString(name)
+                    tintSlider(slider)
+                    addView(slider, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, c.dpInt(40)).apply { topMargin = c.dpInt(4) })
+                }
+                if (noteText != null) addView(TextView(c).apply {
+                    text = c.getString(noteText)
+                    words(13.5f, Palette.NOTE)
+                    setPadding(0, c.dpInt(4), 0, 0)
+                })
+            })
+        }
+        fun value() = TextView(c).apply {
+            words(16f, Palette.LINK, 600)
+            fontFeatureSettings = "tnum"
+        }
+        fun switch(name: Int, on: Boolean) = Switch(c).apply {
+            contentDescription = c.getString(name)
+            minimumHeight = c.dpInt(48)
+            isChecked = on
+            tintSwitch(this)
+        }
 
-        batteryTitle = TextView(c).apply {
-            text = c.getString(R.string.settings_battery_title)
-            textSize = 15f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(color(Palette.LABEL))
-        }
-        batteryCheck = CheckBox(c).apply {
-            text = c.getString(R.string.limits_set_battery)
-            isChecked = batteryCap
-        }
-        batteryLabel = TextView(c).apply {
-            textSize = 13f
-            setTextColor(color(Palette.LABEL))
-        }
-        batteryChip = makeRecommendedChip(c)
-        batterySeek = SeekBar(c).apply {
-            max = 100
-            progress = batteryPercent
-            isEnabled = batteryCap
-        }
-        powerTitle = TextView(c).apply {
-            text = c.getString(R.string.settings_power_mode)
-            textSize = 15f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(color(Palette.LABEL))
-            setPadding(0, c.dpInt(12), 0, 0)
-        }
-        powerValue = TextView(c).apply {
-            textSize = 13f
-            setTextColor(color(Palette.LABEL))
-        }
-        powerChip = makeRecommendedChip(c)
-        chargingSwitch = Switch(c).apply {
-            text = c.getString(R.string.limits_charging)
-            isChecked = chargingOnly
-            setPadding(0, c.dpInt(6), 0, c.dpInt(2))
-        }
-        powerNote = TextView(c).apply {
-            text = c.getString(R.string.settings_power_note)
-            textSize = 12f
-            setTextColor(color(Palette.NOTE))
-        }
-        thermalTitle = TextView(c).apply {
-            text = c.getString(R.string.settings_thermal_guard)
-            textSize = 15f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(color(Palette.LABEL))
-            setPadding(0, c.dpInt(12), 0, 0)
-        }
-        thermalValue = TextView(c).apply {
-            text = c.getString(R.string.settings_thermal_standard)
-            textSize = 13f
-            setTextColor(color(Palette.LABEL))
-        }
-        thermalChip = makeRecommendedChip(c).apply { visibility = View.VISIBLE }
-        thermalNote = TextView(c).apply {
-            text = c.getString(R.string.settings_thermal_note)
-            textSize = 12f
-            setTextColor(color(Palette.NOTE))
-        }
-        cpuTitle = TextView(c).apply {
-            text = c.getString(R.string.settings_cpu_title)
-            textSize = 15f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(color(Palette.LABEL))
-            setPadding(0, c.dpInt(12), 0, 0)
-        }
-        cpuCheck = CheckBox(c).apply {
-            text = c.getString(R.string.limits_set_cpu)
-            isChecked = cpuCap
-        }
-        cpuLabel = TextView(c).apply {
-            textSize = 13f
-            setTextColor(color(Palette.LABEL))
-        }
-        cpuChip = makeRecommendedChip(c)
-        cpuSeek = SeekBar(c).apply {
-            max = ContinuousAllocation.MAX_SERIAL_MINUTES
-            progress = cpuMinutes
-            isEnabled = cpuCap
-        }
-        cpuNote = TextView(c).apply {
-            text = c.getString(R.string.settings_cpu_note)
-            textSize = 12f
-            setTextColor(color(Palette.NOTE))
-        }
-        card.addView(batteryTitle)
-        card.addView(batteryCheck)
-        card.addView(makeValueRow(c, batteryLabel, batteryChip))
-        card.addView(batterySeek)
-        card.addView(powerTitle)
-        card.addView(makeValueRow(c, powerValue, powerChip))
-        card.addView(chargingSwitch)
-        card.addView(powerNote)
-        card.addView(thermalTitle)
-        card.addView(makeValueRow(c, thermalValue, thermalChip))
-        card.addView(thermalNote)
-        card.addView(cpuTitle)
-        card.addView(cpuCheck)
-        card.addView(makeValueRow(c, cpuLabel, cpuChip))
-        card.addView(cpuSeek)
-        card.addView(cpuNote)
+        val rows = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+        batteryValue = value()
+        batterySeek = SeekBar(c).apply { max = SettingsScale.BATTERY_STEPS }
+        cpuValue = value()
+        cpuSeek = SeekBar(c).apply { max = SettingsScale.CPU_STEPS }
+        chargingSwitch = switch(R.string.limits_charging, chargingOnly)
+        againSwitch = switch(R.string.start_again_title, startAfterRestart)
+        row(rows, R.string.settings_battery_title, batteryValue, batterySeek, R.string.settings_battery_note)
+        row(rows, R.string.settings_cpu_title, cpuValue, cpuSeek, R.string.settings_cpu_note)
+        row(rows, R.string.limits_charging, chargingSwitch)
+        row(rows, R.string.start_again_title, againSwitch, noteText = R.string.start_again_note)
+        row(rows, R.string.settings_thermal_guard, value().apply { text = c.getString(R.string.settings_thermal_standard) }, noteText = R.string.settings_thermal_note)
 
         moreLimits = makeFold(c, c.getString(R.string.settings_more_limits), startOpen = false)
-        memoryTitle = TextView(c).apply {
-            text = c.getString(R.string.settings_memory_title)
-            textSize = 15f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(color(Palette.LABEL))
-        }
-        memoryLabel = TextView(c).apply {
-            textSize = 13f
-            setTextColor(color(Palette.LABEL))
-        }
-        memoryChip = makeRecommendedChip(c)
+        memoryLabel = TextView(c).apply { words(13.5f, Palette.SUB) }
         memorySeek = SeekBar(c).apply {
             max = maxMem.coerceAtLeast(1)
             progress = memoryMiB.coerceAtMost(maxMem.toLong()).toInt().coerceAtLeast(1)
         }
-        memoryNote = TextView(c).apply {
-            text = c.getString(R.string.settings_memory_note)
-            textSize = 12f
-            setTextColor(color(Palette.NOTE))
-        }
-        saverTitle = TextView(c).apply {
-            text = c.getString(R.string.settings_power_saver_title)
-            textSize = 15f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(color(Palette.LABEL))
-            setPadding(0, c.dpInt(12), 0, 0)
-        }
-        saverValue = TextView(c).apply {
-            textSize = 13f
-            setTextColor(color(Palette.LABEL))
-        }
-        saverChip = makeRecommendedChip(c)
-        saverSwitch = Switch(c).apply {
-            text = c.getString(R.string.limits_power_saver)
-            isChecked = allowPowerSaver
-            setPadding(0, c.dpInt(6), 0, c.dpInt(2))
-        }
-        saverNote = TextView(c).apply {
-            text = c.getString(R.string.settings_power_saver_note)
-            textSize = 12f
-            setTextColor(color(Palette.NOTE))
-        }
-        moreLimits.content.addView(memoryTitle)
-        moreLimits.content.addView(makeValueRow(c, memoryLabel, memoryChip))
-        moreLimits.content.addView(memorySeek)
-        moreLimits.content.addView(memoryNote)
-        moreLimits.content.addView(saverTitle)
-        moreLimits.content.addView(makeValueRow(c, saverValue, saverChip))
-        moreLimits.content.addView(saverSwitch)
-        moreLimits.content.addView(saverNote)
+        saverSwitch = switch(R.string.limits_power_saver, allowPowerSaver)
+        row(moreLimits.content, R.string.settings_memory_title, null, memorySeek, R.string.settings_memory_note)
+        moreLimits.content.addView(memoryLabel)
+        row(moreLimits.content, R.string.limits_power_saver, saverSwitch, noteText = R.string.settings_power_saver_note)
 
         saveBtn = Button(c).apply {
             text = c.getString(R.string.settings_save_start)
-            textSize = 16f
-            minimumHeight = c.dpInt(48)
-            setPadding(c.dpInt(12), c.dpInt(12), c.dpInt(12), c.dpInt(12))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = c.dpInt(4) }
-            stylePrimaryButton(this, Palette.PRIMARY, Palette.ON_PRIMARY, c)
+            styleMainButton(this, c)
         }
         feedback = TextView(c).apply {
-            textSize = 12f
-            setTextColor(color(Palette.SUB))
+            words(13.5f, Palette.SUB)
             setPadding(0, c.dpInt(6), 0, 0)
         }
-
-        againSwitch = Switch(c).apply {
-            text = c.getString(R.string.start_again_title)
-            textSize = 15f
-            isChecked = startAfterRestart
-            setPadding(0, c.dpInt(14), 0, c.dpInt(2))
-            setOnCheckedChangeListener { _, checked -> if (!updating) startAfterRestart = checked }
-        }
-        card.addView(againSwitch)
-        card.addView(TextView(c).apply {
-            text = c.getString(R.string.start_again_note)
-            textSize = 12f
-            setTextColor(color(Palette.NOTE))
-        })
-        body.addView(card)
+        body.addView(rows)
         body.addView(moreLimits.card)
+        body.addView(View(c), LinearLayout.LayoutParams(0, 0, 1f))
         body.addView(saveBtn)
         body.addView(feedback)
         scrollView.addView(body)
 
-        batteryCheck.setOnCheckedChangeListener { _, checked ->
-            if (updating) return@setOnCheckedChangeListener
-            batteryCap = checked
-            batterySeek.isEnabled = checked
+        fun changed() {
             renderLabels(lastSample ?: AndroidResources.read(c))
-            renderRecommended()
         }
-        cpuCheck.setOnCheckedChangeListener { _, checked ->
-            if (updating) return@setOnCheckedChangeListener
-            cpuCap = checked
-            cpuSeek.isEnabled = checked
-            renderLabels(lastSample ?: AndroidResources.read(c))
-            renderRecommended()
-        }
-        chargingSwitch.setOnCheckedChangeListener { _, checked ->
-            if (updating) return@setOnCheckedChangeListener
-            chargingOnly = checked
-            renderLabels(lastSample ?: AndroidResources.read(c))
-            renderRecommended()
-        }
-        saverSwitch.setOnCheckedChangeListener { _, checked ->
-            if (updating) return@setOnCheckedChangeListener
-            allowPowerSaver = checked
-            renderLabels(lastSample ?: AndroidResources.read(c))
-            renderRecommended()
-        }
-        batterySeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+        againSwitch.setOnCheckedChangeListener { _, checked -> if (!updating) startAfterRestart = checked }
+        chargingSwitch.setOnCheckedChangeListener { _, checked -> if (!updating) { chargingOnly = checked; changed() } }
+        saverSwitch.setOnCheckedChangeListener { _, checked -> if (!updating) { allowPowerSaver = checked; changed() } }
+        // Only a person's own move writes a value: a value between two steps stays as it was saved until it is moved.
+        fun moved(seek: SeekBar, take: (Int) -> Unit) = seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (updating) return
-                batteryPercent = progress
-                renderLabels(lastSample ?: AndroidResources.read(c))
-                renderRecommended()
+                if (updating || !fromUser) return
+                take(progress)
+                changed()
             }
             override fun onStartTrackingTouch(sb: SeekBar?) {}
             override fun onStopTrackingTouch(sb: SeekBar?) {}
         })
-        memorySeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (updating) return
-                memoryMiB = progress.toLong()
-                renderLabels(lastSample ?: AndroidResources.read(c))
-                renderRecommended()
-            }
-            override fun onStartTrackingTouch(sb: SeekBar?) {}
-            override fun onStopTrackingTouch(sb: SeekBar?) {}
-        })
-        cpuSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (updating) return
-                cpuMinutes = progress
-                renderLabels(lastSample ?: AndroidResources.read(c))
-                renderRecommended()
-            }
-            override fun onStartTrackingTouch(sb: SeekBar?) {}
-            override fun onStopTrackingTouch(sb: SeekBar?) {}
-        })
+        moved(batterySeek) { batteryCap = true; batteryPercent = SettingsScale.battery(it) }
+        moved(cpuSeek) {
+            val minutes = SettingsScale.cpuMinutes(it)
+            cpuCap = minutes != null
+            if (minutes != null) cpuMinutes = minutes
+        }
+        moved(memorySeek) { memoryMiB = it.toLong().coerceAtLeast(1L) }
         saveBtn.setOnClickListener {
             hideKeyboard(activity, scrollView, activity.currentFocus)
             val draft = currentDraft()
@@ -357,8 +196,7 @@ internal class StepSettingsView(
             onSave(draft)
         }
 
-        renderLabels(AndroidResources.read(c))
-        renderRecommended()
+        setDraft(currentDraft())
     }
 
     fun currentDraft(): SettingsDraft = SettingsDraft(
@@ -382,19 +220,14 @@ internal class StepSettingsView(
         cpuMinutes = next.cpuMinutes.coerceIn(0, ContinuousAllocation.MAX_SERIAL_MINUTES)
         allowPowerSaver = next.allowPowerSaver
         startAfterRestart = next.startAfterRestart
-        batteryCheck.isChecked = batteryCap
-        batterySeek.isEnabled = batteryCap
-        batterySeek.progress = batteryPercent
+        batterySeek.progress = SettingsScale.batteryStep(if (batteryCap) batteryPercent else 0)
         chargingSwitch.isChecked = chargingOnly
         memorySeek.progress = memoryMiB.coerceAtMost(memorySeek.max.toLong()).toInt().coerceAtLeast(1)
-        cpuCheck.isChecked = cpuCap
-        cpuSeek.isEnabled = cpuCap
-        cpuSeek.progress = cpuMinutes
+        cpuSeek.progress = SettingsScale.cpuStep(if (cpuCap) cpuMinutes else null)
         saverSwitch.isChecked = allowPowerSaver
         againSwitch.isChecked = startAfterRestart
         updating = false
         renderLabels(lastSample ?: AndroidResources.read(activity))
-        renderRecommended()
     }
 
     fun setFromRunning(fromRunning: Boolean) {
@@ -410,50 +243,21 @@ internal class StepSettingsView(
     fun updateSample(sample: AndroidResourceSample?) {
         lastSample = sample
         renderLabels(sample)
-        renderRecommended()
     }
-
-    private fun currentDraftForFlags(): SettingsDraft = currentDraft()
 
     private fun renderLabels(sample: AndroidResourceSample?) {
         val c = activity
         val unknown = c.getString(R.string.limits_unknown)
-        val curBat = sample?.batteryPercent?.let { "$it%" } ?: unknown
-        batteryLabel.setTextIfChanged(
-            if (batteryCap) {
-                c.getString(R.string.limits_battery_label, batteryPercent, curBat)
-            } else {
-                c.getString(R.string.limits_battery_label_none, curBat)
-            }
-        )
-        val draft = currentDraftForFlags()
-        powerValue.setTextIfChanged(
-            if (chargingOnly) {
-                c.getString(R.string.settings_power_charger_only)
-            } else {
-                c.getString(R.string.settings_power_allow, draft.effectiveBatteryPercent())
-            }
+        val draft = currentDraft()
+        introText.setTextIfChanged(c.getString(if (draft.isRecommended(totalRamMiB)) R.string.settings_recommended else R.string.settings_own))
+        batteryValue.setTextIfChanged(c.getString(R.string.settings_battery_from, draft.effectiveBatteryPercent()))
+        cpuValue.setTextIfChanged(
+            if (!cpuCap) c.getString(R.string.settings_cpu_no_limit)
+            else HomeScreen.cpuWords(cpuMinutes * 60_000_000L).let { (key, n) -> c.getString(homeStringRes(key), *n.toTypedArray()) }
         )
         val curAvail = sample?.availableMemoryBytes?.let { "${it / 1048576L} MiB" } ?: unknown
         memoryLabel.setTextIfChanged(
             c.getString(R.string.limits_memory_label, memoryMiB, totalRamMiB, curAvail)
         )
-        cpuLabel.setTextIfChanged(
-            if (cpuCap) c.getString(R.string.limits_cpu_label, cpuMinutes)
-            else c.getString(R.string.limits_cpu_label_none)
-        )
-        saverValue.setTextIfChanged(
-            c.getString(if (allowPowerSaver) R.string.settings_power_saver_on else R.string.settings_power_saver_off)
-        )
-    }
-
-    private fun renderRecommended() {
-        val draft = currentDraftForFlags()
-        batteryChip.setVisibilityIfChanged(if (draft.isBatteryRecommended()) View.VISIBLE else View.GONE)
-        powerChip.setVisibilityIfChanged(if (draft.isPowerRecommended()) View.VISIBLE else View.GONE)
-        thermalChip.setVisibilityIfChanged(View.VISIBLE)
-        cpuChip.setVisibilityIfChanged(if (draft.isCpuRecommended()) View.VISIBLE else View.GONE)
-        memoryChip.setVisibilityIfChanged(if (draft.isMemoryRecommended(totalRamMiB)) View.VISIBLE else View.GONE)
-        saverChip.setVisibilityIfChanged(if (draft.isPowerSaverRecommended()) View.VISIBLE else View.GONE)
     }
 }

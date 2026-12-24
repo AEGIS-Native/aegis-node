@@ -41,48 +41,50 @@ internal fun roundedDrawable(
 internal fun makeCardBase(context: Context): LinearLayout = LinearLayout(context).apply {
     orientation = LinearLayout.VERTICAL
     setPadding(context.dpInt(16), context.dpInt(14), context.dpInt(16), context.dpInt(14))
-    background = roundedDrawable(Palette.CARD, 14, Palette.CARD_LINE, context = context)
+    background = roundedDrawable(Palette.CARD, 4, Palette.CARD_LINE, context = context)
     layoutParams = LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.MATCH_PARENT,
         LinearLayout.LayoutParams.WRAP_CONTENT
     ).apply { bottomMargin = context.dpInt(14) }
 }
 
-internal fun makeSectionTitle(context: Context, title: String): TextView = TextView(context).apply {
-    text = title
-    textSize = 15f
-    setTypeface(null, Typeface.BOLD)
-    setTextColor(color(Palette.LABEL))
-    setPadding(0, 0, 0, context.dpInt(8))
-}
-
-internal fun makeRecommendedChip(context: Context): TextView = TextView(context).apply {
-    text = context.getString(R.string.recommended_badge)
-    textSize = 11f
-    setTypeface(null, Typeface.BOLD)
-    setTextColor(color(Palette.ACCENT))
-    background = roundedDrawable(Palette.ACCENT_SOFT, 99, context = context)
-    setPadding(context.dpInt(8), context.dpInt(2), context.dpInt(8), context.dpInt(2))
-    gravity = Gravity.CENTER
-    layoutParams = LinearLayout.LayoutParams(
-        LinearLayout.LayoutParams.WRAP_CONTENT,
-        LinearLayout.LayoutParams.WRAP_CONTENT
-    ).apply { marginStart = context.dpInt(8) }
-    visibility = View.GONE
-}
-
-internal fun stylePrimaryButton(button: Button, fillHex: String, textHex: String, context: Context, strokeHex: String? = null) {
+/** The one button of a screen: white with a blue light under it; the quiet one, for Stop, is the night with a bright edge. */
+internal fun styleMainButton(button: Button, context: Context, quiet: Boolean = false) {
     button.isAllCaps = false
-    button.setTypeface(null, Typeface.BOLD)
-    button.setTextColor(color(textHex))
-    button.background = roundedDrawable(fillHex, 12, strokeHex, context = context)
     button.stateListAnimator = null
+    button.words(17f, if (quiet) Palette.STOP_TEXT else Palette.ON_PRIMARY, 700)
+    button.minimumHeight = context.dpInt(56)
+    button.background = if (quiet) roundedDrawable(Palette.STOP, 4, Palette.STOP_LINE, context = context)
+        else GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(color(Palette.PRIMARY), color(Palette.PRIMARY_LOW)))
+            .apply { cornerRadius = context.dpInt(4).toFloat() }
+    button.elevation = if (quiet) 0f else context.dpInt(10).toFloat()
+    button.outlineSpotShadowColor = color(Palette.CONTROL)
+    button.outlineAmbientShadowColor = color(Palette.CONTROL)
+}
+
+/** A button that can not be pressed now is seen as one. */
+internal fun View.setPressable(on: Boolean) {
+    isEnabled = on
+    alpha = if (on) 1f else 0.45f
+}
+
+internal fun tintSwitch(s: android.widget.Switch) {
+    val on = intArrayOf(android.R.attr.state_checked)
+    s.thumbTintList = android.content.res.ColorStateList(arrayOf(on, intArrayOf()), intArrayOf(color(Palette.TEXT), color(Palette.NOTE)))
+    s.trackTintList = android.content.res.ColorStateList(arrayOf(on, intArrayOf()), intArrayOf(color(Palette.CONTROL), color(Palette.NOTE)))
+}
+
+internal fun tintSlider(s: android.widget.SeekBar) {
+    val c = android.content.res.ColorStateList.valueOf(color(Palette.CONTROL))
+    s.progressTintList = c
+    s.thumbTintList = c
+    s.progressBackgroundTintList = android.content.res.ColorStateList.valueOf(color(Palette.NOTE))
 }
 
 internal fun styleSecondaryButton(button: Button, context: Context) {
     button.isAllCaps = false
-    button.setTextColor(color(Palette.TEXT))
-    button.background = roundedDrawable(Palette.CARD, 12, Palette.CARD_LINE, context = context)
+    button.words(15f, Palette.TEXT, 600)
+    button.background = roundedDrawable(Palette.CARD, 4, Palette.CARD_LINE, context = context)
     button.stateListAnimator = null
 }
 
@@ -130,9 +132,7 @@ internal fun makeFold(
     val card = makeCardBase(context)
     val titleView = TextView(context).apply {
         text = title
-        textSize = 17f
-        setTypeface(null, Typeface.BOLD)
-        setTextColor(color(Palette.TEXT))
+        words(16f, Palette.TEXT, 600)
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
     val arrow = TextView(context).apply {
@@ -174,15 +174,6 @@ internal fun makeFold(
     return fold
 }
 
-/** A horizontal row: value text grows/shrinks, the Recommended chip sits beside it. */
-internal fun makeValueRow(context: Context, valueView: TextView, chip: TextView): LinearLayout =
-    LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        addView(valueView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        addView(chip)
-    }
-
 /** The owner's words for a closed pairing code. */
 internal fun pairingError(c: android.content.Context, code: String): String = c.getString(when (DevicePairing.errorKey(code)) {
     "pair_error_device_code_invalid" -> R.string.pair_error_device_code_invalid
@@ -204,11 +195,14 @@ internal fun pairingError(c: android.content.Context, code: String): String = c.
     else -> R.string.pair_error_failed
 })
 
-/** Korean lines break between words, not inside them (Android 13 and later can do it). */
-internal fun breakBetweenWords(v: android.view.View) {
-    if (android.os.Build.VERSION.SDK_INT < 33) return
-    if (v is android.widget.TextView && v !is android.widget.EditText) {
+/** Once over a finished screen: our type where a view still has the phone's, and Korean lines that break between
+ * words, not inside them (Android 13 and later can do it). */
+internal fun finishWords(v: android.view.View) {
+    if (v is TextView && v.typeface != Typeface.MONOSPACE && !Type.isOurs(v.typeface)) {
+        v.typeface = Type.of(v.context, if (v.typeface?.isBold == true) 700 else 400)
+    }
+    if (android.os.Build.VERSION.SDK_INT >= 33 && v is TextView && v !is android.widget.EditText) {
         v.lineBreakWordStyle = android.graphics.text.LineBreakConfig.LINE_BREAK_WORD_STYLE_PHRASE
     }
-    if (v is android.view.ViewGroup) for (i in 0 until v.childCount) breakBetweenWords(v.getChildAt(i))
+    if (v is android.view.ViewGroup) for (i in 0 until v.childCount) finishWords(v.getChildAt(i))
 }

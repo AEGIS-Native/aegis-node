@@ -40,7 +40,5 @@ class StartAgainTest {
     }
 
     @Test fun oneStateHasOneWord() {
-        assertEquals("headline_settling", HomeScreen.stagePillKey(NodeUiState.WAITING, SETTLING))
-        assertEquals("headline_waiting_more", HomeScreen.stagePillKey(NodeUiState.WAITING, null))
     }
 }

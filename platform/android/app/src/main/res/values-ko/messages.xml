@@ -5,7 +5,7 @@
     <string name="msg_allow_notifications">알림을 허용해 주세요. 일하는 중인지 보여 주고, 거기서 바로 멈출 수 있어요.</string>
     <string name="msg_started">시작했어요.</string>
     <string name="msg_start_refused">Android가 시작을 허용하지 않았어요. 폰의 앱 설정을 확인해 주세요.</string>
-    <string name="msg_stopped">멈췄어요. 새 작업을 받지 않아요.</string>
+    <string name="msg_stopped">멈췄어요. 새 임무를 받지 않습니다.</string>
     <string name="msg_stop_not_saved">멈춤을 저장하지 못했어요. 멈춤을 다시 눌러 주세요.</string>
     <string name="msg_new_settings">지금부터 새 설정으로 일해요.</string>
     <string name="msg_settings_restart">새 설정으로 다시 시작하고 있어요.</string>
@@ -36,7 +36,7 @@
     <string name="pair_error_failed">연결을 마치지 못했어요. 다시 해 주세요.</string>
     <string name="msg_connect_failed">폰을 연결하지 못했어요. AEGIS Hub에서 다시 해 주세요. (코드 %1$d)</string>
     <string name="app_words_name">AEGIS 노드</string>
-    <string name="start_again_title">폰을 다시 켜면 이어서 하기</string>
+    <string name="start_again_title">폰을 켜면 이어서 하기</string>
     <string name="start_again_note">폰을 껐다 켜거나 앱이 업데이트되면 스스로 이어서 해요. 멈춤을 눌렀다면 계속 멈춰 있어요.</string>
     <string name="start_again_one_tap_restarted">폰이 다시 켜졌어요. 여기를 누른 뒤 시작을 눌러 주세요.</string>
     <string name="start_again_one_tap_updated">앱이 업데이트됐어요. 여기를 누른 뒤 시작을 눌러 주세요.</string>

@@ -74,6 +74,22 @@ internal data class SettingsDraft(
         memoryMiB == recommendedMemoryMiB(totalRamMiB)
 
     fun isPowerSaverRecommended(): Boolean = !allowPowerSaver
+
+    fun isRecommended(totalRamMiB: Long): Boolean = isBatteryRecommended() && isPowerRecommended() &&
+        isCpuRecommended() && isMemoryRecommended(totalRamMiB) && isPowerSaverRecommended()
+}
+
+/** The sliders' steps: battery from 20 to 90 percent by five, CPU from one hour to no limit by the hour. */
+internal object SettingsScale {
+    const val BATTERY_STEPS = 14
+    const val CPU_STEPS = 23
+
+    fun battery(step: Int): Int = 20 + step.coerceIn(0, BATTERY_STEPS) * 5
+    fun batteryStep(percent: Int): Int = ((percent - 20) / 5).coerceIn(0, BATTERY_STEPS)
+
+    /** Null at the right end: no limit of the owner's. */
+    fun cpuMinutes(step: Int): Int? = if (step >= CPU_STEPS) null else (step.coerceAtLeast(0) + 1) * 60
+    fun cpuStep(minutes: Int?): Int = if (minutes == null) CPU_STEPS else (minutes / 60 - 1).coerceIn(0, CPU_STEPS - 1)
 }
 
 /** Recommended values fill only fields the owner never set; saved owner choices stay. */

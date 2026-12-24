@@ -8,6 +8,10 @@ internal enum class HomeAction { CONNECT, START, STOP }
 
 internal enum class BlockedKind { BATTERY, CHARGER, HEAT, POWER_SAVER, MEMORY, NETWORK, PERMISSION, AGAIN, UNKNOWN }
 
+/** One place says what goes on by itself: the words, the lamp and the headline all ask here. */
+internal fun goesOnByItself(kind: BlockedKind, serviceActive: Boolean): Boolean =
+    serviceActive && kind != BlockedKind.PERMISSION && kind != BlockedKind.UNKNOWN
+
 internal data class HomeScreenInput(
     val connected: Boolean,
     val state: NodeUiState,
@@ -28,7 +32,6 @@ internal data class HomeScreenCopy(
     val headlineKey: String,
     val sentenceKey: String?,
     val sentenceText: String?,
-    val monthKey: String,
     val monthCount: Long,
     val lastJobUrl: String?,
     val action: HomeAction,
@@ -48,17 +51,6 @@ internal object HomeScreen {
     fun whenKey(requireCharging: Boolean): String =
         if (requireCharging) "when_charger_only" else "when_any_charger"
 
-    /** Short label under the AEGIS shield for the current engine state. */
-    fun stagePillKey(state: NodeUiState, reason: String? = null): String = if (state == NodeUiState.WAITING && reason == SETTLING) "headline_settling" else when (state) {
-        NodeUiState.OFF -> "stage_pill_off"
-        NodeUiState.WAITING -> "headline_waiting_more"
-        NodeUiState.CHECKING -> "headline_checking"
-        NodeUiState.RUNNING -> "headline_working"
-        NodeUiState.SUBMITTED -> "headline_submitted"
-        NodeUiState.PAUSED -> "headline_stopped"
-        NodeUiState.BLOCKED -> "headline_blocked"
-    }
-
     /** The shield's motion for what the engine does (dec:50789). A person who has not connected yet sees it alive, as in the drawing. */
     fun stageOf(connected: Boolean, state: NodeUiState, reason: String?): StageMode = if (!connected) StageMode.SEARCH else when (state) {
         NodeUiState.OFF, NodeUiState.PAUSED -> StageMode.REST
@@ -67,6 +59,28 @@ internal object HomeScreen {
         NodeUiState.RUNNING -> StageMode.WORK
         NodeUiState.SUBMITTED -> StageMode.DONE
         NodeUiState.BLOCKED -> StageMode.STOPPED
+    }
+
+    /** Green: the phone belongs to a Hub account and nothing is asked of its owner, also while it rests. */
+    fun lampOf(connected: Boolean, state: NodeUiState, reason: String?, serviceActive: Boolean): Lamp {
+        if (!connected) return Lamp.BEFORE
+        if (state != NodeUiState.BLOCKED) return Lamp.ON
+        val kind = blockedKind(reason)
+        return when {
+            !goesOnByItself(kind, serviceActive) -> Lamp.CHECK
+            kind == BlockedKind.NETWORK -> Lamp.LOST
+            else -> Lamp.ON
+        }
+    }
+
+    /** The CPU of today in the largest unit that still says something: key and its numbers. */
+    fun cpuWords(usedUs: Long): Pair<String, List<Int>> {
+        val seconds = (usedUs.coerceAtLeast(0L) / 1_000_000L).toInt()
+        return when {
+            seconds < 60 -> "fact_seconds" to listOf(seconds)
+            seconds < 3600 -> "fact_minutes" to listOf(seconds / 60)
+            else -> "fact_hours" to listOf(seconds / 3600, seconds % 3600 / 60)
+        }
     }
 
     fun actionKey(action: HomeAction): String = when (action) {
@@ -135,7 +149,6 @@ internal object HomeScreen {
         val lastId = input.lastJobId?.trim()?.takeIf { it.isNotEmpty() }
         val lastUrl = lastId?.let { input.hubOrigin.trimEnd('/') + "/missions/" + it }
         val month = input.monthJobs.coerceAtLeast(0L)
-        val monthKey = if (month == 1L) "month_jobs_one" else "month_jobs_other"
         val kind = if (input.state == NodeUiState.BLOCKED && input.connected) {
             blockedKind(input.blockedReason)
         } else null
@@ -145,7 +158,7 @@ internal object HomeScreen {
             input.state == NodeUiState.PAUSED ->
                 Triple("headline_stopped", "sentence_stopped", null)
             input.state == NodeUiState.BLOCKED ->
-                Triple("headline_blocked", blockedSentenceKey(kind ?: BlockedKind.UNKNOWN, input.serviceActive), null)
+                Triple(if (goesOnByItself(kind ?: BlockedKind.UNKNOWN, input.serviceActive)) "headline_blocked" else "headline_look", blockedSentenceKey(kind ?: BlockedKind.UNKNOWN, input.serviceActive), null)
             input.state == NodeUiState.RUNNING ->
                 Triple("headline_working", null, input.activeJobTitle?.trim()?.takeIf { it.isNotEmpty() })
             input.state == NodeUiState.SUBMITTED ->
@@ -172,7 +185,6 @@ internal object HomeScreen {
             headlineKey = decision.first,
             sentenceKey = decision.second,
             sentenceText = decision.third,
-            monthKey = monthKey,
             monthCount = month,
             lastJobUrl = lastUrl,
             action = action,
@@ -199,13 +211,16 @@ internal fun homeStringRes(key: String): Int = when (key) {
     "headline_settling" -> R.string.headline_settling
     "sentence_settling" -> R.string.sentence_settling
     "sentence_checking" -> R.string.sentence_checking
-    "stage_pill_off" -> R.string.stage_pill_off
     "headline_working" -> R.string.headline_working
     "headline_submitted" -> R.string.headline_submitted
     "sentence_submitted" -> R.string.sentence_submitted
     "headline_stopped" -> R.string.headline_stopped
     "sentence_stopped" -> R.string.sentence_stopped
     "headline_blocked" -> R.string.headline_blocked
+    "headline_look" -> R.string.headline_look
+    "fact_seconds" -> R.string.fact_seconds
+    "fact_minutes" -> R.string.fact_minutes
+    "fact_hours" -> R.string.fact_hours
     "blocked_battery" -> R.string.blocked_battery
     "blocked_charger" -> R.string.blocked_charger
     "blocked_heat" -> R.string.blocked_heat
@@ -216,8 +231,6 @@ internal fun homeStringRes(key: String): Int = when (key) {
     "blocked_again" -> R.string.blocked_again
     "blocked_start_again" -> R.string.blocked_start_again
     "blocked_unknown" -> R.string.blocked_unknown
-    "month_jobs_one" -> R.string.month_jobs_one
-    "month_jobs_other" -> R.string.month_jobs_other
     "link_last_job" -> R.string.link_last_job
     "when_any_charger" -> R.string.when_any_charger
     "when_charger_only" -> R.string.when_charger_only

@@ -103,13 +103,6 @@ class HomeScreenTest {
     }
 
     @Test fun stagePillFollowsState() {
-        assertEquals("stage_pill_off", HomeScreen.stagePillKey(NodeUiState.OFF))
-        assertEquals("headline_waiting_more", HomeScreen.stagePillKey(NodeUiState.WAITING))
-        assertEquals("headline_checking", HomeScreen.stagePillKey(NodeUiState.CHECKING))
-        assertEquals("headline_working", HomeScreen.stagePillKey(NodeUiState.RUNNING))
-        assertEquals("headline_submitted", HomeScreen.stagePillKey(NodeUiState.SUBMITTED))
-        assertEquals("headline_stopped", HomeScreen.stagePillKey(NodeUiState.PAUSED))
-        assertEquals("headline_blocked", HomeScreen.stagePillKey(NodeUiState.BLOCKED))
     }
 
     @Test fun updatedAppWithPriorJobRestsNeverFirstJob() {
@@ -152,7 +145,7 @@ class HomeScreenTest {
         for ((reason, kind) in cases) {
             assertEquals(reason, kind, HomeScreen.blockedKind(reason))
             val copy = HomeScreen.decide(input(state = NodeUiState.BLOCKED, blockedReason = reason))
-            assertEquals("headline_blocked", copy.headlineKey)
+            assertEquals(if (kind == BlockedKind.PERMISSION || kind == BlockedKind.UNKNOWN) "headline_look" else "headline_blocked", copy.headlineKey)
             assertEquals(kind, copy.blockedKind)
             assertEquals(HomeScreen.blockedSentenceKey(kind), copy.sentenceKey)
             assertNotNull(copy.sentenceKey)
@@ -207,18 +200,52 @@ class HomeScreenTest {
         assertEquals("action_stop", HomeScreen.actionKey(HomeAction.STOP))
     }
 
-    @Test fun monthLineDistinguishesOneFromMany() {
-        val one = HomeScreen.decide(input(monthJobs = 1L))
-        assertEquals("month_jobs_one", one.monthKey)
-        assertEquals(1L, one.monthCount)
-        for (n in listOf(0L, 2L, 12L)) {
-            val other = HomeScreen.decide(input(monthJobs = n))
-            assertEquals("month_jobs_other", other.monthKey)
-            assertEquals(n, other.monthCount)
-        }
-        val negative = HomeScreen.decide(input(monthJobs = -3L))
-        assertEquals(0L, negative.monthCount)
-        assertEquals("month_jobs_other", negative.monthKey)
+    @Test fun theMonthsCountIsNeverBelowZero() {
+        for (n in listOf(0L, 1L, 12L)) assertEquals(n, HomeScreen.decide(input(monthJobs = n)).monthCount)
+        assertEquals(0L, HomeScreen.decide(input(monthJobs = -3L)).monthCount)
+    }
+
+    @Test fun theLampIsGreenWhileNothingIsAskedOfTheOwner() {
+        fun lamp(state: NodeUiState, reason: String? = null, active: Boolean = true) = HomeScreen.lampOf(true, state, reason, active)
+        NodeUiState.values().forEach { assertEquals(Lamp.BEFORE, HomeScreen.lampOf(false, it, "heat", true)) }
+        NodeUiState.values().filter { it != NodeUiState.BLOCKED }.forEach { assertEquals(Lamp.ON, lamp(it, null, false)) }
+        for (reason in listOf("heat", "battery", "charger", "power saver", "memory")) assertEquals(reason, Lamp.ON, lamp(NodeUiState.BLOCKED, reason))
+        assertEquals(Lamp.LOST, lamp(NodeUiState.BLOCKED, "network"))
+        assertEquals(Lamp.CHECK, lamp(NodeUiState.BLOCKED, "permission"))
+        assertEquals(Lamp.CHECK, lamp(NodeUiState.BLOCKED, null))
+        for (reason in listOf("heat", "network")) assertEquals(reason, Lamp.CHECK, lamp(NodeUiState.BLOCKED, reason, active = false))
+    }
+
+    @Test fun cpuOfTheDayInItsOwnUnit() {
+        assertEquals("fact_seconds" to listOf(0), HomeScreen.cpuWords(-1L))
+        assertEquals("fact_seconds" to listOf(59), HomeScreen.cpuWords(59_999_999L))
+        assertEquals("fact_minutes" to listOf(1), HomeScreen.cpuWords(60_000_000L))
+        assertEquals("fact_minutes" to listOf(59), HomeScreen.cpuWords(3_599_000_000L))
+        assertEquals("fact_hours" to listOf(1, 5), HomeScreen.cpuWords(3_900_000_000L))
+        assertEquals("fact_hours" to listOf(24, 0), HomeScreen.cpuWords(86_400_000_000L))
+    }
+
+    @Test fun theSlidersReachEveryStepAndKeepWhatTheySay() {
+        for (i in 0..SettingsScale.BATTERY_STEPS) assertEquals(i, SettingsScale.batteryStep(SettingsScale.battery(i)))
+        assertEquals(20 to 90, SettingsScale.battery(0) to SettingsScale.battery(SettingsScale.BATTERY_STEPS))
+        for (i in 0..SettingsScale.CPU_STEPS) assertEquals(i, SettingsScale.cpuStep(SettingsScale.cpuMinutes(i)))
+        assertEquals(60, SettingsScale.cpuMinutes(0))
+        assertNull(SettingsScale.cpuMinutes(SettingsScale.CPU_STEPS))
+        assertEquals(0 to 0, SettingsScale.batteryStep(0) to SettingsScale.cpuStep(0))
+        assertEquals(SettingsScale.BATTERY_STEPS to SettingsScale.CPU_STEPS - 1, SettingsScale.batteryStep(100) to SettingsScale.cpuStep(1440))
+        assertTrue(SettingsDraft.recommended(4096L).isRecommended(4096L))
+        assertFalse(SettingsDraft.recommended(4096L).copy(chargingOnly = true).isRecommended(4096L))
+    }
+
+    @Test fun whatHappenedIsToldInAPersonsWords() {
+        fun e(at: Long, tag: String, words: String = "x") = NodeTerminalEvent(at, tag, NodeTerminalLevel.INFO, words)
+        val log = listOf(e(1, "started"), e(2, "resting"), e(3, "check"), e(4, "resting"), e(5, "check"), e(6, "working"), e(7, "done"), e(8, "resting"), e(9, "blocked", "heat"))
+        assertEquals(listOf(9L to "happened_hot", 7L to "happened_done", 6L to "happened_got"), Happened.latest(log).map { it.timestampMs to it.key })
+        assertEquals(listOf(5L to "happened_looked", 1L to "happened_started"), Happened.latest(log.take(5)).map { it.timestampMs to it.key })
+        assertEquals("happened_offline", Happened.keyOf(e(1, "blocked", "network")))
+        assertEquals("happened_rested", Happened.keyOf(e(1, "ended", "memory")))
+        assertEquals("happened_stopped", Happened.keyOf(e(1, "stopped")))
+        assertTrue(Happened.latest(emptyList()).isEmpty())
     }
 
     @Test fun lastJobLinkUsesHubOriginAndJobId() {

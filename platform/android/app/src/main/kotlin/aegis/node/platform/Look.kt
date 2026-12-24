@@ -1,0 +1,135 @@
+package aegis.node.platform
+
+import android.content.Context
+import android.graphics.BlendMode
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.graphics.fonts.Font
+import android.graphics.fonts.FontFamily
+import android.graphics.fonts.FontStyle
+import android.view.Gravity
+import android.view.View
+import android.widget.LinearLayout
+import android.widget.TextView
+
+/** Inter for Latin letters and numbers, the phone's own type for everything else (license: app/INTER_FONT_LICENSE.txt). */
+internal object Type {
+    private val made = mutableMapOf<Int, Typeface>()
+
+    fun of(context: Context, weight: Int): Typeface = made.getOrPut(weight) {
+        val file = when (weight) { 700 -> R.font.inter_700; 600 -> R.font.inter_600; else -> R.font.inter_400 }
+        Typeface.CustomFallbackBuilder(FontFamily.Builder(Font.Builder(context.resources, file).build()).build())
+            .setStyle(FontStyle(weight, FontStyle.FONT_SLANT_UPRIGHT))
+            .setSystemFallback("sans-serif")
+            .build()
+    }
+
+    fun isOurs(face: Typeface?): Boolean = face in made.values
+}
+
+/** Size, weight and color of words in one line. */
+internal fun TextView.words(size: Float, colorHex: String, weight: Int = 400) {
+    textSize = size
+    typeface = Type.of(context, weight)
+    setTextColor(color(colorHex))
+}
+
+internal enum class Lamp { ON, BEFORE, LOST, CHECK }
+
+/** The lamp in the bar: a dot with its light around it. */
+internal class LampDot(context: Context) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val light = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var shines = true
+
+    init {
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO // its word stands beside it
+        show(Palette.LAMP_OFF, false)
+    }
+
+    fun show(hex: String, shine: Boolean) {
+        shines = shine
+        paint.color = color(hex)
+        val c = context.dpInt(SIDE) / 2f
+        val bare = paint.color and 0xFFFFFF
+        light.shader = RadialGradient(c, c, c, intArrayOf(bare or (150 shl 24), bare or (60 shl 24), bare), floatArrayOf(0.3f, 0.55f, 1f), Shader.TileMode.CLAMP)
+        invalidate()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) = setMeasuredDimension(context.dpInt(SIDE), context.dpInt(SIDE))
+
+    override fun onDraw(canvas: Canvas) {
+        val c = width / 2f
+        if (shines) canvas.drawCircle(c, c, c, light)
+        canvas.drawCircle(c, c, 4.5f * resources.displayMetrics.density, paint)
+    }
+
+    private companion object { const val SIDE = 28 }
+}
+
+/** The real emblem, small, beside the name. */
+internal class EmblemMark(context: Context) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { blendMode = BlendMode.LIGHTEN }
+    private val box = RectF()
+
+    init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
+
+    override fun onDraw(canvas: Canvas) {
+        box.set(0f, 0f, width.toFloat(), height.toFloat())
+        canvas.drawBitmap(AegisShieldStageView.softEmblem(context), null, box, paint)
+    }
+}
+
+/** The same on every page: our emblem, the name, the lamp and its word. */
+internal class TopBar(context: Context) : LinearLayout(context) {
+    private val dot = LampDot(context)
+    private val word = TextView(context).apply { words(13f, Palette.BAR_SUB) }
+    private var last: Lamp? = null
+
+    init {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = context.dpInt(68)
+        setPadding(context.dpInt(20), context.dpInt(6), context.dpInt(20), context.dpInt(6))
+        addView(EmblemMark(context), LayoutParams(context.dpInt(34), context.dpInt(34)).apply { marginEnd = context.dpInt(10) })
+        addView(TextView(context).apply {
+            text = "AEGIS NODE"
+            words(15f, Palette.BAR_TEXT, 600)
+            letterSpacing = 0.16f
+        }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        addView(dot)
+        addView(word)
+    }
+
+    fun show(lamp: Lamp) {
+        if (lamp == last) return
+        last = lamp
+        dot.show(when (lamp) { Lamp.ON -> Palette.LAMP_ON; Lamp.CHECK -> Palette.LAMP_CHECK; else -> Palette.LAMP_OFF }, lamp == Lamp.ON || lamp == Lamp.CHECK)
+        word.text = context.getString(when (lamp) {
+            Lamp.ON -> R.string.lamp_on
+            Lamp.BEFORE -> R.string.lamp_before
+            Lamp.LOST -> R.string.lamp_lost
+            Lamp.CHECK -> R.string.lamp_check
+        })
+    }
+}
+
+/** Three steps, and where the person stands. */
+internal fun stepDots(context: Context, at: Int): LinearLayout = LinearLayout(context).apply {
+    gravity = Gravity.CENTER
+    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+    contentDescription = context.getString(R.string.step_of_three, at + 1)
+    repeat(3) { i ->
+        addView(View(context).apply { setBackgroundColor(color(if (i == at) Palette.LINK else Palette.CARD_LINE)) },
+            LinearLayout.LayoutParams(context.dpInt(26), context.dpInt(3)).apply { if (i > 0) marginStart = context.dpInt(6) })
+    }
+}
+
+internal fun hairline(context: Context): View = View(context).apply {
+    setBackgroundColor(color(Palette.HAIRLINE))
+    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, context.dpInt(1).coerceAtLeast(1))
+}

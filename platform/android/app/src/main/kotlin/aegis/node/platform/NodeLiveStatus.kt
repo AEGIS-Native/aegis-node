@@ -65,9 +65,6 @@ internal object NodeLiveStatus {
         return "Next wake: about $mins min, decided by Android"
     }
 
-    fun shouldPulse(state: NodeUiState, animatorDurationScale: Float): Boolean =
-        animatorDurationScale > 0f && (state == NodeUiState.CHECKING || state == NodeUiState.RUNNING)
-
     fun badgeText(state: NodeUiState, blockedReason: String?): String =
         if (state == NodeUiState.BLOCKED && !blockedReason.isNullOrBlank()) {
             "Blocked: $blockedReason"

@@ -271,7 +271,7 @@ internal class AegisShieldStageView(context: Context) : View(context) {
 
         /** The emblem with its edge faded to nothing. The drawing's own fade still holds two thirds at the edge of the
          * picture, where the emblem's ground is not quite black, and a square shows on a good screen. */
-        private fun softEmblem(context: Context): Bitmap = soft ?: run {
+        fun softEmblem(context: Context): Bitmap = soft ?: run {
             val options = BitmapFactory.Options().apply { inScaled = false }
             val source = BitmapFactory.decodeResource(context.resources, R.drawable.emblem, options)
             val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)

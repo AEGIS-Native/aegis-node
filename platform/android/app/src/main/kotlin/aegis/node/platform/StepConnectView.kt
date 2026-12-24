@@ -66,7 +66,7 @@ internal class StepConnectView(
         }
         body = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(c.dpInt(16), c.dpInt(14), c.dpInt(16), c.dpInt(24))
+            setPadding(c.dpInt(20), c.dpInt(8), c.dpInt(20), c.dpInt(24))
         }
 
         crestView = AegisShieldStageView(c).apply {
@@ -77,21 +77,27 @@ internal class StepConnectView(
         }
         headlineText = TextView(c).apply {
             text = c.getString(R.string.step1_headline)
-            textSize = 20f
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(color(Palette.HEADLINE))
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, c.dpInt(8), 0, c.dpInt(6))
+            words(25f, Palette.HEADLINE, 700)
+            letterSpacing = -0.02f
+            gravity = Gravity.CENTER
+            setPadding(0, c.dpInt(16), 0, c.dpInt(6))
         }
         subcopyText = TextView(c).apply {
             text = c.getString(R.string.step1_subcopy)
-            textSize = 14f
-            setTextColor(color(Palette.SUB))
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, 0, 0, c.dpInt(14))
+            words(15f, Palette.SUB)
+            setLineSpacing(0f, 1.2f)
+            gravity = Gravity.CENTER
+            maxWidth = c.dpInt(300)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { gravity = Gravity.CENTER_HORIZONTAL }
         }
 
-        val primaryCard = makeCardBase(c)
+        // What a person does here stands at the foot of the page, as in the drawing.
+        val primaryCard = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = c.dpInt(16) }
+        }
         val host = runCatching { Uri.parse(ConnectCodeParser.HUB_ORIGIN).host }.getOrNull()
             ?: ConnectCodeParser.HUB_ORIGIN
         hubTargetText = TextView(c).apply {
@@ -112,25 +118,24 @@ internal class StepConnectView(
         }
         connectBtn = Button(c).apply {
             text = c.getString(R.string.action_connect_full)
-            textSize = 16f
-            minimumHeight = c.dpInt(48)
             setPadding(c.dpInt(12), c.dpInt(12), c.dpInt(12), c.dpInt(12))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
-            stylePrimaryButton(this, Palette.PRIMARY, Palette.ON_PRIMARY, c)
+            styleMainButton(this, c)
         }
         consentNote = TextView(c).apply {
             text = c.getString(R.string.step1_consent_note)
-            textSize = 12f
-            setTextColor(color(Palette.NOTE))
-            setPadding(0, c.dpInt(8), 0, 0)
+            words(13.5f, Palette.NOTE)
+            gravity = Gravity.CENTER
+            setPadding(0, c.dpInt(12), 0, 0)
         }
         pairedStatusText = TextView(c).apply {
             textSize = 14f
             setTypeface(null, android.graphics.Typeface.BOLD)
             setTextColor(color(Palette.TEXT))
+            gravity = Gravity.CENTER
             setPadding(0, c.dpInt(12), 0, c.dpInt(4))
         }
         connectedBadge = TextView(c).apply {
@@ -143,28 +148,29 @@ internal class StepConnectView(
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = c.dpInt(8) }
+            ).apply { bottomMargin = c.dpInt(8); gravity = Gravity.CENTER_HORIZONTAL }
             visibility = View.GONE
         }
         continueBtn = Button(c).apply {
             text = c.getString(R.string.step1_continue)
-            textSize = 16f
-            minimumHeight = c.dpInt(48)
             setPadding(c.dpInt(12), c.dpInt(12), c.dpInt(12), c.dpInt(12))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = c.dpInt(8) }
-            stylePrimaryButton(this, Palette.PRIMARY, Palette.ON_PRIMARY, c)
+            styleMainButton(this, c)
             visibility = View.GONE
             setOnClickListener { onContinueToSettings() }
         }
         enrollFeedback = TextView(c).apply {
-            textSize = 12f
-            setTextColor(color(Palette.SUB))
+            words(13.5f, Palette.SUB)
+            gravity = Gravity.CENTER
             setPadding(0, c.dpInt(6), 0, 0)
         }
-        primaryCard.addView(hubTargetText)
+        primaryCard.addView(stepDots(c, 0), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            .apply { bottomMargin = c.dpInt(12) })
+        // The Hub everybody uses needs no name here; a test Hub does.
+        if (BuildConfig.HUB_LABEL != "Hub") primaryCard.addView(hubTargetText)
         primaryCard.addView(connectBtn)
         primaryCard.addView(consentNote)
         primaryCard.addView(pairedStatusText)
@@ -178,7 +184,7 @@ internal class StepConnectView(
             setTextColor(color(Palette.LINK))
             paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
             minimumHeight = c.dpInt(44)
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.CENTER
             isClickable = true
             isFocusable = true
             setPadding(0, c.dpInt(4), 0, c.dpInt(4))
@@ -195,6 +201,9 @@ internal class StepConnectView(
             hint = hintText
             imeOptions = EditorInfo.IME_ACTION_DONE
             isSingleLine = true
+            words(15f, Palette.TEXT)
+            setHintTextColor(color(Palette.NOTE))
+            backgroundTintList = android.content.res.ColorStateList.valueOf(color(Palette.NOTE))
             inputType = if (secret) {
                 InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             } else {
@@ -253,6 +262,7 @@ internal class StepConnectView(
         body.addView(crestView)
         body.addView(headlineText)
         body.addView(subcopyText)
+        body.addView(View(c), LinearLayout.LayoutParams(0, 0, 1f))
         body.addView(primaryCard)
         body.addView(fallbackToggle)
         body.addView(manualCard)
@@ -266,11 +276,14 @@ internal class StepConnectView(
         connectEnabled: Boolean
     ) {
         pairedStatusText.setTextIfChanged(statusText)
+        // The lamp already says "not connected"; this line is for what the lamp can not say.
+        pairedStatusText.setVisibilityIfChanged(if (statusText == activity.getString(R.string.connection_not_connected)) View.GONE else View.VISIBLE)
+        consentNote.setVisibilityIfChanged(if (paired) View.GONE else View.VISIBLE)
         connectedBadge.setVisibilityIfChanged(if (paired) View.VISIBLE else View.GONE)
         continueBtn.setVisibilityIfChanged(if (paired) View.VISIBLE else View.GONE)
         connectBtn.setTextIfChanged(connectButtonText)
         if (lastConnectEnabled != connectEnabled) {
-            connectBtn.isEnabled = connectEnabled
+            connectBtn.setPressable(connectEnabled)
             lastConnectEnabled = connectEnabled
         }
     }

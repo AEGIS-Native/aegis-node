@@ -34,7 +34,7 @@ internal object StartAgain {
         runCatching {
             val m = c.getSystemService(NotificationManager::class.java)
             m.createNotificationChannel(NotificationChannel(CHANNEL, c.getString(R.string.start_again_title), NotificationManager.IMPORTANCE_DEFAULT))
-            m.notify(NOTICE, Notification.Builder(c, CHANNEL).setSmallIcon(android.R.drawable.stat_notify_sync)
+            m.notify(NOTICE, Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_shield)
                 .setContentTitle(c.getString(R.string.app_words_name)).setContentText(c.getString(oneTapTextKey(appUpdated))).setAutoCancel(true)
                 .setContentIntent(PendingIntent.getActivity(c, NOTICE, Intent(c, TrialActivity::class.java),
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)).build())

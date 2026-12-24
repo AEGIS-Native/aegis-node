@@ -89,13 +89,12 @@ class PaletteTest {
         assertEquals(21.0, contrast("#FFFFFF", "#000000"), 0.01)
         val pairs = with(Palette) {
             listOf(
-                BAR_TEXT to BAR, BAR_SUB to BAR, HEADLINE to PAGE, SUB to PAGE, NOTE to PAGE, LINK to PAGE, ACCENT to PAGE,
-                TEXT to CARD, LABEL to CARD, SUB to CARD, NOTE to CARD, ACCENT to CARD, LINK to CARD, ACCENT to CHIP,
-                ON_PRIMARY to PRIMARY, STOP_TEXT to STOP, TERMINAL_TEXT to TERMINAL, TERMINAL_DIM to TERMINAL
+                BAR_TEXT to NIGHT_TOP, BAR_SUB to NIGHT_TOP, STOP_TEXT to STOP, ON_PRIMARY to PRIMARY, ON_PRIMARY to PRIMARY_LOW,
+                TERMINAL_TEXT to TERMINAL, TERMINAL_DIM to TERMINAL
+            ) + listOf(HEADLINE, TEXT, LABEL, SUB, NOTE, LINK, ACCENT).flatMap { w -> listOf(NIGHT_TOP, NIGHT_MIDDLE, NIGHT, CARD).map { w to it } } + listOf(
+                ACCENT to ACCENT_SOFT, ACCENT to CHIP
             )
         } + NodeUiState.values().map { Palette.chipOf(it) }.map { (ground, words) -> words to ground }
-        // Weak since before this file: the stop button (3.95) and the time in the log (3.80). The new look has to mend them; no third may come.
-        val weak = setOf(Palette.STOP_TEXT to Palette.STOP, Palette.TERMINAL_DIM to Palette.TERMINAL)
-        assertEquals(weak, pairs.filter { (words, ground) -> contrast(words, ground) < 4.5 }.toSet())
+        assertEquals(emptyList<Pair<String, String>>(), pairs.filter { (words, ground) -> contrast(words, ground) < 4.5 })
     }
 }
