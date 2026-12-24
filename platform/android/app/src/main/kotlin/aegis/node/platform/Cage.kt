@@ -1,0 +1,170 @@
+package aegis.node.platform
+
+import android.app.Service
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Binder
+import android.os.IBinder
+import android.os.Parcel
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+
+/** How one test file ended. ENDED: by itself, and `code` is its own word. All others are "not run", never "wrong" (PT-SAID). */
+internal enum class CageEnd { ENDED, TIME, MEMORY, WALL, STOPPED, OPEN, FAILED }
+
+/** Measured by the cage's service, never taken from what the test wrote. */
+internal data class CageRun(val end: CageEnd, val code: Int = 0, val ms: Long = 0, val cpuMs: Long = 0, val peakMb: Int = 0, val why: String = "", val output: String = "")
+
+/** Decisions without a phone, so that a test can read every case. */
+internal object CageRules {
+    const val WALL_MS = 60_000L
+    const val KEPT = 200_000
+    /** Calls of the try-out (cage/wallprobe.c): a file of Android must open; executable memory, writing, a program, a process and three kinds of socket must not. The last word is a planted file of the app. */
+    fun tryOut(planted: String) = listOf("0", "3", "4", "5", "8", "10", "13", "14", "15", planted)
+    /** Every call answered, each of them right. An exit code alone could be one of a file that never began. */
+    fun closed(code: Int, said: String, planted: String): Boolean = code == 0 && said.trim().lines().let { l ->
+        l.size == tryOut(planted).size && l.all { it.endsWith(" right") } && l.zip(tryOut(planted)).all { (line, call) -> line.startsWith("$call ") } }
+    /** Processor time of the children that this process has taken home, in ticks: fields 16 and 17 of /proc/self/stat. The name in brackets may hold anything. */
+    fun childTicks(stat: String): Long = stat.substringAfterLast(") ").split(' ').let { it[13].toLong() + it[14].toLong() }
+    fun kilobytes(status: String, name: String): Long = status.lineSequence().firstOrNull { it.startsWith("$name:") }?.filter(Char::isDigit)?.toLongOrNull() ?: 0
+    /** A child ended by a signal has 128 and its number. SIGABRT: Node.js met its own limit of memory. SIGKILL: Android took it. SIGSYS: it asked for what our wall ends. */
+    fun endOf(code: Int) = when (code) { 134, 137 -> CageEnd.MEMORY; 159 -> CageEnd.WALL; else -> CageEnd.ENDED }
+    /** Node's own limit lies below ours, so that a file that needs too much mostly says so itself. */
+    fun heapMb(memoryMb: Int) = (memoryMb * 3 / 4).coerceAtLeast(64)
+}
+
+/**
+ * PT-WALL-ANDROID: a user id of its own for each run, no permission, no net, no file of the app. It tries its own walls first, then gives one test file to
+ * Node.js, measures it, and ends. The service itself reads nothing of what the project sent.
+ */
+class CageService : Service() {
+    @Volatile private var child: Process? = null
+    @Volatile private var over = false
+    override fun onBind(i: Intent): IBinder = object : Binder() {
+        override fun onTransact(code: Int, q: Parcel, r: Parcel?, flags: Int): Boolean = when (code) {
+            RUN -> {
+                val name = q.readString()!!; val memoryMb = q.readInt(); val planted = q.readString()!!
+                val from = ParcelFileDescriptor.CREATOR.createFromParcel(q); val to = ParcelFileDescriptor.CREATOR.createFromParcel(q)
+                val run = try { run(name, memoryMb, planted, from, to) } catch (e: Exception) { CageRun(CageEnd.FAILED, why = "${e.javaClass.simpleName} ${e.message}") }
+                r!!.apply { writeString(run.end.name); writeInt(run.code); writeLong(run.ms); writeLong(run.cpuMs); writeInt(run.peakMb); writeString(run.why.take(400)) }; true
+            }
+            END -> { end(); true }
+            else -> super.onTransact(code, q, r, flags)
+        }
+    }
+    override fun onUnbind(i: Intent): Boolean { thread { end() }; return false }
+
+    /** First the child, and only when it is gone, this process: whoever sees this process end knows that nothing is left. */
+    @Synchronized private fun end() {
+        over = true
+        child?.let { it.destroyForcibly(); it.waitFor() }
+        android.os.Process.killProcess(android.os.Process.myPid())
+    }
+    @Synchronized private fun begin(words: List<String>): Process {
+        check(!over) { "ended" }
+        val lib = applicationInfo.nativeLibraryDir
+        return ProcessBuilder(listOf("$lib/${words[0]}") + words.drop(1)).redirectErrorStream(true).apply {
+            environment().apply { clear(); put("LD_LIBRARY_PATH", lib); put("TZ", "UTC"); put("LANG", "C.UTF-8") }
+            if (words[0] == NODE) environment()["CAGE_FD"] = "0"
+        }.start().also { child = it }
+    }
+
+    private fun run(name: String, memoryMb: Int, planted: String, from: ParcelFileDescriptor, to: ParcelFileDescriptor): CageRun {
+        val probe = begin(listOf(PROBE) + CageRules.tryOut(planted)); probe.outputStream.close()
+        val said = probe.inputStream.bufferedReader().readText(); val code = probe.waitFor()
+        if (!CageRules.closed(code, said, planted)) return CageRun(CageEnd.OPEN, code, why = said.lines().filter { !it.endsWith(" right") }.joinToString("; "))
+        val before = CageRules.childTicks(File("/proc/self/stat").readText())
+        val js = assets.open("cage.cjs").bufferedReader().use { it.readText() }
+        val t0 = SystemClock.elapsedRealtime()
+        val node = begin(listOf(NODE, "--max-old-space-size=${CageRules.heapMb(memoryMb)}", "-e", js, "--", name))
+        thread { runCatching { ParcelFileDescriptor.AutoCloseInputStream(from).use { i -> node.outputStream.use { i.copyTo(it) } } } }
+        val out = thread { runCatching { ParcelFileDescriptor.AutoCloseOutputStream(to).use { o -> pass(node.inputStream, o) } } }
+        val pid = Regex("pid=(\\d+)").find(node.toString())!!.groupValues[1]
+        var peak = 0L; var end: CageEnd? = null
+        while (!node.waitFor(100, TimeUnit.MILLISECONDS)) {
+            val status = runCatching { File("/proc/$pid/status").readText() }.getOrDefault("")
+            peak = maxOf(peak, CageRules.kilobytes(status, "VmHWM"))
+            end = when {
+                CageRules.kilobytes(status, "VmRSS") > memoryMb * 1024L -> CageEnd.MEMORY
+                SystemClock.elapsedRealtime() - t0 > CageRules.WALL_MS -> CageEnd.TIME
+                else -> continue
+            }
+            node.destroyForcibly(); node.waitFor(); break
+        }
+        val ms = SystemClock.elapsedRealtime() - t0
+        out.join(2_000)
+        val ticks = CageRules.childTicks(File("/proc/self/stat").readText()) - before
+        return CageRun(end ?: CageRules.endOf(node.exitValue()), node.exitValue(), ms, ticks * 1000 / android.system.Os.sysconf(android.system.OsConstants._SC_CLK_TCK), (peak / 1024).toInt())
+    }
+    /** The rest is read and thrown away: a test that writes without end does not stand still, it meets the clock. */
+    private fun pass(i: InputStream, o: java.io.OutputStream) {
+        val b = ByteArray(8192); var left = CageRules.KEPT
+        while (true) { val n = i.read(b); if (n < 0) return; if (left > 0) { o.write(b, 0, minOf(n, left)); left -= n } }
+    }
+
+    companion object {
+        internal const val RUN = 1
+        internal const val END = 2
+        private const val NODE = "libaegis_node_js.so"
+        private const val PROBE = "libaegis_node_wallprobe.so"
+    }
+}
+
+/** The side of the app. */
+internal object Cage {
+    private val number = AtomicInteger()
+    /** Nobody looks for it; it only must not be readable from the cage. */
+    private fun planted(c: Context) = File(c.noBackupFilesDir, "cage-planted").apply { if (!isFile) writeText("a file of the app") }
+
+    /**
+     * One test file, from its start until its process is gone; the caller's thread waits. `archive`: a tar with the project. `clear` is asked ten times a
+     * second and must answer at once; at its first no the run ends as STOPPED.
+     */
+    fun run(c: Context, name: String, archive: File, memoryMb: Int, clear: () -> Boolean): CageRun {
+        val up = CountDownLatch(1); val gone = CountDownLatch(1); var cage: IBinder? = null
+        val line = object : ServiceConnection {
+            override fun onServiceConnected(n: ComponentName, b: IBinder) { cage = b; if (runCatching { b.linkToDeath({ gone.countDown() }, 0) }.isFailure) gone.countDown(); up.countDown() }
+            override fun onServiceDisconnected(n: ComponentName) {}
+            override fun onNullBinding(n: ComponentName) { up.countDown() }
+        }
+        val hands = Executors.newFixedThreadPool(2) { Thread(it, "cage").apply { isDaemon = true } }
+        val pipe = ParcelFileDescriptor.createPipe()
+        var bound = false
+        try {
+            bound = c.bindIsolatedService(Intent(c, CageService::class.java), Context.BIND_AUTO_CREATE, "cage${number.incrementAndGet()}", hands, line)
+            if (!bound || !up.await(20, TimeUnit.SECONDS)) return CageRun(CageEnd.FAILED, why = "Android gave no cage")
+            val b = cage ?: return CageRun(CageEnd.FAILED, why = "Android gave no cage")
+            val said = hands.submit<String> { ParcelFileDescriptor.AutoCloseInputStream(pipe[0]).use { String(it.readBytes(), Charsets.UTF_8) } }
+            var run: CageRun? = null
+            val call = thread(name = "cage-run", isDaemon = true) { run = ask(b, name, archive, memoryMb, planted(c).path, pipe[1]) }
+            while (call.isAlive) { if (!clear()) break; call.join(100) }
+            val stopped = call.isAlive
+            // The service ends itself, its child first. Without an answer in five seconds Android is asked to end it, with everything in it.
+            runCatching { val q = Parcel.obtain(); try { b.transact(CageService.END, q, null, IBinder.FLAG_ONEWAY) } finally { q.recycle() } }
+            if (!gone.await(5, TimeUnit.SECONDS)) { c.unbindService(line); bound = false; if (!gone.await(20, TimeUnit.SECONDS)) return CageRun(CageEnd.FAILED, why = "the cage does not end") }
+            call.join(2_000)
+            val out = runCatching { said.get(2, TimeUnit.SECONDS) }.getOrDefault("")
+            return if (stopped) CageRun(CageEnd.STOPPED, output = out) else (run ?: CageRun(CageEnd.FAILED, why = "the cage gave no answer")).copy(output = out)
+        } finally { if (bound) runCatching { c.unbindService(line) }; pipe.forEach { runCatching { it.close() } }; hands.shutdown() }
+    }
+    private fun ask(b: IBinder, name: String, archive: File, memoryMb: Int, planted: String, out: ParcelFileDescriptor): CageRun {
+        val q = Parcel.obtain(); val r = Parcel.obtain()
+        return try {
+            ParcelFileDescriptor.open(archive, ParcelFileDescriptor.MODE_READ_ONLY).use { i ->
+                q.writeString(name); q.writeInt(memoryMb); q.writeString(planted); i.writeToParcel(q, 0); out.writeToParcel(q, 0)
+                b.transact(CageService.RUN, q, r, 0); out.close()
+            }
+            CageRun(CageEnd.valueOf(r.readString()!!), r.readInt(), r.readLong(), r.readLong(), r.readInt(), r.readString()!!)
+        } catch (e: Exception) { CageRun(CageEnd.FAILED, why = "${e.javaClass.simpleName} ${e.message}") } finally { q.recycle(); r.recycle(); runCatching { out.close() } }
+    }
+}
