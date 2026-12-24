@@ -119,3 +119,25 @@ fn the_longest_record_fits_into_what_the_machine_hands_out() {
         assert!(s.len() <= 64 * 1024, "{sign:?}: {}", s.len());
     }
 }
+
+/// A server that is silent, or that stops in the middle, costs one short try;
+/// the next one begins anew and brings the whole file, not a piece and a file.
+#[test]
+fn a_line_that_stalls_is_given_up_and_asked_again() {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/x", l.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for (n, s) in l.incoming().enumerate() {
+            let mut s = s.unwrap();
+            let _ = s.read(&mut [0u8; 4096]);
+            let _ = s.write_all(if n == 0 { b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n0123".as_slice() } else { b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n0123456789" });
+            held.push(s); // open and silent
+        }
+    });
+    let started = std::time::Instant::now();
+    assert_eq!(pool_runner::fetch::tries(&url, "=http").unwrap(), b"0123456789");
+    let took = started.elapsed().as_secs();
+    assert!((11..20).contains(&took), "{took} s");
+}

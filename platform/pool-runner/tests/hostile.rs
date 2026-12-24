@@ -74,24 +74,24 @@ fn an_escape_test_without_an_answer_opens_nothing() {
 #[test]
 #[ignore]
 fn a_flood_of_processes_ends_at_the_limit() {
-    let many = "n=0; for i in $(seq 300); do (sleep 4) & done 2>/dev/null; ls -d /proc/[0-9]* | wc -l";
+    let many = "n=0; for i in $(seq 500); do (sleep 4) & done 2>/dev/null; ls -d /proc/[0-9]* | wc -l";
     let count = |without: &[&str]| said(&sh(DISK, many, without)).lines().last().and_then(|l| l.trim().parse::<u32>().ok());
-    assert!(count(&[]).is_none_or(|n| n <= 128));
-    assert!(count(&["tasks"]).unwrap() > 300);
+    assert!(count(&[]).is_none_or(|n| n <= 256));
+    assert!(count(&["tasks"]).unwrap() > 500);
 }
 #[test]
 #[ignore]
 fn a_flood_of_memory_ends_at_the_limit() {
-    let much = "head -c 1200000000 /dev/zero | tail -c 1200000000 | wc -c";
+    let much = "head -c 2300000000 /dev/zero | tail -c 2300000000 | wc -c";
     let ended = sh(DISK, &format!("set -o pipefail; {much}"), &[]);
     assert_ne!(ended.end, End::Exit(0), "{ended:?}");
-    assert!(said(&sh(DISK, much, &["memory"])).contains("1200000000"));
+    assert!(said(&sh(DISK, much, &["memory"])).contains("2300000000"));
 }
 #[test]
 #[ignore]
 fn a_flood_of_files_ends_at_the_edge_of_its_own_disk() {
     let much = "for i in 1 2 3; do head -c 200000000 /dev/zero > /tmp/f$i || exit 9; done; echo all";
-    assert_eq!(sh(DISK, much, &[]).end, End::Exit(9));
+    assert_eq!(sh(500 << 20, much, &[]).end, End::Exit(9));
     assert!(said(&sh(800 << 20, much, &[])).contains("all"));
 }
 #[test]
@@ -119,9 +119,28 @@ fn nothing_outlives_the_run() {
 fn a_run_that_does_not_end_is_ended() {
     let r = sh(DISK, "trap '' TERM; while :; do sleep 1; done", &[]);
     assert_eq!(r.end, End::Limit("time"));
-    assert!(r.took.as_secs() >= RUN_SECONDS && r.took.as_secs() < RUN_SECONDS + 10, "{r:?}");
-    let longer = sh(DISK, &format!("sleep {}; echo late", RUN_SECONDS + 5), &["time"]);
+    assert!(r.took.as_secs() >= OUR_SECONDS && r.took.as_secs() < OUR_SECONDS + 10, "{r:?}");
+    let longer = sh(DISK, &format!("sleep {}; echo late", OUR_SECONDS + 5), &["time"]);
     assert!(longer.end == End::Exit(0) && said(&longer).contains("late"), "{longer:?}");
+}
+/// The project's own work has its own clock, and its log is read while it runs:
+/// also the part before a silence, and never more often than told.
+#[test]
+#[ignore]
+fn work_has_its_own_clock_and_its_log_is_read_meanwhile() {
+    let work_for = |seconds: u64, script: &str| {
+        let p = Place::new();
+        let d = Disk::new(&p.0).unwrap();
+        let mut heard: Vec<String> = Vec::new();
+        let r = work(&Seen { disk: &d, files: &[] }, &["/usr/bin/bash", "-c", script], 1 << 20, &[],
+            Clock { seconds, every: std::time::Duration::from_secs(2), live: &mut |b| heard.push(String::from_utf8_lossy(b).into_owned()) }).unwrap();
+        (r, heard)
+    };
+    let (r, heard) = work_for(6, "echo first; sleep 60");
+    assert_eq!((r.end, heard), (End::Limit("time"), vec!["first\n".to_string()]));
+    let (r, heard) = work_for(60, "for i in $(seq 90); do echo $i; sleep 0.1; done");
+    assert!(r.end == End::Exit(0) && (3..=5).contains(&heard.len()) && heard[0].starts_with("1\n"), "{heard:?}");
+    assert_eq!((WORK_SECONDS, OUR_SECONDS), (1800, 120));
 }
 #[test]
 #[ignore]

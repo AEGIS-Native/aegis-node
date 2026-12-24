@@ -1,5 +1,11 @@
 # aegis-node change history
 
+## The common pool takes long work (Founder 3549)
+
+The project's own work has 30 minutes instead of 2, 2 GB of memory, 256 processes and 4 GB of disk; an archive may have 100 MB and 1 GB unpacked. Our own steps keep 2 minutes. While the project works, `live.log` beside the record holds the cleaned end of its log, new every 20 seconds. All of the log is kept until its tests are counted, no longer only the last 1 MB.
+
+A download that stalls is given up after 12 seconds and asked again from the beginning; the run that took 78 seconds had waited before its tests. The runner says on stderr how long each of its steps took.
+
 ## A runner for the common pool (node-pool-s1)
 
 One program for a fresh Linux machine: it takes the text an AI handed in, lays its diff over the mission's repository and runs the project's own tests in a cage without a network. Before every run it tries to get out of its own cage and does not start when it can. See docs/design/node-pool-s1-v1.md and platform/pool-runner/tests/hostile.rs.

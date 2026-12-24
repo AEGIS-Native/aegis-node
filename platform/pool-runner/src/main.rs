@@ -42,7 +42,7 @@ fn whole(from: &str, to: &str, node: &Path) -> i32 {
     };
     let (started, at) = (Instant::now(), SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64));
     let took = |s: Instant| s.elapsed().as_millis() as u64;
-    let v = match one(&i, node) {
+    let v = match one(&i, node, &Path::new(to).with_file_name("live.log")) {
         Ok((r, found)) => record::ran(&i, &r, &found, at, took(started)),
         Err(s) => record::stopped(&i, s, at, took(started)),
     };
@@ -56,8 +56,24 @@ impl Drop for Place {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
-fn one(i: &Input, node: &Path) -> Result<(cage::Ran, Vec<(String, bool)>), Stop> {
+/// The end of the log so far, for the starter to send on. Written beside and
+/// moved, so that nobody reads half of one. A failure here ends no run.
+fn tell(to: &Path, raw: &[u8]) {
+    let new = to.with_extension("new");
+    let _ = fs::remove_file(&new);
+    let written = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new).and_then(|mut f| std::io::Write::write_all(&mut f, record::log_tail(raw).as_bytes()));
+    if written.is_err() || fs::rename(&new, to).is_err() {
+        eprintln!("pool-runner: the log so far was not written");
+    }
+}
+fn one(i: &Input, node: &Path, live: &Path) -> Result<(cage::Ran, Vec<(String, bool)>), Stop> {
     let diff = input::diff(&i.text)?;
+    // Where the seconds go, for the journal of the starter: names of ours and numbers, no word of the project.
+    let mut last = Instant::now();
+    let mut step = |name: &str| {
+        eprintln!("pool-runner: {name} {} ms", last.elapsed().as_millis());
+        last = Instant::now();
+    };
     let place = Place(PathBuf::from(format!("/var/lib/aegis-pool-{}", std::process::id())));
     fs::DirBuilder::new().mode(0o700).create(&place.0).map_err(|_| Stop::CageFailed)?;
     let write = |n: &str, b: &[u8]| -> Result<PathBuf, Stop> {
@@ -69,20 +85,30 @@ fn one(i: &Input, node: &Path) -> Result<(cage::Ran, Vec<(String, bool)>), Stop>
     let patch = write("diff", diff.as_bytes())?;
     let counted = write("counted", input::without_empty_ends(&diff).as_bytes())?;
     let gz = fetch::archive(&i.repository, &i.commit)?;
+    step("fetch");
     let disk = cage::Disk::new(&place.0)?;
+    step("disk");
     cage::try_out(&disk, &secret, &[])?;
+    step("try");
     fetch::unpack(&gz, &i.commit, &disk.work())?;
+    step("unpack");
     // The cage has a user of its own: what it can not read or start is a fault
     // of this machine and never one of the text.
     cage::lay(&disk, &[(&patch, "--whitespace=nowarn"), (&counted, "--recount")])?;
+    step("diff");
     let starts = cage::run(&cage::Seen { disk: &disk, files: &[(node, "/run/pool/node")] }, &["/run/pool/node", "--version"], 64, &[])?;
     if starts.end != cage::End::Exit(0) {
         return Err(cage::failed("node in the cage"));
     }
     let files = fetch::look(&disk.work())?;
+    step("node");
     // The report of node goes to a file of its own on the run's disk; the log
     // is what the project printed. Both are the project's words.
-    let r = cage::run(&cage::Seen { disk: &disk, files: &[(node, "/run/pool/node")] }, &["/run/pool/node", "--test", "--test-reporter=tap"], 1 << 20, &[])?;
+    // All of the log is kept until its tests are counted: a large project has
+    // more of them than the last part holds.
+    let clock = cage::Clock { seconds: cage::WORK_SECONDS, every: cage::LIVE_EVERY, live: &mut |raw| tell(live, raw) };
+    let r = cage::work(&cage::Seen { disk: &disk, files: &[(node, "/run/pool/node")] }, &["/run/pool/node", "--test", "--test-reporter=tap"], cage::LOG_MAX as usize, &[], clock)?;
+    step("tests");
     let found = record::tests(&r.out, &files);
     Ok((r, found))
 }

@@ -68,6 +68,10 @@ pub fn tests(tap: &[u8], files: &HashSet<String>) -> Vec<(String, bool)> {
     }
     found
 }
+/// The end of a log as who asked may read it, in the record and while it runs.
+pub fn log_tail(raw: &[u8]) -> String {
+    end_of(&plain(raw), crate::cage::LOG_TAIL).to_string()
+}
 fn base(i: &Input, started_at_ms: u64, took_ms: u64) -> Value {
     json!({"v": "aegis-pool-record/v1", "ask_id": i.ask_id, "input_sha256": i.input_sha256, "kind": KIND, "runner_version": VERSION, "outcome": null, "reason": null,
         "exit_code": null, "limit": null, "tests": null, "log_tail": "", "log_sha256": null, "log_bytes": 0, "started_at_ms": started_at_ms, "took_ms": took_ms, "machine": "aegis-labs"})
@@ -94,7 +98,7 @@ pub fn ran(i: &Input, r: &Ran, found: &[(String, bool)], started_at_ms: u64, too
     if !found.is_empty() {
         v["tests"] = found.iter().take(MAX_TESTS).map(|(n, ok)| json!({"name": n, "ok": ok})).collect();
     }
-    v["log_tail"] = json!(end_of(&plain(&r.out), crate::cage::LOG_TAIL));
+    v["log_tail"] = json!(log_tail(&r.out));
     v["log_sha256"] = json!(r.log_sha256);
     v["log_bytes"] = json!(r.log_bytes);
     v

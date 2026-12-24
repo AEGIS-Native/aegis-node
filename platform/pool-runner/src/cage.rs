@@ -8,6 +8,7 @@ use std::{
     collections::VecDeque,
     fs,
     io::Read,
+    os::fd::AsRawFd,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -15,8 +16,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const RUN_SECONDS: u64 = 120;
-pub const DISK: u64 = 500 << 20;
+/// The project's own work. A first size, no rule: see the page.
+pub const WORK_SECONDS: u64 = 30 * 60;
+/// Each of our own steps in the cage.
+pub const OUR_SECONDS: u64 = 120;
+pub const DISK: u64 = 4 << 30;
+/// How often who asked can read further while it runs.
+pub const LIVE_EVERY: Duration = Duration::from_secs(20);
 pub const LOG_TAIL: usize = 4096;
 pub const LOG_MAX: u64 = 20 << 20;
 
@@ -36,13 +42,14 @@ pub const LOCKS: &[(&str, &[&str])] = &[
         "SystemCallArchitectures=native", "SystemCallFilter=@system-service",
         // Node needs neither, and both are large pieces of the kernel.
         "SystemCallFilter=~@keyring io_uring_setup io_uring_enter io_uring_register", "SystemCallErrorNumber=EPERM"]),
-    ("memory", &["MemoryMax=1G", "MemorySwapMax=0"]),
-    ("tasks", &["TasksMax=128"]),
-    ("time", &["RuntimeMaxSec=120", "TimeoutStopSec=5"]),
+    ("memory", &["MemoryMax=2G", "MemorySwapMax=0"]),
+    ("tasks", &["TasksMax=256"]),
+    // The seconds stand beside it: `Clock`.
+    ("time", &["TimeoutStopSec=5"]),
     // What the project leaves behind is ended at once and never asked: else a
     // run that ended well would read as one that ran out of time.
     ("end", &["KillMode=control-group", "KillSignal=SIGKILL"]),
-    ("files", &["LimitFSIZE=500M", "LimitNOFILE=4096", "LimitCORE=0"]),
+    ("files", &["LimitFSIZE=4G", "LimitNOFILE=4096", "LimitCORE=0"]),
 ];
 
 /// The disk of one run: a small file system of its own, so that a flood of
@@ -62,7 +69,7 @@ impl Disk {
         fs::create_dir(&dir).map_err(|_| Stop::CageFailed)?;
         fs::File::create(&image).and_then(|f| f.set_len(size)).map_err(|_| Stop::CageFailed)?;
         let mut d = Disk { dir, mounted: false };
-        ours("/usr/sbin/mkfs.ext4", &["-q".as_ref(), "-m".as_ref(), "0".as_ref(), "-N".as_ref(), "40000".as_ref(), image.as_os_str()])?;
+        ours("/usr/sbin/mkfs.ext4", &["-q".as_ref(), "-m".as_ref(), "0".as_ref(), "-N".as_ref(), "200000".as_ref(), image.as_os_str()])?;
         ours("/usr/bin/mount", &["-o".as_ref(), "loop,nodev,nosuid,noatime".as_ref(), image.as_os_str(), d.dir.as_os_str()])?;
         d.mounted = true;
         for n in ["work", "tmp"] {
@@ -122,9 +129,18 @@ pub struct Seen<'a> {
 }
 static COUNT: AtomicU32 = AtomicU32::new(0);
 
-/// Runs one command of ours in the cage. `without` names locks to leave out:
-/// only the tests of the hostile project do that; the runner passes none.
+/// How long a command may take, and who is told the end of its log meanwhile.
+pub struct Clock<'a> {
+    pub seconds: u64,
+    pub every: Duration,
+    pub live: &'a mut dyn FnMut(&[u8]),
+}
+/// One of our own steps. `without` names locks to leave out: only the tests of
+/// the hostile project do that; the runner passes none.
 pub fn run(seen: &Seen, command: &[&str], keep: usize, without: &[&str]) -> Result<Ran, Stop> {
+    work(seen, command, keep, without, Clock { seconds: OUR_SECONDS, every: LIVE_EVERY, live: &mut |_| {} })
+}
+pub fn work(seen: &Seen, command: &[&str], keep: usize, without: &[&str], clock: Clock) -> Result<Ran, Stop> {
     let unit = format!("aegis-pool-{}-{}.service", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
     let mut c = Command::new("/usr/bin/systemd-run");
     c.args(["--quiet", "--pipe", "--wait", "--service-type=exec"]).arg(format!("--unit={unit}"));
@@ -134,6 +150,9 @@ pub fn run(seen: &Seen, command: &[&str], keep: usize, without: &[&str]) -> Resu
                 c.arg("-p").arg(l);
             }
         }
+    }
+    if !without.contains(&"time") {
+        c.arg("-p").arg(format!("RuntimeMaxSec={}", clock.seconds));
     }
     let d = seen.disk.dir.display();
     c.arg("-p").arg(format!("BindPaths={d}/work:{WORK} {d}/tmp:/tmp"));
@@ -150,7 +169,21 @@ pub fn run(seen: &Seen, command: &[&str], keep: usize, without: &[&str]) -> Resu
     let mut pipe = child.stdout.take().ok_or(Stop::CageFailed)?;
     let (mut hash, mut bytes, mut tail, mut flood) = (Sha256::new(), 0u64, VecDeque::with_capacity(keep + 65536), false);
     let mut b = [0u8; 65536];
+    let (mut told, mut told_bytes) = (Instant::now(), 0u64);
     loop {
+        if told.elapsed() >= clock.every {
+            if bytes != told_bytes {
+                let end: Vec<u8> = tail.range(tail.len().saturating_sub(LOG_TAIL * 2)..).copied().collect();
+                (clock.live)(&end);
+            }
+            (told, told_bytes) = (Instant::now(), bytes);
+        }
+        // A project that says something and is then silent is told all the same.
+        let mut wait = libc::pollfd { fd: pipe.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        let left = clock.every.saturating_sub(told.elapsed()).as_millis() as i32 + 1;
+        if unsafe { libc::poll(&mut wait, 1, left) } == 0 {
+            continue;
+        }
         let n = match pipe.read(&mut b) {
             Ok(0) => break,
             Ok(n) => n,

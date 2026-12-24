@@ -11,18 +11,41 @@ use std::{
 };
 
 pub const HOST: &str = "codeload.github.com";
-pub const MAX_ARCHIVE: u64 = 20 << 20;
-pub const MAX_TREE: u64 = 200 << 20;
-pub const MAX_ENTRIES: usize = 20_000;
+pub const MAX_ARCHIVE: u64 = 100 << 20;
+pub const MAX_TREE: u64 = 1 << 30;
+pub const MAX_ENTRIES: usize = 100_000;
+
+/// How long one try waits. GitHub begins within half a second, also with 70 MB
+/// (seen 2026-12-24): a line that gives nothing for 12 seconds is given up.
+pub const PATIENCE: [&str; 8] = ["--connect-timeout", "6", "--speed-limit", "1", "--speed-time", "12", "--max-time", "90"];
+const TRIES: usize = 3;
 
 /// The archive of the commit. No redirect is followed, so no other host can
 /// be reached; https only.
 pub fn archive(repository: &str, commit: &str) -> Result<Vec<u8>, Stop> {
-    let url = format!("https://{HOST}/{repository}/tar.gz/{commit}");
+    tries(&format!("https://{HOST}/{repository}/tar.gz/{commit}"), "=https")
+}
+/// Each try begins with nothing: curl's own second try would write behind what
+/// the first one left in the pipe. At most 90 seconds for a try that moves,
+/// so all of them end within 3 minutes.
+#[doc(hidden)]
+pub fn tries(url: &str, proto: &str) -> Result<Vec<u8>, Stop> {
+    let started = std::time::Instant::now();
+    for n in 1.. {
+        match once(url, proto) {
+            Err(Stop::FetchFailed) if n < TRIES && started.elapsed().as_secs() < 90 => eprintln!("pool-runner: fetch, try {n} gave nothing after {} ms", started.elapsed().as_millis()),
+            other => return other,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    Err(Stop::FetchFailed)
+}
+fn once(url: &str, proto: &str) -> Result<Vec<u8>, Stop> {
     let mut child = Command::new("/usr/bin/curl")
-        .args(["--silent", "--fail", "--proto", "=https", "--max-redirs", "0", "--max-time", "40", "--retry", "1", "--write-out", "%{stderr}%{http_code}", "--max-filesize"])
+        .args(["--silent", "--fail", "--proto", proto, "--max-redirs", "0", "--write-out", "%{stderr}%{http_code}", "--max-filesize"])
         .arg(MAX_ARCHIVE.to_string())
-        .arg(&url)
+        .args(PATIENCE)
+        .arg(url)
         .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
