@@ -32,6 +32,8 @@ fn whole(from: &str, to: &str, node: &Path) -> i32 {
         eprintln!("the cage needs root: started by an ordinary user it stays open without a word");
         return 77;
     }
+    // Whoever starts this may keep new files to themselves; the cage reads ours.
+    unsafe { libc::umask(0o022) };
     let mut raw = Vec::new();
     let read = fs::File::open(from).and_then(|f| f.take(1 << 20).read_to_end(&mut raw));
     let Some(i) = read.ok().and_then(|_| Input::parse(&raw)) else {
@@ -70,27 +72,12 @@ fn one(i: &Input, node: &Path) -> Result<(cage::Ran, Vec<(String, bool)>), Stop>
     let disk = cage::Disk::new(&place.0)?;
     cage::try_out(&disk, &secret, &[])?;
     fetch::unpack(&gz, &i.commit, &disk.work())?;
-    // First as it is written. An AI often counts the lines of a hunk wrongly:
-    // then git counts, without the empty lines that are no part of a hunk.
-    // git changes nothing when it refuses.
-    let mut fits = false;
-    for (patch, more) in [(&patch, "--whitespace=nowarn"), (&counted, "--recount")] {
-        let git = cage::run(
-            &cage::Seen { disk: &disk, files: &[(patch, "/run/pool/diff")] },
-            &["GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CEILING_DIRECTORIES=/", "/usr/bin/git", "apply", "--whitespace=nowarn", more, "/run/pool/diff"],
-            4096, &[],
-        )?;
-        match git.end {
-            cage::End::Exit(0) => fits = true,
-            cage::End::NoCage => return Err(Stop::CageFailed),
-            _ => {}
-        }
-        if fits {
-            break;
-        }
-    }
-    if !fits {
-        return Err(Stop::DiffDoesNotFit);
+    // The cage has a user of its own: what it can not read or start is a fault
+    // of this machine and never one of the text.
+    cage::lay(&disk, &[(&patch, "--whitespace=nowarn"), (&counted, "--recount")])?;
+    let starts = cage::run(&cage::Seen { disk: &disk, files: &[(node, "/run/pool/node")] }, &["/run/pool/node", "--version"], 64, &[])?;
+    if starts.end != cage::End::Exit(0) {
+        return Err(cage::failed("node in the cage"));
     }
     let files = fetch::look(&disk.work())?;
     // The report of node goes to a file of its own on the run's disk; the log

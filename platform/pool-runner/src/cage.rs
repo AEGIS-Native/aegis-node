@@ -194,6 +194,25 @@ fn show(unit: &str) -> String {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
 }
 
+/// Lays the diff over the project. First as it is written. An AI often counts
+/// the lines of a hunk wrongly: then git counts, without the empty lines that
+/// are no part of a hunk. git changes nothing when it refuses, and its own
+/// numbers do not tell a diff it can not read from one that does not fit: so
+/// what it needs is looked at before it, and 77 is never git's word.
+pub fn lay(disk: &Disk, ways: &[(&Path, &str)]) -> Result<(), Stop> {
+    const DO: &str = "test -x /usr/bin/git && test -r /run/pool/diff && test -w . || exit 77; exec /usr/bin/git apply --whitespace=nowarn \"$1\" /run/pool/diff";
+    for (diff, more) in ways {
+        let git = run(&Seen { disk, files: &[(diff, "/run/pool/diff")] },
+            &["GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CEILING_DIRECTORIES=/", "/usr/bin/sh", "-c", DO, "sh", more], 4096, &[])?;
+        match git.end {
+            End::Exit(0) => return Ok(()),
+            End::Exit(77) | End::NoCage => return Err(failed("the diff in the cage")),
+            _ => {}
+        }
+    }
+    Err(Stop::DiffDoesNotFit)
+}
+
 /// Before every run: this same program, in the same cage, tries to get out.
 /// Only the one full answer opens the way; silence does not.
 pub fn try_out(disk: &Disk, secret: &Path, without: &[&str]) -> Result<(), Stop> {

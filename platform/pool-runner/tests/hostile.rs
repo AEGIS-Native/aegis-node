@@ -2,8 +2,11 @@
 //! is seen held with every lock in place and seen getting through with
 //! exactly its lock taken out. Needs root and systemd:
 //!   sudo TEST-BINARY --ignored --test-threads=4
+//! A firewall for the users of the cage hides the missing lock "network": see the
+//! rows on a machine without one.
+//! AEGIS_POOL_RUNNER names the runner on a machine that did not build it.
 //! Every flood has an end of its own, so that a machine survives the red half.
-use pool_runner::{cage::*, fetch, Stop};
+use pool_runner::{cage::{self, *}, fetch, Stop};
 use std::{
     fs,
     os::unix::fs::{symlink, DirBuilderExt},
@@ -40,7 +43,9 @@ fn said(r: &Ran) -> String {
 #[test]
 #[ignore]
 fn the_escape_test_holds_and_sees_each_lock_that_is_missing() {
-    let me = Path::new(env!("CARGO_BIN_EXE_aegis-pool-runner"));
+    // On another machine than the one that built it, the runner lies elsewhere.
+    let me = std::env::var("AEGIS_POOL_RUNNER").unwrap_or(env!("CARGO_BIN_EXE_aegis-pool-runner").into());
+    let me = Path::new(&me);
     let look = |without: &[&str]| {
         let p = Place::new();
         let d = Disk::new(&p.0).unwrap();
@@ -49,6 +54,11 @@ fn the_escape_test_holds_and_sees_each_lock_that_is_missing() {
     assert_eq!(look(&[]), Vec::<String>::new());
     for (lock, row) in [("network", "network"), ("network", "interface"), ("sockets", "sockets"), ("home", "home"), ("processes", "runner"), ("user", "root")] {
         assert!(look(&[lock]).iter().any(|r| r == row), "{row} did not see that {lock} is missing");
+    }
+    // Only a machine in a cloud has this address, and only there it can be seen open.
+    if std::net::TcpStream::connect_timeout(&"169.254.169.254:80".parse().unwrap(), std::time::Duration::from_secs(2)).is_ok() {
+        assert!(look(&["network"]).iter().any(|r| r == "metadata"));
+        println!("metadata seen open");
     }
     // Two locks hold each of these.
     assert!(look(&["user", "sockets"]).iter().any(|r| r == "secret"));
@@ -110,6 +120,32 @@ fn a_run_that_does_not_end_is_ended() {
     let r = sh(DISK, "trap '' TERM; while :; do sleep 1; done", &[]);
     assert_eq!(r.end, End::Limit("time"));
     assert!(r.took.as_secs() >= RUN_SECONDS && r.took.as_secs() < RUN_SECONDS + 10, "{r:?}");
+    let longer = sh(DISK, &format!("sleep {}; echo late", RUN_SECONDS + 5), &["time"]);
+    assert!(longer.end == End::Exit(0) && said(&longer).contains("late"), "{longer:?}");
+}
+#[test]
+#[ignore]
+fn the_devices_of_the_machine_are_not_there() {
+    let look = "test -e /dev/kmsg";
+    assert_eq!(sh(DISK, look, &[]).end, End::Exit(1));
+    assert_eq!(sh(DISK, look, &["kernel"]).end, End::Exit(0));
+}
+#[test]
+#[ignore]
+fn a_diff_the_cage_can_not_read_is_no_fault_of_its_author() {
+    use std::os::unix::fs::PermissionsExt;
+    let lay = |diff: &str, mode: u32| {
+        let p = Place::new();
+        let d = Disk::new(&p.0).unwrap();
+        let f = p.0.join("diff");
+        fs::write(&f, diff).unwrap();
+        fs::set_permissions(&f, fs::Permissions::from_mode(mode)).unwrap();
+        cage::lay(&d, &[(&f, "--whitespace=nowarn"), (&f, "--recount")]).map(|_| fs::read_to_string(d.work().join("a")).unwrap())
+    };
+    let new = "diff --git a/a b/a\nnew file mode 100644\n--- /dev/null\n+++ b/a\n@@ -0,0 +1 @@\n+x\n";
+    assert_eq!(lay(new, 0o644), Ok("x\n".into()));
+    assert_eq!(lay(new, 0o600), Err(Stop::CageFailed));
+    assert_eq!(lay("diff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -1 +1 @@\n-x\n+y\n", 0o644), Err(Stop::DiffDoesNotFit));
 }
 #[test]
 fn a_tree_with_a_way_out_is_refused() {
