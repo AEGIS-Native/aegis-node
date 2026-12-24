@@ -279,9 +279,9 @@ class SeeService : Service() {
         const val MAX_BYTES = 10_000_000L
         const val MAX_PICTURE = 400_000
         fun folder(c: Context) = File(c.filesDir, "see").apply { mkdirs() }
-        /** Everything that the browser of this process keeps has the suffix in its name; the app itself has no browser. */
+        /** Everything that a browser keeps here has its name in it, but for one empty folder `textures`; the app itself has no browser. */
         fun clean(c: Context) {
-            for (at in listOf(c.dataDir, c.cacheDir)) at.listFiles()?.filter { it.isDirectory && it.name.contains("webview", ignoreCase = true) }?.forEach { it.deleteRecursively() }
+            for (at in listOf(c.dataDir, c.cacheDir)) at.listFiles()?.filter { it.isDirectory && (it.name.contains("webview", ignoreCase = true) || it.name == "app_textures") }?.forEach { it.deleteRecursively() }
         }
     }
 }

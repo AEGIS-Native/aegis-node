@@ -36,4 +36,4 @@ A page of ours that draws its parts after 1, 3 and 6 seconds: `first_ms` and `st
 - The times hold the phone's load at that moment. "The person was using it" is said, not measured out.
 
 ## Not yet seen
-A real phone; another version of Android or of the engine; a phone that saves battery with the screen off for an hour; what a run costs the battery. While the app has no notice of its own, a run shows one; later the Node's own service holds the run, for Android lets no app begin a new notice from behind.
+A real phone; another version of Android or of the engine; a phone that saves battery with the screen off for an hour; what a run costs the battery. While the app has no notice of its own, a run shows one; later the Node's own service holds the run, for Android lets no app begin a new notice from behind. One visit of seven on the emulator, minutes after its start, ended without a record: its process was gone, why is not known. So whoever asked for a visit and has no record after 60 seconds counts it as `NOT_SEEN`, never as a slow page.
