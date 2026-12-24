@@ -32,8 +32,8 @@ class StepFlowTest {
         assertEquals(30, draft.batteryPercent)
         assertFalse(draft.chargingOnly)
         assertEquals(8192L / 8L, draft.memoryMiB)
-        assertTrue(draft.cpuCap)
-        assertEquals(60, draft.cpuMinutes)
+        assertFalse(draft.cpuCap) // a Node works without rest until its owner sets a limit
+        assertEquals(ContinuousAllocation.NO_OWNER_CAP, draft.ownerCpuChoice())
         assertFalse(draft.allowPowerSaver)
         // Recommended values are local resource limits only; pairing consent is not part of this model.
         assertTrue(draft.isBatteryRecommended())
@@ -86,8 +86,7 @@ class StepFlowTest {
         assertFalse(draft.isBatteryRecommended())
         assertFalse(draft.cpuCap)
         assertEquals(ContinuousAllocation.NO_OWNER_CAP, draft.ownerCpuChoice())
-        assertEquals(60, draft.cpuMinutes)
-        assertFalse(draft.isCpuRecommended())
+        assertTrue(draft.isCpuRecommended())
     }
 
     @Test fun invalidSavedValuesFallBackToRecommended() {
@@ -101,8 +100,7 @@ class StepFlowTest {
         assertEquals(30, draft.batteryPercent)
         assertTrue(draft.batteryCap)
         assertEquals(1024L, draft.memoryMiB)
-        assertEquals(60, draft.cpuMinutes)
-        assertTrue(draft.cpuCap)
+        assertFalse(draft.cpuCap)
 
         val tooMuchMemory = SettingsResolver.resolve(OwnerSavedLimits(memoryMiB = totalRam + 1L), totalRam)
         assertEquals(1024L, tooMuchMemory.memoryMiB)
@@ -118,10 +116,7 @@ class StepFlowTest {
         assertTrue(batteryCapOff.isPowerRecommended()) // the built-in 30 percent still holds
         val chargingOnly = recommended.copy(chargingOnly = true)
         assertFalse(chargingOnly.isPowerRecommended())
-        val cpuChanged = recommended.copy(cpuMinutes = 59)
-        assertFalse(cpuChanged.isCpuRecommended())
-        val cpuCapOff = recommended.copy(cpuCap = false)
-        assertFalse(cpuCapOff.isCpuRecommended())
+        assertFalse(recommended.copy(cpuCap = true).isCpuRecommended())
         val memoryChanged = recommended.copy(memoryMiB = 2048L)
         assertFalse(memoryChanged.isMemoryRecommended(totalRam))
         val saverOn = recommended.copy(allowPowerSaver = true)

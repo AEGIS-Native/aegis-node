@@ -84,6 +84,12 @@ internal class SettingsStore(context: Context) {
         )
     }
 
+    /** The hour a day that versions before 7 recommended goes, once, with the update; any other limit is the owner's own and stays. */
+    fun dropOldCpuAdvice(): Boolean {
+        if (startTextRead() != 0 || readSavedOwnerLimits().cpuMinutes != SettingsDraft.OLD_CPU_MINUTES) return false
+        return appPrefs.edit().putBoolean(KEY_CPU_CAP, false).putInt(KEY_CPU_MINUTES, SettingsDraft.OLD_CPU_MINUTES).commit()
+    }
+
     fun saveDraft(draft: SettingsDraft, setupConfirmed: Boolean = true) {
         appPrefs.edit()
             .putBoolean(KEY_LIMITS_SAVED, true)

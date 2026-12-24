@@ -19,6 +19,7 @@ internal object StartAgain {
         else -> Answer.START
     }
     fun after(c: Context, cause: StartCause) {
+        val freed = cause == StartCause.AFTER_UPDATE && SettingsStore(c).dropOldCpuAdvice()
         // Started before there were these words: one phone in the world, and its owner said yes himself (Founder 3581, 3582).
         if (cause == StartCause.AFTER_UPDATE && AndroidBackground.current(c) != null) SettingsStore(c).run { if (startTextRead() == 0) noteStartTextRead() }
         // A repair must not arrive and lie still: after an update, and only then, one that its own error ended begins again.
@@ -26,7 +27,7 @@ internal object StartAgain {
         if (decide(SettingsStore(c).startAfterRestart(), policy != null, AndroidBackground.serviceActive) != Answer.START || policy == null) return
         // The same limits as before; Android may refuse a start nobody touched, then one tap is needed.
         if (!AndroidBackground.enable(c, policy.minimumBattery, policy.requireCharging, policy.allowPowerSaver,
-                policy.minimumFreeMemory, AndroidBackground.currentCpuMinutes(c), cause)) {
+                policy.minimumFreeMemory, if (freed) ContinuousAllocation.NO_OWNER_CAP else AndroidBackground.currentCpuMinutes(c), cause)) {
             oneTap(c, cause)
         }
     }

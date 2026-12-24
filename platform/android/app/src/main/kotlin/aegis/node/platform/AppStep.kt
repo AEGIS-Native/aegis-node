@@ -29,15 +29,17 @@ internal data class SettingsDraft(
     val batteryPercent: Int = RECOMMENDED_BATTERY_PERCENT,
     val chargingOnly: Boolean = false,
     val memoryMiB: Long = 1024L,
-    val cpuCap: Boolean = true,
-    val cpuMinutes: Int = RECOMMENDED_CPU_MINUTES,
+    /** No limit of a day unless the owner sets one: a Node works without rest (Founder 3581). */
+    val cpuCap: Boolean = false,
+    val cpuMinutes: Int = OLD_CPU_MINUTES,
     val allowPowerSaver: Boolean = false,
     /** Never recommended silently: it stays off until the owner turns it on. */
     val startAfterRestart: Boolean = true
 ) {
     companion object {
         const val RECOMMENDED_BATTERY_PERCENT = 30
-        const val RECOMMENDED_CPU_MINUTES = 60
+        /** What versions before 7 recommended; now only where the slider of an owner without a limit has its number. */
+        const val OLD_CPU_MINUTES = 60
 
         fun recommendedMemoryMiB(totalRamMiB: Long): Long =
             (totalRamMiB / 8L).coerceAtLeast(1L)
@@ -47,8 +49,7 @@ internal data class SettingsDraft(
             batteryPercent = RECOMMENDED_BATTERY_PERCENT,
             chargingOnly = false,
             memoryMiB = recommendedMemoryMiB(totalRamMiB),
-            cpuCap = true,
-            cpuMinutes = RECOMMENDED_CPU_MINUTES,
+            cpuCap = false,
             allowPowerSaver = false
         )
     }
@@ -68,7 +69,7 @@ internal data class SettingsDraft(
         !chargingOnly && effectiveBatteryPercent() == RECOMMENDED_BATTERY_PERCENT
 
     fun isCpuRecommended(): Boolean =
-        cpuCap && cpuMinutes == RECOMMENDED_CPU_MINUTES
+        !cpuCap
 
     fun isMemoryRecommended(totalRamMiB: Long): Boolean =
         memoryMiB == recommendedMemoryMiB(totalRamMiB)
