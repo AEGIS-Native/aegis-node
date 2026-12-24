@@ -15,6 +15,13 @@
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Explicit user-started visible opt-in AEGIS fixed-workload node with stop action and device safety monitoring"/>
         </service>
+        <!-- SEE: one public page, in a process that ends with the look. What the browser counts about itself stays off. -->
+        <service android:name=".SeeService" android:exported="false" android:process=":see"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Opens one public page of a short fixed list for at most 45 seconds and measures how it comes up on this phone"/>
+        </service>
+        <meta-data android:name="android.webkit.WebView.MetricsOptOut" android:value="true"/>
         <receiver android:name=".StartAgainReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED"/>

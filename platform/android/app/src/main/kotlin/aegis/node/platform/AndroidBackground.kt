@@ -82,6 +82,7 @@ internal object AndroidBackground {
                 .remove("active_started_ms").remove("active_cpu_used_us").remove("active_cpu_reserved_us")
                 .remove("last_time").remove("last_result").remove("count").commit()) return@synchronized false
         scheduler(c)?.cancel(JOB)
+        See.stop(c)
         serviceActive = true
         val started = try {
             c.startForegroundService(Intent(c,NodeForegroundService::class.java)
@@ -104,6 +105,7 @@ internal object AndroidBackground {
             .commit()
         scheduler(c)?.cancel(JOB)
         c.stopService(Intent(c,NodeForegroundService::class.java))
+        See.stop(c)
         note("stopped", NodeTerminalLevel.WAIT, cause.words)
         committed
     }

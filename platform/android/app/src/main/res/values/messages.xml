@@ -2,6 +2,8 @@
 <resources>
     <string name="service_notice">Your phone helps when it can.</string>
     <string name="service_stop">Stop</string>
+    <string name="see_title">AEGIS looks at a page</string>
+    <string name="see_notice">It measures how a page of AEGIS Hub comes up on your phone. It takes less than a minute.</string>
     <string name="msg_allow_notifications">Allow notifications: they show that AEGIS works, and you can stop it there.</string>
     <string name="msg_started">Started.</string>
     <string name="msg_start_refused">Android did not allow the start. Check the app\'s settings.</string>
