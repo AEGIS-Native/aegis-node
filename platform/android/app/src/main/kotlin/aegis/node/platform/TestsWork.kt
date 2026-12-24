@@ -37,9 +37,12 @@ internal object TestsStore {
     }
     @Synchronized fun change(c: Context, next: (TestsState) -> TestsState) { load(c); val s = next(state!!); if (s != state) { write(c, "state", s.text()); state = s } }
     /** The archive lies there whole before the list that names it. */
-    @Synchronized fun take(c: Context, new: TestsList) {
+    @Synchronized fun take(c: Context, new: TestsList): Boolean {
+        // Under the same lock as `drop`: switched off while it was loading, nothing of it stays.
+        if (!TestsWork.on(c)) { File(dir(c), "bundle.open").delete(); return false }
         File(dir(c), "list").delete(); check(File(dir(c), "bundle.open").renameTo(tar(c))); write(c, "list", new.text())
         list = new; read = true; state = (state ?: TestsState()).forBundle(new.sha256, app(c)).also { write(c, "state", it.text()) }
+        return true
     }
     /** Nothing of a project stays: neither its files nor what was counted. That a cage was open on this phone is kept. */
     @Synchronized fun drop(c: Context) {
@@ -103,10 +106,11 @@ internal object TestsWork {
         if (new.sha256 == TestsStore.list(c)?.sha256) return
         // Other files: what is waiting is told first, then the old ones go.
         tell(c, true)
-        val on = wifi(c) ?: run { lookAt = now + 600_000L; return }
+        val net = wifi(c) ?: run { lookAt = now + 600_000L; return }
         TestsStore.drop(c)
-        if (!TestsHub.load(c, on, new, ended)) { TestsStore.part(c).delete(); lookAt = now + 600_000L; return }
-        TestsStore.take(c, new); toldAt = 0L
+        if (!TestsHub.load(c, net, new) { ended() || !on(c) }) { TestsStore.part(c).delete(); lookAt = now + 600_000L; return }
+        if (!TestsStore.take(c, new)) return
+        toldAt = 0L
         AndroidBackground.note("tests", NodeTerminalLevel.INFO, "${new.files.size} test files of ${new.project} are here")
     }
     /** The Wi-Fi that costs nothing by the byte, or null. What is loaded comes over this one alone: when it goes, the load is cut. */

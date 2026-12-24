@@ -148,15 +148,18 @@ internal object Cage {
             val b = cage ?: return CageRun(CageEnd.FAILED, why = "Android gave no cage")
             val said = hands.submit<String> { ParcelFileDescriptor.AutoCloseInputStream(pipe[0]).use { String(it.readBytes(), Charsets.UTF_8) } }
             var run: CageRun? = null
+            val began = SystemClock.elapsedRealtime()
             val call = thread(name = "cage-run", isDaemon = true) { run = ask(b, name, archive, memoryMb, secret, pipe[1]) }
             while (call.isAlive) { if (!clear()) break; call.join(100) }
             val stopped = call.isAlive
+            // A run that brings no measurement of its own is charged the time it lasted, so that the owner's daily limit sees it.
+            val lasted = SystemClock.elapsedRealtime() - began
             // The service ends itself, its child first. Without an answer in five seconds Android is asked to end it, with everything in it.
             runCatching { val q = Parcel.obtain(); try { b.transact(CageService.END, q, null, IBinder.FLAG_ONEWAY) } finally { q.recycle() } }
-            if (!gone.await(5, TimeUnit.SECONDS)) { c.unbindService(line); bound = false; if (!gone.await(20, TimeUnit.SECONDS)) return CageRun(CageEnd.FAILED, why = "the cage does not end") }
+            if (!gone.await(5, TimeUnit.SECONDS)) { c.unbindService(line); bound = false; if (!gone.await(20, TimeUnit.SECONDS)) return CageRun(CageEnd.FAILED, ms = lasted, cpuMs = lasted, why = "the cage does not end") }
             call.join(2_000)
             val out = runCatching { said.get(2, TimeUnit.SECONDS) }.getOrDefault("")
-            return if (stopped) CageRun(CageEnd.STOPPED, output = out) else (run ?: CageRun(CageEnd.FAILED, why = "the cage gave no answer")).copy(output = out)
+            return if (stopped) CageRun(CageEnd.STOPPED, ms = lasted, cpuMs = lasted, output = out) else (run ?: CageRun(CageEnd.FAILED, ms = lasted, cpuMs = lasted, why = "the cage gave no answer")).copy(output = out)
         } finally { if (bound) runCatching { c.unbindService(line) }; pipe.forEach { runCatching { it.close() } }; hands.shutdown() }
     }
     private fun ask(b: IBinder, name: String, archive: File, memoryMb: Int, planted: String, out: ParcelFileDescriptor): CageRun {
