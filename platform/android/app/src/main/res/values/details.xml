@@ -7,7 +7,9 @@
     <string name="details_runs">The Node is on.</string>
     <string name="details_starting">The Node is starting.</string>
     <string name="details_stopped">The Node is stopped.</string>
-    <string name="details_today">Today: %1$d checks · %2$d missions · CPU %3$s</string>
+    <string name="details_today">Today: asked the Hub %1$d times · one-time jobs finished %2$d · CPU %3$s</string>
+    <string name="details_month">This month: %1$d missions</string>
+    <string name="details_month_working">This month: %1$d missions (%2$s among them)</string>
     <string name="details_cpu_free">You set no limit for the CPU.</string>
     <string name="details_cpu_allowed">You allow the CPU for %1$d minutes a day.</string>
     <string name="details_mission">Working on %1$s: %2$d s · CPU %3$.1f s</string>

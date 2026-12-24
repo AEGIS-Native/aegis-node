@@ -7,7 +7,9 @@
     <string name="details_runs">노드가 켜져 있습니다.</string>
     <string name="details_starting">노드를 켜는 중입니다.</string>
     <string name="details_stopped">노드가 멈춰 있습니다.</string>
-    <string name="details_today">오늘: 확인 %1$d번 · 임무 %2$d개 · CPU %3$s</string>
+    <string name="details_today">오늘: Hub에 %1$d번 물어봄 · 마친 일회성 일 %2$d개 · CPU %3$s</string>
+    <string name="details_month">이번 달 임무: %1$d개</string>
+    <string name="details_month_working">이번 달 임무: %1$d개 (%2$s 포함)</string>
     <string name="details_cpu_free">CPU 사용 시간에 제한을 두지 않았습니다.</string>
     <string name="details_cpu_allowed">CPU를 하루 %1$d분까지 쓰도록 했습니다.</string>
     <string name="details_mission">%1$s 계산 중: %2$d초 · CPU %3$.1f초</string>

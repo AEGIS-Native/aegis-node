@@ -443,7 +443,10 @@ class TrialActivity : Activity() {
             AndroidBackground.foregroundConfirmed -> R.string.details_runs
             else -> R.string.details_starting
         })
-        val countersLine = getString(R.string.details_today, snap.wakesToday, snap.missionsDoneToday, getString(homeStringRes(cpuKey), *cpuNumbers.toTypedArray())) + "\n" +
+        // The month's number is the tile's own, so the two can not differ; a count of one day says that it is one day's.
+        val standing = work.mission?.takeIf { work.workedThisMonth }?.number
+        val monthLine = if (standing == null) getString(R.string.details_month, copy.monthCount) else getString(R.string.details_month_working, copy.monthCount, standing)
+        val countersLine = monthLine + "\n" + getString(R.string.details_today, snap.wakesToday, snap.missionsDoneToday, getString(homeStringRes(cpuKey), *cpuNumbers.toTypedArray())) + "\n" +
             if (snap.cpuLimitUsToday < 0) getString(R.string.details_cpu_free) else getString(R.string.details_cpu_allowed, snap.cpuLimitUsToday / 60_000_000L)
         val cpuProgress = if (snap.cpuLimitUsToday > 0L) {
             ((snap.cpuUsedUsToday * 1000L) / snap.cpuLimitUsToday).toInt().coerceIn(0, 1000)
