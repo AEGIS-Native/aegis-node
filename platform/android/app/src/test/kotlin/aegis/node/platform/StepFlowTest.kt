@@ -89,6 +89,12 @@ class StepFlowTest {
         assertTrue(draft.isCpuRecommended())
     }
 
+    @Test fun onlyTheOldHourGoesWithTheUpdateAndOnlyOnce() {
+        assertTrue(SettingsResolver.isOldCpuAdvice(0, 60))
+        for (own in listOf(120, 59, 0, ContinuousAllocation.NO_OWNER_CAP, null)) assertFalse("$own", SettingsResolver.isOldCpuAdvice(0, own))
+        assertFalse(SettingsResolver.isOldCpuAdvice(SettingsStore.START_TEXT, 60)) // chosen after the words of version 7
+    }
+
     @Test fun invalidSavedValuesFallBackToRecommended() {
         val totalRam = 8192L
         val owner = OwnerSavedLimits(

@@ -584,7 +584,7 @@ internal object AndroidNativeTurn {
             // Recheck real device signals during the native worker, not merely
             // the policy generation. Bound OS sampling to avoid a 10ms Binder loop.
             var lastSample = sample
-            var lastSampleAt = android.os.SystemClock.elapsedRealtime()
+            var lastSampleAt = 0L // the store and the key were opened since that reading: the first question reads again
             fun permitted(): Boolean {
                 return if (stop.get() || AndroidBackground.current(c) != policy) { android.util.Log.i("AegisNode","not permitted: stopped or limits changed"); false }
                 else {

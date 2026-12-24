@@ -62,7 +62,7 @@
     <string name="settings_thermal_standard">Always on</string>
     <string name="settings_thermal_note">It rests on its own when the phone gets hot.</string>
     <string name="settings_cpu_title">Daily CPU</string>
-    <string name="settings_cpu_note">After that it rests until the next day.</string>
+    <string name="settings_cpu_note">With a limit, it rests until the next day once that much is used.</string>
     <string name="settings_more_limits">More limits</string>
     <string name="settings_memory_title">Memory to keep free</string>
     <string name="settings_memory_note">Always keeps memory free for your apps.</string>

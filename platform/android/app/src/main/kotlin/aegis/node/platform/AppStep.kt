@@ -120,6 +120,9 @@ internal object SettingsResolver {
         )
     }
 
+    /** Only the exact hour, and only from an owner who has not yet read the words of version 7. */
+    fun isOldCpuAdvice(startTextRead: Int, savedCpuMinutes: Int?): Boolean = startTextRead == 0 && savedCpuMinutes == SettingsDraft.OLD_CPU_MINUTES
+
     fun resolve(owner: OwnerSavedLimits, totalRamMiB: Long): SettingsDraft {
         val recommended = SettingsDraft.recommended(totalRamMiB)
         val battery = owner.batteryPercent?.takeIf { validOwnerBatteryLimit(it) }

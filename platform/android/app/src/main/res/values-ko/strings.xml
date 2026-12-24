@@ -62,7 +62,7 @@
     <string name="settings_thermal_standard">항상 켜짐</string>
     <string name="settings_thermal_note">폰이 뜨거워지면 스스로 쉽니다.</string>
     <string name="settings_cpu_title">하루 CPU</string>
-    <string name="settings_cpu_note">이만큼 쓰면 다음 날까지 쉽니다.</string>
+    <string name="settings_cpu_note">한도를 정하면 그만큼 쓴 뒤 다음 날까지 쉽니다.</string>
     <string name="settings_more_limits">더 많은 제한</string>
     <string name="settings_memory_title">남겨 둘 여유 메모리</string>
     <string name="settings_memory_note">내 앱을 위해 메모리를 늘 비워 둡니다.</string>
