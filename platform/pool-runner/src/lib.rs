@@ -1,6 +1,6 @@
 //! One run of the common pool on a fresh Linux machine: the text an AI handed
 //! in is laid over its mission's repository and tested in a cage without a
-//! network. docs/design/node-pool-s1-v1.md. The program in the cage is a
+//! network. The page is node-pool-s1-v1. The program in the cage is a
 //! stranger's: nothing it prints or writes is believed here.
 pub mod cage;
 pub mod fetch;
