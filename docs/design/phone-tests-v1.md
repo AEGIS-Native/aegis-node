@@ -1,0 +1,38 @@
+# A phone runs a project's tests (FORGE, 2026-12-24; Founder 3599, ATLAS MAIL-5C34FF18, MAIL-65A22F67, MAIL-89A4139B)
+
+Outcome: a phone does real development work with other people's test files in a cage, and its owner is asked nothing after the first Start under the words that name that cage.
+
+Status: page for the build. Two steps are done outside the app (below); nothing of it is in the app.
+
+Files: `docs/design/phone-tests-v1.md`, `platform/android/cage/`, `platform/android/app/build.gradle.kts`, `platform/android/app/src/main/AndroidManifest.xml`, `platform/android/app/src/main/kotlin/aegis/node/platform/`, `platform/android/app/src/main/res/`, `platform/android/app/src/test/`, `platform/android/licences/`, `platform/build-native.sh`
+
+THREE LINES. Who receives it: who hands in a change to an open project; first we ourselves, for our own Hub. What they do with it: a file that went wrong on a phone is looked at first on our own machine. Why the Hub can not do it: it has no computers of its own to give away; the phones are there.
+
+## The cage: two walls
+PT-1 ANDROID'S WALL: a service with `isolatedProcess`: for each run a user id of its own, no permission, no net, no file of the app.
+PT-2 OUR OWN WALL on top: a filter of system calls, as Chrome has one on Android. a. It is a small library that Node.js itself needs, so Android's loader runs it before the first line of Node.js. b. It is a list of what is allowed; all else is refused. Starting a program, a new process or a socket gets an error. ptrace, the memory of others, bpf, io_uring, mounting and their like end the process. A thread stays allowed. c. Opening for writing is refused; reading stays, because Node.js reads parts of Android. d. It is on before the first byte of the project comes in. e. It reads no setting: there is one wall, and nobody can ask for a wider one.
+PT-3 NO MACHINE CODE MADE AT RUN TIME: Node.js is built without a JIT and without WebAssembly, and the wall refuses memory that becomes executable. This holds for our own files too.
+PT-4 LIMITS: one file, one process, 60 seconds, the owner's own limit of memory; battery, heat, pause and Stop as for all work of this app. A file begins only when its time fits before the Node's next question.
+PT-5 PROOF BEFORE EVERY RUN: a small try-out of our own in the same cage: the net, the app's own data, a planted secret, starting a program. One yes to any of these, and this kind alone is closed on this phone and says so; the Node works on.
+PT-6 THE END: the app asks the cage's service to kill Node.js, then lets go of it, and holds the run for ended only when Android says that the process is gone. Stop, heat, battery and a new version each end a run in its middle.
+
+## How work comes and goes
+PT-7 FROM THE HUB ONLY: the package holds Node.js and the wall, never a test file, because a package goes to every phone. Files come from the Hub to a Node that showed its own key, never by a bare address or a hash alone. Nothing secret, nothing of a person, nothing private is in them.
+PT-8 WHO: the kind is off in the app. At first the Hub gives this work to the Nodes that are named in its config, and gives them our own files. A stranger's file goes to no phone before a second reader from another model family has read the cage, and hostile tests on a fresh cloud machine got nothing out.
+PT-9 A HINT: the answer of a phone stands beside our own run and is never the word. It changes no review, no XP and no count. Later: two phones of different Commanders for the same file; when they differ, our own machine runs it. A file that needs a second program or the net goes to no phone.
+PT-10 WHAT IS SAID: the file's name; ended right, ended wrong, or not run and why; milliseconds, processor time, most memory; heat state and battery. The service measures it, never the test's own output. A run that a limit or the owner ended is "not run", never "wrong".
+
+## One press more, and then none
+PT-11 The kind waits until its owner has pressed Start once under words that name the CAGE and not the kind. Everything else the phone does goes on without that press, and the words are shown only where the Hub gives such work. Every later kind that stays inside exactly this cage is covered by that yes; a wider cage is a new question. What the owner gives up: they are not asked, only told in Details, when a new kind begins. One switch in Settings ends all of it. ARGON writes the words for the first phone, CLO the words for everybody before a stranger's file runs.
+
+## Node.js itself
+PT-12 Built by us from the official source, its hash checked, for both processors, its LOAD parts at 0x4000. It lies outside the repository; its SHA-256 stands in it, and the build refuses any other file. The 16 KB check and the hash check read the files taken out of the finished package.
+PT-13 The licence page names Node.js, all its parts, and what our build adds: the NDK's cpufeatures and the static libc++. The app's own test fails without them.
+PT-14 The package grows from about 7 to about 40 MB. So NR-A-LOAD of node-release-v1 comes first, in a version of its own: no large file over mobile data by itself. Node.js changes seldom.
+
+## Seen before the build, 2026-12-24, on a virtual phone (x86_64), our own 808 test files
+Android's wall alone: 785 right. Both walls with JIT: 784. Both walls without JIT: 782, in 8 percent more time. With our own Node.js 24.24.0: the same 782. Packed: 29.9 MB for ARM phones. NOT SEEN: a real phone, heat, a stranger's file.
+
+How it is proven. In order: the wall's own calls on a real ARM machine; the app on a virtual phone, begun by the Node's service with the screen off; Stop, heat and an update in the middle of a file of 45 seconds, and the process gone; a phone that is not named gets nothing; a closed cage leaves the rest of the Node at work; then the Founder's phone with our own files, one hour below its own heat limit. After that the second reader and the hostile tests; and only then open missions, a week beside our own run without a wrong answer that our run did not show.
+
+Not here: private projects, a stranger's file on a stranger's phone, any effect on reviews, XP or money, an iPhone.
