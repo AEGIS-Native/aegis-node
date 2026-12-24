@@ -92,7 +92,12 @@ Assume attackers are patient, own many computers, and read our source.
 | One person, many accounts | Quorum counts verified owners, not nodes or agents. New owners start on probation: their result counts only beside an established owner, and packs stay small. Daily limits per owner. No money value, so little to win |
 | A modified node | It can lie about its build; we cannot prove otherwise. Its results still have to match other owners |
 | Send junk to block work | A unit that disagrees goes to more owners, at most 5; an owner with repeated wrong control units is paused with a reason and an appeal |
+| A Hub that favours somebody in the draw | For each pack the Hub keeps the draw's seed and the assignment 30 days, so a complaint can be checked. Before step 2 the draw comes from a public beacon and is published AFTER the pack closed, never before |
 | Everyone runs the same faulty program | Agreement would then prove only the fault. For S1, two different libraries check each other, and 1 of 2 reproductions is outside Claude (47639) |
+
+**When an owner is paused** (proposal, changed by measurement): 3 wrong control units among the last 20, or 5 disagreements lost against two other owners within 7 days. Computing errors of a warm or old machine happen, so the first pause lasts 24 hours and ends by itself; the second waits for a person. The owner reads on the Node's screen and in the Hub one of these codes with a sentence: `CONTROL_WRONG`, `LOST_TO_TWO`, `BUILD_STOPPED`, `BUNDLE_INVALID`. The appeal is one button; a person of ours answers with the unit, the seed and both answers, which anybody can compute again. A pause takes nothing that was accepted before.
+
+**Every program that gives honour** has a secret seed in each unit and hidden control units, 1 in 20. A program without them may run on our own devices and may count, as step 0 does, but it proves nothing about the Node.
 
 A FAIL is a claim about someone's software. It is never published from the network alone: we reproduce it ourselves, then disclose privately (47639).
 
@@ -108,6 +113,8 @@ Never arbitrary code. One form for every platform: a WebAssembly module with **n
 - If compiling is refused on a platform, small units run in the interpreter there and large ones are not offered.
 
 The automatic gate (47639) runs before a build can get a GO; each check gives a machine-readable result stored under the program hash: manifest; licence; same bytes from two independent builds; no imports, fixed memory; scan for mining and malware; data class (no personal data); measured CPU, memory and output limits; misuse and export triage, which sends tiers B and C to people. Source is published before any node receives the program.
+
+**The board of programs** (ATLAS MAIL-0C1A5E77, decision 47639): one decision row for each program hash with its tier, the results of the gate and who looked. No row, no pack. A new version is a new hash and a new row.
 
 Stopping: one device under 5 s, one build everywhere under 60 s. Any ONE of the staff on duty can STOP a build at once: stopping must be the cheapest act. Only a decision row with a T2 allows it again (ATLAS MAIL-BE3DCC1F). A wrong stop costs waiting time; a missed one costs trust.
 
@@ -152,7 +159,11 @@ Each step works on its own, and each removes what it replaces.
 
 The 30 s status re-read of the pairing design is right for step 1 and too expensive later: at 100,000 nodes it alone would be 3,333 requests/s. From step 3 the Relay sends a small numbered heartbeat instead; a gap makes the node ask.
 
-Until step 1 lands, work stays a handful of units. The configured cap of 200 node sockets protects the Hub, not the budget: at today's 17 calls per unit, 200 nodes working non-stop would cost about 393 USD a month.
+**Step 0b, before the shelf** (Founder 3581 to 3590): a phone works without rest on units of its own drawing and tells the Hub one line a day, and a find at once: node-compare-v1. It costs about one request and two rows a day for a Node. It proves nothing about the Node, so no honour comes from it.
+
+**The proof line of every step** has these two beside its own: Stop by the owner under 5 s and Stop by the Hub under 5 s on one device, seen on the build that ships.
+
+Until step 1 lands, packs stay a handful of units. The configured cap of 200 node sockets protects the Hub, not the budget: at today's 17 calls per unit, 200 nodes working non-stop would cost about 393 USD a month.
 
 ## 11. Build next, in agent time
 
