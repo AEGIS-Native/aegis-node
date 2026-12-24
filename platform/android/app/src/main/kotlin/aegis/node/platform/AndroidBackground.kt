@@ -265,6 +265,10 @@ internal object AndroidBackground {
                 .commit()
         }
     }
+    /** When the Hub last answered; what stands on the screen is this and never the time a look began. */
+    fun noteAnswer(c: Context) { prefs(c).edit().putLong("last_answer", System.currentTimeMillis()).apply() }
+    fun noteVeryLate(c: Context) { prefs(c).edit().putLong("very_late", System.currentTimeMillis()).apply() }
+    fun veryLate(c: Context): Boolean = prefs(c).getLong("very_late", 0L) > 0L
     fun readSnapshot(c: Context, nowMs: Long = System.currentTimeMillis()): NodeLiveSnapshot = synchronized(lock) {
         val p = prefs(c)
         val configured = read(c)
@@ -301,6 +305,7 @@ internal object AndroidBackground {
             state = state,
             blockedReason = if (configured!=null && !serviceActive) null else p.getString("blocked_reason", null),
             lastWakeMs = lastWakeMs,
+            lastAnswerMs = p.getLong("last_answer", 0L),
             nextWakeMinutes = null,
             wakesToday = if (sameDay) p.getLong("wakes_today", 0L) else 0L,
             missionsDoneToday = if (sameDay) p.getLong("missions_today", 0L) else 0L,
@@ -424,12 +429,22 @@ class NodeForegroundService : Service() {
         }
         fun waitWhileActive(ms: Long) {
             val end=SystemClock.elapsedRealtime()+ms
+            val long=ms>=30_000L
+            if(long) { NodeWake.ringAt(this,end);NodeWake.letGo() } else NodeWake.ringWhileBlocked(this)
             while(active()) {
                 val left=end-SystemClock.elapsedRealtime()
                 if(left<=0)break
                 SeeLooks.ifPressed(this) { looksEnd(false) }
                 Thread.sleep(minOf(left,1000L))
             }
+            val late=if(long) SystemClock.elapsedRealtime()-end else 0L // a phone that waits for its limits is not late
+            NodeWake.sleptWords(0,late)?.let { AndroidBackground.note("slept",NodeTerminalLevel.WAIT,it) }
+            if(late>=NodeWake.VERY_LATE_MS) AndroidBackground.noteVeryLate(this)
+        }
+        // After a deep sleep the net needs a moment; a look that begins before it only fails, and the next is a long way off.
+        fun waitForNet() {
+            val last=SystemClock.elapsedRealtime()+10_000L
+            while(active() && SeeLooks.net(this)==SeeNet.NONE && SystemClock.elapsedRealtime()<last) Thread.sleep(250L)
         }
         try {
             while(active()) {
@@ -446,6 +461,7 @@ class NodeForegroundService : Service() {
                     }
                     if(lastSafety==BackgroundObservation.SAFE_OBSERVED)waitingForSafetyChange=false
                     lastSafety=safety
+                    if((sample?.thermalWaitMs ?: 0)==0L)NodeWake.letGo() // a phone that is only watched is held awake until that is done
                     // Local safety evidence only, no network polling while blocked.
                     waitWhileActive(1000L);continue
                 }
@@ -455,10 +471,14 @@ class NodeForegroundService : Service() {
                 // transition out of the safe state and back (or explicit
                 // owner Stop/Start) permits a fresh attempt. Uncertain child
                 // outcomes still stop the runner and require reconciliation.
-                if(waitingForSafetyChange){waitWhileActive(1000L);continue}
+                if(waitingForSafetyChange){NodeWake.letGo();waitWhileActive(1000L);continue}
+                NodeWake.hold(this)
+                waitForNet()
+                if(!active())continue
                 AndroidBackground.record(this,policy,sample,run)
                 val outcome=AndroidNativeTurn.runNativeTurnOnce(this,policy,sample,now,run)
                 failedLooks=if(outcome==NativeTurnOutcome.LOOK_AGAIN) minOf(failedLooks+1,5) else 0
+                if(outcome==NativeTurnOutcome.IDLE || outcome==NativeTurnOutcome.SUBMITTED) AndroidBackground.noteAnswer(this)
                 when(outcome) {
                     NativeTurnOutcome.SUBMITTED -> idleMs=60_000L
                     NativeTurnOutcome.IDLE -> {if(active())AndroidBackground.note("resting",NodeTerminalLevel.WAIT,"no job, next report in ${idleMs/60_000L} min");if(active())SeeLooks.ifDue(this) { looksEnd(true) };waitWhileActive(idleMs);idleMs=minOf(idleMs*2,300_000L)}
@@ -474,6 +494,7 @@ class NodeForegroundService : Service() {
         } catch (_: Exception) { failure="Runtime stopped; reconcile before restart" }
         finally {
             SeeLooks.forget()
+            NodeWake.quiet(this)
             // Serialize teardown with Activity Start on the main thread;
             // don't let a new runner race an old service instance's stopSelf.
             Handler(Looper.getMainLooper()).post {
@@ -558,15 +579,18 @@ internal object AndroidNativeTurn {
                         "not permitted: age=${System.currentTimeMillis()-lastSample.observedAtMs} thermal=${lastSample.thermalMode}/${lastSample.thermalDuty}/${lastSample.thermalSafe}") }
                 }
             }
+            var heldAt = 0L
             var workStarted: (() -> Unit)? = null
             val host = AndroidEnrollmentHost(vault, transport, thermalDuty = {
                 if (!permitted()) 0 else {
                     AndroidResources.work()
                     runCatching { workStarted?.invoke() }
                     // Called only by native probe/worker path, not idle discovery.
-                    if (wake==null) {
-                        wake=c.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"aegis.node:worker")
-                        wake?.setReferenceCounted(false);wake?.acquire(60_000L)
+                    // Held a minute ahead for as long as the work asks: until version 6 the hold ended after one minute, and the work with it.
+                    val tick = android.os.SystemClock.elapsedRealtime()
+                    if (wake==null || tick-heldAt>=20_000L) {
+                        val w=wake ?: c.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"aegis.node:worker").apply { setReferenceCounted(false) }
+                        wake=w;w.acquire(60_000L);heldAt=tick
                     }
                     lastSample.thermalDuty
                 }

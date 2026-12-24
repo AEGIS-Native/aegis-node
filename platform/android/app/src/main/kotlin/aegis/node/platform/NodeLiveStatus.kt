@@ -6,6 +6,7 @@ internal data class NodeLiveSnapshot(
     val state: NodeUiState,
     val blockedReason: String?,
     val lastWakeMs: Long,
+    val lastAnswerMs: Long,
     val nextWakeMinutes: Int?,
     val wakesToday: Long,
     val missionsDoneToday: Long,

@@ -42,4 +42,5 @@
     <string name="start_again_note">폰을 껐다 켜거나 앱이 업데이트되면 스스로 이어서 합니다. 멈춤을 눌렀다면 계속 쉽니다.</string>
     <string name="start_again_one_tap_restarted">폰이 다시 켜졌어요. 여기를 누른 뒤 시작을 눌러 주세요.</string>
     <string name="start_again_one_tap_updated">앱이 업데이트됐어요. 여기를 누른 뒤 시작을 눌러 주세요.</string>
+    <string name="start_again_one_tap_ended">Android가 앱을 끝냈습니다. 여기를 누르고 시작을 눌러 주세요.</string>
 </resources>

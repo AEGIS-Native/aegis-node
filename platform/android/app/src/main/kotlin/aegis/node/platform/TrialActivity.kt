@@ -416,7 +416,7 @@ class TrialActivity : Activity() {
             actionEnabled
         )
 
-        val lastCheck = if (snap.lastWakeMs > 0L) SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(snap.lastWakeMs)) else getString(R.string.details_never)
+        val lastCheck = if (snap.lastAnswerMs > 0L) SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(snap.lastAnswerMs)) else getString(R.string.details_never)
         val wakeLine = getString(R.string.details_last_check, lastCheck) + "\n" + getString(when {
             !isRunning -> R.string.details_stopped
             AndroidBackground.foregroundConfirmed -> R.string.details_runs

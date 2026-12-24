@@ -24,18 +24,21 @@ internal object StartAgain {
         // The same limits as before; Android may refuse a start nobody touched, then one tap is needed.
         if (!AndroidBackground.enable(c, policy.minimumBattery, policy.requireCharging, policy.allowPowerSaver,
                 policy.minimumFreeMemory, AndroidBackground.currentCpuMinutes(c), cause)) {
-            oneTap(c, appUpdated = cause == StartCause.AFTER_UPDATE)
+            oneTap(c, cause)
         }
     }
     /** The notice names the event that happened: an update is not a restart. */
-    fun oneTapTextKey(appUpdated: Boolean): Int =
-        if (appUpdated) R.string.start_again_one_tap_updated else R.string.start_again_one_tap_restarted
-    private fun oneTap(c: Context, appUpdated: Boolean) {
+    fun oneTapTextKey(cause: StartCause): Int = when (cause) {
+        StartCause.AFTER_UPDATE -> R.string.start_again_one_tap_updated
+        StartCause.BY_ALARM -> R.string.start_again_one_tap_ended
+        else -> R.string.start_again_one_tap_restarted
+    }
+    private fun oneTap(c: Context, cause: StartCause) {
         runCatching {
             val m = c.getSystemService(NotificationManager::class.java)
             m.createNotificationChannel(NotificationChannel(CHANNEL, c.getString(R.string.start_again_title), NotificationManager.IMPORTANCE_DEFAULT))
             m.notify(NOTICE, Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_shield)
-                .setContentTitle(c.getString(R.string.app_words_name)).setContentText(c.getString(oneTapTextKey(appUpdated))).setAutoCancel(true)
+                .setContentTitle(c.getString(R.string.app_words_name)).setContentText(c.getString(oneTapTextKey(cause))).setAutoCancel(true)
                 .setContentIntent(PendingIntent.getActivity(c, NOTICE, Intent(c, TrialActivity::class.java),
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)).build())
         }

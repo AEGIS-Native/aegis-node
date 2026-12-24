@@ -42,4 +42,5 @@
     <string name="start_again_note">If the phone restarts or the app updates, it continues on its own. If you tapped Stop, it stays off.</string>
     <string name="start_again_one_tap_restarted">The phone was restarted. Tap here, then Start.</string>
     <string name="start_again_one_tap_updated">The app was updated. Tap here, then Start.</string>
+    <string name="start_again_one_tap_ended">Android ended the app. Tap here, then Start.</string>
 </resources>

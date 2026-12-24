@@ -1,7 +1,6 @@
 package aegis.node.platform
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
 import org.junit.Test
 
 class StartCauseTest {
@@ -20,8 +19,8 @@ class StartCauseTest {
     }
 
     @Test fun theOneTapNoticeNamesTheEventThatHappened() {
-        assertEquals(R.string.start_again_one_tap_restarted, StartAgain.oneTapTextKey(appUpdated = false))
-        assertEquals(R.string.start_again_one_tap_updated, StartAgain.oneTapTextKey(appUpdated = true))
-        assertNotEquals(StartAgain.oneTapTextKey(false), StartAgain.oneTapTextKey(true))
+        val keys = listOf(StartCause.AFTER_RESTART, StartCause.AFTER_UPDATE, StartCause.BY_ALARM).map(StartAgain::oneTapTextKey)
+        assertEquals(listOf(R.string.start_again_one_tap_restarted, R.string.start_again_one_tap_updated, R.string.start_again_one_tap_ended), keys)
+        assertEquals(3, keys.toSet().size)
     }
 }

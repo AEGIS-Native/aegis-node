@@ -5,6 +5,7 @@ internal enum class StartCause(val words: String) {
     TAPPED_START("you tapped Start"),
     AFTER_RESTART("started after a restart"),
     AFTER_UPDATE("started after an update"),
+    BY_ALARM("Android had ended the app; its alarm brought it back"),
     NEW_SETTINGS("started again with new settings")
 }
 

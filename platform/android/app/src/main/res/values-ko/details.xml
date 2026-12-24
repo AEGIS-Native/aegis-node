@@ -2,7 +2,7 @@
 <!-- What stands under Details, in the words of the person; only the box of the engine stays as the engine writes it. -->
 <resources>
     <string name="details_blocked_code">%1$s (%2$s)</string>
-    <string name="details_last_check">마지막 확인: %1$s</string>
+    <string name="details_last_check">AEGIS Hub가 마지막으로 답한 때: %1$s</string>
     <string name="details_never">아직 없음</string>
     <string name="details_runs">노드가 켜져 있습니다.</string>
     <string name="details_starting">노드를 켜는 중입니다.</string>

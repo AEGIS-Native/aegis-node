@@ -2,7 +2,7 @@
 <!-- What stands under Details, in the words of the person; only the box of the engine stays as the engine writes it. -->
 <resources>
     <string name="details_blocked_code">%1$s (%2$s)</string>
-    <string name="details_last_check">Last check: %1$s</string>
+    <string name="details_last_check">AEGIS Hub last answered: %1$s</string>
     <string name="details_never">none yet</string>
     <string name="details_runs">The Node is on.</string>
     <string name="details_starting">The Node is starting.</string>
