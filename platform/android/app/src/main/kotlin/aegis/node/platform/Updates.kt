@@ -61,6 +61,8 @@ internal object UpdatePlan {
         metered && !pressed && waitedMs < WIFI_WAIT_MS -> "waits_wifi"
         else -> null
     }
+    /** Whether the file that lies here ready stays: only while the newest word offers exactly this build. One that was stopped, or that a newer one follows, goes at once. */
+    fun keeps(word: String, ready: String, build: String): Boolean = ready.isEmpty() || (word == "update" && ready == build)
     fun lowBattery(battery: Int, charging: Boolean) = battery in 0 until LOWEST_BATTERY && !charging
     /** Only what was really read can be a no; the rest is Android's, which checks all three by itself. */
     fun judge(ours: AppFile, its: AppFile?): String? = when {

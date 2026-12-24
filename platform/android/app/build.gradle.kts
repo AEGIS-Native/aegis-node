@@ -16,6 +16,15 @@ val nativeDir = providers.gradleProperty("aegisNativeDir").orNull
 val nativeFile = file(nativeDir).resolve("libaegis_node_platform_jni.so")
 val workerFile = file(nativeDir).resolve("libaegis_node_cpu_worker.so")
 require(workerFile.isFile && workerFile.length() > 0) { "Exact fixed native worker required" }
+// A library for our own walks knows the test keys alone: an app with it never finds a real update again. It goes into a trial app that was asked for with -PaegisWalk=true.
+val nativeText = nativeFile.readBytes().toString(Charsets.ISO_8859_1)
+// The keys stand in the library as their 32 bytes.
+fun bytesOf(hex: String) = hex.chunked(2).map { it.toInt(16).toChar() }.joinToString("")
+val ourKey = bytesOf("8fc2d832ba22f28c5ac181ff123a5784e50ea847a5b3a9799473d9482d3f1b92")
+val testKey = bytesOf("8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c")
+val aegisWalk = providers.gradleProperty("aegisWalk").orNull == "true"
+require(nativeText.contains(testKey) == aegisWalk && nativeText.contains(ourKey) != aegisWalk) { if (aegisWalk) "-PaegisWalk=true needs the library of build-native.sh android-walk" else "This library is for our walks: it knows the test keys" }
+require(!aegisWalk || gradle.startParameter.taskNames.none { it.contains("beta", ignoreCase = true) }) { "A walk is a trial app, never the beta" }
 require(File(nativeDir).isAbsolute && nativeFile.isFile && nativeFile.length() > 0) {
     "Exact ABI-matching native library required"
 }
