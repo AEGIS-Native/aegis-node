@@ -116,7 +116,7 @@ fn a_tree_with_a_way_out_is_refused() {
     let p = std::env::temp_dir().join(format!("aegis-pool-tree-{}", std::process::id()));
     fs::create_dir_all(p.join("a")).unwrap();
     fs::write(p.join("a/x.js"), "x").unwrap();
-    assert_eq!(fetch::look(&p), Ok(()));
+    assert_eq!(fetch::look(&p).map(|f| f.into_iter().collect::<Vec<_>>()), Ok(vec!["a/x.js".to_string()]));
     symlink("/etc/passwd", p.join("a/l")).unwrap();
     assert_eq!(fetch::look(&p), Err(Stop::Link));
     fs::remove_file(p.join("a/l")).unwrap();
@@ -125,8 +125,13 @@ fn a_tree_with_a_way_out_is_refused() {
     fs::remove_file(p.join("a/h")).unwrap();
     for (json, want) in [("{\"dependencies\":{}}", Ok(())), ("{broken", Ok(())), ("{\"devDependencies\":{\"x\":\"1\"}}", Err(Stop::NeedsParts))] {
         fs::write(p.join("package.json"), json).unwrap();
-        assert_eq!(fetch::look(&p), want, "{json}");
+        assert_eq!(fetch::look(&p).map(|_| ()), want, "{json}");
     }
+    // A diff can make a folder of it. That is no failure of our machine.
+    fs::remove_file(p.join("package.json")).unwrap();
+    fs::create_dir(p.join("package.json")).unwrap();
+    fs::write(p.join("package.json/x"), "x").unwrap();
+    assert_eq!(fetch::look(&p).map(|f| f.len()), Ok(2));
     fs::remove_dir_all(&p).unwrap();
 }
 
@@ -165,9 +170,9 @@ fn an_archive_that_leads_out_is_refused() {
     };
     assert_eq!(go("p-1/a/b.js", Regular, c), Ok(b"y".to_vec()));
     assert_eq!(go("p-1/a/b.js", Regular, &c.replace('4', "5")), Err(Stop::CommitNotFound));
-    for (name, kind, want) in [("p-1/l", Symlink, Stop::Link), ("p-1/l", Link, Stop::Link), ("p-1/dev", Char, Stop::Path), ("p-1/fifo", Fifo, Stop::Path), ("p-1/../../x", Regular, Stop::Path), ("/etc/x", Regular, Stop::Path),
-        ("x", Regular, Stop::Path), ("p-1/.git/config", Regular, Stop::Path), ("p-1/readme.md", Regular, Stop::Path)] {
-        assert_eq!(go(name, kind, c), Err(want), "{name} {kind:?}");
+    for (name, kind) in [("p-1/l", Symlink), ("p-1/l", Link), ("p-1/dev", Char), ("p-1/fifo", Fifo), ("p-1/../../x", Regular), ("/etc/x", Regular),
+        ("x", Regular), ("p-1/.git/config", Regular), ("p-1/readme.md", Regular)] {
+        assert_eq!(go(name, kind, c), Err(Stop::Repository), "{name} {kind:?}");
     }
     fs::remove_dir_all(&base).unwrap();
 }

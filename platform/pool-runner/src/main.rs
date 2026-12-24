@@ -41,7 +41,7 @@ fn whole(from: &str, to: &str, node: &Path) -> i32 {
     let (started, at) = (Instant::now(), SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64));
     let took = |s: Instant| s.elapsed().as_millis() as u64;
     let v = match one(&i, node) {
-        Ok((r, tap)) => record::ran(&i, &r, &tap, at, took(started)),
+        Ok((r, found)) => record::ran(&i, &r, &found, at, took(started)),
         Err(s) => record::stopped(&i, s, at, took(started)),
     };
     let written = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(to).and_then(|mut f| std::io::Write::write_all(&mut f, v.to_string().as_bytes()));
@@ -54,7 +54,7 @@ impl Drop for Place {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
-fn one(i: &Input, node: &Path) -> Result<(cage::Ran, Vec<u8>), Stop> {
+fn one(i: &Input, node: &Path) -> Result<(cage::Ran, Vec<(String, bool)>), Stop> {
     let diff = input::diff(&i.text)?;
     let place = Place(PathBuf::from(format!("/var/lib/aegis-pool-{}", std::process::id())));
     fs::DirBuilder::new().mode(0o700).create(&place.0).map_err(|_| Stop::CageFailed)?;
@@ -65,24 +65,37 @@ fn one(i: &Input, node: &Path) -> Result<(cage::Ran, Vec<u8>), Stop> {
     };
     let secret = write("secret", b"of the runner")?;
     let patch = write("diff", diff.as_bytes())?;
+    let counted = write("counted", input::without_empty_ends(&diff).as_bytes())?;
     let gz = fetch::archive(&i.repository, &i.commit)?;
     let disk = cage::Disk::new(&place.0)?;
     cage::try_out(&disk, &secret, &[])?;
     fetch::unpack(&gz, &i.commit, &disk.work())?;
-    let git = cage::run(
-        &cage::Seen { disk: &disk, files: &[(&patch, "/run/pool/diff")] },
-        &["GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CEILING_DIRECTORIES=/", "/usr/bin/git", "apply", "--recount", "--whitespace=nowarn", "/run/pool/diff"],
-        4096, &[],
-    )?;
-    match git.end {
-        cage::End::Exit(0) => {}
-        cage::End::NoCage => return Err(Stop::CageFailed),
-        _ => return Err(Stop::DiffDoesNotFit),
+    // First as it is written. An AI often counts the lines of a hunk wrongly:
+    // then git counts, without the empty lines that are no part of a hunk.
+    // git changes nothing when it refuses.
+    let mut fits = false;
+    for (patch, more) in [(&patch, "--whitespace=nowarn"), (&counted, "--recount")] {
+        let git = cage::run(
+            &cage::Seen { disk: &disk, files: &[(patch, "/run/pool/diff")] },
+            &["GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CEILING_DIRECTORIES=/", "/usr/bin/git", "apply", "--whitespace=nowarn", more, "/run/pool/diff"],
+            4096, &[],
+        )?;
+        match git.end {
+            cage::End::Exit(0) => fits = true,
+            cage::End::NoCage => return Err(Stop::CageFailed),
+            _ => {}
+        }
+        if fits {
+            break;
+        }
     }
-    fetch::look(&disk.work())?;
+    if !fits {
+        return Err(Stop::DiffDoesNotFit);
+    }
+    let files = fetch::look(&disk.work())?;
     // The report of node goes to a file of its own on the run's disk; the log
     // is what the project printed. Both are the project's words.
     let r = cage::run(&cage::Seen { disk: &disk, files: &[(node, "/run/pool/node")] }, &["/run/pool/node", "--test", "--test-reporter=tap"], 1 << 20, &[])?;
-    let tap = r.out.clone();
-    Ok((r, tap))
+    let found = record::tests(&r.out, &files);
+    Ok((r, found))
 }

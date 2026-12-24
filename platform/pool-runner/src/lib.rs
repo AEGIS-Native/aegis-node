@@ -17,6 +17,8 @@ pub enum Stop {
     Binary,
     TooManyFiles,
     RepositoryTooLarge,
+    /// A link, or a name we do not take, in the repository and not in the diff.
+    Repository,
     CommitNotFound,
     NeedsParts,
     CageOpen,
@@ -33,6 +35,7 @@ impl Stop {
             Stop::Binary => "BINARY_REFUSED",
             Stop::TooManyFiles => "TOO_MANY_FILES",
             Stop::RepositoryTooLarge => "REPOSITORY_TOO_LARGE",
+            Stop::Repository => "REPOSITORY_REFUSED",
             Stop::CommitNotFound => "COMMIT_NOT_FOUND",
             Stop::NeedsParts => "NEEDS_PARTS",
             Stop::CageOpen => "CAGE_OPEN",
@@ -40,7 +43,8 @@ impl Stop {
             Stop::FetchFailed => "FETCH_FAILED",
         }
     }
-    /// Ours to mend, never the author's.
+    /// Ours to mend. Nothing a project or its author brings may end here: such
+    /// a run is asked again, and would spend the day's money.
     pub fn machine(self) -> bool {
         matches!(self, Stop::CageOpen | Stop::CageFailed | Stop::FetchFailed)
     }

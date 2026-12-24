@@ -68,11 +68,15 @@ pub fn path(p: &str) -> bool {
 pub fn diff(text: &str) -> Result<String, Stop> {
     let mut out = String::new();
     let mut files = 0;
-    for line in text.lines() {
+    // A text that came over Windows has its own ends on every line. Where only
+    // the file has them, they belong to it.
+    let windows = text.contains("\r\n") && text.split_inclusive('\n').all(|l| !l.ends_with('\n') || l.ends_with("\r\n"));
+    for line in text.split_terminator('\n') {
+        let line = if windows { line.strip_suffix('\r').unwrap_or(line) } else { line };
         if out.is_empty() && !line.starts_with("diff --git ") {
             continue;
         }
-        if line == "```" {
+        if line.trim_end() == "```" {
             break;
         }
         if let Some(rest) = line.strip_prefix("diff --git ") {
@@ -110,4 +114,21 @@ pub fn diff(text: &str) -> Result<String, Stop> {
         return Err(Stop::TooManyFiles);
     }
     Ok(out)
+}
+/// The same diff without the empty lines that stand behind the last hunk of a
+/// file: git would count them as lines of it when it counts by itself.
+pub fn without_empty_ends(diff: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for line in diff.split_terminator('\n') {
+        if line.starts_with("diff --git ") {
+            while out.last().is_some_and(|l| l.is_empty()) {
+                out.pop();
+            }
+        }
+        out.push(line);
+    }
+    while out.last().is_some_and(|l| l.is_empty()) {
+        out.pop();
+    }
+    out.join("\n") + "\n"
 }

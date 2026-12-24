@@ -35,7 +35,8 @@ pub fn archive(repository: &str, commit: &str) -> Result<Vec<u8>, Stop> {
     if data.len() as u64 > MAX_ARCHIVE || done.status.code() == Some(63) {
         return Err(Stop::RepositoryTooLarge);
     }
-    if String::from_utf8_lossy(&done.stderr).trim() == "404" {
+    // Gone, renamed or closed: asking again does not bring it.
+    if matches!(String::from_utf8_lossy(&done.stderr).trim(), "301" | "302" | "307" | "308" | "404" | "410" | "451") {
         return Err(Stop::CommitNotFound);
     }
     if read.is_err() || !done.status.success() || data.is_empty() {
@@ -68,21 +69,21 @@ pub fn unpack(gz: &[u8], commit: &str, to: &Path) -> Result<(), Stop> {
         }
         if !matches!(kind, tar::EntryType::Regular | tar::EntryType::Directory) {
             // A link, a device, or a name too long for the plain form.
-            return Err(if matches!(kind, tar::EntryType::Symlink | tar::EntryType::Link) { Stop::Link } else { Stop::Path });
+            return Err(Stop::Repository);
         }
         let raw = e.path_bytes().into_owned();
-        let full = std::str::from_utf8(&raw).map_err(|_| Stop::Path)?;
+        let full = std::str::from_utf8(&raw).map_err(|_| Stop::Repository)?;
         // GitHub puts everything into one folder `name-commit/`.
-        let Some((top, inside)) = full.split_once('/') else { return Err(Stop::Path) };
+        let Some((top, inside)) = full.split_once('/') else { return Err(Stop::Repository) };
         if !path(top) {
-            return Err(Stop::Path);
+            return Err(Stop::Repository);
         }
         let inside = inside.trim_end_matches('/');
         if inside.is_empty() {
             continue;
         }
         if !path(inside) || !seen.insert(inside.to_ascii_lowercase()) {
-            return Err(Stop::Path);
+            return Err(Stop::Repository);
         }
         let at = to.join(inside);
         if kind == tar::EntryType::Directory {
@@ -106,8 +107,9 @@ fn open_to_the_cage(p: &Path, mode: u32) -> Result<(), Stop> {
 }
 
 /// The tree as it is after the diff. Every process of the cage has ended, so
-/// nobody changes it while we look.
-pub fn look(root: &Path) -> Result<(), Stop> {
+/// nobody changes it while we look. Gives back the names of its files.
+pub fn look(root: &Path) -> Result<HashSet<String>, Stop> {
+    let mut files = HashSet::new();
     let (mut size, mut entries) = (0u64, 0usize);
     let mut open = vec![root.to_path_buf()];
     while let Some(dir) = open.pop() {
@@ -128,15 +130,19 @@ pub fn look(root: &Path) -> Result<(), Stop> {
             }
             if m.is_dir() {
                 open.push(at);
+            } else {
+                files.insert(inside.to_string());
             }
         }
     }
-    parts(root)
+    parts(root)?;
+    Ok(files)
 }
 /// S1 has no network and fetches no parts: a project that names some is told so.
 fn parts(root: &Path) -> Result<(), Stop> {
     let at = root.join("package.json");
-    if !at.exists() {
+    // A folder of that name is no list of parts; node will say what it thinks of it.
+    if !at.is_file() {
         return Ok(());
     }
     let mut raw = Vec::new();

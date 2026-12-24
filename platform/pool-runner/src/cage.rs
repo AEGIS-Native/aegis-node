@@ -1,5 +1,6 @@
 //! RP-CAGE: a stranger's program as a user made for this run, without any
-//! network, with nothing of the machine but /usr read-only. systemd makes the
+//! network. The machine's own files stay readable under /usr and /etc and
+//! nothing of it can be written: so no key may lie on it. systemd makes the
 //! cage; `try_out` shows before every run that it holds.
 use crate::Stop;
 use sha2::{Digest, Sha256};
@@ -32,7 +33,9 @@ pub const LOCKS: &[(&str, &[&str])] = &[
     ("processes", &["ProtectProc=invisible"]),
     ("kernel", &["PrivateDevices=yes", "ProtectKernelTunables=yes", "ProtectKernelModules=yes", "ProtectKernelLogs=yes", "ProtectControlGroups=yes", "ProtectClock=yes",
         "ProtectHostname=yes", "LockPersonality=yes", "RestrictRealtime=yes", "RestrictNamespaces=yes", "PrivateIPC=yes", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
-        "SystemCallArchitectures=native", "SystemCallFilter=@system-service", "SystemCallErrorNumber=EPERM"]),
+        "SystemCallArchitectures=native", "SystemCallFilter=@system-service",
+        // Node needs neither, and both are large pieces of the kernel.
+        "SystemCallFilter=~@keyring io_uring_setup io_uring_enter io_uring_register", "SystemCallErrorNumber=EPERM"]),
     ("memory", &["MemoryMax=1G", "MemorySwapMax=0"]),
     ("tasks", &["TasksMax=128"]),
     ("time", &["RuntimeMaxSec=120", "TimeoutStopSec=5"]),

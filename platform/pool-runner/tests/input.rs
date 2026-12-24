@@ -69,5 +69,40 @@ fn the_projects_words_stay_the_projects_words() {
     let evil = "ok\u{1b}[2J \u{202e}gnp\u{200b}.\u{feff}x\r\u{7}\n\tnext";
     assert_eq!(record::plain(evil.as_bytes()), "ok[2J gnp.x\n\tnext");
     let tap = b"TAP version 13\n# ok 9 - printed by the project\nok 1 - a\n    ok 1 - inside\nnot ok 2 - b\nok x - no\nok 3 no dash\n";
-    assert_eq!(record::tests(tap), vec![("a".to_string(), true), ("b".to_string(), false)]);
+    assert_eq!(names(tap, &[]), "a+ b-");
+}
+fn names(tap: &[u8], files: &[&str]) -> String {
+    let files = files.iter().map(|f| f.to_string()).collect();
+    record::tests(tap, &files).iter().map(|(n, ok)| format!("{n}{}", if *ok { '+' } else { '-' })).collect::<Vec<_>>().join(" ")
+}
+/// Lines as node 24.13 writes them (seen 2026-12-24).
+#[test]
+fn only_what_ran_is_a_test() {
+    let end = |t: &str| format!("  ---\n  type: '{t}'\n  ...\n");
+    let (t, s) = (end("test"), end("suite"));
+    let files = ["empty.test.mjs", "sub/print.test.mjs", "broken.test.mjs"];
+    for (tap, want) in [
+        (format!("ok 1 - empty.test.mjs\n{t}"), ""),
+        (format!("# hi\nok 2 - sub/print.test.mjs\n{t}"), ""),
+        (format!("not ok 1 - broken.test.mjs\n{t}"), "broken.test.mjs-"),
+        (format!("ok 1 - other.test.mjs\n{t}"), "other.test.mjs+"),
+        (format!("ok 1 - s \\# one # SKIP\n{t}ok 2 - later # TODO\n{t}not ok 3 - fails # TODO why\n{t}"), ""),
+        (format!("ok 1 - h \\# SKIP x\n{t}"), "h \\# SKIP x+"),
+        (format!("ok 1 - hollow\n{s}"), ""),
+        (format!("not ok 1 - hollow\n{s}"), "hollow-"),
+        (format!("    ok 1 - in\n      ---\n      type: 'test'\n      ...\n    1..1\nok 1 - full\n{s}ok 2 - hollow\n{s}"), "full+"),
+        (format!("    ok 1 - out # SKIP\n      ---\n      type: 'test'\n      ...\n    1..1\nok 1 - full\n{s}"), ""),
+    ] {
+        assert_eq!(names(tap.as_bytes(), &files), want, "{tap}");
+    }
+}
+#[test]
+fn empty_lines_and_line_ends_are_no_part_of_a_hunk() {
+    let (a, b) = (one("a", ""), one("b", ""));
+    let read = |t: &str| without_empty_ends(&diff(t).unwrap());
+    assert_eq!(read(&format!("{a}\n\n{b}\n")), format!("{a}{b}"));
+    // The whole text over Windows, and a file that has such ends itself.
+    assert_eq!(read(&format!("{a}{b}").replace('\n', "\r\n")), format!("{a}{b}"));
+    let own = a.replace("+x\n", "+x\r\n");
+    assert_eq!(read(&own), own);
 }
