@@ -14,6 +14,7 @@ for r in sorted(rows,key=str.lower):
     fs=sorted(x for x in glob.glob(d[0]+'/*') if re.search(r'(licen[cs]e|copying|notice|copyright|unlicense)',os.path.basename(x),re.I) and os.path.isfile(x)) if d else []
     out.append(f'  {n} {v}: {lic}')
     if not fs:
+        assert 'Apache-2.0' in lic,r+': ships no licence text and is not under Apache 2.0: find its text' # the words above the list say Apache
         c=open(d[0]+'/Cargo.toml').read() if d else ''; a=re.search(r'authors = \[(.*?)\]',c,re.S); a=', '.join(re.findall(r'"([^"<]+?)\s*(?:<[^"]*)?"',a.group(1))) if a else 'its authors'
         u=re.search(r'repository = "([^"]+)"',c); miss.append(f'{n} {v}, by {a}'+(f', {u.group(1)}' if u else ''))
     for x in fs:

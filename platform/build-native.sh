@@ -41,16 +41,22 @@ android)
   test -x "$linker"
   envkey="CARGO_TARGET_$(printf '%s' "$target" | tr '[:lower:]-' '[:upper:]_')_LINKER"
   export "$envkey=$linker"
+  # Phones with memory pages of 16 KB load only files laid out for them; the same file runs on pages of 4 KB.
+  pages=-Wl,-z,max-page-size=16384
+  export "${envkey%LINKER}RUSTFLAGS=-Clink-arg=$pages"
   # android-walk: for our own walks of an update alone, with the test keys (node-release-v1 section 5).
   cargo rustc --offline --locked --manifest-path "$root/platform/fixed-worker/Cargo.toml" --target "$target" ${walk:+--features update-walk} --lib --release --crate-type staticlib
   archive="$CARGO_TARGET_DIR/$target/release/libaegis_node_fixed_worker.a"
   test -s "$archive"
-  cmake -S "$root/platform/android" -B "$out/ndk" -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI="$AEGIS_ANDROID_ABI" -DANDROID_PLATFORM=android-29 -DAEGIS_NODE_RUST_ARCHIVE="$archive" -DCMAKE_BUILD_TYPE=Release
+  cmake -S "$root/platform/android" -B "$out/ndk" -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI="$AEGIS_ANDROID_ABI" -DANDROID_PLATFORM=android-29 -DAEGIS_NODE_RUST_ARCHIVE="$archive" -DCMAKE_BUILD_TYPE=Release -DCMAKE_SHARED_LINKER_FLAGS="$pages"
   cmake --build "$out/ndk" --config Release
   test -s "$out/ndk/libaegis_node_platform_jni.so"
   cargo build --offline --locked --manifest-path "$root/platform/fixed-worker/Cargo.toml" --target "$target" --release ${walk:+--features compare-walk} --bin aegis-node-cpu-worker
   install -m 0755 "$CARGO_TARGET_DIR/$target/release/aegis-node-cpu-worker" "$out/ndk/libaegis_node_cpu_worker.so"
   test -s "$out/ndk/libaegis_node_cpu_worker.so"
+  for one in "$out"/ndk/libaegis_node_*.so; do
+    "$bin/llvm-readelf" -lW "$one" | awk '$1=="LOAD"{n++; if ($NF!="0x4000") bad=1} END{exit !(n && !bad)}' || { echo "$one is not laid out for pages of 16 KB" >&2; exit 1; }
+  done
   # Native library only. Existing reviewed app module must compile Kotlin,
   # package the ABI library and sign the APK with its own approved signer.
   ;;
