@@ -71,7 +71,7 @@ impl Host {
         let now=self.clock_ms();
         let generation=r.owner_policy_generation.ok_or(9u8)?;
         let remaining=device.remaining_cpu_us();
-        let expiry=now.saturating_add(60_000).min(s.expires_at_ms).min(b.expires_at_ms)
+        let expiry=now.saturating_add(60_000).min(s.expires_at_ms)
             .min(r.consent_expires_at_ms).min(device.expires_at_ms());
         if !self.stop_clear()||b.identity.node!=r.node_id||b.identity.owner!=r.owner_id||
             b.identity.agent.as_deref()!=Some(r.agent_id.as_str())||device.node_id()!=r.node_id||

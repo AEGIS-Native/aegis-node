@@ -87,7 +87,7 @@ fn validate(raw:&[u8],origin:&str,owner:&str,agent:&str,public:&str,fingerprint:
         !scopes(&r.agent_scopes)||!scopes(&a.scopes)||a.agent_id!=agent||a.owner_id!=owner||
         !node_enrollment::id(&a.credential_id,"cred_")||a.status!="ACTIVE"||a.credential_mode!="STANDARD"||
         a.revoked_at.is_some()||a.rotated_from_credential_id.is_some()||
-        a.issued_at==0||a.issued_at>now.saturating_add(node_enrollment::HUB_CLOCK_AHEAD_MS)||a.expires_at<=now||a.expires_at>JSON_SAFE_MAX||
+        a.issued_at==0||a.issued_at>now.saturating_add(node_enrollment::HUB_CLOCK_AHEAD_MS)||proof.is_some()&&a.expires_at<=now||a.expires_at<=a.issued_at||a.expires_at>JSON_SAFE_MAX||
         !token(&r.agent_credential,"aaw_agt_",&a.key_prefix)||r.agent_credential==r.node_credential{
         return Err(deny);
     }
@@ -233,7 +233,7 @@ where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64{
     let (evidence,permission)=crate::personal_recovery::verify_existing_status_with_permission(&receipt.binding,bearer,public,
         started,crypto,&mut clock,dispatch,asked_build)?;
     let now=clock();
-    if now<evidence.checked_at_ms||now>=evidence.expires_at_ms||now>=receipt.agent_expires_at_ms||
+    if now<evidence.checked_at_ms||now>=evidence.expires_at_ms||
         now-evidence.checked_at_ms>=20_000{return Err(EnrollError::Uncertain);}
     Ok((receipt,evidence,permission))
 }
@@ -321,7 +321,7 @@ where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64,
         let node=saved.oauth.get("node_credential").and_then(Value::as_str).ok_or(EnrollError::Uncertain)?;
         let selected=read(&r,&e,permission.as_ref(),node,bearer,handle,crypto)?;
         let at=clock();
-        if at<e.checked_at_ms||at>=e.expires_at_ms||at>=r.agent_expires_at_ms||
+        if at<e.checked_at_ms||at>=e.expires_at_ms||
             at-e.checked_at_ms>=20_000||crypto.public_key().map_err(|_|EnrollError::Uncertain)?!=key{
             return Err(EnrollError::Uncertain);
         }
@@ -407,14 +407,15 @@ mod tests{
         let saved:Value=serde_json::from_slice(v.record.as_ref().unwrap()).unwrap();
         assert_eq!(saved["oauth"],response());assert!(run(&mut v,STATE,response()).is_err());
     }
-    #[test]fn saved_receipt_is_inspection_only_and_denies_wrong_binding_or_expiry(){
+    #[test]fn saved_receipt_is_inspection_only_and_denies_wrong_binding(){
         let mut v=Vault::default();
         run(&mut v,STATE,response()).unwrap();
         let bytes=v.record.as_ref().unwrap();
         let origin=pending().origin;
         let r=inspect_saved(bytes,origin,OWNER,AGENT,&mut Crypto,150).unwrap();
         assert_eq!(r.binding.identity.node,NODE);
-        assert!(inspect_saved(bytes,origin,OWNER,AGENT,&mut Crypto,200).is_err());
+        // The end of the pairing ends no computer (3544); the Hub is asked.
+        assert_eq!(inspect_saved(bytes,origin,OWNER,AGENT,&mut Crypto,900).unwrap().binding.expires_at_ms,200);
         assert!(inspect_saved(bytes,"https://other.example",OWNER,AGENT,&mut Crypto,150).is_err());
         assert!(inspect_saved(bytes,origin,"own_ffffffffffffffff",AGENT,&mut Crypto,150).is_err());
         assert!(inspect_saved(bytes,origin,OWNER,"agt_ffffffffffffffff",&mut Crypto,150).is_err());
@@ -449,6 +450,12 @@ mod tests{
         }).unwrap();
         assert_eq!(receipt.binding.identity.node,NODE);
         assert_eq!(evidence.checked_at_ms,150);
+        // Day 31: both ends of the pairing are over, and the Hub has moved them.
+        for (moved,goes_on) in [(200,false),(900,true)]{
+            let mut s=status.clone();s["credential_record"].as_object_mut().unwrap().remove("expiresAt");
+            s["credential_record"]["expires_at"]=json!(moved);
+            assert_eq!(recover_saved_status(bytes,origin,OWNER,AGENT,&mut Crypto,||300,|_,_|Ok(serde_json::to_vec(&s).unwrap())).is_ok(),goes_on,"{moved}");
+        }
         // Naming this build is the only way the reply may carry job_permission.
         let build="a".repeat(64);
         let mut asked=status.clone();

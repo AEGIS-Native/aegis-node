@@ -309,8 +309,8 @@ mod native{
                 let window=crate::device_authority::agreed(source,clock,&r.binding.identity,selection.agent)
                     .ok_or(EnrollError::Invalid)?;
                 let expiry=now.checked_add(60_000).ok_or(EnrollError::Invalid)?
-                    .min(r.binding.expires_at_ms).min(window.expires_at_ms);
-                if now>=deadline||now>=r.agent_expires_at_ms||
+                    .min(status.expires_at_ms).min(window.expires_at_ms);
+                if now>=deadline||
                     stored.is_some_and(|s|now<s.record().newest_measured_at_ms){return Err(EnrollError::Uncertain);}
                 let health=stored.map(node_qualification::Stored::health);
                 aegis_node_core::stage::at("report.send");crate::windows_https::dispatch_qualification(origin_pin(),node_bearer,&r.binding.identity.node,
@@ -344,7 +344,7 @@ mod native{
         let now=clock();
         if !stop_clear(){return Ok(Turn::Ran(FixedTurnResult::Disabled));}
         let Some(read_deadline)=verified_status_deadline(&r.binding,status,20_000,now)else{return Ok(Turn::Ran(FixedTurnResult::Disabled));};
-        let read_deadline=read_deadline.min(r.agent_expires_at_ms).min(limits.consent_expires_at_ms)
+        let read_deadline=read_deadline.min(limits.consent_expires_at_ms)
             .min(limits.qualification_expires_at_ms).min(stored.record().expires_at_ms);
         aegis_node_core::stage::at("mission.read");let read_fence=fence.bounded(read_deadline.saturating_sub(now)).map_err(|_|EnrollError::Invalid)?;
         let raw=crate::windows_https::dispatch_exact_issue_fenced(origin_pin(),bearer,issue,&read_fence)
@@ -358,7 +358,7 @@ mod native{
         }
         let now=clock();
         let deadline=verified_status_deadline(&r.binding,status,20_000,now)
-            .ok_or(EnrollError::Uncertain)?.min(r.agent_expires_at_ms);
+            .ok_or(EnrollError::Uncertain)?;
         let identity=&r.binding.identity;
         if identity.agent.as_deref()!=Some(selection.agent)||identity.owner!=selection.owner{return Err(EnrollError::Invalid);}
         let required=Budget{compute_units:selected.required_cpu_us,ai_tokens:0};
@@ -432,7 +432,7 @@ mod native{
                 if &r.binding.identity!=expected||node_qualification::may_run(Some(stored),permission,status.checked_at_ms,now).is_err()||
                     crate::device_authority::verified_status_deadline(&r.binding,status,20_000,now).is_none()||
                     !stop_clear(){return Err(EnrollError::Invalid);}
-                let expiry=window.expires_at_ms.min(r.agent_expires_at_ms).min(r.binding.expires_at_ms).min(session_deadline);
+                let expiry=window.expires_at_ms.min(status.expires_at_ms).min(session_deadline);
                 if expiry<=now{return Err(EnrollError::Invalid);}
                 let stream=match crate::windows_https::connect_hint_stream(origin_pin(),bearer,signals,expiry.saturating_sub(clock())).map_err(|_|EnrollError::Uncertain)?{
                     crate::windows_https::StreamOpen::Ready(stream)=>stream,

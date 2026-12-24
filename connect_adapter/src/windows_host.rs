@@ -230,10 +230,9 @@ impl WindowsHost{
         let WorkerInspection::InspectedDisabled{remaining_cpu_us,expires_at_ms:window_end}=v.worker
             else{return Err(HostError::InitialLedgerUnverified);};
         cpu_us=cpu_us.min(remaining_cpu_us);
-        expires_at_ms=expires_at_ms.min(window_end).min(v.binding.expires_at_ms).min(v.agent_expires_at_ms);
+        expires_at_ms=expires_at_ms.min(window_end).min(v.node_status.expires_at_ms);
         let now=clock();
         if cpu_us==0||cpu_us>remaining_cpu_us||expires_at_ms<=now||expires_at_ms>window_end||
-            expires_at_ms>v.binding.expires_at_ms||expires_at_ms>v.agent_expires_at_ms||
             verified_status_deadline(&v.binding,&v.node_status,20_000,now).is_none(){
             return Err(HostError::Configuration);
         }
@@ -593,8 +592,7 @@ impl WindowsHost{
         let (r,e,selected)=windows_browser::recover_selected(self.selection(),&i.receipt_dir,&i.key_dir,
             &i.slot_tag,&mut clock,issue).map_err(|_|HostError::StatusUnverified)?;
         let now=clock();
-        if verified_status_deadline(&r.binding,&e,status_max_age_ms,now).is_none()||
-            now>=r.agent_expires_at_ms{return Err(HostError::StatusUnverified);}
+        if verified_status_deadline(&r.binding,&e,status_max_age_ms,now).is_none(){return Err(HostError::StatusUnverified);}
         let worker=inspect_installed_worker(&i.ledger_dir,&i.worker_dir,&i.worker_release_sha256,
             &r.binding.identity.node,now);
         // Read recovery metadata only when the normal open is fenced or a
@@ -605,8 +603,7 @@ impl WindowsHost{
         // Local inspection can block. Recheck original status evidence
         // against the current clock before returning even diagnostics.
         let finished=clock();
-        if finished<now||verified_status_deadline(&r.binding,&e,status_max_age_ms,finished).is_none()||
-            finished>=r.agent_expires_at_ms{return Err(HostError::StatusUnverified);}
+        if finished<now||verified_status_deadline(&r.binding,&e,status_max_age_ms,finished).is_none(){return Err(HostError::StatusUnverified);}
         Ok(HostInspection{binding:r.binding,node_status:e,agent_credential_id:r.agent_credential_id,
             agent_expires_at_ms:r.agent_expires_at_ms,worker,selected,recovery})
     }

@@ -22,6 +22,9 @@ pub struct EnrollmentBinding {
     pub platform:Platform,
     pub credential_id:String,
     pub public_key_b64:String,
+    /// The end that the Hub named at the pairing. It proves which record this
+    /// is and ends nothing: once on, always on (Founder 3544). Whether the
+    /// credential still stands is only in the Hub's fresh answer.
     pub expires_at_ms:u64,
 }
 /// The host must atomically save the binding AND bearer in owner-private,
@@ -79,7 +82,7 @@ pub fn validate_status_with_permission(raw_data:&[u8],binding:&EnrollmentBinding
     let deny=EnrollmentError::Invalid;
     if raw_data.len()>16384||request_started_ms==0||received_ms<request_started_ms||
         received_ms>JSON_SAFE_MAX||max_roundtrip_ms==0||max_roundtrip_ms>60_000||
-        received_ms-request_started_ms>=max_roundtrip_ms||binding.expires_at_ms<=received_ms{return Err(deny);}
+        received_ms-request_started_ms>=max_roundtrip_ms{return Err(deny);}
     let d:StatusData=serde_json::from_slice(raw_data).map_err(|_|EnrollmentError::Invalid)?;
     let n=&d.node;let r=&d.credential_record;let x=&binding.identity;
     let fp=fingerprint(x.public_key_fingerprint);
@@ -94,7 +97,7 @@ pub fn validate_status_with_permission(raw_data:&[u8],binding:&EnrollmentBinding
         n.created_at>n.updated_at||n.updated_at>received_ms.saturating_add(HUB_CLOCK_AHEAD_MS)||
         r.issued_at<n.created_at||r.issued_at>received_ms.saturating_add(HUB_CLOCK_AHEAD_MS)||
         n.updated_at<r.issued_at||n.rotated_at.is_some_and(|t|t<n.created_at||t>n.updated_at)||
-        r.expires_at<=received_ms||r.expires_at>binding.expires_at_ms{return Err(deny);}
+        r.expires_at<=received_ms||r.expires_at>JSON_SAFE_MAX{return Err(deny);}
     let tail=r.key_prefix.strip_prefix("aaw_nod_").ok_or(EnrollmentError::Invalid)?;
     if tail.len()!=12||!tail.bytes().all(lower_hex){return Err(deny);}
     // Age starts at request initiation, not at completion. A slow response
@@ -199,7 +202,8 @@ fn validate_initial_record(raw_data:&[u8],expected:&DeviceIdentity,public_key_b6
     if r.issued_at==0||r.issued_at>now_ms.saturating_add(HUB_CLOCK_AHEAD_MS)||
         signed_at_ms.is_some_and(|t|r.issued_at.saturating_add(HUB_CLOCK_AHEAD_MS)<t){return deny(c::ISSUED_AT);}
     if n.created_at!=r.issued_at||n.updated_at!=r.issued_at{return deny(c::CREATED_UPDATED);}
-    if r.expires_at<=now_ms||r.expires_at>JSON_SAFE_MAX{return deny(c::EXPIRES_AT);}
+    // A saved record is read as long as the computer is connected: only a fresh one has to be before its end.
+    if signed_at_ms.is_some()&&r.expires_at<=now_ms||r.expires_at<=r.issued_at||r.expires_at>JSON_SAFE_MAX{return deny(c::EXPIRES_AT);}
     // Wire shape from Hub: prefix + 12 lowercase hex + '_' + 48 lowercase hex.
     // Shape and exact prefix check only; this is not cryptographic validation.
     let Some(tail)=r.key_prefix.strip_prefix("aaw_nod_") else{return deny(c::KEY_PREFIX)};
@@ -346,6 +350,21 @@ mod tests{
         assert!(validate_status(status.to_string().as_bytes(),&b,110,109,60).is_err());
         assert!(validate_status(status.to_string().as_bytes(),&b,199,200,60).is_err());
     }
+    /// Once on, always on (Founder 3544): the end that was written down at
+    /// the pairing, 200 here, ends nothing. The Hub's fresh word does.
+    #[test]
+    fn a_node_goes_on_past_the_end_of_its_pairing(){
+        let(x,v)=fixture();let mut s=Store::default();
+        let b=accept(&x,&v,&mut s).unwrap();assert_eq!(b.expires_at_ms,200);
+        let mut w=json!({"node":v["node"],"credential_record":v["credential_record"]});
+        assert!(validate_status(w.to_string().as_bytes(),&b,300,301,60).is_err(),"a Hub that did not move it: over");
+        w["credential_record"]["expires_at"]=json!(900);
+        for at in [110,300,899]{
+            assert_eq!(validate_status(w.to_string().as_bytes(),&b,at,at,60),Ok(StatusEvidence{checked_at_ms:at,expires_at_ms:900}));
+        }
+        assert!(validate_status(w.to_string().as_bytes(),&b,900,900,60).is_err());
+        assert_eq!(inspect_saved_enrollment(v.to_string().as_bytes(),&x,b.public_key_b64.as_str(),b.platform,300).unwrap().expires_at_ms,200);
+    }
     #[test]
     fn job_permission_is_read_only_when_this_build_was_asked(){
         let(x,v)=fixture();let mut s=Store::default();
@@ -380,7 +399,7 @@ mod tests{
                 3=>w["credential_record"]["credential_id"]=json!("nodcred_other"),
                 4=>w["credential_record"]["owner_id"]=json!("other"),
                 5=>w["node"]["public_fingerprint"]=json!("other"),
-                6=>w["credential_record"]["expires_at"]=json!(201),
+                6=>w["credential_record"]["expires_at"]=json!(JSON_SAFE_MAX+1),
                 7=>w["credential_record"]["expires_at"]=json!(111),
                 8=>{w["node"].as_object_mut().unwrap().remove("agent_id");},
                 9=>{w["credential_record"].as_object_mut().unwrap().remove("revoked_at");},

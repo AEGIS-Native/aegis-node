@@ -101,10 +101,9 @@ struct EnrolledStatus{
 /// One predicate for preclaim, running refresh and final authority.
 pub fn verified_status_deadline(binding:&EnrollmentBinding,e:&StatusEvidence,max_age_ms:u64,now:u64)->Option<u64>{
     if !binding.identity.valid()||!(1..=60_000).contains(&max_age_ms)||
-        binding.expires_at_ms>JSON_SAFE_MAX||e.expires_at_ms>binding.expires_at_ms||
-        e.expires_at_ms<=e.checked_at_ms||now==0||now>JSON_SAFE_MAX||
+        e.expires_at_ms>JSON_SAFE_MAX||e.expires_at_ms<=e.checked_at_ms||now==0||now>JSON_SAFE_MAX||
         e.checked_at_ms==0||e.checked_at_ms>now{return None;}
-    let until=e.checked_at_ms.checked_add(max_age_ms)?.min(e.expires_at_ms).min(binding.expires_at_ms);
+    let until=e.checked_at_ms.checked_add(max_age_ms)?.min(e.expires_at_ms);
     (until>now).then_some(until)
 }
 impl EnrolledStatus{
@@ -143,7 +142,6 @@ impl<A:LocalAuthority,S:DeviceConsentSource> DeviceAuthority<A,S>{
             binding.public_key_b64!=s.binding.public_key_b64||
             binding.expires_at_ms!=s.binding.expires_at_ms||
             evidence.checked_at_ms<=s.last_checked_ms||
-            evidence.expires_at_ms>s.binding.expires_at_ms||
             evidence.expires_at_ms<=evidence.checked_at_ms{return false;}
         let checked=evidence.checked_at_ms;
         s.evidence=Some(evidence);
@@ -321,7 +319,11 @@ mod tests{
         assert_eq!(verified_status_deadline(&binding,&valid,60,101),Some(160));
         assert_eq!(verified_status_deadline(&binding,&valid,0,101),None);
         assert_eq!(verified_status_deadline(&binding,&valid,60,160),None);
-        assert_eq!(verified_status_deadline(&binding,&StatusEvidence{checked_at_ms:100,expires_at_ms:901},60,101),None);
+        // The Hub has moved the end (3544): the one from the pairing, 900, ends nothing. The fresh answer's own end does.
+        assert_eq!(binding.expires_at_ms,900);
+        assert_eq!(verified_status_deadline(&binding,&StatusEvidence{checked_at_ms:950,expires_at_ms:2000},60,951),Some(1010));
+        assert_eq!(verified_status_deadline(&binding,&StatusEvidence{checked_at_ms:950,expires_at_ms:960},60,951),Some(960));
+        assert_eq!(verified_status_deadline(&binding,&StatusEvidence{checked_at_ms:950,expires_at_ms:JSON_SAFE_MAX+1},60,951),None);
         assert!(x.current(&a).is_some());
         assert_eq!(x.observation_valid_until_ms(),Some(160));
         x.local.now=159;

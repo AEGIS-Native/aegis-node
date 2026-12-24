@@ -78,9 +78,8 @@ internal object AndroidCapacityReporter {
                 x.getString("agent_id")==frame.agent && x.getString("node_id")==frame.node &&
                 x.getString("credential_id")==frame.credentialId && x.getLong("key_generation")==frame.keyGeneration &&
                 x.getString("platform")=="android")
-            val expiry=minOf(frame.expires,x.getLong("expires_at_ms"))
-            check(expiry>frame.observed)
-            transport.reportCapacity(frame.copy(expires=expiry),x.getString("credential"))
+            // The end in the record is that of the pairing and ends nothing (3544); the frame's own is under a minute.
+            transport.reportCapacity(frame,x.getString("credential"))
         } finally {record.fill(0);gate.complete(android.os.SystemClock.elapsedRealtime())}
     }
     /** Safety loss uses only the prior verified binding in this process.

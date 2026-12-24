@@ -41,7 +41,7 @@ where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64{
     if !prefix.strip_prefix("aaw_nod_").is_some_and(|s|s.len()==12&&s.bytes().all(node_enrollment::lower_hex))||
         tail.len()!=48||!tail.bytes().all(node_enrollment::lower_hex){return Err(EnrollError::Invalid);}
     let started=clock();
-    if started==0||r.expires_at_ms<=started||r.expires_at_ms>JSON_SAFE_MAX{return Err(EnrollError::Invalid);}
+    if started==0||r.expires_at_ms==0||r.expires_at_ms>JSON_SAFE_MAX{return Err(EnrollError::Invalid);}
     let public=crypto.public_key().map_err(|_|EnrollError::Invalid)?;
     let digest=crypto.sha256(&public).map_err(|_|EnrollError::Invalid)?;
     if public==[0;32]||digest==[0;32]||digest!=r.public_key_fingerprint||
@@ -83,7 +83,7 @@ where C:DeviceCrypto,F:FnOnce(&str,&[u8])->Result<Vec<u8>,()>,T:FnMut()->u64{
     };
     let mut payload=serde_json::to_vec(&body).map_err(|_|EnrollError::Invalid)?;
     let sent=clock();
-    if sent<started||sent>=binding.expires_at_ms||sent-started>=20_000{
+    if sent<started||sent-started>=20_000{
         payload.fill(0);return Err(EnrollError::Invalid);
     }
     let reply=dispatch(&binding.identity.origin,&payload);payload.fill(0);
@@ -134,13 +134,19 @@ mod tests{
                 Ok(serde_json::to_vec(&s).unwrap())
             }).unwrap();
         assert_eq!(b.identity.node,selection().node_id);assert_eq!(e.checked_at_ms,110);
+        // Past the end that the pairing wrote down (200): the Hub is asked, and its word counts.
+        for (moved,goes_on) in [(200,false),(900,true)]{
+            let mut s=s.clone();s["credential_record"]["expires_at"]=json!(moved);
+            assert_eq!(recover_personal(&serde_json::to_vec(&r).unwrap(),Platform::Android,&selection(),
+                &mut Crypto{changed:false},||300,|_,_|Ok(serde_json::to_vec(&s).unwrap())).is_ok(),goes_on);
+        }
     }
     #[test]fn wrong_key_or_local_record_never_uses_bearer(){
         let(r,_)=fixture();
         assert!(recover_personal(&serde_json::to_vec(&r).unwrap(),Platform::Android,&selection(),
             &mut Crypto{changed:true},||110,|_,_|panic!("no dispatch")).is_err());
         for(k,v)in[("origin",json!("https://other.example")),("platform",json!("macos")),
-            ("key_generation",json!(2)),("expires_at_ms",json!(110)),("credential",json!("bad"))]{
+            ("key_generation",json!(2)),("expires_at_ms",json!(0)),("credential",json!("bad"))]{
             let mut bad=r.clone();bad[k]=v;
             assert!(recover_personal(&serde_json::to_vec(&bad).unwrap(),Platform::Android,&selection(),
                 &mut Crypto{changed:false},||110,|_,_|panic!("no dispatch")).is_err());
