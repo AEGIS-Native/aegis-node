@@ -41,6 +41,8 @@ static _REEXPORT_UPDATE_FFI: unsafe extern "C" fn(*const u8, usize, *mut u8, usi
 pub const ANDROID_FIXED_QUALIFIED_CPU_US:u64=2_000_000;
 #[cfg(any(target_os="android",all(target_os="linux",target_arch="x86_64")))]
 pub mod slot_check;
+#[cfg(any(target_os="android",all(target_os="linux",target_arch="x86_64")))]
+pub mod compare;
 mod workload;
 pub use workload::{WORKLOAD,artifact,compute};
 use workload::compute_checked;
@@ -51,6 +53,7 @@ const WORKER:&str="libaegis_node_cpu_worker.so";
 #[cfg(target_os="macos")]
 const WORKER:&str="aegis-node-cpu-worker";
 const SLOT_MODE:&str="slot-v1";
+const COMPARE_MODE:&str="compare-v1";
 fn guard_us(reserved:u64)->Option<u32>{
     if reserved>JSON_SAFE_MAX{return None;}
     // Same whole-second guard and >=1-second margin as Linux.
@@ -305,7 +308,7 @@ fn run_child<V:FnOnce()->Option<[u8;32]>>(dir:&Path,reserved:u64,wall:u64,memory
     let mut command=Command::new(path);
     command.args([std::process::id().to_string(),guard.to_string(),memory.to_string(),wall.to_string()]);
     command.args(mode).stdin(if duty.is_some(){Stdio::piped()}else{Stdio::null()})
-        .stdout(if mode.first()==Some(&SLOT_MODE){Stdio::piped()}else{Stdio::null()});
+        .stdout(if mode.first().is_some_and(|m|[SLOT_MODE,COMPARE_MODE].contains(m)){Stdio::piped()}else{Stdio::null()});
     let mut child=match command.env_clear().stderr(Stdio::null()).spawn(){
         Ok(c)=>c,Err(e)=>{
             failure.reason=match e.raw_os_error(){Some(libc::EACCES)|Some(libc::EPERM)=>ProbeFailure::ExecDenied,

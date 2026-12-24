@@ -1,0 +1,19 @@
+{
+  "schema": "aegis.node.program/v1",
+  "name": "s1-rustcrypto-ml-dsa",
+  "version": "0.1.3",
+  "program_sha256": "ec0df2def618309ff5807e7bcd114916d961c326af3ed3652a1c2f403bb9df74",
+  "source_url": "unpublished: private development, native ws ledger/s1-pqc",
+  "source_commit": "f642dc2e2baaaceceae5e9f47e9247c3d0eed53f",
+  "licence": "Apache-2.0",
+  "abi": "slot/1",
+  "seeded": true,
+  "memory_bytes": 16777216,
+  "output_bytes": 1024,
+  "engine": "wasmi",
+  "engine_version": "2.0.6",
+  "fuel_per_unit_max": 2000000000,
+  "cpu_us_per_unit_max": 1000000,
+  "wall_ms_per_unit_max": 2000,
+  "native": {}
+}

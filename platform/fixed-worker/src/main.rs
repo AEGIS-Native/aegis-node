@@ -19,6 +19,10 @@ fn main(){
         if args.len()==7&&args[5]==aegis_node_fixed_worker::slot_check::MODE{
             return Some(aegis_node_fixed_worker::slot_check::child(args[1].parse().ok()?,args[2].parse().ok()?,args[3].parse().ok()?,args[4].parse().ok()?,&args[6]));
         }
+        #[cfg(any(target_os="android",all(target_os="linux",target_arch="x86_64")))]
+        if args.len()==7&&args[5]==aegis_node_fixed_worker::compare::MODE{
+            return Some(aegis_node_fixed_worker::compare::child(args[1].parse().ok()?,args[2].parse().ok()?,args[3].parse().ok()?,args[4].parse().ok()?,&args[6]));
+        }
         if args.len()!=5{return None;}
         Some(aegis_node_fixed_worker::child(args[1].parse().ok()?,args[2].parse().ok()?,
             args[3].parse().ok()?,args[4].parse().ok()?))
