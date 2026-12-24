@@ -34,6 +34,5 @@ On a PC: each target above, seen and timed. A package with one byte changed, a p
 ## Known limits
 - Windows rolls back a change that fails, not a program that is bad. Today the new version proves itself beside the old one; with the package it can not. What is left: `share_percent` begins small, and every package is walked before it is offered. A version that does not start can not fetch its successor; then the person installs again by hand, and key and connection are still there.
 - How the app comes back after a change without code of ours in the package is not tried. If Windows does not do it, the second way of WN-VERSION is the way.
-- The owner's agreement ends after at most 30 days today (WN-CLOCK), and Founder 3544 says once on, always on. Until that is one rule for all kinds of Node, the app says some days before that one press is needed.
 - Seen so far: an empty package of this shape is built on our Linux server with msitools 0.103. No PC has installed it.
 - Another program of the same user can change files in this user's folders. That was so before, and an installation for the whole PC would need an administrator.

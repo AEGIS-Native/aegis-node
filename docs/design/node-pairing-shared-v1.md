@@ -150,6 +150,12 @@ Measured 2026-12-22 on a quiet 8-CPU VM (4 cores, 8 threads; noise at most 0.1 p
 
 OWNER_ACTIVE is not OWNER_STOP: the owner did not switch the device off, and it takes work again by itself.
 
+## 4C. How long it lasts (Founder 3544)
+NP-LASTS: once on, always on, on every kind of Node. The person's yes ends only by the person or by a stop: Off or Stop, Remove, the sign-out of the Node, or a stop from the Hub. It has no date. What a day may use stays as it was agreed, and a new day opens by itself. A computer that was off or offline for months goes on when it is back, unless the Hub says that the key is over.
+NP-KEY-END: a key's end is told by the Hub's fresh answer alone. The end written down at the pairing is kept, because it proves which record this is, and ends nothing: not the reading of the record, not a question, not a job. Refuses: an answer whose own end is over, a revoked or changed key, a record with another key. Files: `connect_adapter/src/node_enrollment.rs`, `device_authority.rs`, `personal_recovery.rs`, `windows_pairing.rs`, `windows_browser.rs`, `windows_host.rs`, `android_turn_wire.rs`, `platform/android/AndroidEnrollmentHost.kt`; aegis-os `integrations/node/src/linux_node_enrollment.rs`, `linux_node_connect.rs`, `stream_wake.mjs`.
+NP-HUB-MOVES: the Hub moves the end of a Node's key with its use, as it does for an agent's key. A Node of before 2026-12-24 refuses a whole answer that names a later end than its pairing did. So the Hub's answer names the first end as long as that is not over, and the moved one only after it: then no Node stops earlier than it does today, whichever half is in use first. Built only after NP-KEY-END runs on our Nodes and the Founder's phone, and let in only when both were seen on staging: a Node of before works as today, a new one works past its first end.
+Seen: nothing of the last two on a machine yet; without them every Node stops 30 days after its pairing, the first ones about 2027-01-23.
+
 ## 5. Status and tray
 
 One state model for every platform, reusing Android `NodeLiveStatus` states: Off, Waiting, Running, Paused, Blocked, plus Connected/Not connected. Windows notification-area icon, macOS menu-bar item, Linux StatusNotifier item (desktop) and `aegis-node status` (headless). Stop button locally = the same local veto. Phase: Linux tray after the browser pairing passes (not in 12-27).
