@@ -105,6 +105,10 @@ internal class TopBar(context: Context) : LinearLayout(context) {
         addView(TextView(context).apply {
             text = "AEGIS NODE"
             words(15f, Palette.BAR_TEXT, 600)
+            // A name, not a text to read: it grows with large letters only as far as it stays in one line beside the lamp.
+            val grown = resources.configuration.fontScale
+            if (grown > 1.2f) textSize = 15f * 1.2f / grown
+            maxLines = 1
             letterSpacing = 0.16f
         }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         addView(dot)
@@ -181,7 +185,7 @@ internal class StageScroll(context: Context) : ScrollView(context) {
             val v = page.getChildAt(i)
             if (v.visibility == GONE) continue
             val m = v.layoutParams as LinearLayout.LayoutParams
-            foot += m.topMargin + v.measuredHeight + m.bottomMargin
+            foot += m.topMargin + (if (m.weight > 0f) 0 else v.measuredHeight) + m.bottomMargin // a filler takes only what is left
             if (v === last) break
         }
         val over = foot + context.dpInt(12) + barPx - h

@@ -55,7 +55,7 @@ internal class StepConnectView(
 
     init {
         val c = activity
-        scrollView = ScrollView(c).apply {
+        val page = StageScroll(c).apply {
             isFillViewport = true
             clipToPadding = false
             overScrollMode = View.OVER_SCROLL_NEVER // the emblem needs the ground behind it in its own layer
@@ -64,6 +64,7 @@ internal class StepConnectView(
                 LinearLayout.LayoutParams.MATCH_PARENT
             )
         }
+        scrollView = page
         body = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(c.dpInt(20), c.dpInt(8), c.dpInt(20), c.dpInt(24))
@@ -268,9 +269,14 @@ internal class StepConnectView(
         body.addView(fallbackToggle)
         body.addView(manualCard)
         scrollView.addView(body)
+        page.stage = crestView
+        page.button = primaryCard
     }
 
-    fun setBottomBar(px: Int) = body.setPadding(body.paddingLeft, body.paddingTop, body.paddingRight, activity.dpInt(24) + px)
+    fun setBottomBar(px: Int) {
+        (scrollView as StageScroll).barPx = px
+        body.setPadding(body.paddingLeft, body.paddingTop, body.paddingRight, activity.dpInt(24) + px)
+    }
 
     fun bind(
         paired: Boolean,

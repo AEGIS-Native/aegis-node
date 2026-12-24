@@ -60,6 +60,7 @@ internal class AegisShieldStageView(context: Context) : View(context) {
         shader = ComposeShader(beam, band, BlendMode.DST_IN)
     }
     private val emblem = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { blendMode = BlendMode.LIGHTEN }
+    private val plain = Paint(Paint.FILTER_BITMAP_FLAG)
     private var filterLight = 1f
     private var filterSaturation = 1f
 
@@ -144,6 +145,16 @@ internal class AegisShieldStageView(context: Context) : View(context) {
         val look = motion.look
         canvas.save()
         canvas.scale(side / (2 * C), side / (2 * C))
+        if (first) {
+            // The very first picture of the app: only the emblem. Everything else needs work a phone does once, and until
+            // that is done the window would stand black between the start picture and this one.
+            first = false
+            box.set(C - EMBLEM, C - EMBLEM, C + EMBLEM, C + EMBLEM)
+            canvas.drawBitmap(emblemOf(context), null, box, plain)
+            canvas.restore()
+            postInvalidateOnAnimation()
+            return
+        }
 
         val breath = StageMotion.swing(motion.halo)
         val haloLight = 0.72f + 0.28f * breath
@@ -278,6 +289,7 @@ internal class AegisShieldStageView(context: Context) : View(context) {
         private const val LINE = 0x78AAEB
 
         private var picture: Bitmap? = null
+        private var first = true // once in the life of the app
 
         /** The emblem, its edge faded to nothing in the file itself: the drawing's fade still holds two thirds at the edge,
          * where the emblem's ground is not quite black, and a square would show on a good screen. */

@@ -3,6 +3,7 @@ package aegis.node.platform
 import android.app.Activity
 import android.view.Gravity
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -161,6 +162,8 @@ internal class StepSettingsView(
         body.addView(hairline(c))
         body.addView(moreLimits.card)
         scrollView.addView(body)
+        scrollView.outlineProvider = ViewOutlineProvider.BOUNDS
+        scrollView.clipToOutline = true // nothing of it shows behind or under the button
         scrollView.isVerticalFadingEdgeEnabled = true
         scrollView.setFadingEdgeLength(c.dpInt(28))
         // The button always stands there whole; the limits scroll away behind its edge.

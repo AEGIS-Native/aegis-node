@@ -7,7 +7,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.StateListDrawable
 import android.view.Gravity
@@ -72,7 +71,13 @@ internal fun View.setPressable(on: Boolean) {
 /** Android's own switch in the drawing's shape: 48 by 28, a knob of 18. */
 internal fun shapeSwitch(s: android.widget.Switch) {
     val c = s.context
-    fun oval(hex: String) = InsetDrawable(GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(color(hex)); setSize(c.dpInt(18), c.dpInt(18)) }, c.dpInt(5))
+    // The empty rim is a clear stroke and no inset: a switch makes its track smaller by the insets of its knob.
+    fun oval(hex: String) = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(color(hex))
+        setStroke(c.dpInt(10), Color.TRANSPARENT)
+        setSize(c.dpInt(28), c.dpInt(28))
+    }
     fun track(fill: String, edge: String) = roundedDrawable(fill, 14, edge, context = c).apply { setSize(c.dpInt(48), c.dpInt(28)) }
     fun states(on: Drawable, off: Drawable) = StateListDrawable().apply {
         addState(intArrayOf(android.R.attr.state_checked), on)
@@ -155,7 +160,7 @@ internal fun makeFold(
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
     val arrow = TextView(context).apply {
-        textSize = 16f
+        textSize = 22f
         setTextColor(color(Palette.SUB))
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
