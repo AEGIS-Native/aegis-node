@@ -73,6 +73,12 @@ class SeeRecordTest {
         assertEquals(20, Regex("x\\.example").findAll(j).count())
         for (never in listOf("secret", "visitor", "frag", "me=2", "\n")) assertFalse(never, j.contains(never))
     }
+    @Test fun theNoteOfAVisitIsReadAsItWasWritten() {
+        assertEquals("ask_1" to "https://hub.example.org/a", SeeNote.read(SeeNote.write("ask_1", "https://hub.example.org/a")))
+        assertEquals("" to "none", SeeNote.read(SeeNote.write("", "none")))
+        assertEquals("a b" to "c d", SeeNote.read(SeeNote.write("a\nb", "c\nd")))
+        for (bad in listOf("", "one", "one\n", "a\nb\nc")) assertNull(bad, SeeNote.read(bad))
+    }
     @Test fun whatWasNotSeenHasNoTime() {
         for (o in listOf(SeeOutcome.NOT_REACHED, SeeOutcome.NOT_SEEN, SeeOutcome.LEFT_THE_LIST, SeeOutcome.STOPPED_BY_OWNER)) {
             val j = record(o).json()

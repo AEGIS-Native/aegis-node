@@ -65,6 +65,12 @@ internal fun seeBlocked(batteryPercent: Int, charging: Boolean, powerSave: Boole
     else -> null
 }
 
+/** The visit that runs: who asked and what for, so that a record can be written when its process was ended from outside. */
+internal object SeeNote {
+    fun write(askId: String, address: String): String = askId.replace('\n', ' ') + "\n" + address.replace('\n', ' ')
+    fun read(text: String): Pair<String, String>? = text.split('\n').takeIf { it.size == 2 && it[1].isNotEmpty() }?.let { it[0] to it[1] }
+}
+
 /** PS-RECORD. Not in it: a name, an account, a place, the carrier, the phone's address on the net, any identifier of the phone. */
 internal data class SeeRecord(
     val askId: String, val address: String, val endedAt: String, val outcome: SeeOutcome, val why: String?, val seenAtMs: Long,

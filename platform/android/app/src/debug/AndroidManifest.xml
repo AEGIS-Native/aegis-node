@@ -6,5 +6,6 @@
             android:theme="@style/Night" />
         <activity android:name=".ScreenPreviewActivity" android:exported="true"
             android:theme="@style/Night" />
+        <receiver android:name=".SeeTrialReceiver" android:exported="false" />
     </application>
 </manifest>

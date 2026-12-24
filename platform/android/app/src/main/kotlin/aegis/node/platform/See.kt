@@ -1,5 +1,6 @@
 package aegis.node.platform
 
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -48,6 +49,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.Executors
 
 /** SEE from the side of the app: when a run begins and how it is ended (phone-see-v1). */
 internal object See {
@@ -58,11 +60,60 @@ internal object See {
         val p = c.getSharedPreferences("see", Context.MODE_PRIVATE)
         val installed = c.packageManager.getPackageInfo(c.packageName, 0).lastUpdateTime
         if (p.getLong("once", 0) == installed) return
-        if (runCatching { c.startForegroundService(Intent(c, SeeService::class.java).putExtra("ask_id", "once").putExtra("address", ONCE)) }.getOrNull() != null)
-            p.edit().putLong("once", installed).apply()
+        begin(c, "once", ONCE) { p.edit().putLong("once", installed).apply() }
     }
-    /** Stop, and any job that begins: the window is gone within a second. */
-    fun stop(c: Context) { runCatching { c.stopService(Intent(c, SeeService::class.java)) } }
+
+    // One thread for beginning and ending, never the one that draws: a visit begins only when the one before is gone.
+    private val hand = Executors.newSingleThreadExecutor { Thread(it, "see-hand").apply { isDaemon = true } }
+    fun begin(c: Context, askId: String, address: String, walk: Boolean = false, begun: () -> Unit = {}) {
+        val app = c.applicationContext
+        hand.execute {
+            end(app)
+            val i = Intent(app, SeeService::class.java).putExtra("ask_id", askId).putExtra("address", address).putExtra("walk", walk)
+            if (runCatching { app.startForegroundService(i) }.getOrNull() != null) begun()
+        }
+    }
+    /**
+     * Stop, and any job that begins. The window's own thread is not asked: while the browser draws it stands still for up to nine
+     * seconds (seen 2026-12-24). The process of the visit is ended from here, whatever it does.
+     */
+    fun stop(c: Context) { val app = c.applicationContext; hand.execute { end(app) } }
+
+    private fun end(c: Context) {
+        runCatching { c.stopService(Intent(c, SeeService::class.java)) } // first, or Android would begin it again
+        val pid = runCatching { c.getSystemService(ActivityManager::class.java).runningAppProcesses }.getOrNull()?.firstOrNull { it.processName == c.packageName + ":see" }?.pid ?: return
+        Process.killProcess(pid)
+        for (i in 1..100) { if (!File("/proc/$pid").exists()) break; Thread.sleep(20) }
+        SeeFiles.clean(c)
+        SeeFiles.bare(c, SeeOutcome.STOPPED_BY_OWNER, null)
+    }
+}
+
+/** What a visit leaves on this phone: its record, its picture, and the note of the one that runs. */
+internal object SeeFiles {
+    fun folder(c: Context) = File(c.filesDir, "see").apply { mkdirs() }
+    /** Everything that a browser keeps here has its name in it, but for one empty folder `textures`; the app itself has no browser. */
+    fun clean(c: Context) {
+        for (at in listOf(c.dataDir, c.cacheDir)) at.listFiles()?.filter { it.isDirectory && (it.name.contains("webview", ignoreCase = true) || it.name == "app_textures") }?.forEach { it.deleteRecursively() }
+    }
+    private fun note(c: Context) = File(folder(c), "running")
+    fun begun(c: Context, askId: String, address: String) { runCatching { File(folder(c), "last").deleteRecursively(); note(c).writeText(SeeNote.write(askId, address)) } }
+    /** Whole or not at all; the note of the visit goes with it. */
+    fun put(c: Context, record: SeeRecord, picture: ByteArray?) {
+        runCatching {
+            val out = File(folder(c), "last"); out.deleteRecursively(); check(out.mkdirs())
+            if (picture != null) File(out, "picture.webp").writeBytes(picture)
+            File(out, "record.new").writeText(record.json()); check(File(out, "record.new").renameTo(File(out, "record.json")))
+            note(c).delete()
+        }
+    }
+    /** For a visit that was ended from outside its window: who asked and what for, and no time. Nothing when it wrote its record itself. */
+    @Synchronized fun bare(c: Context, outcome: SeeOutcome, why: String?) {
+        if (File(folder(c), "last/record.json").exists()) return // `last` is empty when a visit begins, so this one is its own
+        val (askId, address) = runCatching { SeeNote.read(note(c).readText()) }.getOrNull() ?: return
+        put(c, SeeRecord(askId, address, address, outcome, why, System.currentTimeMillis(), null, null, null, false, emptyList(), emptyList(), emptySet(), 0,
+            Build.MANUFACTURER, Build.MODEL, Build.VERSION.RELEASE, WebView.getCurrentWebViewPackage()?.versionName ?: "", 0, 0, "unknown", false, null), null)
+    }
 }
 
 /**
@@ -97,8 +148,12 @@ class SeeService : Service() {
         notice()
         askId = i?.getStringExtra("ask_id") ?: ""
         address = i?.getStringExtra("address") ?: "none"
-        if (BuildConfig.SEE_ONCE && i?.getBooleanExtra("walk", false) == true) walk = runCatching { File(folder(this), "walk.html").readText() }.getOrNull()
+        if (BuildConfig.SEE_ONCE && i?.getBooleanExtra("walk", false) == true) walk = runCatching { File(SeeFiles.folder(this), "walk.html").readText() }.getOrNull()
+        SeeFiles.begun(this, askId, address)
         main.postDelayed({ finish(SeeOutcome.STOPPED_AT_LIMIT, "45 seconds") }, WHOLE_MS)
+        // The same for a window whose thread stands still: from a thread that never draws.
+        eyes.start()
+        Handler(eyes.looper).postDelayed({ SeeFiles.bare(this, SeeOutcome.STOPPED_AT_LIMIT, "45 seconds"); SeeFiles.clean(this); Process.killProcess(Process.myPid()) }, WHOLE_MS + 2_000)
         try { begin() } catch (e: Throwable) { finish(SeeOutcome.NOT_SEEN, e.javaClass.simpleName) }
         return START_NOT_STICKY
     }
@@ -115,13 +170,12 @@ class SeeService : Service() {
         if (!SeeAsk.mayOpen(address)) return finish(SeeOutcome.LEFT_THE_LIST, "not on the list")
         blocked()?.let { return finish(SeeOutcome.NOT_SEEN, it) }
         awake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "aegis:see").apply { acquire(WHOLE_MS + 5_000) }
-        clean(this)
+        SeeFiles.clean(this)
         WebView.setDataDirectorySuffix(SUFFIX)
         WebView.setWebContentsDebuggingEnabled(false)
         inUse = power.isInteractive
         val m = resources.displayMetrics
         width = m.widthPixels; height = m.heightPixels
-        eyes.start()
         val r = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 4)
         r.setOnImageAvailableListener({ picture(it) }, Handler(eyes.looper))
         reader = r
@@ -239,20 +293,18 @@ class SeeService : Service() {
         val here = web?.url ?: address
         runCatching { window?.dismiss() }
         runCatching {
-            val out = File(folder(this), "last"); out.deleteRecursively(); check(out.mkdirs())
             val drawn = if (outcome == SeeOutcome.SEEN || outcome == SeeOutcome.STOPPED_AT_LIMIT) held?.let { shrink(it) } else null
-            if (drawn != null) File(out, "picture.webp").writeBytes(drawn)
             val record = SeeRecord(askId, address, if (here == WARM) address else here, outcome, why, System.currentTimeMillis(), httpError, times.firstMs,
                 times.stoodMs(at), times.stillMoving(at), times.changes, notLoaded.toList(), refused, if (given == 0L) 0 else bytes(),
                 Build.MANUFACTURER, Build.MODEL, Build.VERSION.RELEASE, WebView.getCurrentWebViewPackage()?.versionName ?: "", width, height, network(), inUse,
                 drawn?.let { MessageDigest.getInstance("SHA-256").digest(it).joinToString("") { b -> "%02x".format(b) } })
-            File(out, "record.new").writeText(record.json()); File(out, "record.new").renameTo(File(out, "record.json"))
+            SeeFiles.put(this, record, drawn)
         }
         runCatching { web?.destroy() }; runCatching { display?.release() }; runCatching { held?.close(); reader?.close() }
         stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
         awake?.let { if (it.isHeld) it.release() }
         // The process holds the page's store open; it ends, and the store goes with it.
-        main.postDelayed({ clean(this); Process.killProcess(Process.myPid()) }, 200)
+        main.postDelayed({ SeeFiles.clean(this); Process.killProcess(Process.myPid()) }, 200)
     }
     /** At most 400 KB, the first screen as it stood. */
     private fun shrink(img: Image): ByteArray? {
@@ -278,10 +330,5 @@ class SeeService : Service() {
         const val TICK_MS = 200L
         const val MAX_BYTES = 10_000_000L
         const val MAX_PICTURE = 400_000
-        fun folder(c: Context) = File(c.filesDir, "see").apply { mkdirs() }
-        /** Everything that a browser keeps here has its name in it, but for one empty folder `textures`; the app itself has no browser. */
-        fun clean(c: Context) {
-            for (at in listOf(c.dataDir, c.cacheDir)) at.listFiles()?.filter { it.isDirectory && (it.name.contains("webview", ignoreCase = true) || it.name == "app_textures") }?.forEach { it.deleteRecursively() }
-        }
     }
 }
