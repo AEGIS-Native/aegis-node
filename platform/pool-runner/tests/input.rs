@@ -117,6 +117,7 @@ fn the_longest_record_fits_into_what_the_machine_hands_out() {
         let r = Ran { end: End::Exit(0), out: sign.repeat(1 << 18).into(), log_sha256: "f".repeat(64), log_bytes: u64::MAX, took: Default::default() };
         let s = record::ran(&i, &r, &found, u64::MAX, u64::MAX).to_string();
         assert!(s.len() <= 64 * 1024, "{sign:?}: {}", s.len());
+        assert!(s.contains("\"tests_seen\":300") && s.contains("\"tests_ok\":300"), "{sign:?}");
     }
 }
 

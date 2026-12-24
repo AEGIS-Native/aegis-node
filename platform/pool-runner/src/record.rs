@@ -74,7 +74,7 @@ pub fn log_tail(raw: &[u8]) -> String {
 }
 fn base(i: &Input, started_at_ms: u64, took_ms: u64) -> Value {
     json!({"v": "aegis-pool-record/v1", "ask_id": i.ask_id, "input_sha256": i.input_sha256, "kind": KIND, "runner_version": VERSION, "outcome": null, "reason": null,
-        "exit_code": null, "limit": null, "tests": null, "log_tail": "", "log_sha256": null, "log_bytes": 0, "started_at_ms": started_at_ms, "took_ms": took_ms, "machine": "aegis-labs"})
+        "exit_code": null, "limit": null, "tests": null, "tests_seen": null, "tests_ok": null, "log_tail": "", "log_sha256": null, "log_bytes": 0, "started_at_ms": started_at_ms, "took_ms": took_ms, "machine": "aegis-labs"})
 }
 pub fn stopped(i: &Input, s: Stop, started_at_ms: u64, took_ms: u64) -> Value {
     let mut v = base(i, started_at_ms, took_ms);
@@ -96,6 +96,9 @@ pub fn ran(i: &Input, r: &Ran, found: &[(String, bool)], started_at_ms: u64, too
     v["exit_code"] = json!(code);
     v["limit"] = json!(limit);
     if !found.is_empty() {
+        // Over all of them; only the first names are kept.
+        v["tests_seen"] = json!(found.len());
+        v["tests_ok"] = json!(found.iter().filter(|(_, ok)| *ok).count());
         v["tests"] = found.iter().take(MAX_TESTS).map(|(n, ok)| json!({"name": n, "ok": ok})).collect();
     }
     v["log_tail"] = json!(log_tail(&r.out));
