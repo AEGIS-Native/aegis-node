@@ -154,6 +154,23 @@ fn child_limits(parent:u32,guard:u32,memory:u64,wall_ms:u64)->i32{
     if uses_address_space_limit(cfg!(target_os="android")){limit!(libc::RLIMIT_AS,memory);}
     0
 }
+/// The most memory this process itself held. Linux counts into a child's ru_maxrss the peak of the process that started
+/// it, so an app of 200 MB would make every child of 10 MB look like 200.
+#[cfg(any(target_os="linux",target_os="android"))]
+fn parse_peak(status:&str)->Option<u64>{
+    let kb=status.lines().find_map(|l|l.strip_prefix("VmHWM:"))?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()?;
+    kb.checked_mul(1024).filter(|n|*n>0)
+}
+const PEAK_EXCEEDED:i32=25;
+const PEAK_UNKNOWN:i32=26;
+/// The last act of every child on Linux and Android: it judges its own peak, then ends.
+#[cfg(any(target_os="linux",target_os="android"))]
+pub fn ended(rc:i32,memory:u64)->i32{
+    if rc!=0{return rc;}
+    match std::fs::read_to_string("/proc/self/status").ok().as_deref().and_then(parse_peak){
+        Some(n) if n<=memory=>0,Some(_)=>PEAK_EXCEEDED,None=>PEAK_UNKNOWN,
+    }
+}
 /// Only the package manager's trusted nativeLibraryDir; reject paths that
 /// are symlinks or writable by the application uid. No copied executable
 /// in app data, no PATH search, no mission input.
@@ -339,10 +356,14 @@ fn wait_bounded(mut child:std::process::Child,reserved:u64,end:Instant,memory:u6
             let usage=unsafe{usage.assume_init()};
             let used=clock_us(usage.ru_utime).and_then(|u|u.checked_add(clock_us(usage.ru_stime)?));
             failure.measured_us=used;
-            let rss=rss_bytes(i64::try_from(usage.ru_maxrss).ok().unwrap_or(-1),cfg!(target_os="macos"));
+            // Elsewhere the child has judged its own peak (`ended`), and only then ended with 0.
+            #[cfg(target_os="macos")]
+            let within=rss_bytes(i64::try_from(usage.ru_maxrss).ok().unwrap_or(-1),true).is_some_and(|v|v>0&&v<=memory);
+            #[cfg(not(target_os="macos"))]
+            let within=memory>0;
             drop(child);
             if !killed&&Instant::now()<end&&safe()&&libc::WIFEXITED(status)&&libc::WEXITSTATUS(status)==0&&
-                used.is_some_and(|u|u>0&&u<=reserved)&&rss.is_some_and(|v|v>0&&v<=memory){
+                used.is_some_and(|u|u>0&&u<=reserved)&&within{
                 if let Some(digest)=verify(){
                     return (Completed{digest,used_cpu_us:used.unwrap()},false);
                 }
@@ -353,7 +374,7 @@ fn wait_bounded(mut child:std::process::Child,reserved:u64,end:Instant,memory:u6
             failure.reason=if killed{if stop_reaped{memory_failure.unwrap_or(ProbeFailure::StopProof)}else{ProbeFailure::Uncertain}}
                 else if Instant::now()>=end{ProbeFailure::Timeout}
                 else if libc::WIFEXITED(status){match libc::WEXITSTATUS(status){
-                    0=>ProbeFailure::Measurement,22|23=>ProbeFailure::Limits,24=>ProbeFailure::ChildExit,_=>ProbeFailure::ChildExit}}
+                    0=>ProbeFailure::Measurement,22|23=>ProbeFailure::Limits,PEAK_EXCEEDED=>ProbeFailure::RssExceeded,PEAK_UNKNOWN=>ProbeFailure::RssUnavailable,24=>ProbeFailure::ChildExit,_=>ProbeFailure::ChildExit}}
                 else{ProbeFailure::ChildExit};
             return (ProvenStopped,stop_reaped);
         }
@@ -385,6 +406,7 @@ fn wait_bounded(mut child:std::process::Child,reserved:u64,end:Instant,memory:u6
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+#[cfg(any(target_os="macos",test))]
 fn rss_bytes(raw:i64,darwin:bool)->Option<u64>{
     let n=u64::try_from(raw).ok()?;
     if darwin{Some(n)}else{n.checked_mul(1024)}
@@ -676,6 +698,9 @@ mod tests{
         p.invalidate();assert!(!p.reusable(901_000,1,86_400_001));
     }
     #[test]fn rss_units_are_platform_specific(){
+        assert_eq!(parse_peak("VmPeak:\t  99 kB\nVmHWM:\t    2048 kB\nVmRSS:\t 1 kB\n"),Some(2<<20));
+        for bad in ["","VmRSS:\t 1 kB\n","VmHWM:\t 0 kB\n","VmHWM:\t 1 MB\n","VmHWM:\t -1 kB\n"]{assert_eq!(parse_peak(bad),None,"{bad}");}
+        assert_eq!((ended(0,1<<40),ended(0,1),ended(24,1)),(0,PEAK_EXCEEDED,24));
         assert_eq!(rss_bytes(8192,true),Some(8192));
         assert_eq!(rss_bytes(8192,false),Some(8_388_608));
         assert_eq!(rss_bytes(-1,true),None);assert_eq!(rss_bytes(i64::MAX,false),None);

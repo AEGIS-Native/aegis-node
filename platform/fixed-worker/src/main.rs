@@ -23,6 +23,8 @@ fn main(){
         Some(aegis_node_fixed_worker::child(args[1].parse().ok()?,args[2].parse().ok()?,
             args[3].parse().ok()?,args[4].parse().ok()?))
     })().unwrap_or(20);
+    #[cfg(any(target_os="linux",target_os="android"))]
+    let rc=aegis_node_fixed_worker::ended(rc,args.get(3).and_then(|m|m.parse().ok()).unwrap_or(0));
     std::process::exit(rc);
 }
 #[cfg(windows)]

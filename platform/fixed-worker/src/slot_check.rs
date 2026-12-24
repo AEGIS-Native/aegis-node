@@ -46,6 +46,8 @@ pub struct Checked{pub answer:String,pub used_cpu_us:u64}
 /// memory limit ends the child at once; then there is no answer.
 pub fn run(dir:&Path,memory:u64,wall_ms:u64,seed:&str,safe:impl FnMut()->bool,failure:&mut ProbeDiagnostic)->Option<Checked>{
     hash32(seed)?;
+    // The app takes a child's end only with the word which probe it was; without it the reason was lost.
+    failure.phase=1;
     let mut out=None;
     let result=run_child(dir,RESERVED_CPU_US,wall_ms,memory,&[MODE,seed],safe,None::<fn()->u8>,failure,|child|{
         let pipe=child.stdout.take();
@@ -82,6 +84,16 @@ mod tests{
         assert!((1..RESERVED_CPU_US).contains(&c.unwrap().used_cpu_us));
         let t=Instant::now();
         assert_eq!(run(&dir,64<<20,20_000,OWN_SEED,||t.elapsed().as_millis()<30,&mut ProbeDiagnostic::new()),None);
+    }
+    /// An app is bigger than the child's limit, and Linux counts the starter's peak into the child's ru_maxrss.
+    #[test]
+    #[ignore]
+    fn the_real_child_answers_a_big_parent_too(){
+        let dir=std::path::PathBuf::from(std::env::var("AEGIS_WORKER_DIR").unwrap());
+        let big=vec![1u8;200<<20];
+        let mut f=ProbeDiagnostic::new();
+        let c=run(&dir,64<<20,20_000,OWN_SEED,||true,&mut f);
+        assert_eq!(c.map(|c|c.answer).as_deref(),Some(OWN_ANSWER),"{f:?} {}",big[big.len()/2]);
     }
     #[test]
     fn another_seed_gives_another_answer_and_a_bad_one_none(){
