@@ -6,7 +6,7 @@ import org.junit.Test
 class CompareStateTest {
     private val names = listOf("ml-kem-512", "ml-kem-768", "ml-kem-1024", "ml-dsa-44", "ml-dsa-65", "ml-dsa-87")
     private val set = CompareSet("a".repeat(64), names.mapIndexed { i, n -> CompareTarget(n, if (i < 3) 16 else 2, if (i < 3) 100_000_000 else 10_000_000) })
-    private val day = CompareDay("2026-12-24", set.hash, 8)
+    private val day = CompareDay("2026-12-24", set.hash)
     private val seed = "0".repeat(62) + "ab"
     private val found = CompareEvent.Find(4, seed, listOf("1".repeat(64), "1".repeat(64), "trap"))
     private fun next(s: CompareState, turn: Int = 0, left: Long = 300_000, cpu: Long? = null, read: Boolean = true, checked: Boolean = true, trouble: Long = 0, today: String = day.day) =
@@ -20,37 +20,45 @@ class CompareStateTest {
     }
     @Test fun unitsAreCountedInCasesByDayAndTarget() {
         var s = CompareState().forSet(set.hash)
-        repeat(3) { s = s.add(day, set.targets[0], CompareEvent.Agreed(0)) }
-        s = s.add(day, set.targets[3], CompareEvent.Agreed(3)).add(day, set.targets[3], CompareEvent.Odd(3)).add(day.copy(day = "2026-12-25"), set.targets[0], CompareEvent.Agreed(0))
+        repeat(3) { s = s.add(day, set.targets[0], CompareEvent.Agreed(0), 8) }
+        s = s.add(day, set.targets[3], CompareEvent.Agreed(3), 8).add(day, set.targets[3], CompareEvent.Odd(3), 8).add(day.copy(day = "2026-12-25"), set.targets[0], CompareEvent.Agreed(0), 8)
         assertEquals(50L, s.casesOn("2026-12-24")); assertEquals(16L, s.casesOn("2026-12-25")); assertEquals(1, s.oddOn("2026-12-24"))
         assertEquals(64L, s.total["ml-kem-512"]); assertEquals(2L, s.total["ml-dsa-44"])
         assertEquals("another set begins anew, its days stay", 0, s.forSet("b".repeat(64)).total.size); assertEquals(50L, s.forSet("b".repeat(64)).casesOn("2026-12-24"))
     }
     @Test fun whatIsWrittenIsReadAgainAndHalfAFileIsNone() {
-        val s = CompareState().forSet(set.hash).add(day, set.targets[1], CompareEvent.Agreed(1)).add(day, set.targets[4], found).answered(setOf("ml-kem-512"), true, set.hash)
-            .fresh("2026-12-26", 8, "ml-kem-512")
+        val s = CompareState().forSet(set.hash).add(day, set.targets[1], CompareEvent.Agreed(1), 8).add(day, set.targets[4], found, 8).answered(setOf("ml-kem-512"), true, set.hash)
+            .fresh("2026-12-26", "ml-kem-512")
         assertEquals(s, CompareState.parse(s.text())); assertEquals(CompareState(), CompareState.parse(CompareState().text()))
         for (bad in listOf("", "v1\n", s.text().dropLast(5), s.text().replace("v1", "v2"), s.text().replace("total", "sum"))) assertNull(CompareState.parse(bad))
     }
     @Test fun theOldestDayThatIsOverGoesFirst() {
         var s = CompareState().forSet(set.hash)
-        for (d in listOf("2026-12-24", "2026-12-23", "2026-12-10", "2026-12-25")) s = s.add(day.copy(day = d), set.targets[0], CompareEvent.Agreed(0))
-        s = s.fresh("2026-12-25", 8, "ml-kem-512")
+        for (d in listOf("2026-12-24", "2026-12-23", "2026-12-10", "2026-12-25")) s = s.add(day.copy(day = d), set.targets[0], CompareEvent.Agreed(0), 8)
+        s = s.fresh("2026-12-25", "ml-kem-512")
         assertEquals("the Hub takes no day of long ago", "2026-12-23", s.toSend("2026-12-25")?.day)
         s = s.sent(s.toSend("2026-12-25")!!); assertEquals("2026-12-24", s.toSend("2026-12-25")?.day)
         s = s.sent(s.toSend("2026-12-25")!!); assertNull("today is not over", s.toSend("2026-12-25")); assertEquals(16L, s.casesOn("2026-12-25"))
     }
     @Test fun aNodeWhoseWorkWasEndedAsksOnceADay() {
-        var s = CompareState().forSet(set.hash).answered(emptySet(), true, set.hash).fresh("2026-12-25", 8, "ml-kem-512")
+        var s = CompareState().forSet(set.hash).answered(emptySet(), true, set.hash).fresh("2026-12-25", "ml-kem-512")
         val line = s.toSend("2026-12-25")!!; assertEquals("2026-12-24", line.day); assertEquals(mapOf("ml-kem-512" to CompareCount()), s.lines[line])
-        s = s.sent(line).fresh("2026-12-25", 8, "ml-kem-512"); assertNull("not twice", s.toSend("2026-12-25"))
-        assertNotNull(s.fresh("2026-12-26", 8, "ml-kem-512").toSend("2026-12-26"))
-        assertNull(s.answered(emptySet(), false, set.hash).fresh("2026-12-27", 8, "ml-kem-512").toSend("2026-12-27"))
+        s = s.sent(line).fresh("2026-12-25", "ml-kem-512"); assertNull("not twice", s.toSend("2026-12-25"))
+        assertNotNull(s.fresh("2026-12-26", "ml-kem-512").toSend("2026-12-26"))
+        assertNull(s.answered(emptySet(), false, set.hash).fresh("2026-12-27", "ml-kem-512").toSend("2026-12-27"))
+    }
+    @Test fun aDayThatWasToldIsNeverTakenBack() {
+        var s = CompareState().forSet(set.hash).add(day, set.targets[0], CompareEvent.Agreed(0), 8).add(day, set.targets[0], CompareEvent.Agreed(0), 9)
+        val line = s.fresh("2026-12-25", "ml-kem-512").toSend("2026-12-25")!!
+        assertEquals("an update in the middle of the day adds to its line", 32L, s.lines.getValue(line).getValue("ml-kem-512").cases); assertEquals(1, s.lines.size)
+        s = s.sent(line).answered(emptySet(), true, set.hash).fresh("2026-12-25", "ml-kem-512")
+        assertNull("the Hub ended the work with this answer: no empty line for the day it just took", s.toSend("2026-12-25"))
+        assertNotNull(s.fresh("2026-12-26", "ml-kem-512").toSend("2026-12-26"))
     }
     @Test fun aFindStaysUntilTheHubHasIt() {
-        val s = CompareState().forSet(set.hash).add(day, set.targets[4], found)
+        val s = CompareState().forSet(set.hash).add(day, set.targets[4], found, 8)
         assertEquals(CompareFind("ml-dsa-65", seed, found.answers, set.hash, 8), s.finds.single()); assertEquals(0L, s.casesOn(day.day))
-        assertEquals(1, s.fresh("2027-02-01", 8, "ml-kem-512").finds.size); assertEquals(0, s.taken(s.finds[0]).finds.size)
+        assertEquals(1, s.fresh("2027-02-01", "ml-kem-512").finds.size); assertEquals(0, s.taken(s.finds[0]).finds.size)
     }
     @Test fun theFamiliesTakeTurnsAndTheChildEndsBeforeTheNextQuestion() {
         val s = CompareState().forSet(set.hash)
@@ -66,9 +74,9 @@ class CompareStateTest {
         val s = CompareState().forSet(set.hash)
         assertEquals(CompareRest.OLD_WORDS, rest(next(s, read = false))); assertEquals(CompareRest.NOT_CHECKED, rest(next(s, checked = false)))
         assertEquals(CompareRest.HUB_STOPPED, rest(next(s.answered(emptySet(), true, set.hash)))); assertEquals(CompareRest.DAY_LIMIT, rest(next(s, cpu = 4_999))); assertEquals(CompareRest.TROUBLE, rest(next(s, trouble = 1)))
-        var odd = s; repeat(3) { odd = odd.add(day, set.targets[it], CompareEvent.Odd(it)) }
+        var odd = s; repeat(3) { odd = odd.add(day, set.targets[it], CompareEvent.Odd(it), 8) }
         assertEquals(CompareRest.MISCOUNTS, rest(next(odd))); assertTrue("until the next day", next(odd, today = "2026-12-25") is CompareNext.Work)
-        var finds = s; repeat(3) { finds = finds.add(day, set.targets[4], found) }; assertEquals(CompareRest.MISCOUNTS, rest(next(finds)))
+        var finds = s; repeat(3) { finds = finds.add(day, set.targets[4], found, 8) }; assertEquals(CompareRest.MISCOUNTS, rest(next(finds)))
         assertEquals(listOf(0L, 0L, 0L, 600_000L, 600_000L, 600_000L, 3_600_000L), (0..6).map(ComparePlan::troubleMs))
     }
     @Test fun aDayIsOneOfUtc() {

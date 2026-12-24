@@ -10,8 +10,8 @@ internal data class CompareTarget(val name: String, val cases: Int, val end: Lon
 internal data class CompareSet(val hash: String, val targets: List<CompareTarget>)
 internal data class CompareCount(val cases: Long = 0, val odd: Int = 0, val finds: Int = 0)
 
-/** One line for the Hub: a day of UTC, a set of programs and the version of the app that ran them. */
-internal data class CompareDay(val day: String, val set: String, val app: Long)
+/** One line for the Hub: a day of UTC and a set of programs. The Hub keeps one line for the two and the later one replaces it, so an update in the middle of a day must not begin a second. */
+internal data class CompareDay(val day: String, val set: String)
 internal data class CompareFind(val target: String, val seed: String, val answers: List<String>, val set: String, val app: Long)
 
 /** What a child said of one unit. */
@@ -51,7 +51,7 @@ internal data class CompareState(
 ) {
     /** Another set of programs is another target: its totals begin anew. Lines and finds of the old one still go to the Hub. */
     fun forSet(hash: String) = if (set == hash) this else copy(set = hash, total = emptyMap(), done = emptySet())
-    fun add(day: CompareDay, target: CompareTarget, event: CompareEvent): CompareState {
+    fun add(day: CompareDay, target: CompareTarget, event: CompareEvent, app: Long): CompareState {
         val old = lines[day]?.get(target.name) ?: CompareCount()
         val new = when (event) {
             is CompareEvent.Agreed -> old.copy(cases = old.cases + target.cases)
@@ -59,7 +59,7 @@ internal data class CompareState(
             is CompareEvent.Find -> old.copy(finds = old.finds + 1)
         }
         val more = if (event is CompareEvent.Agreed) total + (target.name to (total[target.name] ?: 0) + target.cases) else total
-        val found = if (event is CompareEvent.Find) finds + CompareFind(target.name, event.seed, event.answers, day.set, day.app) else finds
+        val found = if (event is CompareEvent.Find) finds + CompareFind(target.name, event.seed, event.answers, day.set, app) else finds
         return copy(total = more, lines = lines + (day to (lines[day].orEmpty() + (target.name to new))), finds = found)
     }
     private fun of(day: String) = lines.filterKeys { it.day == day }.values.flatMap { it.values }
@@ -68,22 +68,23 @@ internal data class CompareState(
     fun findsOn(day: String) = of(day).sumOf { it.finds }
 
     /** The next line that goes: the oldest day that is over. Older than the Hub takes: dropped by `fresh`. */
-    fun toSend(today: String, but: Set<Any> = emptySet()): CompareDay? = lines.keys.filter { it.day < today && it !in but }.minWithOrNull(compareBy({ it.day }, { it.set }, { it.app }))
-    fun sent(day: CompareDay) = copy(lines = lines - day)
+    fun toSend(today: String, but: Set<Any> = emptySet()): CompareDay? = lines.keys.filter { it.day < today && it !in but }.minWithOrNull(compareBy({ it.day }, { it.set }))
+    /** A day that was told is not told again: an empty line would take its cases back. */
+    fun sent(day: CompareDay) = copy(lines = lines - day, askedOn = maxOf(askedOn, day.day))
     fun taken(find: CompareFind) = copy(finds = finds - find)
     fun answered(doneNow: Set<String>, stopNow: Boolean, about: String) = copy(done = if (about == set) doneNow else done, stop = stopNow)
     /** Lines the Hub takes no more go. A Node whose work the Hub ended asks once a day whether it goes on: with a line of nothing. */
-    fun fresh(today: String, app: Long, anyTarget: String): CompareState {
+    fun fresh(today: String, anyTarget: String): CompareState {
         val oldest = LocalDate.parse(today).minusDays(DAYS_BACK).toString(); val yesterday = LocalDate.parse(today).minusDays(1).toString()
         val kept = copy(lines = lines.filterKeys { it.day >= oldest && it.day <= today })
-        return if (kept.stop && set.isNotEmpty() && kept.askedOn != yesterday && kept.lines.keys.none { it.day == yesterday })
-            kept.copy(lines = kept.lines + (CompareDay(yesterday, set, app) to mapOf(anyTarget to CompareCount())), askedOn = yesterday) else kept
+        return if (kept.stop && set.isNotEmpty() && kept.askedOn < yesterday && kept.lines.keys.none { it.day == yesterday })
+            kept.copy(lines = kept.lines + (CompareDay(yesterday, set) to mapOf(anyTarget to CompareCount())), askedOn = yesterday) else kept
     }
 
     fun text(): String = buildString {
         append("v1\n"); if (set.isNotEmpty()) append("set $set\n"); if (stop) append("stop\n"); if (askedOn.isNotEmpty()) append("asked $askedOn\n")
         total.forEach { (t, n) -> append("total $t $n\n") }; done.forEach { append("done $it\n") }
-        lines.forEach { (d, of) -> of.forEach { (t, c) -> append("day ${d.day} ${d.set} ${d.app} $t ${c.cases} ${c.odd} ${c.finds}\n") } }
+        lines.forEach { (d, of) -> of.forEach { (t, c) -> append("day ${d.day} ${d.set} $t ${c.cases} ${c.odd} ${c.finds}\n") } }
         finds.forEach { f -> append("find ${f.target} ${f.seed} ${f.answers.joinToString(" ")} ${f.set} ${f.app}\n") }
         append("end\n")
     }
@@ -107,7 +108,7 @@ internal data class CompareState(
                 s = when (w[0]) {
                     "set" -> s.copy(set = w[1]); "stop" -> s.copy(stop = true); "asked" -> s.copy(askedOn = LocalDate.parse(w[1]).toString())
                     "total" -> s.copy(total = s.total + (w[1] to w[2].toLong())); "done" -> s.copy(done = s.done + w[1])
-                    "day" -> CompareDay(LocalDate.parse(w[1]).toString(), w[2], w[3].toLong()).let { d -> s.copy(lines = s.lines + (d to (s.lines[d].orEmpty() + (w[4] to CompareCount(w[5].toLong(), w[6].toInt(), w[7].toInt()))))) }
+                    "day" -> CompareDay(LocalDate.parse(w[1]).toString(), w[2]).let { d -> s.copy(lines = s.lines + (d to (s.lines[d].orEmpty() + (w[3] to CompareCount(w[4].toLong(), w[5].toInt(), w[6].toInt()))))) }
                     "find" -> s.copy(finds = s.finds + CompareFind(w[1], w[2], w.subList(3, 6), w[6], w[7].toLong()))
                     else -> error("unknown line")
                 }

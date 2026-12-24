@@ -90,7 +90,7 @@ internal object CompareWork {
             val e = CompareEvent.of(line) ?: return@CompareChild false
             val target = when (e) { is CompareEvent.Agreed -> e.target; is CompareEvent.Odd -> e.target; is CompareEvent.Find -> e.target }
             // An odd one and a find are on the disk before the child goes on; if that fails, the child ends.
-            CompareStore.change(c, e !is CompareEvent.Agreed) { it.add(CompareDay(today(), set.hash, app), set.targets[target], e) }
+            CompareStore.change(c, e !is CompareEvent.Agreed) { it.add(CompareDay(today(), set.hash), set.targets[target], e, app) }
             units++; if (e !is CompareEvent.Agreed) AndroidBackground.note("compare", NodeTerminalLevel.WARN, if (e is CompareEvent.Odd) "this phone computed one unit twice with two answers" else "a difference, computed twice; it goes to the Hub")
             show(c, true, null, SystemClock.elapsedRealtime()); true
         }
@@ -108,7 +108,7 @@ internal object CompareWork {
     /** Beside the Node's question to the Hub: a find at once, a day when it is over. Without an answer it is kept, and tried again within the hour. */
     fun tell(c: Context) {
         val set = CompareChild.set; val app = c.packageManager.getPackageInfo(c.packageName, 0).longVersionCode; val today = today()
-        var s = CompareStore.change(c, false) { it.forSet(set.hash).fresh(today, app, set.targets[0].name) }
+        var s = CompareStore.change(c, false) { it.forSet(set.hash).fresh(today, set.targets[0].name) }
         val now = SystemClock.elapsedRealtime(); if (now < askNotBefore) return
         // Each of them once in this round: one that the Hub does not take must not hold back the others.
         val asked = HashSet<Any>()
@@ -118,7 +118,7 @@ internal object CompareWork {
             val note = when {
                 find != null -> JSONObject().put("v", 1).put("app", find.app).put("programs", find.set)
                     .put("find", JSONObject().put("target", find.target).put("seed", find.seed).put("answers", JSONArray(find.answers)))
-                day != null -> JSONObject().put("v", 1).put("app", day.app).put("programs", day.set).put("day", day.day)
+                day != null -> JSONObject().put("v", 1).put("app", app).put("programs", day.set).put("day", day.day)
                     .put("lines", JSONArray(s.lines.getValue(day).map { (t, n) -> JSONObject().put("target", t).put("cases", n.cases).put("odd", n.odd.coerceAtMost(1000)) }))
                 else -> return
             }
