@@ -222,7 +222,8 @@ class HomeScreenTest {
         assertEquals("fact_minutes" to listOf(1), HomeScreen.cpuWords(60_000_000L))
         assertEquals("fact_minutes" to listOf(59), HomeScreen.cpuWords(3_599_000_000L))
         assertEquals("fact_hours" to listOf(1, 5), HomeScreen.cpuWords(3_900_000_000L))
-        assertEquals("fact_hours" to listOf(24, 0), HomeScreen.cpuWords(86_400_000_000L))
+        assertEquals("fact_hours_even" to listOf(24), HomeScreen.cpuWords(86_400_000_000L))
+        assertEquals("fact_hours_even" to listOf(1), HomeScreen.cpuWords(3_659_000_000L))
     }
 
     @Test fun theSlidersReachEveryStepAndKeepWhatTheySay() {
@@ -231,6 +232,8 @@ class HomeScreenTest {
         for (i in 0..SettingsScale.CPU_STEPS) assertEquals(i, SettingsScale.cpuStep(SettingsScale.cpuMinutes(i)))
         assertEquals(60, SettingsScale.cpuMinutes(0))
         assertNull(SettingsScale.cpuMinutes(SettingsScale.CPU_STEPS))
+        // Without a limit of the owner's the built-in 30 percent holds, and the slider stands there.
+        assertEquals(30, SettingsScale.battery(SettingsScale.batteryStep(SettingsDraft(batteryCap = false).effectiveBatteryPercent())))
         assertEquals(0 to 0, SettingsScale.batteryStep(0) to SettingsScale.cpuStep(0))
         assertEquals(SettingsScale.BATTERY_STEPS to SettingsScale.CPU_STEPS - 1, SettingsScale.batteryStep(100) to SettingsScale.cpuStep(1440))
         assertTrue(SettingsDraft.recommended(4096L).isRecommended(4096L))
@@ -243,7 +246,11 @@ class HomeScreenTest {
         assertEquals(listOf(9L to "happened_hot", 7L to "happened_done", 6L to "happened_got"), Happened.latest(log).map { it.timestampMs to it.key })
         assertEquals(listOf(5L to "happened_looked", 1L to "happened_started"), Happened.latest(log.take(5)).map { it.timestampMs to it.key })
         assertEquals("happened_offline", Happened.keyOf(e(1, "blocked", "network")))
-        assertEquals("happened_rested", Happened.keyOf(e(1, "ended", "memory")))
+        assertEquals("happened_rested", Happened.keyOf(e(1, "blocked", "memory")))
+        assertEquals("happened_rested", Happened.keyOf(e(1, "blocked", TurnDiagnostics.failure(-15, null))))
+        // What waits for its owner does not say that it only rests.
+        for (words in listOf("permission", "local limits", "Android refused the start")) assertEquals(words, "happened_ended", Happened.keyOf(e(1, "blocked", words)))
+        for (words in listOf("heat", "network", "x")) assertEquals(words, "happened_ended", Happened.keyOf(e(1, "ended", words)))
         assertEquals("happened_stopped", Happened.keyOf(e(1, "stopped")))
         assertTrue(Happened.latest(emptyList()).isEmpty())
     }

@@ -54,6 +54,7 @@ internal object Palette {
     const val TERMINAL_TEXT = "#C8D8EE"
     const val TERMINAL_DIM = "#90A8C8"
     const val CONTROL = "#4EA8FF"
+    const val CONTROL_LOW = "#1D4270"
 
     /** Ground and words of the chip that names a state. */
     fun chipOf(state: NodeUiState): Pair<String, String> = when (state) {

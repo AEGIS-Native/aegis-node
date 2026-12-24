@@ -79,6 +79,7 @@ internal object HomeScreen {
         return when {
             seconds < 60 -> "fact_seconds" to listOf(seconds)
             seconds < 3600 -> "fact_minutes" to listOf(seconds / 60)
+            seconds % 3600 < 60 -> "fact_hours_even" to listOf(seconds / 3600)
             else -> "fact_hours" to listOf(seconds / 3600, seconds % 3600 / 60)
         }
     }
@@ -221,6 +222,7 @@ internal fun homeStringRes(key: String): Int = when (key) {
     "fact_seconds" -> R.string.fact_seconds
     "fact_minutes" -> R.string.fact_minutes
     "fact_hours" -> R.string.fact_hours
+    "fact_hours_even" -> R.string.fact_hours_even
     "blocked_battery" -> R.string.blocked_battery
     "blocked_charger" -> R.string.blocked_charger
     "blocked_heat" -> R.string.blocked_heat

@@ -105,4 +105,6 @@
     <string name="settings_battery_from">From %1$d%%</string>
     <string name="settings_battery_note">Below that it rests at once.</string>
     <string name="settings_cpu_no_limit">No limit</string>
+    <string name="fact_hours_even">%1$d h</string>
+    <string name="happened_ended">It stopped and needs a look</string>
 </resources>

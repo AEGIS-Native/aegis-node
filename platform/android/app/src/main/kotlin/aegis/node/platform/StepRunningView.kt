@@ -2,6 +2,7 @@ package aegis.node.platform
 
 import android.app.Activity
 import android.graphics.Paint
+import android.graphics.text.LineBreaker
 import android.graphics.Typeface
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -68,7 +69,7 @@ internal class StepRunningView(
 
     init {
         val c = activity
-        scrollView = ScrollView(c).apply {
+        val page = StageScroll(c).apply {
             isFillViewport = true
             clipToPadding = false
             overScrollMode = View.OVER_SCROLL_NEVER // a stretched page is a layer of its own, and the emblem needs the night behind it
@@ -77,6 +78,7 @@ internal class StepRunningView(
                 LinearLayout.LayoutParams.MATCH_PARENT
             )
         }
+        scrollView = page
         body = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(c.dpInt(20), c.dpInt(8), c.dpInt(20), c.dpInt(24))
@@ -92,13 +94,14 @@ internal class StepRunningView(
             words(15f, Palette.SUB)
             setLineSpacing(0f, 1.2f)
             gravity = Gravity.CENTER
-            maxWidth = c.dpInt(300)
+            maxWidth = c.dpInt(280)
+            breakStrategy = LineBreaker.BREAK_STRATEGY_BALANCED
             setPadding(0, c.dpInt(6), 0, 0)
         }
         headlineGroup = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            minimumHeight = c.dpInt(86) // two lines of words do not move the button
+            minimumHeight = c.dpInt(94) // two lines of words do not move the button
             isFocusable = true
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -106,7 +109,7 @@ internal class StepRunningView(
         headlineText.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         sentenceText.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         headlineGroup.addView(headlineText)
-        headlineGroup.addView(sentenceText)
+        headlineGroup.addView(sentenceText, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         fun fact(name: Int): Pair<LinearLayout, TextView> {
             val value = TextView(c).apply {
@@ -191,6 +194,7 @@ internal class StepRunningView(
         feedback = TextView(c).apply {
             words(13.5f, Palette.NOTE)
             gravity = Gravity.CENTER
+            visibility = View.GONE
             setPadding(0, c.dpInt(8), 0, 0)
         }
         val secondaryRow = LinearLayout(c).apply {
@@ -314,6 +318,8 @@ internal class StepRunningView(
         body.addView(secondaryRow)
         body.addView(detailsFold.card)
         scrollView.addView(body)
+        page.stage = stageView
+        page.button = actionButton
     }
 
     fun renderHeader(headline: String, sentence: String, schedule: String) {
@@ -465,11 +471,15 @@ internal class StepRunningView(
 
     fun showMessage(message: String) {
         showResult(activity, feedback, message)
+        feedback.visibility = View.VISIBLE
     }
 
     /** Takes one of these words away when they are what stands there. */
     fun dropMessage(vararg words: String) {
-        if (feedback.text?.toString() in words) feedback.setTextIfChanged("")
+        if (feedback.text?.toString() in words) {
+            feedback.setTextIfChanged("")
+            feedback.visibility = View.GONE
+        }
     }
 
     fun setRepairEnabled(enabled: Boolean) {

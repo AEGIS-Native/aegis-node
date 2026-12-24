@@ -70,6 +70,7 @@ internal class StepSettingsView(
         })
         introText = TextView(c).apply {
             words(15f, Palette.SUB)
+            breakStrategy = android.graphics.text.LineBreaker.BREAK_STRATEGY_BALANCED
             setLineSpacing(0f, 1.2f)
             setPadding(0, c.dpInt(6), 0, c.dpInt(12))
         }
@@ -80,7 +81,8 @@ internal class StepSettingsView(
             if (into.childCount > 0 && into !== body) into.addView(hairline(c))
             into.addView(LinearLayout(c).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(0, c.dpInt(16), 0, c.dpInt(16))
+                val room = c.dpInt(if (right is Switch) 6 else 16) // a switch is 48 high for the finger already
+                setPadding(0, room, 0, if (noteText != null) c.dpInt(16) else room)
                 addView(LinearLayout(c).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -93,8 +95,8 @@ internal class StepSettingsView(
                 })
                 if (slider != null) {
                     slider.contentDescription = c.getString(name)
-                    tintSlider(slider)
-                    addView(slider, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, c.dpInt(40)).apply { topMargin = c.dpInt(4) })
+                    shapeSlider(slider)
+                    addView(slider, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, c.dpInt(36)).apply { topMargin = c.dpInt(2) })
                 }
                 if (noteText != null) addView(TextView(c).apply {
                     text = c.getString(noteText)
@@ -111,7 +113,7 @@ internal class StepSettingsView(
             contentDescription = c.getString(name)
             minimumHeight = c.dpInt(48)
             isChecked = on
-            tintSwitch(this)
+            shapeSwitch(this)
         }
 
         val rows = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
@@ -220,7 +222,7 @@ internal class StepSettingsView(
         cpuMinutes = next.cpuMinutes.coerceIn(0, ContinuousAllocation.MAX_SERIAL_MINUTES)
         allowPowerSaver = next.allowPowerSaver
         startAfterRestart = next.startAfterRestart
-        batterySeek.progress = SettingsScale.batteryStep(if (batteryCap) batteryPercent else 0)
+        batterySeek.progress = SettingsScale.batteryStep(currentDraft().effectiveBatteryPercent()) // the slider stands where the words say
         chargingSwitch.isChecked = chargingOnly
         memorySeek.progress = memoryMiB.coerceAtMost(memorySeek.max.toLong()).toInt().coerceAtLeast(1)
         cpuSeek.progress = SettingsScale.cpuStep(if (cpuCap) cpuMinutes else null)

@@ -34,6 +34,7 @@ class TrialActivity : Activity() {
     private val uiHandler = Handler(Looper.getMainLooper())
     private var tickerActive = false
 
+    private val frameMeter = FrameMeter(this)
     private lateinit var store: SettingsStore
     private lateinit var rootContainer: LinearLayout
     private lateinit var topBar: TopBar
@@ -203,6 +204,7 @@ class TrialActivity : Activity() {
             sideLeft = insets.systemWindowInsetLeft
             sideRight = insets.systemWindowInsetRight
         }
+        topBar.minimumHeight = dpInt(68) + statusTop
         topBar.setPadding(
             topBarBasePaddingLeft + sideLeft,
             topBarBasePaddingTop + statusTop,
@@ -466,7 +468,8 @@ class TrialActivity : Activity() {
         }
         val deviceStatus = statusBlock + "\n" + vaultState +
             "\n${BuildConfig.HUB_LABEL}: ${ConnectCodeParser.HUB_ORIGIN}" +
-            "\nAEGIS Node $appVersion"
+            "\nAEGIS Node $appVersion" +
+            frameMeter.words().let { if (it.isEmpty()) "" else "\n$it" }
         val repairEnabled = !isRunning && !AndroidBackground.ledgerRepairActive &&
             AndroidBackground.current(this) == null && !unreadable
         runningView.renderDetails(
@@ -582,11 +585,13 @@ class TrialActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        frameMeter.begin()
         connectView.onResume()
         refresh()
     }
 
     override fun onPause() {
+        frameMeter.end()
         tickerActive = false
         uiHandler.removeCallbacks(tickRunnable)
         rememberScroll()

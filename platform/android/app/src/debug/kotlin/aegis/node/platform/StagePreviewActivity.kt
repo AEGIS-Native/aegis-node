@@ -20,6 +20,7 @@ class StagePreviewActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (android.os.Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false)
         stage = AegisShieldStageView(this)
         name = TextView(this).apply {
             textSize = 25f

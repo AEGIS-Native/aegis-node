@@ -10,10 +10,15 @@ internal object Happened {
         "check" -> "happened_looked"
         "working" -> "happened_got"
         "done" -> "happened_done"
-        "blocked", "ended" -> when (HomeScreen.blockedKind(event.message)) {
-            BlockedKind.HEAT -> "happened_hot"
-            BlockedKind.NETWORK -> "happened_offline"
-            else -> "happened_rested"
+        "ended" -> "happened_ended" // the runner is gone until Start
+        "blocked" -> {
+            val kind = HomeScreen.blockedKind(event.message)
+            when {
+                !goesOnByItself(kind, serviceActive = true) -> "happened_ended"
+                kind == BlockedKind.HEAT -> "happened_hot"
+                kind == BlockedKind.NETWORK -> "happened_offline"
+                else -> "happened_rested"
+            }
         }
         else -> null // "resting" only says when the next look is
     }
@@ -39,6 +44,7 @@ internal object Happened {
         "happened_hot" -> R.string.happened_hot
         "happened_offline" -> R.string.happened_offline
         "happened_rested" -> R.string.happened_rested
+        "happened_ended" -> R.string.happened_ended
         else -> throw IllegalArgumentException(key)
     }
 }

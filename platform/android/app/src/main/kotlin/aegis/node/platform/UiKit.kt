@@ -4,7 +4,12 @@ import android.app.Activity
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ClipDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.LayerDrawable
+import android.graphics.drawable.StateListDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.accessibility.AccessibilityEvent
@@ -54,12 +59,8 @@ internal fun styleMainButton(button: Button, context: Context, quiet: Boolean = 
     button.stateListAnimator = null
     button.words(17f, if (quiet) Palette.STOP_TEXT else Palette.ON_PRIMARY, 700)
     button.minimumHeight = context.dpInt(56)
-    button.background = if (quiet) roundedDrawable(Palette.STOP, 4, Palette.STOP_LINE, context = context)
-        else GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(color(Palette.PRIMARY), color(Palette.PRIMARY_LOW)))
-            .apply { cornerRadius = context.dpInt(4).toFloat() }
-    button.elevation = if (quiet) 0f else context.dpInt(10).toFloat()
-    button.outlineSpotShadowColor = color(Palette.CONTROL)
-    button.outlineAmbientShadowColor = color(Palette.CONTROL)
+    button.elevation = 0f
+    button.background = if (quiet) roundedDrawable(Palette.STOP, 4, Palette.STOP_LINE, context = context) else BrightGround(context)
 }
 
 /** A button that can not be pressed now is seen as one. */
@@ -68,17 +69,35 @@ internal fun View.setPressable(on: Boolean) {
     alpha = if (on) 1f else 0.45f
 }
 
-internal fun tintSwitch(s: android.widget.Switch) {
-    val on = intArrayOf(android.R.attr.state_checked)
-    s.thumbTintList = android.content.res.ColorStateList(arrayOf(on, intArrayOf()), intArrayOf(color(Palette.TEXT), color(Palette.NOTE)))
-    s.trackTintList = android.content.res.ColorStateList(arrayOf(on, intArrayOf()), intArrayOf(color(Palette.CONTROL), color(Palette.NOTE)))
+/** Android's own switch in the drawing's shape: 48 by 28, a knob of 18. */
+internal fun shapeSwitch(s: android.widget.Switch) {
+    val c = s.context
+    fun oval(hex: String) = InsetDrawable(GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(color(hex)); setSize(c.dpInt(18), c.dpInt(18)) }, c.dpInt(5))
+    fun track(fill: String, edge: String) = roundedDrawable(fill, 14, edge, context = c).apply { setSize(c.dpInt(48), c.dpInt(28)) }
+    fun states(on: Drawable, off: Drawable) = StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_checked), on)
+        addState(intArrayOf(), off)
+    }
+    s.thumbDrawable = states(oval(Palette.PRIMARY), oval(Palette.NOTE))
+    s.trackDrawable = states(track(Palette.CONTROL_LOW, Palette.STOP_LINE), track(Palette.CARD, Palette.CARD_LINE))
+    s.switchMinWidth = c.dpInt(48)
 }
 
-internal fun tintSlider(s: android.widget.SeekBar) {
-    val c = android.content.res.ColorStateList.valueOf(color(Palette.CONTROL))
-    s.progressTintList = c
-    s.thumbTintList = c
-    s.progressBackgroundTintList = android.content.res.ColorStateList.valueOf(color(Palette.NOTE))
+internal fun shapeSlider(s: android.widget.SeekBar) {
+    val c = s.context
+    s.progressDrawable = LayerDrawable(arrayOf(
+        roundedDrawable(Palette.CARD_LINE, 3, context = c),
+        ClipDrawable(roundedDrawable(Palette.CONTROL, 3, context = c), Gravity.START, ClipDrawable.HORIZONTAL)
+    )).apply {
+        setId(0, android.R.id.background)
+        setId(1, android.R.id.progress)
+    }
+    s.thumb = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(color(Palette.CONTROL)); setSize(c.dpInt(20), c.dpInt(20)) }
+    s.minHeight = c.dpInt(6)
+    s.maxHeight = c.dpInt(6)
+    s.splitTrack = false
+    s.setPadding(c.dpInt(10), 0, c.dpInt(10), 0)
+    s.thumbOffset = c.dpInt(10)
 }
 
 internal fun styleSecondaryButton(button: Button, context: Context) {
@@ -204,5 +223,6 @@ internal fun finishWords(v: android.view.View) {
     if (android.os.Build.VERSION.SDK_INT >= 33 && v is TextView && v !is android.widget.EditText) {
         v.lineBreakWordStyle = android.graphics.text.LineBreakConfig.LINE_BREAK_WORD_STYLE_PHRASE
     }
+    if (v is LinearLayout) v.clipChildren = false // the light around the button is wider than the button
     if (v is android.view.ViewGroup) for (i in 0 until v.childCount) finishWords(v.getChildAt(i))
 }

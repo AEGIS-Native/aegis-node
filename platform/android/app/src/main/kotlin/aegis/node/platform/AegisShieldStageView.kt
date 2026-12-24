@@ -24,13 +24,19 @@ import kotlin.math.sin
 
 /** Our shield, alive: the emblem and the rings of aegishome.org, drawn as the approved picture (dec:50789).
  * The picture measures 500 by 500; the canvas is scaled to that and every number below is the picture's.
- * Thirty frames a second while a person can see it, none otherwise; the service draws nothing.
+ * Thirty frames a second while a person can see it, twelve at rest, none otherwise; the service draws nothing.
  * The emblem lies on what is behind it by LIGHTEN, so an opaque ground must be drawn in the same layer. */
 internal class AegisShieldStageView(context: Context) : View(context) {
     private val motion = StageMotion(StageMode.REST)
     private var seen = false
     private var running = false
     private var lastFrame = 0L
+
+    /** Less than its full size where words are large or a screen is short: the button comes first. */
+    var mostPx = Int.MAX_VALUE
+        set(value) {
+            if (field != value) { field = value; requestLayout() }
+        }
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -43,8 +49,9 @@ internal class AegisShieldStageView(context: Context) : View(context) {
     private val sweep = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         val beam = SweepGradient(
             C, C,
-            intArrayOf(argb(SAPPHIRE, 0f), argb(SAPPHIRE, 0f), argb(SAPPHIRE, 0.08f), argb(ICE, 0.32f), argb(ICE, 0f)),
-            floatArrayOf(0f, 275 / 360f, 320 / 360f, 354 / 360f, 1f)
+            // The beam ends at BEAM degrees, far from where the circle closes: at that seam a phone draws white specks.
+            intArrayOf(argb(SAPPHIRE, 0f), argb(SAPPHIRE, 0f), argb(SAPPHIRE, 0.08f), argb(ICE, 0.32f), argb(ICE, 0f), argb(ICE, 0f)),
+            floatArrayOf(0f, (BEAM - 85) / 360f, (BEAM - 40) / 360f, (BEAM - 6) / 360f, BEAM / 360f, 1f)
         )
         val band = RadialGradient(
             C, C, SWEEP * CORNER, intArrayOf(argb(0, 0f), argb(0, 0f), argb(0, 1f), argb(0, 1f)),
@@ -75,7 +82,7 @@ internal class AegisShieldStageView(context: Context) : View(context) {
             if (lastFrame != 0L) motion.step((now - lastFrame) / 1e9f)
             lastFrame = now
             invalidate()
-            Choreographer.getInstance().postFrameCallbackDelayed(this, FRAME_PAUSE_MS)
+            Choreographer.getInstance().postFrameCallbackDelayed(this, if (motion.onlyBreathes) BREATH_PAUSE_MS else FRAME_PAUSE_MS)
         }
     }
 
@@ -85,11 +92,12 @@ internal class AegisShieldStageView(context: Context) : View(context) {
 
     /** Called every second by the screen; it also notices a power saver or a wish for no motion that came in between. */
     fun setMode(next: StageMode) {
-        if (motion.mode != next) motion.goTo(next)
-        sync()
+        val changed = motion.mode != next
+        if (changed) motion.goTo(next)
+        sync(changed)
     }
 
-    private fun sync() {
+    private fun sync(changed: Boolean) {
         val move = seen && isAttachedToWindow && motionWanted()
         if (move && !running) {
             running = true
@@ -99,7 +107,7 @@ internal class AegisShieldStageView(context: Context) : View(context) {
             running = false
             Choreographer.getInstance().removeFrameCallback(clock)
         }
-        if (!running) {
+        if (!running && (changed || motion.look != StageLook.of(motion.mode))) {
             motion.settle()
             invalidate()
         }
@@ -115,7 +123,7 @@ internal class AegisShieldStageView(context: Context) : View(context) {
     override fun onVisibilityAggregated(isVisible: Boolean) {
         super.onVisibilityAggregated(isVisible)
         seen = isVisible
-        sync()
+        sync(changed = false)
     }
 
     override fun onDetachedFromWindow() {
@@ -125,7 +133,7 @@ internal class AegisShieldStageView(context: Context) : View(context) {
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val most = (LARGEST_DP * resources.displayMetrics.density).toInt()
+        val most = minOf((LARGEST_DP * resources.displayMetrics.density).toInt(), mostPx)
         val side = min(resolveSize(most, widthMeasureSpec), resolveSize(most, heightMeasureSpec))
         setMeasuredDimension(side, side)
     }
@@ -147,7 +155,7 @@ internal class AegisShieldStageView(context: Context) : View(context) {
                 canvas.drawCircle(C, C, HALO, amber)
             }
         }
-        if (look.sweep > 0f) turned(canvas, motion.sweep * 360f - 90f) {
+        if (look.sweep > 0f) turned(canvas, motion.sweep * 360f - 90f - BEAM) {
             sweep.alpha = byte(look.sweep)
             canvas.drawCircle(C, C, SWEEP, sweep)
         }
@@ -199,7 +207,7 @@ internal class AegisShieldStageView(context: Context) : View(context) {
         }
         val up = FLOAT * StageMotion.swing(motion.floating)
         box.set(C - EMBLEM, C - EMBLEM - up, C + EMBLEM, C + EMBLEM - up)
-        canvas.drawBitmap(softEmblem(context), null, box, emblem)
+        canvas.drawBitmap(emblemOf(context), null, box, emblem)
         canvas.restore()
     }
 
@@ -251,6 +259,7 @@ internal class AegisShieldStageView(context: Context) : View(context) {
     companion object {
         const val LARGEST_DP = 330f
         private const val FRAME_PAUSE_MS = 25L // with the wait for the screen's next beat: 33 ms at 60 and at 120 a second
+        private const val BREATH_PAUSE_MS = 75L // 12 a second: at rest nothing moves but the light and the slow float
         private const val C = 250f
         private const val CORNER = 1.4142f // a round gradient of a style sheet ends at the corner of its box
         private const val HALO = 210f
@@ -260,6 +269,7 @@ internal class AegisShieldStageView(context: Context) : View(context) {
         private const val OUTER = 204f
         private const val INNER = 174f
         private const val DOTS = 107
+        private const val BEAM = 220f
 
         private const val SAPPHIRE = 0x4EA8FF
         private const val ICE = 0x8AD0FF
@@ -267,27 +277,12 @@ internal class AegisShieldStageView(context: Context) : View(context) {
         private const val GOLD_LINE = 0xC8AA6E
         private const val LINE = 0x78AAEB
 
-        private var soft: Bitmap? = null
+        private var picture: Bitmap? = null
 
-        /** The emblem with its edge faded to nothing. The drawing's own fade still holds two thirds at the edge of the
-         * picture, where the emblem's ground is not quite black, and a square shows on a good screen. */
-        fun softEmblem(context: Context): Bitmap = soft ?: run {
-            val options = BitmapFactory.Options().apply { inScaled = false }
-            val source = BitmapFactory.decodeResource(context.resources, R.drawable.emblem, options)
-            val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
-            val half = source.width / 2f
-            val canvas = Canvas(out)
-            canvas.drawBitmap(source, 0f, 0f, null)
-            canvas.drawPaint(Paint().apply {
-                blendMode = BlendMode.DST_IN
-                shader = RadialGradient(
-                    half, half, half, intArrayOf(argb(0, 1f), argb(0, 1f), argb(0, 0.82f), argb(0, 0f)),
-                    floatArrayOf(0f, 0.76f, 0.88f, 1f), Shader.TileMode.CLAMP
-                )
-            })
-            source.recycle()
-            out.also { soft = it }
-        }
+        /** The emblem, its edge faded to nothing in the file itself: the drawing's fade still holds two thirds at the edge,
+         * where the emblem's ground is not quite black, and a square would show on a good screen. */
+        fun emblemOf(context: Context): Bitmap = picture ?: BitmapFactory
+            .decodeResource(context.resources, R.drawable.emblem, BitmapFactory.Options().apply { inScaled = false }).also { picture = it }
 
         private fun byte(share: Float): Int = (share * 255f + 0.5f).toInt().coerceIn(0, 255)
 

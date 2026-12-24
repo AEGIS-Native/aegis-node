@@ -64,4 +64,11 @@ class NodeLiveStatusTest {
         assertEquals("Blocked: low battery", NodeLiveStatus.badgeText(NodeUiState.BLOCKED, "low battery"))
         assertEquals("Waiting for work", NodeLiveStatus.badgeText(NodeUiState.WAITING, null))
     }
+
+    @Test
+    fun theCostOfThePictureInOneLine() {
+        assertEquals("Drawing: 4.0 ms a frame, 30 frames a second \u00B7 this app: 12.5 % of one core", frameWords(300, 1_200_000_000L, 10_000L, 1_250L))
+        assertEquals("Drawing: 0.0 ms a frame, 0 frames a second \u00B7 this app: 0.0 % of one core", frameWords(0, 0L, 10_000L, 0L))
+        assertEquals("", frameWords(5, 5L, 0L, 5L))
+    }
 }

@@ -70,7 +70,10 @@ class StageMotionTest {
         for (mode in listOf(StageMode.REST, StageMode.STOPPED)) {
             val m = StageMotion(StageMode.WORK)
             m.goTo(mode)
+            m.step(frame)
+            assertTrue(!m.onlyBreathes)
             m.run(6f)
+            assertTrue(m.onlyBreathes)
             val before = listOf(m.outer, m.inner, m.sweep, m.ring, m.signal, m.gold)
             val breath = m.halo
             m.run(1f)

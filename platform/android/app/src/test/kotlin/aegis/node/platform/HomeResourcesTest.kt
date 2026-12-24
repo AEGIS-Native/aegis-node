@@ -133,7 +133,7 @@ class HomeResourcesTest {
             "headline_checking", "sentence_checking", "headline_settling", "sentence_settling",
             "headline_working", "headline_submitted", "sentence_submitted",
             "headline_stopped", "sentence_stopped",
-            "headline_blocked", "headline_look", "fact_seconds", "fact_minutes", "fact_hours",
+            "headline_blocked", "headline_look", "fact_seconds", "fact_minutes", "fact_hours", "fact_hours_even",
             "blocked_battery", "blocked_charger", "blocked_heat",
             "blocked_power_saver", "blocked_memory", "blocked_network",
             "blocked_permission", "blocked_again", "blocked_start_again", "blocked_unknown",

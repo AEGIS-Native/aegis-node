@@ -37,7 +37,7 @@
     <string name="msg_connect_failed">폰을 연결하지 못했어요. AEGIS Hub에서 다시 해 주세요. (코드 %1$d)</string>
     <string name="app_words_name">AEGIS 노드</string>
     <string name="start_again_title">폰을 켜면 이어서 하기</string>
-    <string name="start_again_note">폰을 껐다 켜거나 앱이 업데이트되면 스스로 이어서 해요. 멈춤을 눌렀다면 계속 멈춰 있어요.</string>
+    <string name="start_again_note">폰을 껐다 켜거나 앱이 업데이트되면 스스로 이어서 합니다. 멈춤을 눌렀다면 계속 쉽니다.</string>
     <string name="start_again_one_tap_restarted">폰이 다시 켜졌어요. 여기를 누른 뒤 시작을 눌러 주세요.</string>
     <string name="start_again_one_tap_updated">앱이 업데이트됐어요. 여기를 누른 뒤 시작을 눌러 주세요.</string>
 </resources>

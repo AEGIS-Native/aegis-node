@@ -66,6 +66,10 @@ internal class StageMotion(mode: StageMode) {
     var gold = 0f; private set
     private var goldSpeed = if (mode == StageMode.WORK) GOLD_SPEED else 0f
 
+    /** At rest and arrived there: nothing turns any more. */
+    val onlyBreathes: Boolean
+        get() = (mode == StageMode.REST || mode == StageMode.STOPPED) && goldSpeed == 0f && look.copy(arc = 0f) == StageLook.of(mode).copy(arc = 0f)
+
     fun goTo(next: StageMode) {
         mode = next
     }

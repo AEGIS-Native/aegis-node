@@ -87,7 +87,8 @@ internal class StepConnectView(
             words(15f, Palette.SUB)
             setLineSpacing(0f, 1.2f)
             gravity = Gravity.CENTER
-            maxWidth = c.dpInt(300)
+            maxWidth = c.dpInt(280)
+            breakStrategy = android.graphics.text.LineBreaker.BREAK_STRATEGY_BALANCED
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                 .apply { gravity = Gravity.CENTER_HORIZONTAL }
         }

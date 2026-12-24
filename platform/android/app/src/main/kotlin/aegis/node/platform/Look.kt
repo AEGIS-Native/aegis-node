@@ -3,17 +3,23 @@ package aegis.node.platform
 import android.content.Context
 import android.graphics.BlendMode
 import android.graphics.Canvas
+import android.graphics.ColorFilter
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.PixelFormat
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.fonts.Font
 import android.graphics.fonts.FontFamily
 import android.graphics.fonts.FontStyle
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 
 /** Inter for Latin letters and numbers, the phone's own type for everything else (license: app/INTER_FONT_LICENSE.txt). */
@@ -80,7 +86,7 @@ internal class EmblemMark(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         box.set(0f, 0f, width.toFloat(), height.toFloat())
-        canvas.drawBitmap(AegisShieldStageView.softEmblem(context), null, box, paint)
+        canvas.drawBitmap(AegisShieldStageView.emblemOf(context), null, box, paint)
     }
 }
 
@@ -116,6 +122,76 @@ internal class TopBar(context: Context) : LinearLayout(context) {
             Lamp.CHECK -> R.string.lamp_check
         })
     }
+}
+
+/** The white button and the blue light all around it. */
+internal class BrightGround(context: Context) : Drawable() {
+    private val round = context.dpInt(4).toFloat()
+    private val light = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.parseColor(Palette.PRIMARY_LOW)
+        setShadowLayer(context.dpInt(28).toFloat(), 0f, 0f, (color(Palette.CONTROL) and 0xFFFFFF) or (61 shl 24))
+    }
+    private val white = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    override fun onBoundsChange(bounds: Rect) {
+        white.shader = LinearGradient(0f, bounds.top.toFloat(), 0f, bounds.bottom.toFloat(), color(Palette.PRIMARY), color(Palette.PRIMARY_LOW), Shader.TileMode.CLAMP)
+    }
+
+    override fun draw(canvas: Canvas) {
+        val b = RectF(bounds)
+        canvas.drawRoundRect(b, round, round, light)
+        canvas.drawRoundRect(b, round, round, white)
+    }
+
+    override fun setAlpha(alpha: Int) = Unit
+    override fun setColorFilter(filter: ColorFilter?) = Unit
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}
+
+/** A page whose shield gives way until the button stands on the screen without scrolling, down to its smallest size. */
+internal class StageScroll(context: Context) : ScrollView(context) {
+    var stage: AegisShieldStageView? = null
+    var button: View? = null
+    private var lastWidth = 0
+    private var lastHeight = 0
+    private var kept = Int.MAX_VALUE
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val shield = stage
+        val last = button
+        val page = getChildAt(0) as? LinearLayout
+        val w = MeasureSpec.getSize(widthMeasureSpec)
+        val h = MeasureSpec.getSize(heightMeasureSpec)
+        if (w != lastWidth || h != lastHeight) {
+            lastWidth = w
+            lastHeight = h
+            kept = Int.MAX_VALUE // another screen: ask again; on the same one it never grows back, so that words do not move it
+        }
+        shield?.mostPx = kept
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        if (shield == null || last == null || page == null || h == 0) return
+        var foot = page.paddingTop
+        for (i in 0 until page.childCount) {
+            val v = page.getChildAt(i)
+            if (v.visibility == GONE) continue
+            val m = v.layoutParams as LinearLayout.LayoutParams
+            foot += m.topMargin + v.measuredHeight + m.bottomMargin
+            if (v === last) break
+        }
+        val over = foot + context.dpInt(12) - h
+        if (over <= 0) return
+        val next = (shield.measuredHeight - over).coerceAtLeast(context.dpInt(SMALLEST_DP))
+        if (next >= shield.measuredHeight) return
+        kept = next
+        shield.mostPx = next
+        shield.forceLayout()
+        page.forceLayout()
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    private companion object { const val SMALLEST_DP = 120 }
 }
 
 /** Three steps, and where the person stands. */
