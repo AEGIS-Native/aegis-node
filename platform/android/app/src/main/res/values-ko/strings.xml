@@ -3,7 +3,7 @@
     <string name="headline_not_connected">폰을 연결하세요</string>
     <string name="sentence_not_connected">허락하실 때만 폰이 돕습니다.</string>
     <string name="headline_ready">쉬고 있어요</string>
-    <string name="sentence_ready">시작을 누르고 켜 두세요. 이 폰이 AEGIS 임무를 돕고, 하루 한 번 AEGIS Hub 화면 하나를 열어 얼마나 빨리 뜨는지 재고, 앱을 스스로 최신으로 유지합니다.</string>
+    <string name="sentence_ready">시작을 누르고 켜 두세요. 이 폰이 AEGIS 임무를 돕고, 하루 한 번 AEGIS Hub 화면 하나를 열어 얼마나 빨리 뜨는지 재고, 앱을 스스로 최신으로 유지합니다. 일이 있으면 쉬지 않고 하고, 배터리로도 %1$d%%까지 일합니다.</string>
     <string name="headline_can_help">도울 준비가 됐어요</string>
     <string name="sentence_can_help">이 폰은 계산할 수 있고 AEGIS와 이어져 있습니다. 필요한 임무가 생기면 스스로 돕습니다.\n지금은 부탁받은 일이 없습니다.</string>
     <string name="headline_waiting">기다리고 있어요</string>

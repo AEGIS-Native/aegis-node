@@ -393,7 +393,7 @@ class TrialActivity : Activity() {
         val headline = getString(homeStringRes(copy.headlineKey))
         val left = secondsOf(sample?.thermalWaitMs ?: 0)
         val settling = copy.sentenceKey == "sentence_settling"
-        val sentence = if (settling) getString(R.string.sentence_settling, left) else copy.sentenceKey?.let { getString(homeStringRes(it)) }
+        val sentence = if (settling) getString(R.string.sentence_settling, left) else if (copy.sentenceKey == "sentence_ready") getString(R.string.sentence_ready, copy.whenBatteryPercent) else copy.sentenceKey?.let { getString(homeStringRes(it)) }
             ?: copy.sentenceText.orEmpty()
         // The reader for the blind hears the seconds only every ten.
         val spoken = if (settling) getString(R.string.sentence_settling, (left + 9) / 10 * 10) else sentence

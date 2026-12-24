@@ -3,7 +3,7 @@
     <string name="headline_not_connected">Connect your phone</string>
     <string name="sentence_not_connected">Your phone helps only when you allow it.</string>
     <string name="headline_ready">Resting</string>
-    <string name="sentence_ready">Tap Start and leave it on. This phone works for AEGIS missions, opens one page of AEGIS Hub once a day to see how fast it comes, and keeps this app up to date.</string>
+    <string name="sentence_ready">Tap Start and leave it on. This phone works for AEGIS missions, opens one page of AEGIS Hub once a day to see how fast it comes, and keeps this app up to date. While there is work it does not rest, on battery too, down to %1$d percent.</string>
     <string name="headline_can_help">Ready to help</string>
     <string name="sentence_can_help">This phone can compute and reaches AEGIS. When a mission needs it, it helps by itself.\nNothing is asked right now.</string>
     <string name="headline_waiting">Waiting</string>

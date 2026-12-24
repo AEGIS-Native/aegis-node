@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="start_means">그다음은 켜 두기만 하면 됩니다. 이 폰이 AEGIS 임무를 돕고, 하루 한 번 AEGIS Hub 화면 하나를 열어 얼마나 빨리 뜨는지 재고, 앱을 스스로 최신으로 유지합니다.</string>
+    <string name="start_means">그다음은 켜 두기만 하면 됩니다. 이 폰이 AEGIS 임무를 돕고, 하루 한 번 AEGIS Hub 화면 하나를 열어 얼마나 빨리 뜨는지 재고, 앱을 스스로 최신으로 유지합니다. 일이 있으면 쉬지 않고 하고, 배터리로도 %1$d%%까지 일합니다.</string>
     <string name="updater_perm_title">앱을 최신 버전으로 유지</string>
     <string name="updater_perm_body">이 앱이 AEGIS Hub의 새 버전을 설치할 수 있게 허용해 주세요. Android 설정이 한 번 열리며, 언제든 다시 끌 수 있습니다.</string>
     <string name="updater_perm_allow">설정에서 허용</string>

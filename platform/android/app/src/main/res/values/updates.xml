@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="start_means">Then leave it on. This phone works for AEGIS missions, opens one page of AEGIS Hub once a day to see how fast it comes, and keeps this app up to date.</string>
+    <string name="start_means">Then leave it on. This phone works for AEGIS missions, opens one page of AEGIS Hub once a day to see how fast it comes, and keeps this app up to date. While there is work it does not rest, on battery too, down to %1$d percent.</string>
     <string name="updater_perm_title">Keep this app up to date</string>
     <string name="updater_perm_body">Let this app install its new versions from AEGIS Hub. Android will open Settings once so you can allow it. You can turn this off anytime.</string>
     <string name="updater_perm_allow">Allow in Settings</string>
