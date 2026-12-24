@@ -69,6 +69,23 @@ fn is_answer(s: &str) -> bool {
 fn agree(a: &[String; 3]) -> bool {
     is_hash(&a[0]) && a[0] == a[1] && a[1] == a[2]
 }
+/// Two libraries came to their end and do not say the same: only that is a difference. A library that ended without an answer says nothing about the others.
+fn differ(a: &[String; 3]) -> bool {
+    let mut done = a.iter().filter(|s| is_hash(s));
+    done.next().is_some_and(|first| done.any(|other| other != first))
+}
+/// What one unit was. `again` computes it a second time and is asked only when two answers differ; None: it could not be computed.
+/// None: no line. Trouble of the phone or of ours, never a difference; the child ends, and one without any unit counts as such.
+fn settle(target: u8, seed: &[u8; 32], first: [String; 3], again: impl FnOnce() -> Option<[String; 3]>) -> Option<Event> {
+    if agree(&first) {
+        return Some(Event::Unit(target));
+    }
+    if !differ(&first) {
+        return None;
+    }
+    let second = again()?;
+    Some(if second == first { Event::Find { target, seed: hex(seed), answers: first } } else { Event::Odd(target) })
+}
 
 /// The share of time the parent asks for, between two programs.
 struct Pace {
@@ -178,16 +195,16 @@ fn unit(programs: &[Program; 3], target: usize, seed: [u8; 32], pace: Ask) -> Re
         Round::Late => return Err(true),
         Round::Gone => return Err(false),
     };
-    if agree(&first) {
-        return Ok((Event::Unit(target as u8), more));
-    }
     // This round has no time to lose a find to: it is computed to its end, the parent's wall alone may cut it.
-    let again = match round(programs, target, seed, true, &mut |_, _| Some(true)) {
-        Round::Done(a, _) => a,
-        _ => return Err(false),
-    };
-    // After a second round the child ends: its time was counted without one.
-    Ok((if again == first { Event::Find { target: target as u8, seed: hex(&seed), answers: first } } else { Event::Odd(target as u8) }, false))
+    let event = settle(target as u8, &seed, first, || match round(programs, target, seed, true, &mut |_, _| Some(true)) {
+        Round::Done(a, _) => Some(a),
+        _ => None,
+    });
+    match event {
+        // After a second round the child ends: its time was counted without one.
+        Some(event) => Ok((event.clone(), more && matches!(event, Event::Unit(_)))),
+        None => Err(false),
+    }
 }
 fn open(family: usize) -> Option<[Program; 3]> {
     let [a, b, c] = files(family).map(|(manifest, wasm)| Program::load(manifest, wasm).ok());
@@ -269,7 +286,7 @@ impl Event {
                 let v: Vec<&str> = line[1..].split(' ').collect();
                 let [t, seed, a, b, c] = v[..] else { return None };
                 let answers = [a, b, c].map(String::from);
-                (is_hash(seed) && answers.iter().all(|a| is_answer(a)) && !agree(&answers)).then_some(())?;
+                (is_hash(seed) && answers.iter().all(|a| is_answer(a)) && differ(&answers)).then_some(())?;
                 Some(Event::Find { target: target(t)?, seed: seed.into(), answers })
             }
             _ => None,
@@ -436,19 +453,35 @@ mod tests {
         assert_eq!(asked, [2, 1, 3].repeat(6)); // the share of time is asked after every program
     }
     #[test]
-    fn a_wrong_library_is_a_find_and_the_end_of_time_is_none() {
+    fn only_two_finished_answers_that_differ_are_a_difference() {
+        let (h, o) = ("11".repeat(32), "22".repeat(32));
+        let three = |a: &str, b: &str, c: &str| [a, b, c].map(String::from);
+        let seed = [9; 32];
+        let never = || -> Option<[String; 3]> { panic!("a second round where nothing differs") };
+        assert_eq!(settle(4, &seed, three(&h, &h, &h), never), Some(Event::Unit(4)));
+        // Three times the same failure, three failures, two that fail, one that fails beside two that agree: trouble, no line.
+        for a in [three("failed", "failed", "failed"), three("trap", "trap", "trap"), three("fuel", "fuel", "fuel"), three("trap", "fuel", "failed"), three(&h, "failed", "failed"), three("trap", &h, "trap"), three(&h, &h, "trap"), three("failed", &h, &h)] {
+            assert_eq!(settle(4, &seed, a.clone(), never), None, "{a:?}");
+        }
+        // Two answer unlike, the third agrees with one or fails: a find when it comes twice, a miscount when it does not, nothing when the second round could not run.
+        for a in [three(&h, &h, &o), three(&h, &o, "trap"), three("failed", &h, &o)] {
+            assert_eq!(settle(4, &seed, a.clone(), || Some(a.clone())), Some(Event::Find { target: 4, seed: "09".repeat(32), answers: a.clone() }));
+            assert_eq!(settle(4, &seed, a.clone(), || Some(three(&h, &h, &h))), Some(Event::Odd(4)));
+            assert_eq!(settle(4, &seed, a, || None), None);
+        }
+    }
+    #[test]
+    fn a_library_that_can_not_answer_is_trouble_and_the_end_of_time_is_none() {
         // The program of another family can not compute the unit: it answers, and not with a hash.
         let [a, b, _] = open(0).unwrap();
         let [other, _, _] = open(1).unwrap();
         let mixed = [a, b, other];
         // The time is over after the third program: the three answers are compared all the same.
-        match unit(&mixed, 1, [9; 32], &mut |_, left| Some(left != 3)) {
-            Ok((Event::Find { target: 1, seed, answers }, false)) => {
-                assert_eq!(seed, "09".repeat(32));
-                assert!(is_hash(&answers[0]) && answers[0] == answers[1] && !is_hash(&answers[2]), "{answers:?}");
-            }
-            x => panic!("{x:?}"),
-        }
+        assert_eq!(unit(&mixed, 1, [9; 32], &mut |_, left| Some(left != 3)), Err(false));
+        // None of the three can compute it.
+        assert_eq!(unit(&open(1).unwrap(), 1, [9; 32], &mut |_, _| Some(true)), Err(false));
+        // The same three, whole: a unit, and no time for one more.
+        assert_eq!(unit(&open(0).unwrap(), 1, [9; 32], &mut |_, left| Some(left != 3)), Ok((Event::Unit(1), false)));
         assert_eq!(unit(&mixed, 1, [9; 32], &mut |_, _| Some(false)), Err(true));
         assert_eq!(unit(&mixed, 1, [9; 32], &mut |_, _| None), Err(false));
     }
@@ -480,7 +513,7 @@ mod tests {
     }
     #[test]
     fn only_our_own_lines_are_read() {
-        let find = Event::Find { target: 4, seed: "ab".repeat(32), answers: ["11".repeat(32), "11".repeat(32), "trap".into()] };
+        let find = Event::Find { target: 4, seed: "ab".repeat(32), answers: ["11".repeat(32), "22".repeat(32), "trap".into()] };
         for (e, asked) in [(Event::Unit(2), &[0, 2][..]), (Event::Odd(5), &[3, 4, 5]), (find.clone(), &[4])] {
             let l = e.line();
             assert!(l.len() <= LONGEST_LINE + 1);
@@ -488,7 +521,8 @@ mod tests {
             assert_eq!(Event::parse(l.trim_end(), &[1, 3]), None);
         }
         let same = format!("f4 {} {h} {h} {h}", "ab".repeat(32), h = "11".repeat(32));
-        for bad in ["", "u", "u6", "u+1", "u01", "x1", "u1 ", "f4", "f4 ab cd ef gh", &same, "ü1"] {
+        let (failed, one) = (format!("f4 {} failed failed failed", "ab".repeat(32)), format!("f4 {} {h} {h} trap", "ab".repeat(32), h = "11".repeat(32)));
+        for bad in ["", "u", "u6", "u+1", "u01", "x1", "u1 ", "f4", "f4 ab cd ef gh", &same, &failed, &one, "ü1"] {
             assert_eq!(Event::parse(bad, &[0, 1, 2, 3, 4, 5]), None, "{bad}");
         }
     }

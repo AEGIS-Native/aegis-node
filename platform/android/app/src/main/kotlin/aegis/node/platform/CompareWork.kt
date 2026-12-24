@@ -133,6 +133,7 @@ internal object CompareWork {
     private fun dayNote(app: Long, day: CompareDay, lines: Map<String, CompareCount>) = JSONObject().put("v", 1).put("app", app).put("programs", day.set).put("day", day.day)
         .put("lines", JSONArray(lines.map { (t, n) -> JSONObject().put("target", t).put("cases", n.cases).put("odd", n.odd.coerceAtMost(1000)) }))
     private fun heard(s: CompareState, answer: JSONObject, about: String, worked: String): CompareState {
+        againMs = CompareState.againMs((answer.opt("again_s") as? Number)?.toLong())
         val done = answer.getJSONArray("done").let { a -> (0 until a.length()).map(a::getString).toSet() }
         val mission = answer.optJSONObject("mission")?.let { CompareMission.of(it.optString("number"), it.optString("title"), it.optString("path")) }
         return s.answered(done, answer.getBoolean("stop"), about, mission, worked)
@@ -142,13 +143,14 @@ internal object CompareWork {
     @Volatile var opened = false
     private var told = CompareDay("", "") to 0L
     private var toldAt = 0L
+    private var againMs = CompareState.againMs(null)
     private var todayNotBefore = 0L
     /** Today's line, between two children. The last word on a day is said by `tell` when it is over. */
     fun tellToday(c: Context) {
         val now = SystemClock.elapsedRealtime(); if (now < todayNotBefore) return
         val s = CompareStore.read(c); val day = CompareDay(today(), CompareChild.set.hash); val lines = s.lines[day] ?: return
         val cases = lines.values.sumOf { it.cases }
-        if (!CompareState.todayDue(cases, if (told.first == day) told.second else 0, if (toldAt == 0L) null else now - toldAt, opened)) return
+        if (!CompareState.todayDue(cases, if (told.first == day) told.second else 0, if (toldAt == 0L) null else now - toldAt, opened, againMs)) return
         val app = c.packageManager.getPackageInfo(c.packageName, 0).longVersionCode
         val answer = try { AndroidConnectEnrollment(ConnectCodeParser.HUB_ORIGIN).noteWork(c, dayNote(app, day, lines)) } catch (e: Exception) {
             android.util.Log.i("AegisNode", "today's line: ${e.javaClass.simpleName}"); todayNotBefore = now + if (e is java.io.IOException) 600_000L else 3_600_000L; return

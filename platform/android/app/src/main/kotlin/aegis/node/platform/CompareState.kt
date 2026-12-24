@@ -12,7 +12,13 @@ internal data class CompareCount(val cases: Long = 0, val odd: Int = 0, val find
 
 /** One line for the Hub: a day of UTC and a set of programs. The Hub keeps one line for the two and the later one replaces it, so an update in the middle of a day must not begin a second. */
 internal data class CompareDay(val day: String, val set: String)
-internal data class CompareFind(val target: String, val seed: String, val answers: List<String>, val set: String, val app: Long)
+internal data class CompareFind(val target: String, val seed: String, val answers: List<String>, val set: String, val app: Long) {
+    companion object {
+        private val HASH = Regex("[0-9a-f]{64}")
+        /** Two libraries came to their end and do not say the same. One that failed, or three, is trouble of the phone or of ours and never a find. */
+        fun differ(answers: List<String>) = answers.filter(HASH::matches).distinct().size > 1
+    }
+}
 
 /** The Open Mission on the Hub that this work belongs to, in the Hub's own words. A field of another form: no mission is named, and nothing else changes. */
 internal data class CompareMission(val number: String, val title: String, val path: String) {
@@ -34,7 +40,7 @@ internal sealed class CompareEvent {
         fun of(line: String): CompareEvent? {
             if (line.length == 2 && line[1] in '0'..'9') return when (line[0]) { 'u' -> Agreed(line[1] - '0'); 'o' -> Odd(line[1] - '0'); else -> null }
             val (t, seed, a, b, c) = (FIND.matchEntire(line) ?: return null).destructured
-            return Find(t.toInt(), seed, listOf(a, b, c))
+            return if (CompareFind.differ(listOf(a, b, c))) Find(t.toInt(), seed, listOf(a, b, c)) else null
         }
     }
 }
@@ -112,10 +118,12 @@ internal data class CompareState(
         /** A child with less time than this is not worth its start. */
         const val SHORTEST_MS = 5_000L
         const val LONGEST_MS = 60_000L
-        /** Today's line goes after the first minute of work, then every three hours, and ten minutes after the last one when a person opened the app: so the
+        /** Today's line goes after the first minute of work, then when the Hub wants it again, and ten minutes after the last one when a person opened the app: so the
          * mission's page on the Hub shows what this phone shows. `told`: the cases of today that the Hub has; `sinceMs`: how long ago, null for never. */
-        fun todayDue(cases: Long, told: Long, sinceMs: Long?, opened: Boolean): Boolean =
-            cases > told && (sinceMs == null || sinceMs >= 3 * 3_600_000L || (opened && sinceMs >= 600_000L))
+        fun todayDue(cases: Long, told: Long, sinceMs: Long?, opened: Boolean, againMs: Long): Boolean =
+            cases > told && (sinceMs == null || sinceMs >= againMs || (opened && sinceMs >= 600_000L))
+        /** The Hub's `again_s`, inside the phone's own bounds: never under 15 minutes, never over a day; three hours when it says nothing. */
+        fun againMs(seconds: Long?): Long = (seconds ?: 10_800L).coerceIn(900L, 86_400L) * 1000L
         fun dayOf(ms: Long): String = LocalDate.ofEpochDay(Math.floorDiv(ms, 86_400_000L)).toString()
         fun nextDayMs(ms: Long): Long = LocalDate.parse(dayOf(ms)).plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
 
@@ -130,7 +138,7 @@ internal data class CompareState(
                     "mission" -> s.copy(mission = CompareMission.of(w[1], w.drop(3).joinToString(" "), w[2])); "worked" -> s.copy(workedIn = w[1])
                     "total" -> s.copy(total = s.total + (w[1] to w[2].toLong())); "done" -> s.copy(done = s.done + w[1])
                     "day" -> CompareDay(LocalDate.parse(w[1]).toString(), w[2]).let { d -> s.copy(lines = s.lines + (d to (s.lines[d].orEmpty() + (w[3] to CompareCount(w[4].toLong(), w[5].toInt(), w[6].toInt()))))) }
-                    "find" -> s.copy(finds = s.finds + CompareFind(w[1], w[2], w.subList(3, 6), w[6], w[7].toLong()))
+                    "find" -> CompareFind(w[1], w[2], w.subList(3, 6), w[6], w[7].toLong()).let { f -> if (CompareFind.differ(f.answers)) s.copy(finds = s.finds + f) else s } // one that is none: the Hub never takes it
                     else -> error("unknown line")
                 }
             }

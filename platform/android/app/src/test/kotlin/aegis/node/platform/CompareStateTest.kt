@@ -8,15 +8,31 @@ class CompareStateTest {
     private val set = CompareSet("a".repeat(64), names.mapIndexed { i, n -> CompareTarget(n, if (i < 3) 16 else 2, if (i < 3) 100_000_000 else 10_000_000) })
     private val day = CompareDay("2026-12-24", set.hash)
     private val seed = "0".repeat(62) + "ab"
-    private val found = CompareEvent.Find(4, seed, listOf("1".repeat(64), "1".repeat(64), "trap"))
+    private val found = CompareEvent.Find(4, seed, listOf("1".repeat(64), "2".repeat(64), "trap"))
     private fun next(s: CompareState, turn: Int = 0, left: Long = 300_000, cpu: Long? = null, read: Boolean = true, checked: Boolean = true, trouble: Long = 0, today: String = day.day) =
         ComparePlan.next(s, set, today, turn, left, cpu, read, checked, trouble)
     private fun rest(n: CompareNext) = (n as CompareNext.Rest).why
 
     @Test fun aLineOfTheChildIsReadWholeOrNotAtAll() {
         assertEquals(CompareEvent.Agreed(2), CompareEvent.of("u2")); assertEquals(CompareEvent.Odd(5), CompareEvent.of("o5"))
-        assertEquals(found, CompareEvent.of("f4 $seed ${"1".repeat(64)} ${"1".repeat(64)} trap"))
+        assertEquals(found, CompareEvent.of("f4 $seed ${"1".repeat(64)} ${"2".repeat(64)} trap"))
         for (bad in listOf("", "u", "u12", "x1", "f4", "f4 $seed trap trap", "f4 ${seed.uppercase()} trap fuel trap", "u1\n")) assertNull(bad, CompareEvent.of(bad))
+    }
+    @Test fun onlyTwoFinishedAnswersThatDifferAreAFind() {
+        val h = "1".repeat(64); val o = "2".repeat(64)
+        for (none in listOf(listOf("failed", "failed", "failed"), listOf("trap", "trap", "trap"), listOf(h, "failed", "failed"), listOf("fuel", h, "trap"), listOf(h, h, "trap"), listOf(h, h, h))) {
+            assertFalse("$none", CompareFind.differ(none)); assertNull("$none", CompareEvent.of("f4 $seed ${none.joinToString(" ")}"))
+        }
+        for (one in listOf(listOf(h, o, "trap"), listOf("failed", h, o), listOf(h, h, o))) { assertTrue("$one", CompareFind.differ(one)); assertNotNull(CompareEvent.of("f4 $seed ${one.joinToString(" ")}")) }
+        val held = CompareState().forSet(set.hash).add(day, set.targets[4], found, 8)
+        assertEquals(1, CompareState.parse(held.text())!!.finds.size)
+        assertEquals("one that is none does not stay on the disk", 0, CompareState.parse(held.text().replace("$h $o trap", "failed failed failed"))!!.finds.size)
+    }
+    @Test fun theHubSaysWhenTodayIsWantedAgainInsideOurBounds() {
+        assertEquals("the Hub says nothing", 10_800_000L, CompareState.againMs(null)); assertEquals(10_800_000L, CompareState.againMs(10_800))
+        for (little in listOf(0L, -5L, 1L, 899L, Long.MIN_VALUE)) assertEquals("$little", 900_000L, CompareState.againMs(little))
+        for (much in listOf(86_401L, 31_536_000L, Long.MAX_VALUE)) assertEquals("$much", 86_400_000L, CompareState.againMs(much))
+        assertEquals(3_600_000L, CompareState.againMs(3_600))
     }
     @Test fun unitsAreCountedInCasesByDayAndTarget() {
         var s = CompareState().forSet(set.hash)
@@ -68,10 +84,11 @@ class CompareStateTest {
     }
     @Test fun todayIsToldAfterTheFirstMinuteThenSeldom() {
         val minute = 60_000L
-        assertFalse("nothing to tell", CompareState.todayDue(0, 0, null, true)); assertTrue(CompareState.todayDue(16, 0, null, false))
-        assertFalse(CompareState.todayDue(32, 16, 179 * minute, false)); assertTrue(CompareState.todayDue(32, 16, 180 * minute, false))
-        assertFalse("the app was opened, but it was told a moment ago", CompareState.todayDue(32, 16, 9 * minute, true)); assertTrue(CompareState.todayDue(32, 16, 10 * minute, true))
-        assertFalse("nothing new", CompareState.todayDue(32, 32, 600 * minute, true))
+        assertFalse("nothing to tell", CompareState.todayDue(0, 0, null, true, 180 * minute)); assertTrue(CompareState.todayDue(16, 0, null, false, 180 * minute))
+        assertFalse(CompareState.todayDue(32, 16, 179 * minute, false, 180 * minute)); assertTrue(CompareState.todayDue(32, 16, 180 * minute, false, 180 * minute))
+        assertFalse("the app was opened, but it was told a moment ago", CompareState.todayDue(32, 16, 9 * minute, true, 180 * minute)); assertTrue(CompareState.todayDue(32, 16, 10 * minute, true, 180 * minute))
+        assertTrue("the Hub wants it sooner", CompareState.todayDue(32, 16, 15 * minute, false, 15 * minute)); assertFalse("or later", CompareState.todayDue(32, 16, 180 * minute, false, 1440 * minute))
+        assertFalse("nothing new", CompareState.todayDue(32, 32, 600 * minute, true, 180 * minute))
     }
     @Test fun aFindStaysUntilTheHubHasIt() {
         val s = CompareState().forSet(set.hash).add(day, set.targets[4], found, 8)
