@@ -113,7 +113,7 @@
     <string name="sentence_compare_odd">양자내성암호 검사: 오늘 %1$,d건. 이 폰이 잘못 계산한 %2$d건은 세지 않습니다.</string>
     <string name="sentence_compare_find">양자내성암호 검사: 오늘 %1$,d건. 결과가 다른 경우가 하나 나와 AEGIS Labs가 확인하고 있습니다.</string>
     <string name="sentence_rest_limit">하루 CPU 한도를 다 썼습니다. %1$s에 다시 시작합니다.</string>
-    <string name="sentence_rest_miscounts">오늘 이 폰의 계산 결과를 여러 번 믿을 수 없어 쉽니다. %1$s에 다시 시작합니다.</string>
+    <string name="sentence_rest_miscounts">오늘 결과 가운데 먼저 확인할 것이 여러 개 있어 쉽니다. %1$s에 다시 시작합니다.</string>
     <string name="sentence_rest_reached">이 버전의 검사를 모두 마쳤습니다. 새 검사는 다음 버전과 함께 옵니다.</string>
     <string name="sentence_rest_stopped">AEGIS가 이 검사를 잠시 끝냈습니다. 다시 시작하는지 하루 한 번 물어봅니다.</string>
     <string name="sentence_rest_trouble">검사를 실행하지 못했습니다. 스스로 다시 시도합니다.</string>

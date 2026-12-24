@@ -113,7 +113,7 @@
     <string name="sentence_compare_odd">Checks post-quantum cryptography: %1$,d cases today. This phone also miscounted: %2$d. Those do not count.</string>
     <string name="sentence_compare_find">Checks post-quantum cryptography: %1$,d cases today. One case gave a difference. AEGIS Labs is checking it.</string>
     <string name="sentence_rest_limit">Your daily CPU limit is used up. It goes on at %1$s.</string>
-    <string name="sentence_rest_miscounts">Several results of this phone could not be trusted today, so it rests. It goes on at %1$s.</string>
+    <string name="sentence_rest_miscounts">Several results of today have to be looked at first, so this phone rests. It goes on at %1$s.</string>
     <string name="sentence_rest_reached">Every check in this version is done. New ones come with the next version.</string>
     <string name="sentence_rest_stopped">AEGIS has ended this check for now. The phone asks once a day whether it goes on.</string>
     <string name="sentence_rest_trouble">The check could not run. It tries again by itself.</string>

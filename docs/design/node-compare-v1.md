@@ -14,7 +14,9 @@ Measured on our server, 2026-12-24, processor time of one program for one unit o
 
 ## 3. When they do not agree
 
-The phone computes the same unit a second time from the beginning. Different answers in the two rounds: the phone itself miscounted; that is counted as `odd`, and three in a day end the work until the next day, with a sentence. The same three answers twice: a FIND. It goes to the Hub at once with target, seed and the three answers, again at each turn until the Hub has taken it, and is kept through a restart. Two of three against one is a hint which library is at fault, no proof. We run it again on our own machine, then tell the makers privately. The screen says only that a difference was found and is being checked by AEGIS Labs: no library, no seed.
+The phone computes the same unit a second time from the beginning. Different answers in the two rounds: the phone itself miscounted; that is counted as `odd`, and three in a day end the work until the next day, with a sentence. The same three answers twice: a FIND. It goes to the Hub at once with target, seed and the three answers, again at each turn until the Hub has taken it, and is kept through a restart. Two of three against one is a hint which library is at fault, no proof. We run it again on our own machine, then tell the makers privately. The screen says only that a difference was found and is being checked by AEGIS Labs: no library, no seed. Three finds in a day end the work until the next day like three `odd` ones: a phone that finds so much is looked at first.
+
+A child that cannot start or ends without a unit is trouble of the phone or of ours, no result: the work rests 10 minutes, then an hour each time until a unit is finished, and the screen says that the check could not run.
 
 ## 4. The end is written before the beginning
 
@@ -28,15 +30,15 @@ The owner's daily limit, when there is one, counts this work.
 
 ## 6. What leaves the phone
 
-One line a day to the Hub, for the day before, with the Node's own credential: version of the app, hash of the set of programs, and for each target the cases and the odd ones. And a FIND. No list of units, no temperature, no battery, no time of day. The counts are the Node's own word: they are shown as counted, never as proven, and no honour comes from them. That begins with packs, seeds and hidden control units.
+One line a day to the Hub, for the day before, with the Node's own credential: version of the app, hash of the set of programs, and for each target the cases and the odd ones. And a FIND. While the Hub has ended this work, the phone asks once a day with a line without counts whether it goes on. No list of units, no temperature, no battery, no time of day. The counts are the Node's own word: they are shown as counted, never as proven, and no honour comes from them. That begins with packs, seeds and hidden control units.
 
 ## 7. The screen
 
-"At work" means that a unit is being computed. The line: "Checks post-quantum cryptography: 48,210 cases today, all agree." The motion follows finished units and nothing else. Resting has its true reason beside it.
+"At work" means that a unit is being computed. The line: "Checks post-quantum cryptography: 48,210 cases today, all agree." The shield turns as at work while units are being finished and as in waiting when none came for 20 seconds; its form and its motion are not changed in version 8. The work is seen also while the net is away. Heat, battery, a call back and every limit of the owner stand before it. Resting has its true reason beside it.
 
 ## 8. The words beside Start
 
-They already say that the phone works without rest, also on battery. "The tests begin with the next version" goes away. An owner who has not pressed Start under words of version 7 or later gets no loop until he has read them and pressed Start.
+They already say that the phone works without rest, also on battery. "The tests begin with the next version" goes away. An owner who has not pressed Start under words of version 7 or later gets no loop until they have read them and pressed Start. One exception, by the Founder's own word: a phone whose Node was on under version 6 or earlier, before those words existed, goes on after the update as it was. Only the update itself does that, and only with an active owner's policy.
 
 ## 9. How it is proven
 
