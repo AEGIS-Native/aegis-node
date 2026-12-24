@@ -224,7 +224,7 @@ internal class AndroidEnrollmentHost(
                 10 -> eligibilityReasons.firstOrNull{it.startsWith("CPU availability report:")}
                     ?: "CPU availability report: transport or receipt unavailable"
                 11 -> "Worker CPU reservation not qualified"
-                12 -> "No mission can use a phone yet"
+                12 -> NOTHING_ASKED
                 else -> error("Invalid eligibility reason")
             }}).distinct()
             byteArrayOf()

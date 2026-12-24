@@ -26,8 +26,4 @@ class AndroidCapacityReportGateTest {
         assertTrue(gate.reserve(f,63000))
         assertFalse(gate.reserve(f,120000))
     }
-    @Test fun waitingBadgeExplainsLocalSelection(){
-        assertEquals("Waiting: Remaining CPU allowance too low",
-            NodeLiveStatus.badgeText(NodeUiState.WAITING,"Remaining CPU allowance too low"))
-    }
 }

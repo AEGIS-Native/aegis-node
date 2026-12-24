@@ -70,6 +70,20 @@ class HomeResourcesTest {
         }
     }
 
+    @Test fun underDetailsEachLanguageStandsAlone() {
+        val en = load("values", "details.xml"); val ko = load("values-ko", "details.xml")
+        assertEquals(en.keys, ko.keys)
+        val numbers = Regex("%\\d\\$[.\\d]*[a-z]")
+        for (key in en.keys) {
+            assertEquals(key, numbers.findAll(en.getValue(key)).map { it.value }.sorted().toList(), numbers.findAll(ko.getValue(key)).map { it.value }.sorted().toList())
+            assertFalse(key, en.getValue(key).any { it in '\uAC00'..'\uD7A3' })
+            // Names and units are the same in both: AEGIS, Hub, Node, CPU, MiB, ms.
+            val left = numbers.replace(ko.getValue(key), "").let { Regex("AEGIS|Hub|Node|CPU|MiB|ms").replace(it, "") }
+            assertFalse("$key: $left", left.any { it in 'a'..'z' || it in 'A'..'Z' })
+        }
+        for (key in listOf("details_connected", "details_not_connected", "details_wait_list", "details_wait_check")) assertTrue(detailRes(key) != 0)
+    }
+
     /** The words of the approved drawing (dec:50789), letter by letter; those that said the phone looks for missions follow MAIL-5D98FFC6. */
     @Test fun theDrawingsWordsStand() {
         val en = en()

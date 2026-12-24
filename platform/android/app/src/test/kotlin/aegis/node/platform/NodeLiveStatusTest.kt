@@ -44,31 +44,9 @@ class NodeLiveStatusTest {
         }
     }
 
-    @Test fun nextWakeFormatsMinutesAndInactiveStates() {
-        val period = 15 * 60_000L
-        assertEquals(
-            "Next wake: about 10 min, decided by Android",
-            NodeLiveStatus.formatNextWake(NodeUiState.WAITING, 1_000L, 1_000L + 5 * 60_000L, period)
-        )
-        assertEquals(
-            "Next wake: about 15 min, decided by Android",
-            NodeLiveStatus.formatNextWake(NodeUiState.WAITING, 0L, 1_000L, period)
-        )
-        assertEquals(
-            "Next wake: inactive",
-            NodeLiveStatus.formatNextWake(NodeUiState.PAUSED, 1_000L, 2_000L, period)
-        )
-    }
-
-    @Test fun blockedBadgeIncludesReason() {
-        assertEquals("Blocked: low battery", NodeLiveStatus.badgeText(NodeUiState.BLOCKED, "low battery"))
-        assertEquals("Waiting for work", NodeLiveStatus.badgeText(NodeUiState.WAITING, null))
-    }
-
-    @Test
-    fun theCostOfThePictureInOneLine() {
-        assertEquals("Drawing: 4.0 ms a frame, 30 frames a second \u00B7 this app: 12.5 % of one core", frameWords(300, 1_200_000_000L, 10_000L, 1_250L))
-        assertEquals("Drawing: 0.0 ms a frame, 0 frames a second \u00B7 this app: 0.0 % of one core", frameWords(0, 0L, 10_000L, 0L))
-        assertEquals("", frameWords(5, 5L, 0L, 5L))
+    @Test fun theCostOfThePicture() {
+        assertEquals(FrameCost(4.0, 30.0, 12.5), frameCost(300, 1_200_000_000L, 10_000L, 1_250L))
+        assertEquals(FrameCost(0.0, 0.0, 0.0), frameCost(0, 0L, 10_000L, 0L))
+        assertNull(frameCost(5, 5L, 0L, 5L))
     }
 }

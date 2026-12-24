@@ -5,7 +5,7 @@
     <string name="headline_ready">쉬고 있어요</string>
     <string name="sentence_ready">시작을 누르세요. AEGIS 임무에 이 폰이 필요할 때 돕습니다.</string>
     <string name="headline_can_help">도울 준비가 됐어요</string>
-    <string name="sentence_can_help">이 폰은 계산할 수 있고 AEGIS와 이어져 있습니다. 필요한 임무가 생기면 스스로 돕습니다.\n아직 폰을 쓸 수 있는 임무는 없습니다.</string>
+    <string name="sentence_can_help">이 폰은 계산할 수 있고 AEGIS와 이어져 있습니다. 필요한 임무가 생기면 스스로 돕습니다.\n지금은 부탁받은 일이 없습니다.</string>
     <string name="headline_waiting">기다리고 있어요</string>
     <string name="sentence_not_checked">계산할 수 있는지 아직 확인하지 못했어요. 스스로 다시 해 봅니다.</string>
     <string name="happened_checked">실제 프로그램을 맞게 계산했어요</string>

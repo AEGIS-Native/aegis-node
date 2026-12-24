@@ -442,7 +442,7 @@ internal class StepRunningView(
 
     fun renderDetails(
         state: NodeUiState,
-        blockedReason: String?,
+        stateWords: String,
         wakeLine: String,
         countersLine: String,
         cpuProgress: Int?,
@@ -452,11 +452,10 @@ internal class StepRunningView(
         refreshEnabled: Boolean,
         repairEnabled: Boolean
     ) {
-        val badgeText = NodeLiveStatus.badgeText(state, blockedReason)
-        val badgeSignature = "$state|$badgeText"
+        val badgeSignature = "$state|$stateWords"
         if (lastBadgeSignature != badgeSignature) {
             lastBadgeSignature = badgeSignature
-            stateBadge.setTextIfChanged(badgeText)
+            stateBadge.setTextIfChanged(stateWords)
             val (bg, fg) = Palette.chipOf(state)
             stateBadge.setTextColor(color(fg))
             stateBadge.background = roundedDrawable(bg, 99, context = activity)

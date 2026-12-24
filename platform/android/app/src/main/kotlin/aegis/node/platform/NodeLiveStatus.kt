@@ -1,14 +1,6 @@
 package aegis.node.platform
 
-internal enum class NodeUiState(val label: String) {
-    OFF("Off"),
-    WAITING("Waiting for work"),
-    CHECKING("Checking"),
-    RUNNING("Running mission"),
-    SUBMITTED("Submitted"),
-    PAUSED("Paused"),
-    BLOCKED("Blocked")
-}
+internal enum class NodeUiState { OFF, WAITING, CHECKING, RUNNING, SUBMITTED, PAUSED, BLOCKED }
 
 internal data class NodeLiveSnapshot(
     val state: NodeUiState,
@@ -51,26 +43,4 @@ internal object NodeLiveStatus {
         }
         return null
     }
-
-    fun formatNextWake(state: NodeUiState, lastWakeMs: Long, nowMs: Long, periodMs: Long): String {
-        if (state != NodeUiState.WAITING && state != NodeUiState.SUBMITTED) {
-            return "Next wake: inactive"
-        }
-        val remainingMs = if (lastWakeMs > 0L && nowMs >= lastWakeMs) {
-            (lastWakeMs + periodMs - nowMs).coerceAtLeast(60_000L)
-        } else {
-            periodMs
-        }
-        val mins = ((remainingMs + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
-        return "Next wake: about $mins min, decided by Android"
-    }
-
-    fun badgeText(state: NodeUiState, blockedReason: String?): String =
-        if (state == NodeUiState.BLOCKED && !blockedReason.isNullOrBlank()) {
-            "Blocked: $blockedReason"
-        } else if (state == NodeUiState.WAITING && !blockedReason.isNullOrBlank()) {
-            "Waiting: $blockedReason"
-        } else {
-            state.label
-        }
 }

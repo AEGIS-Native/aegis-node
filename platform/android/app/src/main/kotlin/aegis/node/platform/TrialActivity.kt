@@ -416,37 +416,21 @@ class TrialActivity : Activity() {
             actionEnabled
         )
 
-        val lastWakeStr = if (snap.lastWakeMs > 0L) {
-            SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(snap.lastWakeMs))
-        } else {
-            "never"
-        }
-        val wakeLine = "Last check: $lastWakeStr \u00B7 " + when {
-            !isRunning -> "Stopped"
-            AndroidBackground.foregroundConfirmed -> "Foreground runtime"
-            else -> "Starting"
-        }
-        val usedSec = snap.cpuUsedUsToday / 1_000_000.0
-        val limitLabel = if (snap.cpuLimitUsToday < 0) {
-            "no owner cap"
-        } else {
-            "${snap.cpuLimitUsToday / 60_000_000L} min allowance"
-        }
-        val countersLine = String.format(
-            Locale.US,
-            "Today: %d checks \u00B7 %d missions \u00B7 Measured CPU: %.1fs \u00B7 %s",
-            snap.wakesToday,
-            snap.missionsDoneToday,
-            usedSec,
-            limitLabel
-        )
+        val lastCheck = if (snap.lastWakeMs > 0L) SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(snap.lastWakeMs)) else getString(R.string.details_never)
+        val wakeLine = getString(R.string.details_last_check, lastCheck) + "\n" + getString(when {
+            !isRunning -> R.string.details_stopped
+            AndroidBackground.foregroundConfirmed -> R.string.details_runs
+            else -> R.string.details_starting
+        })
+        val countersLine = getString(R.string.details_today, snap.wakesToday, snap.missionsDoneToday, getString(homeStringRes(cpuKey), *cpuNumbers.toTypedArray())) + "\n" +
+            if (snap.cpuLimitUsToday < 0) getString(R.string.details_cpu_free) else getString(R.string.details_cpu_allowed, snap.cpuLimitUsToday / 60_000_000L)
         val cpuProgress = if (snap.cpuLimitUsToday > 0L) {
             ((snap.cpuUsedUsToday * 1000L) / snap.cpuLimitUsToday).toInt().coerceIn(0, 1000)
         } else {
             null
         }
         val activeMissionLine = if (snap.state == NodeUiState.RUNNING && !snap.activeMissionName.isNullOrBlank()) {
-            "Running ${snap.activeMissionName}: ${snap.activeElapsedSec}s \u00B7 CPU ${snap.activeCpuUsedUs}/${snap.activeCpuReservedUs} us"
+            getString(R.string.details_mission, snap.activeMissionName, snap.activeElapsedSec, snap.activeCpuUsedUs / 1_000_000.0)
         } else {
             null
         }
@@ -471,22 +455,16 @@ class TrialActivity : Activity() {
             if (limits.chargingOnly) yes else no,
             if (limits.allowPowerSaver) yes else no
         )
-        val vaultState = "Node vault: " + (if (hasNode) "enrolled" else "not enrolled") +
-            " | Agent key: " + (if (hasAgent) "sealed" else "absent")
-        val statusBlock = if (unreadable) {
-            statusText
-        } else {
-            trialStatus(loaded, sample, paired, AndroidBackground.foregroundConfirmed, snap.state)
-        }
-        val deviceStatus = statusBlock + "\n" + vaultState +
-            "\n${BuildConfig.HUB_LABEL}: ${ConnectCodeParser.HUB_ORIGIN}" +
-            "\nAEGIS Node $appVersion" +
-            frameMeter.words().let { if (it.isEmpty()) "" else "\n$it" }
+        val deviceStatus = (
+            (if (unreadable) listOf(statusText) else (detailLines(loaded, sample, paired) + if (snap.state == NodeUiState.WAITING) waitLines(snap.blockedReason) else emptyList()).map { getString(detailRes(it.key), *it.numbers.toTypedArray()) }) +
+                getString(R.string.details_version, appVersion, ConnectCodeParser.HUB_ORIGIN.removePrefix("https://")) +
+                listOfNotNull(frameMeter.last()?.let { getString(R.string.details_drawing, it.msEach, it.aSecond, it.percentOfACore) })
+            ).joinToString("\n")
         val repairEnabled = !isRunning && !AndroidBackground.ledgerRepairActive &&
             AndroidBackground.current(this) == null && !unreadable
         runningView.renderDetails(
             state = snap.state,
-            blockedReason = if (snap.state == NodeUiState.BLOCKED) HomeScreen.blockedLine(sentence, snap.blockedReason) else snap.blockedReason,
+            stateWords = if (snap.state == NodeUiState.BLOCKED) HomeScreen.blockedLine(sentence, snap.blockedReason) else headline,
             wakeLine = wakeLine,
             countersLine = countersLine,
             cpuProgress = cpuProgress,
@@ -594,6 +572,8 @@ class TrialActivity : Activity() {
             connectView.handleReturnUri(dataUri)
         }
     }
+
+    override fun dispatchTouchEvent(e: android.view.MotionEvent): Boolean { frameMeter.touched(); return super.dispatchTouchEvent(e) }
 
     override fun onResume() {
         super.onResume()

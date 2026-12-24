@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What stands under Details, in the words of the person; only the box of the engine stays as the engine writes it. -->
+<resources>
+    <string name="details_blocked_code">%1$s (%2$s)</string>
+    <string name="details_last_check">Last check: %1$s</string>
+    <string name="details_never">none yet</string>
+    <string name="details_runs">The Node is on.</string>
+    <string name="details_starting">The Node is starting.</string>
+    <string name="details_stopped">The Node is stopped.</string>
+    <string name="details_today">Today: %1$d checks · %2$d missions · CPU %3$s</string>
+    <string name="details_cpu_free">You set no limit for the CPU.</string>
+    <string name="details_cpu_allowed">You allow the CPU for %1$d minutes a day.</string>
+    <string name="details_mission">Working on %1$s: %2$d s · CPU %3$.1f s</string>
+    <string name="details_library_missing">The part that computes could not be loaded. Install the app again.</string>
+    <string name="details_connected">This phone is connected with AEGIS Hub.</string>
+    <string name="details_not_connected">This phone is not connected with AEGIS Hub.</string>
+    <string name="details_phone_unread">The state of the phone could not be read.</string>
+    <string name="details_battery">Battery: %1$d percent, on the charger</string>
+    <string name="details_battery_free">Battery: %1$d percent, not on the charger</string>
+    <string name="details_heat_ok">Temperature: fine</string>
+    <string name="details_heat_watch">Temperature: watched for another %1$d s</string>
+    <string name="details_heat_stop">Temperature: too warm to work</string>
+    <string name="details_saver">The power saver is on.</string>
+    <string name="details_memory">Free memory: %1$d MiB</string>
+    <string name="details_memory_low">Free memory: %1$d MiB, too little</string>
+    <string name="details_version">AEGIS Node %1$s · %2$s</string>
+    <string name="details_drawing">Picture: %1$.1f ms each, %2$.0f a second · this app: %3$.1f percent of one core</string>
+    <string name="details_wait_list">The list of missions did not come whole. It asks again.</string>
+    <string name="details_wait_fit">The missions there do not fit this phone.</string>
+    <string name="details_wait_limit">Your limit for the CPU leaves too little for a mission.</string>
+    <string name="details_wait_last">The result of the last mission is not settled yet.</string>
+    <string name="details_wait_report">AEGIS Hub does not know yet how much this phone can do.</string>
+    <string name="details_wait_check">The check of this phone is not finished.</string>
+</resources>

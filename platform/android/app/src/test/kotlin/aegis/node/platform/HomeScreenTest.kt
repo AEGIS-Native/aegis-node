@@ -174,7 +174,7 @@ class HomeScreenTest {
         assertFalse(HomeScreen.startMessageHolds(NodeUiState.BLOCKED))
         assertTrue(HomeScreen.startMessageHolds(NodeUiState.WAITING))
         assertEquals("Sentence. (-15)", HomeScreen.blockedLine("Sentence.", day))
-        assertEquals("low battery", HomeScreen.blockedLine("Sentence.", "low battery"))
+        assertEquals("Sentence.", HomeScreen.blockedLine("Sentence.", "low battery"))
     }
 
     @Test fun actionFollowsConnectionAndService() {

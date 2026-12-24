@@ -147,7 +147,7 @@ internal object HomeScreen {
 
     /** The line in Details: the sentence of the screen, and the code small beside it. */
     fun blockedLine(sentence: String, reason: String?): String =
-        TurnDiagnostics.code(reason)?.let { "$sentence ($it)" } ?: reason?.takeIf { it.isNotBlank() } ?: sentence
+        TurnDiagnostics.code(reason)?.let { "$sentence ($it)" } ?: sentence
 
     fun decide(input: HomeScreenInput): HomeScreenCopy {
         val action = when {

@@ -4,29 +4,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TrialStatusTest {
-    @Test fun loadedLibraryCannotActivateWork() {
-        val text = trialStatus(true, AndroidResourceSample(1000, 75, true, true, false, 104857600, false))
-        assertTrue(text.contains("Native library: loaded"))
-        assertTrue(text.contains("Battery: 75%"))
-        assertTrue(text.contains("100 MiB (observation only)"))
-        assertTrue(text.contains("Enrollment: local pairing incomplete"))
-        assertTrue(text.contains("Mission execution: stopped"))
-        assertTrue(text.contains("CPU capacity / enforced limit: unverified"))
+    private val sample = AndroidResourceSample(1000, 75, true, true, false, 104857600, false)
+    private fun keys(s: AndroidResourceSample?, loaded: Boolean = true, connected: Boolean = true) = detailLines(loaded, s, connected).map { it.key }
+    @Test fun aHealthyPhoneInFourLines() {
+        assertEquals(listOf("details_connected", "details_battery", "details_heat_ok", "details_memory"), keys(sample))
+        assertEquals(listOf<Any>(75), detailLines(true, sample, true)[1].numbers); assertEquals(listOf<Any>(100L), detailLines(true, sample, true)[3].numbers)
     }
-    @Test fun pairedServiceStatusIsNotHardcodedOrCapacityProof() {
-        val text=trialStatus(true,null,true,true,NodeUiState.CHECKING)
-        assertTrue(text.contains("Node service: foreground"))
-        assertTrue(text.contains("Enrollment: local credentials present"))
-        assertTrue(text.contains("checking / waiting"))
-        assertTrue(text.contains("CPU capacity / enforced limit: unverified"))
-        assertFalse(text.contains("Enrollment: not attempted"))
+    @Test fun whatIsMissingOrUnusualIsSaid() {
+        assertEquals(listOf("details_library_missing", "details_not_connected", "details_phone_unread"), keys(null, loaded = false, connected = false))
+        assertEquals(listOf("details_connected", "details_battery_free", "details_heat_stop", "details_saver", "details_memory_low"),
+            keys(sample.copy(charging = false, thermalSafe = false, powerSaveMode = true, lowMemory = true)))
+        assertEquals(DetailLine("details_heat_watch", listOf(9)), detailLines(true, sample.copy(thermalSafe = false, thermalWaitMs = 8_400), true)[2])
     }
-    @Test fun missingEvidenceRemainsUnavailable() {
-        val text = trialStatus(false, null)
-        assertTrue(text.contains("Native library: unavailable"))
-        assertTrue(text.contains("Local resource observation: unavailable"))
-        assertTrue(text.contains("Mission execution: stopped"))
-        assertFalse(text.contains("Battery: 0%"))
+    @Test fun whyThereIsNoMissionInTheWordsOfAPerson() {
+        fun k(r: String?) = waitLines(r).map { it.key }
+        for (nothing in listOf(null, "", SETTLING, "No matching CPU opportunity", NOTHING_ASKED)) assertEquals("$nothing", emptyList<String>(), k(nothing))
+        assertEquals(listOf("details_wait_list"), k("Discovery page partial; Discovery index not ready; Pinned mission not in page"))
+        assertEquals(listOf("details_wait_limit", "details_wait_report"), k("Remaining CPU allowance too low; CPU availability report: transport or receipt unavailable"))
+        assertEquals(listOf("details_wait_fit", "details_wait_last", "details_wait_check"), k("Parallel mission unsupported; Original lease not yet reconciled; Worker CPU reservation not qualified"))
     }
     @Test fun ownerLimitsAndUnsafeStateDenyPowerThermal() {
         val sample = AndroidResourceSample(1000, 40, false, true, false, 1024, false)
