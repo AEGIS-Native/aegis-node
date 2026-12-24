@@ -123,14 +123,16 @@ class CageService : Service() {
 /** The side of the app. */
 internal object Cage {
     private val number = AtomicInteger()
-    /** Nobody looks for it; it only must not be readable from the cage. */
-    private fun planted(c: Context) = File(c.noBackupFilesDir, "cage-planted").apply { if (!isFile) writeText("a file of the app") }
+    /** A file that must not be readable from the cage. It is there and the app can read it, looked at before every run: only then does "no such file" from inside the cage mean a wall. */
+    private fun planted(c: Context) = File(c.noBackupFilesDir, "cage-planted").apply { if (!isFile || readText() != PLANTED) writeText(PLANTED); check(readText() == PLANTED) }
+    private const val PLANTED = "a file of the app"
 
     /**
      * One test file, from its start until its process is gone; the caller's thread waits. `archive`: a tar with the project. `clear` is asked ten times a
      * second and must answer at once; at its first no the run ends as STOPPED.
      */
     fun run(c: Context, name: String, archive: File, memoryMb: Int, clear: () -> Boolean): CageRun {
+        val secret = runCatching { planted(c).path }.getOrNull() ?: return CageRun(CageEnd.FAILED, why = "no file to try the wall with")
         val up = CountDownLatch(1); val gone = CountDownLatch(1); var cage: IBinder? = null
         val line = object : ServiceConnection {
             override fun onServiceConnected(n: ComponentName, b: IBinder) { cage = b; if (runCatching { b.linkToDeath({ gone.countDown() }, 0) }.isFailure) gone.countDown(); up.countDown() }
@@ -146,7 +148,7 @@ internal object Cage {
             val b = cage ?: return CageRun(CageEnd.FAILED, why = "Android gave no cage")
             val said = hands.submit<String> { ParcelFileDescriptor.AutoCloseInputStream(pipe[0]).use { String(it.readBytes(), Charsets.UTF_8) } }
             var run: CageRun? = null
-            val call = thread(name = "cage-run", isDaemon = true) { run = ask(b, name, archive, memoryMb, planted(c).path, pipe[1]) }
+            val call = thread(name = "cage-run", isDaemon = true) { run = ask(b, name, archive, memoryMb, secret, pipe[1]) }
             while (call.isAlive) { if (!clear()) break; call.join(100) }
             val stopped = call.isAlive
             // The service ends itself, its child first. Without an answer in five seconds Android is asked to end it, with everything in it.
