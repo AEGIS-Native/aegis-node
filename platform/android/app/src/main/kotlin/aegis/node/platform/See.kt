@@ -192,7 +192,8 @@ class SeeService : Service() {
     private var held: Image? = null
     private var given = 0L
     private var ended = false
-    private var held = false
+    /** The Node's service holds this process. */
+    private var bound = false
 
     private var askId = ""; private var address = ""; private var walk: String? = null
     private var width = 0; private var height = 0; private var bytesBefore = 0L
@@ -201,7 +202,7 @@ class SeeService : Service() {
     private val refused = LinkedHashSet<String>()
 
     /** Held by the Node's service: its notice stands for both. */
-    override fun onBind(i: Intent?): IBinder { held = true; go(false); return Binder() }
+    override fun onBind(i: Intent?): IBinder { bound = true; go(false); return Binder() }
     override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
         notice()
         go(i?.getBooleanExtra("walk", false) == true)
@@ -211,7 +212,7 @@ class SeeService : Service() {
     private fun go(ours: Boolean) {
         if (address.isNotEmpty()) return // one page at a time
         val asked = SeeFiles.take(this)
-        if (asked == null) { if (!held) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }; return }
+        if (asked == null) { if (!bound) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }; return }
         askId = asked.first; address = asked.second
         if (BuildConfig.SEE_WALK && ours) walk = runCatching { File(SeeFiles.folder(this), "walk.html").readText() }.getOrNull()
         main.postDelayed({ finish(SeeOutcome.STOPPED_AT_LIMIT, "45 seconds") }, WHOLE_MS)
@@ -368,7 +369,7 @@ class SeeService : Service() {
         awake?.let { if (it.isHeld) it.release() }
         // The process holds the page's store open; it ends, and the store goes with it.
         // While somebody holds it Android would begin it again: then the one who holds it ends it.
-        if (!held) main.postDelayed({ leave() }, 200)
+        if (!bound) main.postDelayed({ leave() }, 200)
     }
     /** At most 400 KB, the first screen as it stood. */
     private fun shrink(img: Image): ByteArray? {

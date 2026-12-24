@@ -50,6 +50,7 @@ internal object SeeLooks {
         try {
             val begun = day(by).begun(today(), now, byItself, net)
             save(by, begun)
+            AndroidResources.work()
             if (See.visit(by, held, if (byItself) "day" else "press", HUB, endNow = endNow)) save(by, begun.ended(SeeFiles.lastOutcome(by)))
         } catch (e: Exception) { android.util.Log.w("AegisNode", "a look failed: ${e.javaClass.simpleName}") // it never ends the Node's own loop
         } finally { running = false }

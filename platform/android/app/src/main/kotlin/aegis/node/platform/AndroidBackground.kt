@@ -561,6 +561,7 @@ internal object AndroidNativeTurn {
             var workStarted: (() -> Unit)? = null
             val host = AndroidEnrollmentHost(vault, transport, thermalDuty = {
                 if (!permitted()) 0 else {
+                    AndroidResources.work()
                     runCatching { workStarted?.invoke() }
                     // Called only by native probe/worker path, not idle discovery.
                     if (wake==null) {

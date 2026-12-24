@@ -44,11 +44,17 @@ internal class ThermalRecovery(private val limits: ThermalLimits = ThermalLimits
     private var need = if (heatBefore) limits.stableMs else 0L
     private var seen = 0L
     private var coolNow = false
+    /** The last reading was a number at or under `resumeTenths`, and the system said no heat. */
+    private var calm = false
+    private var worked = false
     private var last: Long? = null
     /** The last reading was real heat. */
     var hot = false; private set
     /** Cool now, but not watched for long enough: what is still to be seen. It is not heat, and the owner is not told so. */
     val waitMs: Long get() = if (stopped && coolNow) (need - seen).coerceAtLeast(0) else 0
+    /** Work of ours began. Beside it no long gap is taken for rest. */
+    fun work() { worked = true }
+    /** `elapsedMs`: the clock that runs on while the phone sleeps. */
     fun update(os: Int?, temp: Int?, overheat: Boolean, elapsedMs: Long): ThermalMode {
         val raw = thermalMode(os, temp, overheat, limits)
         val previous = last
@@ -66,13 +72,15 @@ internal class ThermalRecovery(private val limits: ThermalLimits = ThermalLimits
             if (if (t == null) status == 0 else t <= limits.coolTenths && status != null) return go(raw)
             need = limits.startMs
         }
-        // Of a long gap two seconds count: they are no proof for the rest, and they do not undo what was seen.
-        if (coolNow && previous != null) seen += minOf(elapsedMs - previous, 2_000)
-        coolNow = true
+        // A phone that was calm before a gap and is calm after it, and did no work of ours between, was at rest: the gap counts whole, as in
+        // sleep. Of any other long gap two seconds count; it is no proof for the rest and does not undo what was seen.
+        val rests = t != null && status != null && status < 2
+        if (coolNow && previous != null) seen += if (calm && rests && !worked) elapsedMs - previous else minOf(elapsedMs - previous, 2_000)
+        coolNow = true; calm = rests; worked = false
         return if (seen < need) ThermalMode.STOP else go(raw)
     }
     private fun go(raw: ThermalMode): ThermalMode { stopped = false; need = 0; seen = 0; coolNow = false; return raw }
-    private fun again(ms: Long): ThermalMode { stopped = true; need = ms; seen = 0; coolNow = false; return ThermalMode.STOP }
+    private fun again(ms: Long): ThermalMode { stopped = true; need = ms; seen = 0; coolNow = false; calm = false; worked = false; return ThermalMode.STOP }
 }
 /** Heat as it was written down, by the clock on the wall and by the time since the phone started; either one is enough. A clock that was set back forgets nothing. */
 internal fun heatIsYoung(wallAt: Long, sinceStartAt: Long, wall: Long, sinceStart: Long, limits: ThermalLimits = ThermalLimits()): Boolean =
@@ -133,6 +141,7 @@ object AndroidResources {
     private fun recovery(c: Context, wall: Long, sinceStart: Long): ThermalRecovery = recovery ?: c.getSharedPreferences("heat", Context.MODE_PRIVATE).let {
         ThermalRecovery(heatBefore = heatIsYoung(it.getLong("wall", 0), it.getLong("since_start", 0), wall, sinceStart))
     }.also { recovery = it }
+    @Synchronized fun work() { recovery?.work() }
     private fun noteHeat(c: Context, wall: Long, sinceStart: Long) {
         if (heatNoted != 0L && sinceStart - heatNoted in 0 until 30_000) return
         if (c.getSharedPreferences("heat", Context.MODE_PRIVATE).edit().putLong("wall", wall).putLong("since_start", sinceStart).commit()) heatNoted = sinceStart

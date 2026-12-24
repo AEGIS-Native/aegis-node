@@ -72,14 +72,27 @@ class BackgroundPolicyTest {
         assertTrue(heatIsYoung(wall, 100 * min, wall - 900 * min, 300 * min)) // and back
         assertFalse(heatIsYoung(0, 0, wall, 5 * min)) // never hot
     }
-    @Test fun aGapCountsTwoSecondsAndUndoesNothing() {
-        val late = ThermalRecovery(); late.update(3, 460, false, 0)
-        assertEquals(155_000L, late.readyAt(5_000, 300, step = 5_000)) // thirty times two seconds; until version 6 this never ended
+    @Test fun aSleepBetweenTwoCalmReadingsCountsWhole() {
         val g = ThermalRecovery(); g.update(3, 460, false, 0)
-        for (t in 1_000L..31_000L step 1_000) g.update(0, 300, false, t)
-        assertEquals(30_000L, g.waitMs)
-        g.update(0, 300, false, 900_000); assertEquals(28_000L, g.waitMs)
-        assertEquals(928_000L, g.readyAt(901_000, 300, until = 1_000_000))
+        assertEquals(ThermalMode.STOP, g.update(0, 420, false, 5_000))
+        assertEquals(ThermalMode.NORMAL, g.update(1, 300, false, 5_000 + 20 * 60_000))
+        val late = ThermalRecovery(); late.update(3, 460, false, 0)
+        assertEquals(65_000L, late.readyAt(5_000, 300, step = 5_000)) // until version 6 this never ended
+    }
+    @Test fun hotAtOneEndOfTheSleepIsNoRest() {
+        val hotAfter = ThermalRecovery(); hotAfter.update(3, 460, false, 0); hotAfter.update(0, 400, false, 5_000)
+        assertEquals(ThermalMode.STOP, hotAfter.update(0, 430, false, 1_205_000)); assertEquals(0L, hotAfter.waitMs)
+        // Still hot when it fell asleep: the minute begins at the wake, or the next sleep brings it whole.
+        val hotBefore = ThermalRecovery(); hotBefore.update(3, 460, false, 0)
+        assertEquals(ThermalMode.STOP, hotBefore.update(0, 300, false, 1_200_000)); assertEquals(60_000L, hotBefore.waitMs)
+        assertEquals(ThermalMode.NORMAL, hotBefore.update(0, 300, false, 1_500_000))
+    }
+    @Test fun aGapWithWorkInItOrWithoutAReadingCountsTwoSeconds() {
+        val g = ThermalRecovery(); g.update(3, 460, false, 0); g.update(0, 300, false, 1_000)
+        g.work(); g.update(0, 300, false, 901_000); assertEquals(58_000L, g.waitMs)
+        g.update(null, 300, false, 1_801_000); assertEquals(56_000L, g.waitMs)
+        g.update(0, 300, false, 2_701_000); assertEquals(54_000L, g.waitMs) // the reading before had no word of the system
+        g.update(0, null, false, 3_601_000); assertEquals(52_000L, g.waitMs)
     }
     @Test fun warmAgainWhileItIsWatchedBeginsAnew() {
         val g = ThermalRecovery(); g.update(3, 460, false, 0)
