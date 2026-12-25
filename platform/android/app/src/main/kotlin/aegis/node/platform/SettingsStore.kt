@@ -115,7 +115,8 @@ internal class SettingsStore(context: Context) {
         const val BACKGROUND_PREFS = "background-observation-v1"
         /** 1: work without rest, also on battery; a page of the Hub once a day; updates by itself (CLO, version 7). Goes up when the words promise more. */
         /** The words beside Start, by number. It goes up when they say something new that an owner agrees to; the work without a mission waits for the newest. */
-        const val START_TEXT = 2
+        /** 3: the words say that tests run on the phone, and programs that other people wrote (version 12). A phone that read number 2 reads them again. */
+        const val START_TEXT = 3
         private const val KEY_OLD_CPU_LOOKED = "old_cpu_looked"
         private const val KEY_START_TEXT = "start_text_read"
         private const val KEY_ASKED_INSTALL = "asked_install"

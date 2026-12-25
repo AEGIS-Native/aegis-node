@@ -93,6 +93,8 @@ class StepFlowTest {
         assertTrue(SettingsResolver.isOldCpuAdvice(0, 60))
         for (own in listOf(120, 59, 0, ContinuousAllocation.NO_OWNER_CAP, null)) assertFalse("$own", SettingsResolver.isOldCpuAdvice(0, own))
         assertFalse(SettingsResolver.isOldCpuAdvice(SettingsStore.START_TEXT, 60)) // chosen after the words of version 7
+        // Version 12 says that tests run here: whoever read the words of version 11 (number 2) must read them again before any test file is asked for.
+        assertTrue(SettingsStore.START_TEXT >= 3)
     }
 
     @Test fun invalidSavedValuesFallBackToRecommended() {
