@@ -164,6 +164,8 @@ internal class StageScroll(context: Context) : ScrollView(context) {
             if (field != value) { field = value; fitAnew() }
         }
     var button: View? = null
+    /** How much of the window is left under the button before anything is scrolled; negative when it stands below the fold. */
+    var onRoom: ((Int) -> Unit)? = null
     var barPx = 0
         set(value) {
             if (field != value) { field = value; kept = Int.MAX_VALUE; requestLayout() }
@@ -188,23 +190,27 @@ internal class StageScroll(context: Context) : ScrollView(context) {
         shield?.mostPx = kept
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         if (shield == null || last == null || page == null || h == 0) return
-        var foot = page.paddingTop
-        for (i in 0 until page.childCount) {
-            val v = page.getChildAt(i)
-            if (v.visibility == GONE) continue
-            val m = v.layoutParams as LinearLayout.LayoutParams
-            foot += m.topMargin + (if (m.weight > 0f) 0 else v.measuredHeight) + m.bottomMargin // a filler takes only what is left
-            if (v === last) break
+        fun footOf(): Int {
+            var foot = page.paddingTop
+            for (i in 0 until page.childCount) {
+                val v = page.getChildAt(i)
+                if (v.visibility == GONE) continue
+                val m = v.layoutParams as LinearLayout.LayoutParams
+                foot += m.topMargin + (if (m.weight > 0f) 0 else v.measuredHeight) + m.bottomMargin // a filler takes only what is left
+                if (v === last) break
+            }
+            return foot
         }
-        val over = foot + context.dpInt(12) + barPx - h
-        if (over <= 0) return
+        val over = footOf() + context.dpInt(12) + barPx - h
         val next = (shield.measuredHeight - over).coerceAtLeast(context.dpInt(floorDp))
-        if (next >= shield.measuredHeight) return
-        kept = next
-        shield.mostPx = next
-        shield.forceLayout()
-        page.forceLayout()
-        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        if (over > 0 && next < shield.measuredHeight) {
+            kept = next
+            shield.mostPx = next
+            shield.forceLayout()
+            page.forceLayout()
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
+        onRoom?.invoke(h - footOf())
     }
 
     private companion object { const val SMALLEST_DP = 120 }

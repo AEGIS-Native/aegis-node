@@ -154,6 +154,7 @@ internal class StepRunningView(
             paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
             minimumHeight = c.dpInt(44)
             gravity = Gravity.CENTER
+            setPadding(c.dpInt(14), 0, c.dpInt(14), 0) // the pressed box does not touch the letters
             isClickable = true
             isFocusable = true
             setOnClickListener { showStartText() }
@@ -446,7 +447,8 @@ internal class StepRunningView(
         val below = hairline(c)
         arrange = { showsCard ->
             val counts = listOf(above to above.layoutParams, facts to wide(0), below to below.layoutParams)
-            val press = listOf(newWordsButton to wide(16), actionButton to wide(16))
+            // A small screen with the card: less air over the button, so that it stands clear of the fade at the bottom.
+            val press = listOf(newWordsButton to wide(16), actionButton to wide(if (showsCard && c.resources.configuration.screenHeightDp < 840) 4 else 16))
             val order = if (showsCard) listOf(consent to wide(8)) + press + counts + listOf(feedback to wide(0), happened to wide(8))
                 // A small screen has no room for both above the button: there the three counts stand under it, and the shield keeps the size of version 8.
                 else if (c.resources.configuration.screenHeightDp < 840) listOf(happened to wide(8)) + press + counts + listOf(consent to wide(0), feedback to wide(0))
@@ -463,6 +465,7 @@ internal class StepRunningView(
         scrollView.addView(body)
         page.stage = stageView
         page.button = actionButton
+        page.onRoom = { room -> fitFade(room) }
         // The page runs on under the system's bar and fades out there; no line of words is cut.
         fade = View(c).apply {
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(color(Palette.NIGHT) and 0xFFFFFF, color(Palette.NIGHT)))
@@ -525,6 +528,13 @@ internal class StepRunningView(
 
     fun renderHud(missions: String, cpu: String, cases: String, heat: String) =
         listOf(missions, cpu, cases, heat).forEachIndexed { i, words -> hud[i].setTextIfChanged(words) }
+
+    /** The fade at the bottom never lies over the button where it stands at rest; under the system's bar it stays. */
+    private fun fitFade(room: Int) {
+        val full = activity.dpInt(40) + page.barPx
+        val want = if (room < 0) full else room.coerceIn(page.barPx, full)
+        if (fade.layoutParams.height != want) fade.post { fade.layoutParams = fade.layoutParams.apply { height = want } }
+    }
 
     fun setBottomBar(px: Int) {
         page.barPx = px

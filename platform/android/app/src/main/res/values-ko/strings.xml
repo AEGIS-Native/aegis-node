@@ -111,7 +111,7 @@
     <string name="settings_cpu_no_limit">제한 없음</string>
     <string name="fact_hours_even">%1$d시간</string>
     <string name="happened_ended">일이 멈췄어요. 확인이 필요해요</string>
-    <string name="sentence_compare">양자내성암호 검사: 오늘 %1$,d건, 모두 일치합니다.</string>
+    <string name="sentence_compare">양자내성암호 검사:\n오늘 %1$,d건, 모두 일치합니다.</string>
     <string name="sentence_compare_first">양자내성암호를 검사합니다. 오늘의 첫 계산을 하고 있습니다.</string>
     <string name="sentence_compare_odd">양자내성암호 검사: 오늘 %1$,d건. 이 폰이 잘못 계산한 %2$d건은 세지 않습니다.</string>
     <string name="sentence_compare_find">양자내성암호 검사: 오늘 %1$,d건. 맞지 않은 결과가 하나 있어 AEGIS Labs가 확인하고 있습니다.</string>
