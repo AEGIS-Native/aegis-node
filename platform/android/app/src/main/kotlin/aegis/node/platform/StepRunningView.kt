@@ -214,8 +214,9 @@ internal class StepRunningView(
             paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
             minimumHeight = c.dpInt(48)
             gravity = Gravity.CENTER
-            maxWidth = c.dpInt(300)
-            breakStrategy = LineBreaker.BREAK_STRATEGY_BALANCED
+            maxWidth = c.dpInt(320)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
             isClickable = true
             isFocusable = true
             visibility = View.GONE
@@ -438,14 +439,19 @@ internal class StepRunningView(
             .apply { gravity = Gravity.CENTER_HORIZONTAL })
         body.addView(headlineGroup, wide(16))
         body.addView(missionLink, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.CENTER_HORIZONTAL })
-        body.addView(consent, wide(8))
-        body.addView(hairline(c).apply { layoutParams = wide(16).apply { height = c.dpInt(1).coerceAtLeast(1) } })
-        body.addView(facts, wide(0))
-        body.addView(hairline(c))
-        body.addView(newWordsButton, wide(16))
-        body.addView(actionButton, wide(16))
-        body.addView(feedback, wide(0))
-        body.addView(happened, wide(8))
+        // Under the shield stands as little as can be (Founder 3646: the shield never shrinks, and the lines are seen without scrolling).
+        val above = hairline(c).apply { layoutParams = wide(16).apply { height = c.dpInt(1).coerceAtLeast(1) } }
+        val below = hairline(c)
+        arrange = { showsCard ->
+            val counts = listOf(above to above.layoutParams, facts to wide(0), below to below.layoutParams)
+            val press = listOf(newWordsButton to wide(16), actionButton to wide(16))
+            val order = if (showsCard) listOf(consent to wide(8)) + press + counts + listOf(feedback to wide(0), happened to wide(8))
+                else counts + listOf(happened to wide(8)) + press + listOf(consent to wide(0), feedback to wide(0))
+            order.forEach { body.removeView(it.first) }
+            var at = body.indexOfChild(missionLink) + 1
+            order.forEach { body.addView(it.first, at++, it.second) }
+        }
+        arrange(false)
         body.addView(lastJobLink)
         body.addView(scheduleText)
         body.addView(secondaryRow)
@@ -463,6 +469,9 @@ internal class StepRunningView(
     }
 
     /** The three short lines (design s5) and the way to the whole text, which stands for every connected phone. */
+    private var arrange: (Boolean) -> Unit = {}
+    private var cardStands = false
+
     fun renderCard(connected: Boolean, show: Boolean, batteryPercent: Int, chargingOnly: Boolean) {
         startText = activity.getString(R.string.sentence_ready, batteryPercent)
         val work = if (chargingOnly) activity.getString(R.string.card_work_charging) else activity.getString(R.string.card_work, batteryPercent)
@@ -471,6 +480,13 @@ internal class StepRunningView(
         val linkNow = if (connected) View.VISIBLE else View.GONE
         if (card.visibility != cardNow || readAll.visibility != linkNow) page.fitAnew()
         card.setVisibilityIfChanged(cardNow)
+        if (cardStands != (cardNow == View.VISIBLE)) {
+            cardStands = cardNow == View.VISIBLE
+            arrange(cardStands)
+            lastHappened = null
+            renderHappened()
+            page.fitAnew()
+        }
         readAll.setVisibilityIfChanged(linkNow)
         headlineGroup.minimumHeight = if (cardNow == View.VISIBLE) 0 else activity.dpInt(94)
     }
@@ -550,7 +566,9 @@ internal class StepRunningView(
 
     /** The last three things that happened, newest first and brightest. */
     fun renderHappened() {
-        val lines = Happened.latest(AndroidBackground.terminal.recent(20))
+        // Above the button only the two newest, so that the shield keeps its size.
+        val lines = Happened.latest(AndroidBackground.terminal.recent(20)).let { if (cardStands) it else it.take(2) }
+        happened.minimumHeight = if (cardStands) activity.dpInt(112) else 0
         if (lines == lastHappened) return
         lastHappened = lines
         happened.removeAllViews()
@@ -586,11 +604,7 @@ internal class StepRunningView(
 
     fun renderAction(action: HomeAction, actionText: String, enabled: Boolean) {
         // design s5: the shield's floor. It is larger while the Node is on, and on a tall screen.
-        page.floorDp = when {
-            action == HomeAction.STOP -> 260
-            activity.resources.configuration.screenHeightDp >= 840 -> 240
-            else -> 220
-        }
+        page.floorDp = (activity.resources.configuration.screenHeightDp * 36 / 100).coerceIn(220, 300)
         actionButton.setTextIfChanged(actionText)
         if (lastAction != action) {
             lastAction = action
