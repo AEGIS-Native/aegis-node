@@ -50,7 +50,12 @@ internal object Palette {
     const val NIGHT_LIGHT = "#1C66E0"
 
     // the engine's log, and what a slider and a switch are made of
-    const val TERMINAL = "#02040C"
+    const val TERMINAL = "#04080F"
+    const val TERM_WORK = "#38BDF8"
+    const val TERM_MATCH = "#34D399"
+    const val TERM_HUB = "#FBBF24"
+    const val TERM_THERM = "#A78BFA"
+    const val TERM_NODE = "#93C5FD"
     const val TERMINAL_TEXT = "#C8D8EE"
     const val TERMINAL_DIM = "#90A8C8"
     const val CONTROL = "#4EA8FF"

@@ -67,11 +67,20 @@ class HomeScreenTest {
         assertEquals("named, and no case of ours taken yet", 0L, HomeScreen.decide(input(work = work.copy(workedThisMonth = false))).monthCount)
     }
 
+    @Test fun theShortWordsStandWhereStartIsOfferedToSomebodyWhoHasNotReadThem() {
+        assertTrue(HomeScreen.decide(input(state = NodeUiState.OFF, serviceActive = false)).card)
+        assertTrue(HomeScreen.decide(input(state = NodeUiState.PAUSED, serviceActive = false, wordsRead = false)).card)
+        assertTrue(HomeScreen.decide(input(state = NodeUiState.BLOCKED, blockedReason = "heat", serviceActive = false, wordsRead = false)).card)
+        assertTrue(HomeScreen.decide(input(state = NodeUiState.WAITING, wordsRead = false)).card)
+        assertFalse(HomeScreen.decide(input(state = NodeUiState.PAUSED, serviceActive = false, wordsRead = true)).card)
+        assertFalse(HomeScreen.decide(input(state = NodeUiState.WAITING, wordsRead = true)).card)
+    }
+
     @Test fun theWorkIsSeenBeforeEveryRestButNeverBeforeALimit() {
         val work = CompareLook(working = true, casesToday = 48_210)
         for ((state, reason) in listOf(NodeUiState.WAITING to null, NodeUiState.CHECKING to null, NodeUiState.BLOCKED to "Hub transport timeout")) {
             val c = HomeScreen.decide(input(state = state, blockedReason = reason, work = work))
-            assertEquals("$state", "headline_working", c.headlineKey); assertEquals("sentence_compare", c.sentenceKey); assertEquals(listOf<Any>(48_210L), c.sentenceNumbers); assertEquals(HomeAction.STOP, c.action)
+            assertEquals("$state", "headline_testing", c.headlineKey); assertEquals("sentence_compare", c.sentenceKey); assertEquals(listOf<Any>(48_210L), c.sentenceNumbers); assertEquals(HomeAction.STOP, c.action)
         }
         for (reason in listOf("heat", "battery", "charger", "memory", "power saver", HomeScreen.CALLED_BACK))
             assertTrue(reason, HomeScreen.decide(input(state = NodeUiState.BLOCKED, blockedReason = reason, work = work)).sentenceKey!!.startsWith("blocked_"))

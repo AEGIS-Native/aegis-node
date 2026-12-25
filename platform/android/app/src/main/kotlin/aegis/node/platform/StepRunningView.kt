@@ -235,7 +235,7 @@ internal class StepRunningView(
             contentDescription = c.getString(R.string.terminal_content_desc)
         }
         terminalScroll = ScrollView(c).apply {
-            background = roundedDrawable("#04080F", 4, Palette.HAIRLINE, context = c)
+            background = roundedDrawable(Palette.TERMINAL, 4, Palette.HAIRLINE, context = c)
             addView(terminalText)
             // A finger on the terminal moves the terminal while it has somewhere to go, not the page under it.
             setOnTouchListener { view, _ ->
@@ -249,7 +249,7 @@ internal class StepRunningView(
         val values = ArrayList<TextView>()
         fun cell(name: Int): LinearLayout = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedDrawable("#04080F", 4, Palette.HAIRLINE, context = c)
+            background = roundedDrawable(Palette.TERMINAL, 4, Palette.HAIRLINE, context = c)
             setPadding(c.dpInt(10), c.dpInt(8), c.dpInt(10), c.dpInt(8))
             addView(TextView(c).apply { text = c.getString(name); words(11f, Palette.NOTE) })
             addView(TextView(c).apply {
@@ -594,7 +594,7 @@ internal class StepRunningView(
             if (index > 0) builder.append('\n')
             val kind = TerminalView.kindOf(event)
             appendColor(builder, format.format(Date(event.timestampMs)) + " ", color(Palette.TERMINAL_DIM))
-            appendColor(builder, kind.label.padEnd(8, ' '), kind.color)
+            appendColor(builder, kind.label.padEnd(8, ' '), color(kind.color))
             appendColor(builder, event.message, if (event.level == NodeTerminalLevel.WARN) event.level.colorHex else color(Palette.TERMINAL_TEXT))
         }
         terminalText.setTextColor(color(Palette.TERMINAL_TEXT))

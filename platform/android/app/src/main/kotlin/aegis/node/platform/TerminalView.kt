@@ -1,12 +1,12 @@
 package aegis.node.platform
 
 /** What the terminal of Details shows: the engine's lines and the lines of the work, by time (design s5). */
-internal enum class TermKind(val label: String, val color: Int) {
-    WORK("[WORK]", 0xFF38BDF8.toInt()),
-    MATCH("[MATCH]", 0xFF34D399.toInt()),
-    HUB("[HUB]", 0xFFFBBF24.toInt()),
-    THERM("[THERM]", 0xFFA78BFA.toInt()),
-    NODE("[NODE]", 0xFF93C5FD.toInt())
+internal enum class TermKind(val label: String, val color: String) {
+    WORK("[WORK]", Palette.TERM_WORK),
+    MATCH("[MATCH]", Palette.TERM_MATCH),
+    HUB("[HUB]", Palette.TERM_HUB),
+    THERM("[THERM]", Palette.TERM_THERM),
+    NODE("[NODE]", Palette.TERM_NODE)
 }
 
 internal object TerminalView {
