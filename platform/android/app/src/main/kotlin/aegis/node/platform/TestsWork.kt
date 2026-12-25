@@ -61,7 +61,6 @@ internal object TestsWork {
     private var toldAt = 0L
     private var tellNotBefore = 0L
 
-    private fun prefs(c: Context) = c.getSharedPreferences("tests", Context.MODE_PRIVATE)
     fun look(c: Context): TestsLook = TestsStore.list(c).let { l -> val s = TestsStore.state(c)
         TestsLook(l != null, s.closedApp > 0 && s.closedApp == s.app, l?.project ?: "", l?.files?.size ?: 0, s.lines.size, s.right) }
 
