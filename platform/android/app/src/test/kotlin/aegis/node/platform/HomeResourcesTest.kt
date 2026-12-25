@@ -88,7 +88,7 @@ class HomeResourcesTest {
     /** Founder 3776 (ATLAS MAIL-5A01D7EA): the two sentences above Start, letter by letter. */
     @Test fun theCardAboveStartStands() {
         assertEquals("Automatically carries out Open Missions and UNIT work.", en().getValue("card_start_1"))
-        assertEquals("오픈 미션과 UNIT을 자동으로 수행합니다.", ko().getValue("card_start_1"))
+        assertEquals("\uC624\uD508 \uBBF8\uC158\uACFC UNIT\uC744 \uC790\uB3D9\uC73C\uB85C \uC218\uD589\uD569\uB2C8\uB2E4.", ko().getValue("card_start_1"))
     }
 
     /** The words of the approved drawing (dec:50789), letter by letter; those that said the phone looks for missions follow MAIL-5D98FFC6, and the words beside Start the one yes (Founder 3580). */
