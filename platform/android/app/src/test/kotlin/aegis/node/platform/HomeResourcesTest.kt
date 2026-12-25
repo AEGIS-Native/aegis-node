@@ -85,10 +85,10 @@ class HomeResourcesTest {
         for (key in listOf("details_connected", "details_not_connected", "details_wait_list", "details_wait_check")) assertTrue(detailRes(key) != 0)
     }
 
-    /** Founder 3774 (ATLAS MAIL-E189F4B5): the short card says that the node is shared; the long page says what runs. */
-    @Test fun theCardSaysTheNodeIsShared() {
-        assertEquals("This node is shared.", en().getValue("card_start_3").replace("\\'", "'"))
-        assertEquals("노드는 공용입니다.", ko().getValue("card_start_3"))
+    /** Founder 3775 (ATLAS MAIL-0D7655D2): the third line of the short card, letter by letter; no XP until Node work gives XP. */
+    @Test fun theCardSaysASharedContribution() {
+        assertEquals("This node is a shared contribution. AGOP contribution rewards are planned.", en().getValue("card_start_3").replace("\\'", "'"))
+        assertEquals("노드는 공용 기여입니다. 향후 AGOP 기여보상이 계획되어 있습니다.", ko().getValue("card_start_3"))
     }
 
     /** The words of the approved drawing (dec:50789), letter by letter; those that said the phone looks for missions follow MAIL-5D98FFC6, and the words beside Start the one yes (Founder 3580). */

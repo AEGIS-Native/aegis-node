@@ -124,7 +124,7 @@
     <string name="headline_testing">Testing open-source security</string>
     <string name="card_start_1">Press Start and this phone finds missions on AEGIS Hub and carries them out.</string>
     <string name="card_start_2">It never touches your files or messages, and you can stop it at any time.</string>
-    <string name="card_start_3">This node is shared.</string>
+    <string name="card_start_3">This node is a shared contribution. AGOP contribution rewards are planned.</string>
     <string name="sentence_ready_charging">What it does: tests open cryptography software and runs development tests. It also runs programs that other people wrote, in a closed space.\nWhat it sends: results, app version, your limits, kind of phone, heat, battery level.\nBattery: works only while charging, and stops when hot.\nIt regularly opens a page of the Hub to check it, and it keeps itself up to date.</string>
     <string name="card_read_all">Read all</string>
     <string name="card_close">Close</string>
