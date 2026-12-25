@@ -12,8 +12,8 @@ class TestsStateTest {
     private val sha = "a".repeat(64)
     private fun list(files: List<String> = listOf("t/a.test.mjs", "t/b.test.mjs", "t/c.test.mjs"), project: String = "Org/open", bytes: Long = 100) = TestsList.of(project, "c".repeat(40), sha, bytes, files)
     private val state = TestsState(sha, 12)
-    private fun next(l: TestsList? = list(), s: TestsState = state, on: Boolean = true, words: Boolean = true, checked: Boolean = true, left: Long = 300_000, cpu: Long? = null, share: Int = 100, free: Long = 4000, trouble: Long = 0) =
-        TestsPlan.next(l, s, on, words, checked, left, cpu, share, free, trouble)
+    private fun next(l: TestsList? = list(), s: TestsState = state, words: Boolean = true, checked: Boolean = true, left: Long = 300_000, cpu: Long? = null, share: Int = 100, free: Long = 4000, trouble: Long = 0) =
+        TestsPlan.next(l, s, words, checked, left, cpu, share, free, trouble)
     private fun why(n: TestsNext) = (n as TestsNext.Rest).why
     private fun ran(end: CageEnd, code: Int = 0) = CageRun(end, code, 900, 700, 90)
 
@@ -25,7 +25,7 @@ class TestsStateTest {
     }
     @Test fun itRunsOnlyWhenEverythingSaysYes() {
         assertEquals(TestsNext.File(0, 1024), next()); assertEquals(TestsNext.File(0, 300), next(free = 300))
-        assertEquals(TestsRest.NONE_GIVEN, why(next(l = null))); assertEquals(TestsRest.OFF, why(next(on = false)))
+        assertEquals(TestsRest.NONE_GIVEN, why(next(l = null)))
         assertEquals("no press, no run", TestsRest.OLD_WORDS, why(next(words = false))); assertEquals(TestsRest.NOT_CHECKED, why(next(checked = false)))
         assertEquals(TestsRest.WARM, why(next(share = 50))); assertEquals(TestsRest.WARM, why(next(share = 0)))
         assertEquals(TestsRest.NO_MEMORY, why(next(free = 255))); assertEquals(TestsRest.TROUBLE, why(next(trouble = 1)))

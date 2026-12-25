@@ -38,8 +38,6 @@ internal object TestsStore {
     @Synchronized fun change(c: Context, next: (TestsState) -> TestsState) { load(c); val s = next(state!!); if (s != state) { write(c, "state", s.text()); state = s } }
     /** The archive lies there whole before the list that names it. */
     @Synchronized fun take(c: Context, new: TestsList): Boolean {
-        // Under the same lock as `drop`: switched off while it was loading, nothing of it stays.
-        if (!TestsWork.on(c)) { File(dir(c), "bundle.open").delete(); return false }
         File(dir(c), "list").delete(); check(File(dir(c), "bundle.open").renameTo(tar(c))); write(c, "list", new.text())
         list = new; read = true; state = (state ?: TestsState()).forBundle(new.sha256, app(c)).also { write(c, "state", it.text()) }
         return true
@@ -52,12 +50,10 @@ internal object TestsStore {
 }
 
 /** What a screen may say about it. */
-internal data class TestsLook(val given: Boolean = false, val on: Boolean = true, val wordsRead: Boolean = false, val closed: Boolean = false, val project: String = "", val files: Int = 0, val run: Int = 0, val right: Int = 0)
+internal data class TestsLook(val given: Boolean = false, val closed: Boolean = false, val project: String = "", val files: Int = 0, val run: Int = 0, val right: Int = 0)
 
 /** Test files of a project, one at a time in the cage, between two questions to the Hub (docs/design/phone-tests-v1.md). Called by the Node's own loop alone. */
 internal object TestsWork {
-    /** The words beside Start that name the CAGE, by number (PT-PRESS). A later kind inside the same cage does not raise it; a wider cage does. */
-    const val CAGE_TEXT = 1
     @Volatile var running = false; private set
     private var failed = 0
     private var troubleUntil = 0L
@@ -66,27 +62,22 @@ internal object TestsWork {
     private var tellNotBefore = 0L
 
     private fun prefs(c: Context) = c.getSharedPreferences("tests", Context.MODE_PRIVATE)
-    fun on(c: Context) = prefs(c).getBoolean("on", true)
-    fun setOn(c: Context, on: Boolean) { prefs(c).edit().putBoolean("on", on).commit(); lookAt = 0L; if (!on) TestsStore.drop(c) }
-    fun wordsRead(c: Context) = prefs(c).getInt("cage_text", 0) >= CAGE_TEXT
-    fun noteWordsRead(c: Context) { prefs(c).edit().putInt("cage_text", CAGE_TEXT).commit() }
     fun look(c: Context): TestsLook = TestsStore.list(c).let { l -> val s = TestsStore.state(c)
-        TestsLook(l != null, on(c), wordsRead(c), s.closedApp > 0 && s.closedApp == s.app, l?.project ?: "", l?.files?.size ?: 0, s.lines.size, s.right) }
+        TestsLook(l != null, s.closedApp > 0 && s.closedApp == s.app, l?.project ?: "", l?.files?.size ?: 0, s.lines.size, s.right) }
 
     /** Memory that Android would give without ending others: half of what is free, and never into the part that the owner keeps free. */
     private fun freeMb(c: Context, keepFree: Long): Long = ActivityManager.MemoryInfo().also { c.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }.let { m ->
         minOf(m.availMem / 2, m.availMem - maxOf(keepFree, m.threshold)) / 1048576L }
     fun next(c: Context, leftMs: Long, share: Int, keepFree: Long): TestsNext =
-        TestsPlan.next(TestsStore.list(c), TestsStore.state(c), on(c), wordsRead(c), AndroidBackground.firstCheckDone(c), leftMs, AndroidBackground.cpuLeftMs(c), share, freeMb(c, keepFree), troubleUntil - SystemClock.elapsedRealtime())
+        TestsPlan.next(TestsStore.list(c), TestsStore.state(c), SettingsStore(c).startTextIsRead(), AndroidBackground.firstCheckDone(c), leftMs, AndroidBackground.cpuLeftMs(c), share, freeMb(c, keepFree), troubleUntil - SystemClock.elapsedRealtime())
 
     /** One file, from the first of its walls until its process is gone. `clear` is asked ten times a second and must answer at once. */
     fun file(c: Context, next: TestsNext.File, clear: () -> Boolean) {
         val list = TestsStore.list(c) ?: return; val name = list.files[next.number]
         running = true
-        val run = try { Cage.run(c, name, TestsStore.tar(c), next.memoryMb) { on(c) && clear() } } finally { running = false }
+        val run = try { Cage.run(c, name, TestsStore.tar(c), next.memoryMb) { clear() } } finally { running = false }
         AndroidBackground.addCpu(c, run.cpuMs * 1000)
-        // Switched off in the middle of it: its files are gone, and nothing is counted.
-        if (!on(c) || TestsStore.list(c)?.sha256 != list.sha256) return
+        if (TestsStore.list(c)?.sha256 != list.sha256) return
         TestsStore.change(c) { it.ended(next.number, run) }
         failed = if (run.end == CageEnd.FAILED) failed + 1 else 0
         TestsPlan.troubleMs(failed).let { if (it > 0) troubleUntil = SystemClock.elapsedRealtime() + it }

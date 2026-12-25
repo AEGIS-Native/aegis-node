@@ -30,11 +30,7 @@
     <string name="update_off">Turned off in Settings.</string>
     <string name="update_refused">The file was not right and was not used.</string>
     <string name="licences_title">Open source licences</string>
-    <!-- phone-tests-v1 PT-PRESS: words by ARGON for the first phone, by CLO before a stranger's file runs. -->
-    <string name="sentence_cage">New: your phone can also run open-project work in a closed box inside the app.\nEach run is isolated: no internet, and no access to your files, messages, photos, or other apps. The app checks the box before every run, and downloads files over Wi-Fi only.\nYour battery, heat, and memory limits stay the same. Stop ends it immediately, and you can turn it off anytime in Settings.\nFuture work that stays inside this same box will run without asking again; Details shows what is running.</string>
     <string name="sentence_tests">Running an open-project test program inside the closed box.</string>
-    <string name="tests_switch_title">Run work in the closed box</string>
-    <string name="tests_switch_note">Turning this off stops any active run and deletes its files.</string>
     <string name="tests_line">%1$s test programs: %2$d of %3$d done, %4$d passed.</string>
     <string name="tests_closed">Closed box unavailable: the box did not pass its self-check on this phone.</string>
 </resources>

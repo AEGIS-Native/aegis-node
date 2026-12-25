@@ -63,7 +63,7 @@ internal data class TestsState(val sha256: String = "", val app: Long = 0, val l
 }
 
 /** Why no test file runs now. */
-internal enum class TestsRest { NONE_GIVEN, OFF, OLD_WORDS, CLOSED, NOT_CHECKED, DONE, NO_TIME, WARM, DAY_LIMIT, NO_MEMORY, TROUBLE }
+internal enum class TestsRest { NONE_GIVEN, OLD_WORDS, CLOSED, NOT_CHECKED, DONE, NO_TIME, WARM, DAY_LIMIT, NO_MEMORY, TROUBLE }
 internal sealed class TestsNext {
     data class File(val number: Int, val memoryMb: Int) : TestsNext()
     data class Rest(val why: TestsRest) : TestsNext()
@@ -80,12 +80,11 @@ internal object TestsPlan {
     const val MOST_TOLD = 50
 
     /** `share`: what the phone's heat allows now, in percent. A file can not run at half speed, so it begins only when the phone is cool. */
-    fun next(list: TestsList?, s: TestsState, on: Boolean, wordsRead: Boolean, checked: Boolean, leftMs: Long, cpuLeftMs: Long?, share: Int, freeMb: Long, troubleMs: Long): TestsNext {
+    fun next(list: TestsList?, s: TestsState, wordsRead: Boolean, checked: Boolean, leftMs: Long, cpuLeftMs: Long?, share: Int, freeMb: Long, troubleMs: Long): TestsNext {
         fun rest(why: TestsRest) = TestsNext.Rest(why)
         val file = list?.let { s.next(it.files.size) }
         return when {
             list == null -> rest(TestsRest.NONE_GIVEN)
-            !on -> rest(TestsRest.OFF)
             !wordsRead -> rest(TestsRest.OLD_WORDS)
             s.closedApp == s.app && s.app > 0 -> rest(TestsRest.CLOSED)
             !checked -> rest(TestsRest.NOT_CHECKED)

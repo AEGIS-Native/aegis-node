@@ -292,7 +292,6 @@ class TrialActivity : Activity() {
         val first = !AndroidBackground.everStarted(this)
         store.saveDraft(draft, setupConfirmed = true)
         SeeLooks.setByItself(this, settingsView.seeByItself)
-        settingsView.testsOn.let { on -> if (on != TestsWork.on(this)) ioExecutor.execute { runCatching { TestsWork.setOn(applicationContext, on) } } }
         val auto = settingsView.updateByItself
         if (auto != UpdateStore.read(this).auto) ioExecutor.execute { runCatching { UpdateStore.setAuto(applicationContext, auto) } }
         runningFlow = false
@@ -519,7 +518,7 @@ class TrialActivity : Activity() {
     }
 
     /** What a project's test files did on this phone, only where the Hub gave some. */
-    private fun testsLine(): String = TestsWork.look(this).let { t -> settingsView.showTests(t.given || t.wordsRead)
+    private fun testsLine(): String = TestsWork.look(this).let { t ->
         if (!t.given) "" else "\n" + if (t.closed) getString(R.string.tests_closed) else getString(R.string.tests_line, t.project, t.run, t.files, t.right) }
 
     private fun versionLine(): String {

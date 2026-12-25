@@ -30,10 +30,7 @@
     <string name="update_off">설정에서 껐습니다.</string>
     <string name="update_refused">파일이 올바르지 않아 쓰지 않았습니다.</string>
     <string name="licences_title">오픈소스 라이선스</string>
-    <string name="sentence_cage">새 기능: 앱 안의 격리 상자에서 오픈 프로젝트 작업을 함께 실행할 수 있습니다.\n상자는 인터넷이 차단되어 있으며 파일, 메시지, 사진, 다른 앱에 접근할 수 없습니다. 실행 전마다 앱이 상자를 스스로 점검하고, 필요한 파일은 Wi-Fi로만 받습니다.\n배터리·발열·메모리 제한은 그대로 유지되며, 멈춤을 누르면 즉시 멈추고 설정 스위치로 언제든 끌 수 있습니다.\n앞으로 같은 격리 상자 안에서 동작하는 작업은 다시 묻지 않고 시작되며, 실행 내용은 자세히에서 확인할 수 있습니다.</string>
     <string name="sentence_tests">격리 상자 안에서 오픈 프로젝트 테스트 프로그램을 실행하고 있습니다.</string>
-    <string name="tests_switch_title">격리 상자에서 작업 실행</string>
-    <string name="tests_switch_note">끄면 실행을 즉시 멈추고 테스트 파일을 삭제합니다.</string>
     <string name="tests_line">테스트 프로그램(%1$s): 전체 %3$d건 중 %2$d건 완료, %4$d건 통과.</string>
     <string name="tests_closed">격리 상자를 사용할 수 없습니다. 이 기기에서 자체 점검을 통과하지 못했습니다.</string>
 </resources>

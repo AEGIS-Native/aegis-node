@@ -61,13 +61,11 @@ class HomeScreenTest {
         assertFalse(HomeScreen.decide(input(connected = false, wordsRead = false)).asksStart)
     }
 
-    /** PT-PRESS: the words of the box stand only where the Hub gave such work, never over the first words, and the work beside them goes on. */
-    @Test fun theWordsOfTheBoxStandOnlyWhereTheHubGivesSuchWork() {
+    /** PT-ONE-YES: files that the Hub gives ask the owner nothing more; only a run is said. */
+    @Test fun testFilesAskTheOwnerNothing() {
         val given = TestsLook(given = true, project = "Org/open", files = 20)
-        val c = HomeScreen.decide(input(state = NodeUiState.WAITING, tests = given)); assertTrue(c.asksStart); assertEquals("sentence_cage", c.sentenceKey); assertEquals(HomeAction.STOP, c.action)
-        assertEquals("the first words come first", "sentence_ready", HomeScreen.decide(input(state = NodeUiState.WAITING, wordsRead = false, tests = given)).sentenceKey)
-        for (none in listOf(TestsLook(), given.copy(wordsRead = true), given.copy(on = false), given.copy(closed = true))) assertFalse("$none", HomeScreen.decide(input(state = NodeUiState.WAITING, tests = none)).asksStart)
-        val runs = HomeScreen.decide(input(state = NodeUiState.WAITING, tests = given.copy(wordsRead = true), testRuns = true)); assertEquals("headline_working" to "sentence_tests", runs.headlineKey to runs.sentenceKey)
+        assertFalse(HomeScreen.decide(input(state = NodeUiState.WAITING, tests = given)).asksStart)
+        val runs = HomeScreen.decide(input(state = NodeUiState.WAITING, tests = given, testRuns = true)); assertEquals("headline_working" to "sentence_tests", runs.headlineKey to runs.sentenceKey)
         assertFalse("a Node that is off runs nothing", HomeScreen.decide(input(serviceActive = false, testRuns = true, tests = given)).sentenceKey == "sentence_tests")
     }
 
