@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="headline_not_connected">Connect your phone</string>
-    <string name="sentence_not_connected">Your phone helps only when you allow it.</string>
+    <string name="sentence_not_connected">Your phone works only when you allow it.</string>
     <string name="headline_ready">Ready to work</string>
     <string name="headline_new_words">Please read this and press Start once</string>
     <string name="sentence_ready">While there is work, your phone works without rest, screen on or off, also on battery, down to %1$d percent. You can change that limit.\nThe work tests open-source security software for faults, inside the app. It does not read your files, messages or photos.\nIt gets warm, uses more power, and heavy use can age the battery faster. It stops by itself when it is too hot.\nPress Stop at any time and it stops.\nWhen an AEGIS mission needs this phone, that comes first. Once a day the app opens one of our own web pages, the list of missions on AEGIS Hub, to check it, and it keeps itself up to date. While it is on, it asks the Hub every few minutes whether there is work. It tells the Hub the version of the app, the daily limit you set, how much it can still work today, how many tests it ran and any difference it found. Every few hours it asks whether there is a new version. When it opens that page, it tells it, as any browser does, the model and Android version of this phone and the version of its browser; the page may count how long it took, the size of the screen and how fast the network was. The picture the app takes of that page stays on this phone.</string>
     <string name="headline_can_help">Ready to work</string>
-    <string name="sentence_can_help">This phone can compute and reaches AEGIS. When a mission needs it, it helps by itself.\nNothing is asked right now.</string>
+    <string name="sentence_can_help">This phone can compute and reaches AEGIS. When a mission needs it, it gets to work on its own.\nNo mission is queued right now.</string>
     <string name="headline_waiting">Waiting</string>
     <string name="sentence_not_checked">It has not shown yet that it can compute. It tries by itself.</string>
     <string name="happened_checked">Computed a real program correctly</string>
@@ -55,7 +55,7 @@
     <string name="headline_checking">Checking the phone</string>
     <string name="sentence_checking">This takes a moment.</string>
     <string name="step1_headline">Your resting phone\npowers the shield</string>
-    <string name="step1_subcopy">While it rests, your phone can help when an AEGIS mission needs it. You decide when and how much.</string>
+    <string name="step1_subcopy">While it rests, your phone takes on AEGIS missions on your terms. You decide when and how much.</string>
     <string name="step1_consent_note">Approve once in the browser and you come right back. No code to type.</string>
     <string name="step1_continue">Continue to Settings</string>
     <string name="action_settings">Settings</string>
@@ -103,7 +103,7 @@
     <string name="happened_offline">Connection lost</string>
     <string name="happened_rested">Taking a short rest</string>
     <string name="step_of_three">Step %1$d of 3</string>
-    <string name="settings_headline">How much should it help?</string>
+    <string name="settings_headline">How much should it work?</string>
     <string name="settings_recommended">Already set to what we recommend. You can leave it as is.</string>
     <string name="settings_own">These are your own settings. Change them anytime.</string>
     <string name="settings_battery_from">%1$d%% or more</string>

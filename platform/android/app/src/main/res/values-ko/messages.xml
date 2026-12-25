@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="service_notice">폰이 할 수 있을 때 돕고 있어요.</string>
+    <string name="service_notice">폰이 할 수 있을 때 일하고 있어요.</string>
     <string name="service_stop">멈춤</string>
     <string name="see_title">AEGIS가 페이지를 살펴봅니다</string>
     <string name="see_notice">AEGIS Hub 페이지가 이 휴대폰에서 어떻게 열리는지 잽니다. 1분이 걸리지 않습니다.</string>
