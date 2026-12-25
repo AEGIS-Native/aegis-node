@@ -195,10 +195,13 @@ internal object UpdateLook {
             }
         }
     }
+    /** CLO (MAIL-7BDBA6A7): what the app says of itself to the Hub in every request of its own: its name and version, no phone model and no Android version. */
+    fun nodeUserAgent(): String = "AEGIS-Node/" + BuildConfig.VERSION_NAME
     /** `on`: this network and no other; null: whatever the phone uses. */
     fun open(address: String, key: String?, on: Network? = null): HttpsURLConnection = ((on?.openConnection(URL(address)) ?: URL(address).openConnection()) as HttpsURLConnection).apply {
         instanceFollowRedirects = false; useCaches = false; connectTimeout = 15_000; readTimeout = 20_000
         setRequestProperty("Accept-Encoding", "identity"); setRequestProperty("Cache-Control", "no-store")
+        setRequestProperty("User-Agent", nodeUserAgent())
         if (key != null) setRequestProperty("Authorization", "Bearer $key")
     }
     /** The SHA-256 of what came, or null when it was cut. */

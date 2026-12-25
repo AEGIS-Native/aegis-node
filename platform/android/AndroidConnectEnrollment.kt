@@ -472,6 +472,7 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
             https.setRequestProperty("Content-Type", contentType)
             if (credential != null) https.setRequestProperty("Authorization", "Bearer $credential")
             https.setRequestProperty("Cache-Control", "no-store")
+            https.setRequestProperty("User-Agent", UpdateLook.nodeUserAgent())
             https.setRequestProperty("Accept-Encoding", "identity")
             https.setFixedLengthStreamingMode(bytes.size)
             https.outputStream.use { it.write(bytes) }
