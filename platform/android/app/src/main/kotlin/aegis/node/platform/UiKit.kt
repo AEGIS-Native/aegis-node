@@ -42,6 +42,14 @@ internal fun roundedDrawable(
     if (strokeHex != null) setStroke(context.dpInt(strokeDp).coerceAtLeast(1), color(strokeHex))
 }
 
+/** Whatever can be pressed answers the moment it is touched (Founder 3655): a lit ground and a bright edge over it. */
+internal fun markPresses(v: View) {
+    val lit = android.graphics.drawable.StateListDrawable()
+    lit.addState(intArrayOf(android.R.attr.state_pressed), roundedDrawable(Palette.PRESSED, 4, Palette.PRESSED_EDGE, 2, v.context))
+    lit.addState(intArrayOf(), android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+    v.foreground = lit
+}
+
 internal fun makeCardBase(context: Context): LinearLayout = LinearLayout(context).apply {
     orientation = LinearLayout.VERTICAL
     setPadding(context.dpInt(16), context.dpInt(14), context.dpInt(16), context.dpInt(14))
@@ -228,6 +236,7 @@ internal fun finishWords(v: android.view.View) {
     if (android.os.Build.VERSION.SDK_INT >= 33 && v is TextView && v !is android.widget.EditText) {
         v.lineBreakWordStyle = android.graphics.text.LineBreakConfig.LINE_BREAK_WORD_STYLE_PHRASE
     }
+    if (v.isClickable && v !is android.widget.SeekBar && v !is android.widget.Switch) markPresses(v)
     if (v is LinearLayout) v.clipChildren = false // the light around the button is wider than the button
     if (v is android.view.ViewGroup) for (i in 0 until v.childCount) finishWords(v.getChildAt(i))
 }

@@ -96,7 +96,7 @@ internal object CompareWork {
             // An odd one and a find are on the disk before the child goes on; if that fails, the child ends.
             CompareStore.change(c, e !is CompareEvent.Agreed) { it.add(CompareDay(today(), set.hash), set.targets[target], e, app) }
             units++; last = set.targets[target].name; if (e !is CompareEvent.Agreed) differed = true
-            if (e !is CompareEvent.Agreed) AndroidBackground.note("compare", NodeTerminalLevel.WARN, if (e is CompareEvent.Odd) "this phone computed one unit twice with two answers" else "a difference, computed twice; it goes to the Hub")
+            if (e !is CompareEvent.Agreed) AndroidBackground.note("compare", NodeTerminalLevel.WARN, c.getString(if (e is CompareEvent.Odd) R.string.line_odd else R.string.line_differs))
             show(c, true, null, SystemClock.elapsedRealtime()); true
         }
         turn++
@@ -105,14 +105,15 @@ internal object CompareWork {
         if (units > 0) {
             // What this run added, by the counts on the disk. A day that changed under it counts from nothing.
             val total = CompareStore.read(c).casesOn(today()); val more = (total - before).coerceAtLeast(0L)
-            AndroidBackground.noteWork("work", NodeTerminalLevel.INFO, String.format(java.util.Locale.US, "%d unit(s) done, last %s, %.1f s CPU", units, last, child.usedUs / 1_000_000.0))
-            if (more > 0 && !differed) AndroidBackground.noteWork("match", NodeTerminalLevel.DONE, String.format(java.util.Locale.US, "%,d cases match, %,d today", more, total))
+            AndroidBackground.noteWork("work", NodeTerminalLevel.INFO, c.getString(R.string.line_work, units, last, String.format(java.util.Locale.getDefault(), "%.1f", child.usedUs / 1_000_000.0)))
+            if (more > 0 && !differed) AndroidBackground.noteWork("match", NodeTerminalLevel.DONE, c.getString(R.string.line_match,
+                String.format(java.util.Locale.getDefault(), "%,d", more), String.format(java.util.Locale.getDefault(), "%,d", total)))
         }
         runCatching { CompareStore.change(c, true) { it } }
         // A child that was stopped by the phone's limits or by its owner is no trouble.
         barren = if (units > 0) 0 else if (end == 0 || clear()) barren + 1 else barren
         val wait = maxOf(ComparePlan.troubleMs(barren), if (end == 2) 600_000L else 0L) // no second child beside one that may live
-        if (wait > 0) { troubleUntil = SystemClock.elapsedRealtime() + wait; AndroidBackground.note("compare", NodeTerminalLevel.WARN, "a child ended without a unit ($end); next in ${wait / 60_000} min") }
+        if (wait > 0) { troubleUntil = SystemClock.elapsedRealtime() + wait; AndroidBackground.note("compare", NodeTerminalLevel.WARN, c.getString(R.string.line_trouble, (wait / 60_000).toInt())) }
     }
 
     private var askNotBefore = 0L
@@ -136,7 +137,7 @@ internal object CompareWork {
                 android.util.Log.i("AegisNode", "work note: ${e.javaClass.simpleName}"); askNotBefore = now + 3_600_000L
                 if (e is java.io.IOException) return else continue
             }
-            AndroidBackground.noteWork("hub", NodeTerminalLevel.DONE, if (find != null) "the Hub took the report of a difference" else "the Hub took the day's report of ${day!!.day}")
+            AndroidBackground.noteWork("hub", NodeTerminalLevel.DONE, c.getString(if (find != null) R.string.line_find else R.string.line_report))
             val worked = if (day != null && s.lines.getValue(day).values.any { it.cases > 0 }) day.day else ""
             s = CompareStore.change(c, true) { old -> heard(if (find != null) old.taken(find) else old.sent(day!!), answer, (find?.set ?: day!!.set), worked) }
         }

@@ -132,4 +132,13 @@
     <string name="hud_heat">Battery and heat</string>
     <string name="hud_hot">hot</string>
     <string name="hud_ok">normal</string>
+    <string name="line_next">Next look in %1$d min</string>
+    <string name="line_temp">Watching the heat, %1$d s</string>
+    <string name="line_work">%1$d checked · %2$s · %3$s s CPU</string>
+    <string name="line_match">%1$s match · %2$s today</string>
+    <string name="line_report">The Hub took the report</string>
+    <string name="line_find">The Hub took a difference</string>
+    <string name="line_odd">One unit gave two answers</string>
+    <string name="line_differs">A difference, computed twice</string>
+    <string name="line_trouble">A run ended early · next in %1$d min</string>
 </resources>

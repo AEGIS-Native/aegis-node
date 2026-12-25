@@ -132,4 +132,13 @@
     <string name="hud_heat">배터리와 온도</string>
     <string name="hud_hot">뜨거움</string>
     <string name="hud_ok">정상</string>
+    <string name="line_next">%1$d분 뒤 다시 확인</string>
+    <string name="line_temp">온도를 살피는 중, %1$d초</string>
+    <string name="line_work">%1$d묶음 검사 · %2$s · CPU %3$s초</string>
+    <string name="line_match">%1$s건 일치 · 오늘 %2$s건</string>
+    <string name="line_report">Hub가 보고를 받았어요</string>
+    <string name="line_find">Hub가 차이 보고를 받았어요</string>
+    <string name="line_odd">한 묶음이 두 가지 답을 냈어요</string>
+    <string name="line_differs">두 번 계산해도 다른 답</string>
+    <string name="line_trouble">검사가 일찍 끝남 · %1$d분 뒤 다시</string>
 </resources>

@@ -56,6 +56,8 @@ internal object Palette {
     const val TERM_HUB = "#FBBF24"
     const val TERM_THERM = "#A78BFA"
     const val TERM_NODE = "#93C5FD"
+    const val PRESSED = "#664EA8FF"
+    const val PRESSED_EDGE = "#8AD0FF"
     const val TERMINAL_TEXT = "#C8D8EE"
     const val TERMINAL_DIM = "#90A8C8"
     const val CONTROL = "#4EA8FF"

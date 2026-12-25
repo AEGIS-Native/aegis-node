@@ -9,7 +9,7 @@ class TerminalViewTest {
     @Test fun theTwoLogsStandByTimeAndARepeatStandsOnce() {
         val engine = listOf(e(1, "check", "reporting to the Hub"), e(3, "check", "reporting to the Hub"), e(5, "check", "reporting to the Hub"))
         val got = TerminalView.lines(engine, listOf(e(4, "work", "2 units")))
-        assertEquals(listOf(3L, 4L, 5L), got.map { it.timestampMs })
+        assertEquals(listOf(4L, 5L), got.map { it.timestampMs })
     }
 
     @Test fun eachLineHasItsKind() {

@@ -228,10 +228,10 @@ internal class StepRunningView(
 
         terminalText = TextView(c).apply {
             typeface = Typeface.MONOSPACE
-            textSize = 11f
+            textSize = 11.5f
             setTextColor(color(Palette.TERMINAL_TEXT))
             setPadding(c.dpInt(12), c.dpInt(12), c.dpInt(12), c.dpInt(12))
-            setLineSpacing(0f, 1.15f)
+            setLineSpacing(0f, 1.35f)
             contentDescription = c.getString(R.string.terminal_content_desc)
         }
         terminalScroll = ScrollView(c).apply {
@@ -399,15 +399,35 @@ internal class StepRunningView(
             visibility = if (BuildConfig.FLAVOR == "trial") View.VISIBLE else View.GONE
             setOnClickListener { onRepairLedger() }
         }
+        fun prompt(words: String) = TextView(c).apply {
+            text = words
+            typeface = Typeface.MONOSPACE
+            textSize = 12f
+            setTextColor(color(Palette.TERM_MATCH))
+            setPadding(0, c.dpInt(4), 0, c.dpInt(6))
+        }
+        val console = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedDrawable(Palette.TERMINAL, 4, Palette.HAIRLINE, context = c)
+            setPadding(c.dpInt(12), c.dpInt(8), c.dpInt(12), c.dpInt(8))
+        }
+        console.addView(prompt("aegis-node $ status"))
+        listOf(wakeSummary, countersText, activeMissionText, limitsSummaryText, deviceStatusText).forEach {
+            it.typeface = Typeface.MONOSPACE
+            it.textSize = 11.5f
+            it.setLineSpacing(0f, 1.35f)
+        }
         detailsFold.content.addView(stateBadge)
         hudRows.forEach { detailsFold.content.addView(it) }
+        detailsFold.content.addView(prompt("aegis-node $ log"))
         detailsFold.content.addView(terminalScroll)
-        detailsFold.content.addView(wakeSummary)
-        detailsFold.content.addView(countersText)
-        detailsFold.content.addView(cpuProgressBar)
-        detailsFold.content.addView(activeMissionText)
-        detailsFold.content.addView(limitsSummaryText)
-        detailsFold.content.addView(deviceStatusText)
+        detailsFold.content.addView(console)
+        console.addView(wakeSummary)
+        console.addView(countersText)
+        console.addView(cpuProgressBar)
+        console.addView(activeMissionText)
+        console.addView(limitsSummaryText)
+        console.addView(deviceStatusText)
         detailsFold.content.addView(updateBtn)
         detailsFold.content.addView(refreshBtn)
         detailsFold.content.addView(repairBtn)
@@ -476,6 +496,7 @@ internal class StepRunningView(
             text = c.getString(R.string.card_close)
             styleSecondaryButton(this, c)
             setOnClickListener { sheet.dismiss() }
+            markPresses(this)
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = c.dpInt(10) })
         sheet.setContentView(page)
         sheet.show()
@@ -539,21 +560,25 @@ internal class StepRunningView(
             words(14f, Palette.NOTE)
             setPadding(0, activity.dpInt(8), 0, activity.dpInt(8))
         })
+        happened.background = roundedDrawable(Palette.TERMINAL, 4, Palette.HAIRLINE, context = activity)
+        happened.setPadding(activity.dpInt(10), activity.dpInt(8), activity.dpInt(10), activity.dpInt(8))
         lines.forEachIndexed { i, line ->
-            if (i > 0) happened.addView(hairline(activity))
+            val kind = TerminalView.kindOfKey(line.key)
+            fun column(words: String, ink: Int) = TextView(activity).apply {
+                text = words
+                typeface = Typeface.MONOSPACE
+                textSize = 12f
+                setTextColor(ink)
+                setLineSpacing(0f, 1.25f)
+            }
             happened.addView(LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
-                setPadding(0, activity.dpInt(8), 0, activity.dpInt(8))
-                addView(TextView(activity).apply {
-                    text = clock.format(Date(line.timestampMs))
-                    words(12.5f, Palette.NOTE)
-                    fontFeatureSettings = "tnum"
-                    setPadding(0, activity.dpInt(1), activity.dpInt(12), 0)
-                })
-                addView(TextView(activity).apply {
-                    text = activity.getString(Happened.res(line.key))
-                    words(14f, if (i == 0) Palette.TEXT else Palette.SUB)
-                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                setPadding(0, activity.dpInt(4), 0, activity.dpInt(4))
+                addView(column(clock.format(Date(line.timestampMs)), color(Palette.TERMINAL_DIM)))
+                addView(column(kind.label, color(kind.color)).apply { minEms = 5 },
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = activity.dpInt(8) })
+                addView(column(activity.getString(Happened.res(line.key)), color(if (i == 0) Palette.TEXT else Palette.SUB)),
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = activity.dpInt(8) })
             })
         }
         finishWords(happened)
@@ -594,13 +619,25 @@ internal class StepRunningView(
         events.forEachIndexed { index, event ->
             if (index > 0) builder.append('\n')
             val kind = TerminalView.kindOf(event)
+            val from = builder.length
             appendColor(builder, format.format(Date(event.timestampMs)) + " ", color(Palette.TERMINAL_DIM))
             appendColor(builder, kind.label.padEnd(8, ' '), color(kind.color))
-            appendColor(builder, event.message, if (event.level == NodeTerminalLevel.WARN) event.level.colorHex else color(Palette.TERMINAL_TEXT))
+            val prefix = terminalText.paint.measureText("00:00:00 [THERM] ").toInt()
+            appendColor(builder, terminalWords(event), if (event.level == NodeTerminalLevel.WARN) event.level.colorHex else color(Palette.TERMINAL_TEXT))
+            builder.setSpan(android.text.style.LeadingMarginSpan.Standard(0, prefix), from, builder.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         terminalText.setTextColor(color(Palette.TERMINAL_TEXT))
         terminalText.text = builder
         if (followTerminal) terminalScroll.post { terminalScroll.scrollTo(0, terminalText.height) }
+    }
+
+    /** A line in the person's language: the work writes its own, the engine's are said as the home screen says them. */
+    private fun terminalWords(event: NodeTerminalEvent): String {
+        if (event.tag in setOf("work", "match", "hub", "compare")) return event.message
+        val number = Regex("\\d+").find(event.message)?.value?.toIntOrNull()
+        if (event.tag == "resting" && number != null)
+            return activity.getString(if (TerminalView.kindOf(event) == TermKind.THERM) R.string.line_temp else R.string.line_next, number)
+        return Happened.keyOf(event)?.let { activity.getString(Happened.res(it)) } ?: event.message
     }
 
     private fun appendColor(builder: SpannableStringBuilder, text: String, colorInt: Int) {
