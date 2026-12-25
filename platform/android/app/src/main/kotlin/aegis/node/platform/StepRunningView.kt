@@ -50,6 +50,8 @@ internal class StepRunningView(
     private val batteryFact: TextView
     private val happened: LinearLayout
     private var lastHappened: List<Happened.Line>? = null
+    private var arrange: (Boolean) -> Unit = {}
+    private var cardStands = false
     private val sentenceText: TextView
     private val scheduleText: TextView
     private val stageView: AegisShieldStageView
@@ -469,9 +471,6 @@ internal class StepRunningView(
     }
 
     /** The three short lines (design s5) and the way to the whole text, which stands for every connected phone. */
-    private var arrange: (Boolean) -> Unit = {}
-    private var cardStands = false
-
     fun renderCard(connected: Boolean, show: Boolean, batteryPercent: Int, chargingOnly: Boolean) {
         startText = activity.getString(R.string.sentence_ready, batteryPercent)
         val work = if (chargingOnly) activity.getString(R.string.card_work_charging) else activity.getString(R.string.card_work, batteryPercent)
