@@ -28,6 +28,8 @@ internal data class CageRun(val end: CageEnd, val code: Int = 0, val ms: Long = 
 /** Decisions without a phone, so that a test can read every case. */
 internal object CageRules {
     const val WALL_MS = 60_000L
+    /** The try-out answers in far less; one that does not is ended, and the file is not run. */
+    const val TRYOUT_MS = 10_000L
     /**
      * A run that brings no measurement of its own (stopped, no answer, a cage that died: FAILED without a time) is charged the time it lasted, so that the
      * owner's daily limit sees it.
@@ -90,7 +92,9 @@ class CageService : Service() {
 
     private fun run(name: String, memoryMb: Int, planted: String, from: ParcelFileDescriptor, to: ParcelFileDescriptor): CageRun {
         val probe = begin(listOf(PROBE) + CageRules.tryOut(planted)); probe.outputStream.close()
-        val said = probe.inputStream.bufferedReader().readText(); val code = probe.waitFor()
+        // Its few lines fit into the pipe, so it can be waited for before it is read.
+        if (!probe.waitFor(CageRules.TRYOUT_MS, TimeUnit.MILLISECONDS)) { probe.destroyForcibly(); probe.waitFor(); return CageRun(CageEnd.FAILED, why = "the try-out did not end") }
+        val said = probe.inputStream.bufferedReader().readText(); val code = probe.exitValue()
         if (!CageRules.closed(code, said, planted)) return CageRun(CageEnd.OPEN, code, why = said.lines().filter { !it.endsWith(" right") }.joinToString("; "))
         val before = CageRules.childTicks(File("/proc/self/stat").readText())
         val js = assets.open("cage.cjs").bufferedReader().use { it.readText() }
