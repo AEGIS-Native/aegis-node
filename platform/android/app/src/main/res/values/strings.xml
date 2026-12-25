@@ -111,10 +111,10 @@
     <string name="settings_cpu_no_limit">No limit</string>
     <string name="fact_hours_even">%1$d h</string>
     <string name="happened_ended">Stopped. Needs your attention</string>
-    <string name="sentence_compare">Checks post-quantum cryptography: %1$,d cases today, all agree.</string>
+    <string name="sentence_compare">Checks post-quantum cryptography: %1$,d\u00A0cases\u00A0today, all agree.</string>
     <string name="sentence_compare_first">Checks post-quantum cryptography. The first cases of today are being computed.</string>
-    <string name="sentence_compare_odd">Checks post-quantum cryptography: %1$,d cases today. This phone also miscounted: %2$d. Those do not count.</string>
-    <string name="sentence_compare_find">Checks post-quantum cryptography: %1$,d cases today. One result did not match and is being checked by AEGIS Labs.</string>
+    <string name="sentence_compare_odd">Checks post-quantum cryptography: %1$,d\u00A0cases\u00A0today. This phone also miscounted: %2$d. Those do not count.</string>
+    <string name="sentence_compare_find">Checks post-quantum cryptography: %1$,d\u00A0cases\u00A0today. One result did not match and is being checked by AEGIS Labs.</string>
     <string name="sentence_rest_limit">Your daily CPU limit is used up. It goes on at %1$s.</string>
     <string name="sentence_rest_miscounts">Several results of today have to be looked at first, so this phone rests. It goes on at %1$s.</string>
     <string name="sentence_rest_reached">Every check in this version is done. New ones come with the next version.</string>
