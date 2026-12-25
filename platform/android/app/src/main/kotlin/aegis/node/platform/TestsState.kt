@@ -1,20 +1,26 @@
 package aegis.node.platform
 
 /** The list beside a bundle of test files, as the Hub gives it (its page node-tests-v1). A list of any other shape is none. */
-internal data class TestsList(val project: String, val commit: String, val sha256: String, val bytes: Long, val files: List<String>) {
-    fun text(): String = (listOf(project, commit, sha256, bytes.toString()) + files).joinToString("\n", postfix = "\n")
+internal data class TestsList(val project: String, val commit: String, val sha256: String, val bytes: Long, val files: List<String>, val mission: CompareMission? = null) {
+    /** A mission is one more line behind the numbers, "@" and tabs; no name of a file can begin with "@". */
+    fun text(): String = (listOf(project, commit, sha256, bytes.toString()) + listOfNotNull(mission?.let { "@${it.number}\t${it.title}\t${it.path}" }) + files).joinToString("\n", postfix = "\n")
     companion object {
         const val MOST_FILES = 2000
         const val MOST_BYTES = 64_000_000L
         /** What a bundle may become when it is opened. */
         const val MOST_OPEN = 256_000_000L
-        fun of(project: String, commit: String, sha256: String, bytes: Long, files: List<String>): TestsList? = TestsList(project, commit, sha256, bytes, files).takeIf {
+        fun of(project: String, commit: String, sha256: String, bytes: Long, files: List<String>, mission: CompareMission? = null): TestsList? = TestsList(project, commit, sha256, bytes, files, mission).takeIf {
             project.matches(Regex("[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}")) && commit.matches(Regex("[0-9a-f]{40}")) && sha256.matches(Regex("[0-9a-f]{64}")) &&
                 bytes in 1..MOST_BYTES && files.size in 1..MOST_FILES && files.toSet().size == files.size && files.all(::name) }
         /** A name becomes a word of a command: it begins with a letter or a number and stays inside the archive. */
         private fun name(s: String) = s.matches(Regex("[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}")) && s.split("/").none { it.isEmpty() || it == "." || it == ".." }
         fun parse(text: String): TestsList? = text.split("\n").let { l ->
-            if (l.size < 6 || l.last().isNotEmpty()) null else l[3].toLongOrNull()?.let { of(l[0], l[1], l[2], it, l.subList(4, l.size - 1)) } }
+            if (l.size < 6 || l.last().isNotEmpty()) return null
+            val bytes = l[3].toLongOrNull() ?: return null
+            val at = l[4].takeIf { it.startsWith("@") }?.drop(1)?.split("\t")
+            // A line of a mission that is not whole is no list at all.
+            val mission = at?.let { if (it.size == 3) CompareMission.of(it[0], it[1], it[2]) ?: return null else return null }
+            of(l[0], l[1], l[2], bytes, l.subList(if (at != null) 5 else 4, l.size - 1), mission) }
     }
 }
 

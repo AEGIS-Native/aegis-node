@@ -55,5 +55,15 @@ class TestsStateTest {
         assertFalse(TestsPlan.tellNow(0, true, 9_999_999)); assertFalse(TestsPlan.tellNow(49, false, 60_000)); assertTrue(TestsPlan.tellNow(50, false, 0))
         assertTrue(TestsPlan.tellNow(1, true, 0)); assertTrue(TestsPlan.tellNow(1, false, 3_600_000))
     }
+    @Test fun aMissionIsKeptWithTheListAndAnOldListHasNone() {
+        val files = listOf("tests/a.test.mjs", "tests/b.test.mjs")
+        val none = TestsList.of("Org/open", "a".repeat(40), "b".repeat(64), 1000, files)!!
+        assertEquals(none, TestsList.parse(none.text())); assertNull(none.mission)
+        val m = CompareMission.of("MSN-000230", "Do the tests of Org/open pass here?", "/missions/goal-1")!!
+        val with = none.copy(mission = m); assertEquals(with, TestsList.parse(with.text()))
+        assertNull("a mission line that is not whole", TestsList.parse(with.text().replace("\t/missions/goal-1", "")))
+        assertNull("a mission of another form", TestsList.parse(with.text().replace("MSN-000230", "MSN-23")))
+        assertNull("a name of a file never begins with @", TestsList.of("Org/open", "a".repeat(40), "b".repeat(64), 1000, listOf("@x.mjs")))
+    }
     @Test fun theNamesOfTheEndsAreTheHubs() = assertEquals(listOf("ENDED", "TIME", "MEMORY", "WALL", "STOPPED", "OPEN", "FAILED"), CageEnd.entries.map { it.name })
 }

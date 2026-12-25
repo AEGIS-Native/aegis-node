@@ -42,6 +42,11 @@ internal object TestsStore {
         list = new; read = true; state = (state ?: TestsState()).forBundle(new.sha256, app(c)).also { write(c, "state", it.text()) }
         return true
     }
+    /** The Hub names (or renames) the mission these files belong to; the files stay. */
+    @Synchronized fun mission(c: Context, m: CompareMission?) {
+        val l = list(c) ?: return; if (m == null || m == l.mission) return
+        val next = l.copy(mission = m); write(c, "list", next.text()); list = next
+    }
     /** Nothing of a project stays: neither its files nor what was counted. That a cage was open on this phone is kept. */
     @Synchronized fun drop(c: Context) {
         load(c); val closed = state!!.closedApp; if (dir(c).exists()) dir(c).deleteRecursively()
@@ -50,7 +55,7 @@ internal object TestsStore {
 }
 
 /** What a screen may say about it. */
-internal data class TestsLook(val given: Boolean = false, val closed: Boolean = false, val project: String = "", val files: Int = 0, val run: Int = 0, val right: Int = 0)
+internal data class TestsLook(val given: Boolean = false, val closed: Boolean = false, val mission: CompareMission? = null, val project: String = "", val files: Int = 0, val run: Int = 0, val right: Int = 0)
 
 /** Test files of a project, one at a time in the cage, between two questions to the Hub (docs/design/phone-tests-v1.md). Called by the Node's own loop alone. */
 internal object TestsWork {
@@ -62,7 +67,7 @@ internal object TestsWork {
     private var tellNotBefore = 0L
 
     fun look(c: Context): TestsLook = TestsStore.list(c).let { l -> val s = TestsStore.state(c)
-        TestsLook(l != null, s.closedApp > 0 && s.closedApp == s.app, l?.project ?: "", l?.files?.size ?: 0, s.lines.size, s.right) }
+        TestsLook(l != null, s.closedApp > 0 && s.closedApp == s.app, l?.mission, l?.project ?: "", l?.files?.size ?: 0, s.lines.size, s.right) }
 
     /** Memory that Android would give without ending others: half of what is free, and never into the part that the owner keeps free. */
     private fun freeMb(c: Context, keepFree: Long): Long = ActivityManager.MemoryInfo().also { c.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }.let { m ->
@@ -93,7 +98,7 @@ internal object TestsWork {
         val got = TestsHub.current(c) ?: run { lookAt = now + 600_000L; return } // nobody could say
         if (got.first == 404 || got.first == 401) { lookAt = now + TestsPlan.LOOK_NAMELESS_MS; if (TestsStore.list(c) != null) { TestsStore.drop(c); AndroidBackground.note("tests", NodeTerminalLevel.INFO, "the Hub gives no test files to this phone now; the old ones are deleted") }; return }
         val new = got.second ?: return
-        if (new.sha256 == TestsStore.list(c)?.sha256) return
+        if (new.sha256 == TestsStore.list(c)?.sha256) { TestsStore.mission(c, new.mission); return }
         // Other files: what is waiting is told first, then the old ones go.
         tell(c, true)
         val net = wifi(c) ?: run { lookAt = now + 600_000L; return }
@@ -119,6 +124,7 @@ internal object TestsWork {
                 .put("results", JSONArray(some.map { JSONObject().put("file", it.file).put("end", it.end.name).put("code", it.code).put("ms", it.ms).put("cpu_ms", it.cpuMs).put("peak_mb", it.peakMb) }))
             val answer = try { AndroidConnectEnrollment(ConnectCodeParser.HUB_ORIGIN).tellTests(c, note) } catch (e: Exception) {
                 android.util.Log.i("AegisNode", "tests: ${e.javaClass.simpleName}"); tellNotBefore = now + if (e is java.io.IOException) 600_000L else 3_600_000L; return }
+            answer.optJSONObject("mission")?.let { CompareMission.of(it.optString("number"), it.optString("title"), it.optString("path")) }?.let { TestsStore.mission(c, it) }
             if (answer.optBoolean("later")) { tellNotBefore = now + 600_000L; return }
             if (answer.optBoolean("stop")) { TestsStore.drop(c); lookAt = 0L; return } // other files count now
             if (!answer.getBoolean("kept")) { tellNotBefore = now + 3_600_000L; return }
@@ -139,7 +145,7 @@ internal object TestsHub {
                 if (status == 404 || status == 401) status to null else if (status != 200) null else {
                     val text = h.inputStream.use { i -> val b = java.io.ByteArrayOutputStream(); val part = ByteArray(8192); while (true) { val n = i.read(part); if (n < 0) break; b.write(part, 0, n); if (b.size() > 524_288) return null }; b.toString("UTF-8") }
                     val o = JSONObject(text); val files = o.getJSONArray("files")
-                    if (o.getInt("v") != 1) null else 200 to TestsList.of(o.getString("project"), o.getString("commit"), o.getString("sha256"), o.getLong("bytes"), (0 until files.length()).map(files::getString))
+                    if (o.getInt("v") != 1) null else 200 to TestsList.of(o.getString("project"), o.getString("commit"), o.getString("sha256"), o.getLong("bytes"), (0 until files.length()).map(files::getString), o.optJSONObject("mission")?.let { CompareMission.of(it.optString("number"), it.optString("title"), it.optString("path")) })
                 }
             } finally { h.disconnect() }
         } catch (_: java.io.IOException) { null } catch (_: org.json.JSONException) { null }

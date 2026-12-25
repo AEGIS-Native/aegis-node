@@ -69,6 +69,15 @@ class HomeScreenTest {
         assertFalse("a Node that is off runs nothing", HomeScreen.decide(input(serviceActive = false, testRuns = true, tests = given)).sentenceKey == "sentence_tests")
     }
 
+    @Test fun theMissionOfTestFilesIsLinkedOnceTheyRun() {
+        val m = CompareMission("MSN-000230", "Do the tests pass here?", "/missions/goal-1")
+        val given = TestsLook(given = true, mission = m, project = "Org/open", files = 20)
+        assertNull("nothing ran yet", HomeScreen.decide(input(state = NodeUiState.WAITING, tests = given)).mission)
+        assertEquals(m, HomeScreen.decide(input(state = NodeUiState.WAITING, tests = given.copy(run = 3))).mission)
+        assertEquals(m, HomeScreen.decide(input(state = NodeUiState.WAITING, tests = given, testRuns = true)).mission)
+        assertNull("a Node that is off names none", HomeScreen.decide(input(serviceActive = false, tests = given.copy(run = 3))).mission)
+    }
+
     @Test fun theMissionIsNamedAndCountsAsOne() {
         val m = CompareMission("MSN-000123", "Same answer?", "/missions/goal-1"); val work = CompareLook(working = true, casesToday = 32, mission = m, workedThisMonth = true)
         val c = HomeScreen.decide(input(work = work, monthJobs = 2)); assertEquals(m, c.mission); assertEquals("https://hub.example/missions/goal-1", c.missionUrl); assertEquals(3L, c.monthCount)

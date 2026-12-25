@@ -209,7 +209,7 @@ internal object HomeScreen {
         val lastUrl = lastId?.let { input.hubOrigin.trimEnd('/') + "/missions/" + it }
         // The mission that this phone works for without rest is one of the month, from the moment the Hub took its first cases.
         val month = input.monthJobs.coerceAtLeast(0L) + if (input.work.workedThisMonth) 1 else 0
-        val mission = input.work.mission?.takeIf { input.connected && input.serviceActive && input.state != NodeUiState.RUNNING }
+        val mission = (input.work.mission ?: input.tests.mission?.takeIf { input.tests.run > 0 || input.testRuns })?.takeIf { input.connected && input.serviceActive && input.state != NodeUiState.RUNNING }
         val kind = if (input.state == NodeUiState.BLOCKED && input.connected) {
             blockedKind(input.blockedReason)
         } else null
