@@ -35,7 +35,7 @@ class OwnRunTest {
         for ((bad, word) in listOf(CageEnd.OPEN to "CAGE_OPEN", CageEnd.FAILED to "CAGE_FAILED")) {
             val r = run("a.mjs", "b.mjs").ended(0, end(bad, output = "secret"))
             assertNull(r.next())
-            has(r.json(), "\"outcome\":\"MACHINE_FAILED\",\"reason\":\"$word\"", "\"tests\":null", "\"log_tail\":\"\",\"log_sha256\":null")
+            has(r.json(), "\"outcome\":\"MACHINE_FAILED\",\"reason\":\"$word\"", "\"tests\":null", "\"log_tail\":\"\",\"log_sha256\":null", "\"files\":null}")
         }
     }
     @Test fun aFileThatWasStoppedRunsAgainAndThreeTimesIsEnough() {

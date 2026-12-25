@@ -21,6 +21,8 @@ internal object OwnRunWork {
     private fun bundle(c: Context) = File(dir(c).apply { mkdirs() }, "bundle.gz")
     fun drop(c: Context) { held = null; dir(c).deleteRecursively() }
     fun pending() = held != null
+    /** Whether the owner's yes stands on the Hub, as the last `run.take` said it; null: not heard yet. */
+    fun allowed(c: Context): Boolean? = c.getSharedPreferences("own", Context.MODE_PRIVATE).let { if (it.contains("allowed")) it.getBoolean("allowed", false) else null }
 
     private fun call(c: Context, verb: String, payload: String, key: String = "req_" + UUID.randomUUID()) = AndroidConnectEnrollment(ConnectCodeParser.HUB_ORIGIN).ownRun(c, verb, payload, key)
     private fun about(askId: String) = "{\"ask_id\":${OwnPlan.quote(askId)}"
@@ -40,7 +42,9 @@ internal object OwnRunWork {
         val now = SystemClock.elapsedRealtime(); if (lookAt != 0L && now < lookAt) return
         lookAt = now + OwnPlan.LOOK_MS
         dir(c).deleteRecursively() // what a crash or a restart left
-        val taken = data(call(c, "run.take", "{\"can\":[\"${OwnPlan.KIND}\"]}"))?.optJSONObject("ask") ?: return
+        val said = data(call(c, "run.take", "{\"can\":[\"${OwnPlan.KIND}\"]}")) ?: return
+        if (said.has("allowed")) c.getSharedPreferences("own", Context.MODE_PRIVATE).edit().putBoolean("allowed", said.optBoolean("allowed")).apply()
+        val taken = said.optJSONObject("ask") ?: return
         if (taken.optString("kind") != OwnPlan.KIND || !on()) return
         val id = taken.getString("ask_id"); val input = taken.getString("input_sha256")
         val started = System.currentTimeMillis(); takenAt = SystemClock.elapsedRealtime(); aliveAt = takenAt
@@ -119,6 +123,7 @@ internal object OwnRunWork {
                 if (!on()) return
                 run = run.ended(file, result); held = run
             }
+            if (run.lines.isEmpty() && run.next() != null) return // the phone rested the take's whole time: nothing ran, and the Hub counts it as lost
             send(c, run.askId, run.record(version(c), System.currentTimeMillis()), on)
             val right = run.lines.values.count { it.end == CageEnd.ENDED && it.code == 0 }
             AndroidBackground.noteWork("dev", NodeTerminalLevel.INFO, c.getString(R.string.own_run_done, right, run.tests.size))

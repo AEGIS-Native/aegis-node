@@ -106,6 +106,6 @@ internal data class OwnRun(val askId: String, val inputSha256: String, val tests
         /** Nothing of the project ran, or our cage failed: no test, no log. */
         fun unrun(askId: String, input: String, version: String, outcome: String, reason: String, startedAtMs: Long, nowMs: Long): String =
             head(askId, input, version, outcome, reason) + ",\"exit_code\":null,\"limit\":null,\"tests\":null,\"tests_seen\":null,\"tests_ok\":null,\"log_tail\":\"\",\"log_sha256\":null,\"log_bytes\":0" +
-                ",\"started_at_ms\":$startedAtMs,\"took_ms\":${(nowMs - startedAtMs).coerceIn(0, 86_400_000)},\"machine\":\"own-phone\",\"files\":[]}"
+                ",\"started_at_ms\":$startedAtMs,\"took_ms\":${(nowMs - startedAtMs).coerceIn(0, 86_400_000)},\"machine\":\"own-phone\",\"files\":null}"
     }
 }

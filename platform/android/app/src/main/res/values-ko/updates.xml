@@ -38,4 +38,5 @@
     <string name="own_run_came">내 에이전트가 시험 파일 %1$d개를 이 폰에 보냈습니다</string>
     <string name="own_run_done">내 에이전트의 시험을 돌렸습니다: %2$d개 중 %1$d개가 바르게 끝났습니다</string>
     <string name="own_run_where">내 에이전트가 이 폰에서 코드를 시험하게 하려면 AEGIS Hub의 My computers에서 허락하세요.</string>
+    <string name="own_run_allowed">내 에이전트가 이 폰에 시험을 보낼 수 있습니다(AEGIS Hub에서 허락함).</string>
 </resources>
