@@ -82,6 +82,13 @@ internal object TestsWork {
 
     /** One file, from the first of its walls until its process is gone. `clear` is asked ten times a second and must answer at once. */
     fun file(c: Context, next: TestsNext.File, clear: () -> Boolean) {
+        // Whatever goes wrong here (a state that cannot be written, a service that Android will not bind) must never end the Node: this kind rests ten minutes (ATLAS T2 on 1077bbdd).
+        try { fileRun(c, next, clear) } catch (e: Exception) {
+            running = false; troubleUntil = SystemClock.elapsedRealtime() + 600_000L
+            android.util.Log.w("AegisNode", "tests: ${e.javaClass.simpleName}")
+        }
+    }
+    private fun fileRun(c: Context, next: TestsNext.File, clear: () -> Boolean) {
         val list = TestsStore.list(c) ?: return; val name = list.files[next.number]
         running = true
         val run = try { Cage.run(c, name, TestsStore.tar(c), next.memoryMb) { clear() } } finally { running = false }
