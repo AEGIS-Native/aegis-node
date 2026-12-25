@@ -88,7 +88,7 @@ internal object TestsWork {
 
     /** Beside the Node's question to the Hub. Whoever is not named hears a 404 and asks again a day later. */
     fun ask(c: Context, ended: () -> Boolean) {
-        val now = SystemClock.elapsedRealtime(); if (!on(c) || (lookAt != 0L && now < lookAt)) return
+        val now = SystemClock.elapsedRealtime(); if (lookAt != 0L && now < lookAt) return
         lookAt = now + TestsPlan.LOOK_MS
         val got = TestsHub.current(c) ?: run { lookAt = now + 600_000L; return } // nobody could say
         if (got.first == 404 || got.first == 401) { lookAt = now + TestsPlan.LOOK_NAMELESS_MS; if (TestsStore.list(c) != null) { TestsStore.drop(c); AndroidBackground.note("tests", NodeTerminalLevel.INFO, "the Hub gives no test files to this phone now; the old ones are deleted") }; return }
@@ -98,7 +98,7 @@ internal object TestsWork {
         tell(c, true)
         val net = wifi(c) ?: run { lookAt = now + 600_000L; return }
         TestsStore.drop(c)
-        if (!TestsHub.load(c, net, new) { ended() || !on(c) }) { TestsStore.part(c).delete(); lookAt = now + 600_000L; return }
+        if (!TestsHub.load(c, net, new) { ended() }) { TestsStore.part(c).delete(); lookAt = now + 600_000L; return }
         if (!TestsStore.take(c, new)) return
         toldAt = 0L
         AndroidBackground.note("tests", NodeTerminalLevel.INFO, "${new.files.size} test files of ${new.project} are here")
