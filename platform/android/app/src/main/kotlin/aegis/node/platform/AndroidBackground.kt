@@ -465,7 +465,7 @@ class NodeForegroundService : Service() {
             // A run that the person's own agent sent comes first, and nothing else is at work while it is here (OW-APART). Then a project's test file, then COMPARE.
             val own=mayCompare && OwnRunWork.pending()
             val test=if(mayCompare) TestsWork.next(this,leftMs,AndroidResources.read(this)?.thermalDuty ?: 0,policy.minimumFreeMemory) as? TestsNext.File else null
-            val next=if(mayCompare) CompareWork.next(this,leftMs) else null
+            val next=if(mayCompare && !own) CompareWork.next(this,leftMs) else null
             if(!own && test==null && (next !is CompareNext.Work || next.wallMs<CompareState.SHORTEST_MS)) {
                 if(next==null)CompareWork.pause()
                 waitWhileActive(leftMs);return
@@ -485,7 +485,7 @@ class NodeForegroundService : Service() {
                 }
                 return share>0
             }
-            if(own) { CompareWork.pause();OwnRunWork.drive(this,512,{ active() },::clear);return }
+            if(own) { CompareWork.pause();OwnRunWork.drive(this,512,{ active() },{ UpdateStore.stopsThis(this) },::clear);return }
             if(test!=null) { CompareWork.pause();TestsWork.file(this,test,::clear);return }
             CompareWork.child(this,next as CompareNext.Work,::clear) { share }
             if(active()) runCatching { CompareWork.tellToday(this) }.onFailure { android.util.Log.w("AegisNode","today's line: ${it.javaClass.simpleName}") }
@@ -496,6 +496,7 @@ class NodeForegroundService : Service() {
             while(active() && SeeLooks.net(this)==SeeNet.NONE && SystemClock.elapsedRealtime()<last) Thread.sleep(250L)
         }
         try {
+            OwnRunWork.drop(this) // what a crash left goes before any other work (OW-APART)
             while(active()) {
                 SeeLooks.ifPressed(this) { looksEnd(false) }
                 val sample=AndroidResources.read(this)
@@ -555,7 +556,7 @@ class NodeForegroundService : Service() {
                 if(outcome==NativeTurnOutcome.IDLE || outcome==NativeTurnOutcome.SUBMITTED) {
                     AndroidBackground.noteAnswer(this)
                     if(active()) runCatching { CompareWork.tell(this) }.onFailure { android.util.Log.w("AegisNode","work note: ${it.javaClass.simpleName}") }
-                    if(active()) runCatching { OwnRunWork.ask(this) }.onFailure { android.util.Log.w("AegisNode","own run: ${it.javaClass.simpleName}") }
+                    if(active()) runCatching { OwnRunWork.ask(this) { active() } }.onFailure { android.util.Log.w("AegisNode","own run: ${it.javaClass.simpleName}") }
                     if(active()) runCatching { TestsWork.tell(this);TestsWork.ask(this) { !active() } }.onFailure { android.util.Log.w("AegisNode","tests: ${it.javaClass.simpleName}") }
                 }
                 // The Hub knows this Node no more: a project's files do not stay on the phone (PT-HUB-ONLY).
@@ -583,6 +584,7 @@ class NodeForegroundService : Service() {
         } catch (_: Exception) { failure="Runtime stopped; reconcile before restart" }
         finally {
             SeeLooks.forget()
+            runCatching { OwnRunWork.drop(this) }
             CompareWork.pause()
             NodeWake.quiet(this)
             // Serialize teardown with Activity Start on the main thread;

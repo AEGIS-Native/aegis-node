@@ -17,11 +17,14 @@ internal object OwnBundle {
     const val MOST_OPEN = 10_485_760L
     /** The tar beside the content: a header and padding for each entry. */
     private const val MOST_TAR = MOST_OPEN + 4_194_304L
-    private const val MOST_ENTRIES = 4_000
+    /** Files below code/, beside files.json (the Hub's wire). */
+    const val MOST_CODE = 4_000
     const val MOST_FILES = 64
     /** The record names a test by its path, and the Hub takes 120 signs. */
     const val MOST_NAME = 120
-    private const val MOST_PATH = 240
+    private const val MOST_PATH = 256 // ustar's prefix and name
+    /** The names in files.json, as the Hub's wire takes them. */
+    private val TEST_NAME = Regex("[A-Za-z0-9_][A-Za-z0-9._/-]{0,119}")
 
     class Refused(val why: String) : Exception(why)
     class Checked(val tests: List<String>, val tar: ByteArray)
@@ -51,65 +54,44 @@ internal object OwnBundle {
     fun safe(path: String): Boolean = path.isNotEmpty() && path.length <= MOST_PATH && !path.startsWith("/") && '\\' !in path && path.none { it.code < 32 || it.code == 127 } &&
         path.split('/').none { it.isEmpty() || it == "." || it == ".." }
 
+    /** ustar as the Hub packs it: files alone, name and prefix, no extended header and no entry for a folder. */
     private fun entries(all: ByteArray): Checked {
-        val files = LinkedHashMap<String, ByteArray>(); val folders = HashSet<String>()
-        var at = 0; var long: String? = null; var count = 0; var content = 0L
+        val files = LinkedHashMap<String, ByteArray>()
+        var at = 0; var content = 0L
         while (true) {
             if (at + 512 > all.size) throw Refused("the archive is cut")
             if ((at until at + 512).all { all[it] == 0.toByte() }) break
-            if (++count > MOST_ENTRIES) throw Refused("too many entries")
             var sum = 0L; for (i in 0 until 512) sum += if (i in 148 until 156) 32 else all[at + i].toInt() and 255
             if (sum != octal(all, at + 148, 8)) throw Refused("a header whose sum is wrong")
-            val size = octal(all, at + 124, 12); val kind = all[at + 156].toInt().toChar()
+            val size = octal(all, at + 124, 12)
             if (size > MOST_OPEN) throw Refused("over 10 MB unpacked")
             val body = at + 512; val next = body + ((size + 511) / 512 * 512).toInt()
             if (next > all.size) throw Refused("the archive is cut")
-            if (kind == 'x') {
-                if (long != null || size > 4096) throw Refused("an extended header that is not taken")
-                long = paxPath(all, body, size.toInt()); at = next; continue
-            }
             val prefix = field(all, at + 345, 155)
-            var name = long ?: (if (prefix.isEmpty()) "" else "$prefix/") + field(all, at, 100); long = null
-            when (kind) {
-                '5' -> { name = name.removeSuffix("/"); if (size != 0L || !safe(name)) throw Refused("a folder that is not taken")
-                    if (name != "code" && !name.startsWith("code/")) throw Refused("a second root: $name")
-                    folders.add(name) }
+            val name = (if (prefix.isEmpty()) "" else "$prefix/") + field(all, at, 100)
+            when (all[at + 156].toInt().toChar()) {
                 '0', '\u0000' -> {
                     if (!safe(name)) throw Refused("a path that leaves its place")
                     if (name != "files.json" && !name.startsWith("code/")) throw Refused("a second root: $name")
                     if (octal(all, at + 100, 8) and 73L != 0L) throw Refused("a file with the execute bit") // 0111
                     content += size; if (content > MOST_OPEN) throw Refused("over 10 MB unpacked")
                     if (files.put(name, all.copyOfRange(body, body + size.toInt())) != null) throw Refused("one path twice")
+                    if (files.size > MOST_CODE + if ("files.json" in files) 1 else 0) throw Refused("too many entries")
                 }
                 '1', '2' -> throw Refused("a link")
                 else -> throw Refused("an entry of a kind that is not taken")
             }
             at = next
         }
-        if (long != null) throw Refused("an extended header without its file")
         for (i in at until all.size) if (all[i] != 0.toByte()) throw Refused("bytes behind the end of the archive")
         for (name in files.keys) {
-            if (name in folders) throw Refused("a file and a folder of one name")
             var up = name.substringBeforeLast('/', ""); while (up.isNotEmpty()) { if (up in files) throw Refused("a file and a folder of one name"); up = up.substringBeforeLast('/', "") }
         }
         val list = files.remove("files.json") ?: throw Refused("no files.json")
         val tests = OwnList.parse(text(list, 0, list.size)) ?: throw Refused("files.json of another shape")
         if (tests.isEmpty() || tests.size > MOST_FILES || tests.toSet().size != tests.size) throw Refused("1 to $MOST_FILES test files, each once")
-        for (test in tests) if (!safe(test) || test.length > MOST_NAME || "code/$test" !in files) throw Refused("a test file that is not in code/")
+        for (test in tests) if (!TEST_NAME.matches(test) || !safe(test) || "code/$test" !in files) throw Refused("a test file that is not in code/")
         return Checked(tests, tar(files.mapKeys { it.key.removePrefix("code/") }))
-    }
-
-    private fun paxPath(all: ByteArray, from: Int, size: Int): String? {
-        var at = from; val end = from + size; var path: String? = null
-        while (at < end) {
-            var space = at; while (space < end && all[space] != ' '.code.toByte()) space++
-            val length = text(all, at, space - at).toIntOrNull() ?: throw Refused("an extended header that is not taken")
-            if (length <= space - at + 2 || at + length > end || all[at + length - 1] != '\n'.code.toByte()) throw Refused("an extended header that is not taken")
-            val pair = text(all, space + 1, at + length - 1 - (space + 1)); val key = pair.substringBefore('=')
-            when (key) { "path" -> path = pair.substringAfter('='); "mtime", "atime", "ctime" -> Unit; else -> throw Refused("an extended header that is not taken") }
-            at += length
-        }
-        return path
     }
 
     /** A plain tar: every name whole, as an extended header where it does not fit the old field; no links, no folders, no modes of the sender. */

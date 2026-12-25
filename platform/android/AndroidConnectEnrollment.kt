@@ -173,16 +173,16 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
     }
 
     /** One call of the own-run queue with this Node's key (own-runs-v1 section 6). `run.code` answers bytes and not JSON, and both answers may be larger than other words. */
-    fun ownRun(c: Context, verb: String, payload: JSONObject): OwnAnswer {
+    fun ownRun(c: Context, verb: String, payload: String, key: String): OwnAnswer {
         require(verb in setOf("run.take", "run.code", "run.alive", "run.return"))
         val local = java.io.File(c.noBackupFilesDir, "aegis-enrollment-v1/node_id").readText(Charsets.UTF_8).trim()
         val record = AndroidEnrollmentVault(c, local).readExisting()
         val credential = try { JSONObject(record.toString(Charsets.UTF_8)).getString("credential") } finally { record.fill(0) }
         require(credential.matches(Regex("aaw_nod_[0-9a-f]{12}_[0-9a-f]{48}")))
-        val id = "req_" + UUID.randomUUID()
-        val bytes = JSONObject().put("schema_version", "aegis.hearthwork.v0").put("request_id", id).put("idempotency_key", id)
-            .put("expected_revision", JSONObject.NULL).put("capability_requirements", JSONArray()).put("payload", payload).toString().toByteArray(Charsets.UTF_8)
-        require(bytes.size <= 16384)
+        // The payload goes in as it was written: a record written anew by JSONObject would grow by its slashes.
+        val bytes = ("{\"schema_version\":\"aegis.hearthwork.v0\",\"request_id\":\"req_${UUID.randomUUID()}\",\"idempotency_key\":\"$key\"," +
+            "\"expected_revision\":null,\"capability_requirements\":[],\"payload\":$payload}").toByteArray(Charsets.UTF_8)
+        require(bytes.size <= OwnPlan.MOST_CALL)
         val endpoint = "$origin/api/v2/hw/$verb"
         val https = URL(endpoint).openConnection() as HttpsURLConnection
         try {

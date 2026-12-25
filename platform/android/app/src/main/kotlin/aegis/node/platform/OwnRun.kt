@@ -18,6 +18,21 @@ internal object OwnPlan {
     const val ALIVE_MS = 240_000L
     const val TAIL_BYTES = 3_000
     const val MOST_TRIES = 3
+    const val AGAIN_MS = 60_000L
+    /** The Hub's door takes 64 KB. */
+    const val MOST_CALL = 65_536
+
+    enum class Code { TAKE, AGAIN, NOT_OURS, NO_COMMIT, TOO_LARGE }
+
+    /** What an answer of `run.code` asks for (own-runs-v1 section 6). `status` null: no answer. The words of a final refusal begin with the record's reason. */
+    fun code(status: Int?, hashRight: Boolean, body: String): Code = when {
+        status == null || status >= 500 || status == 429 -> Code.AGAIN
+        status in 200..299 -> if (hashRight) Code.TAKE else Code.AGAIN
+        status == 409 -> Code.NOT_OURS
+        "COMMIT_NOT_FOUND" in body -> Code.NO_COMMIT
+        "REPOSITORY_TOO_LARGE" in body -> Code.TOO_LARGE
+        else -> Code.NOT_OURS
+    }
 
     fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
