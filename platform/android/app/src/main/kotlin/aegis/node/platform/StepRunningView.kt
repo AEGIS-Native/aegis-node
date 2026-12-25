@@ -559,11 +559,27 @@ internal class StepRunningView(
     fun renderMission(words: String?, url: String?) {
         missionUrl = url
         if (words != null) missionLink.setTextIfChanged(words)
-        missionLink.setVisibilityIfChanged(if (words == null || url == null) View.GONE else View.VISIBLE)
+        hasMission = words != null && url != null
+        standNewWords()
     }
 
     /** Start under new words, for a Node that is on already; Stop stays below it. */
-    fun renderNewWords(asks: Boolean) = newWordsButton.setVisibilityIfChanged(if (asks) View.VISIBLE else View.GONE)
+    fun renderNewWords(asks: Boolean) {
+        asksNewWords = asks
+        standNewWords()
+    }
+
+    private var asksNewWords = false
+    private var hasMission = false
+
+    /** Under new words Start is the button that has to stand whole. A small screen has no room for it and the mission's line: the line waits. */
+    private fun standNewWords() {
+        val small = activity.resources.configuration.screenHeightDp < 840
+        newWordsButton.setVisibilityIfChanged(if (asksNewWords) View.VISIBLE else View.GONE)
+        missionLink.setVisibilityIfChanged(if (!hasMission || (asksNewWords && small)) View.GONE else View.VISIBLE)
+        val first = if (asksNewWords) newWordsButton else actionButton
+        if (page.button !== first) { page.button = first; page.fitAnew() }
+    }
 
     fun renderStage(mode: StageMode) = stageView.setMode(mode)
 
