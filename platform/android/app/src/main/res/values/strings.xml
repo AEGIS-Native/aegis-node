@@ -38,8 +38,8 @@
     <string name="fold_open_desc">%1$s, open</string>
     <string name="fold_closed_desc">%1$s, closed</string>
     <string name="action_connect">Connect</string>
-    <string name="action_start">Start working</string>
-    <string name="action_stop">Stop working</string>
+    <string name="action_start">Start</string>
+    <string name="action_stop">Stop</string>
     <string name="action_connect_again">Connect again</string>
     <string name="action_connect_full">Connect to AEGIS Hub</string>
     <string name="connection_connected_as">Connected as @%1$s</string>

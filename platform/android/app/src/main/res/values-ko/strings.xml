@@ -38,8 +38,8 @@
     <string name="fold_open_desc">%1$s, 열림</string>
     <string name="fold_closed_desc">%1$s, 닫힘</string>
     <string name="action_connect">연결</string>
-    <string name="action_start">작업 시작</string>
-    <string name="action_stop">작업 멈춤</string>
+    <string name="action_start">시작</string>
+    <string name="action_stop">멈춤</string>
     <string name="action_connect_again">다시 연결</string>
     <string name="action_connect_full">AEGIS Hub에 연결</string>
     <string name="connection_connected_as">@%1$s 계정으로 연결됨</string>
