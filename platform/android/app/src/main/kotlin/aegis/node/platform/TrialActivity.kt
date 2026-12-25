@@ -70,6 +70,7 @@ class TrialActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!AndroidBackground.serviceActive) OwnRunWork.drop(applicationContext) // what a run that was cut off left (OW-APART)
         configureEdgeToEdge()
 
         store = SettingsStore(this)
