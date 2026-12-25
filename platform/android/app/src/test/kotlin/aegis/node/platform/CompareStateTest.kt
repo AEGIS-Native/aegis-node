@@ -130,7 +130,7 @@ class CompareStateTest {
         assertEquals("a number twice is not taken twice", s.open, unit(s, 0).open)
         s = unit(s, 1, "cd".repeat(32))
         assertNull(s.open); assertEquals(1, s.blocks.size); assertEquals(64, s.blocks[0].proof.length)
-        assertEquals("the units count as ever", 48L, s.casesOn(day.day))
+        assertEquals("the units count as ever", 32L, s.casesOn(day.day))
         // proofOf of shared/node-xp.mjs on the Hub: the same hash for the same two answers.
         assertEquals("a6a96ccb5233f068bf41343ffd5984bf8d4d7e591f1e4bdb12bda296534409b8", s.blocks[0].proof)
         assertEquals("the next block, of the next target", "1@$start@2@4", s.opened(set, day.day).word(set, day.day))

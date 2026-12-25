@@ -158,7 +158,9 @@ internal object CompareWork {
             android.util.Log.i("AegisNode", "work note with blocks: ${e.javaClass.simpleName}"); note.remove("blocks"); hub.noteWork(c, note)
         }
     }
-    private fun proofIn(answer: JSONObject): ProofDay? = answer.optJSONObject("proof")?.let { ProofDay.of(it.optString("day"), it.optString("start"), it.optInt("units"), it.optInt("blocks_a_day", -1)) }
+    private fun proofIn(answer: JSONObject): ProofDay? = answer.optJSONObject("proof")?.let { ProofDay.of(it.optString("day"), it.optString("start"), it.optInt("units"), it.optInt("blocks_a_day", -1))
+        // A phone that forgot its day begins behind the blocks that the Hub has: a number that was told is not taken again.
+        ?.copy(next = (it.optJSONObject("kept")?.optInt("blocks") ?: 0).coerceIn(0, CompareState.MOST_BLOCK)) }
     private fun dayNote(app: Long, day: CompareDay, lines: Map<String, CompareCount>) = JSONObject().put("v", 1).put("app", app).put("programs", day.set).put("day", day.day)
         .put("lines", JSONArray(lines.map { (t, n) -> JSONObject().put("target", t).put("cases", n.cases).put("odd", n.odd.coerceAtMost(1000)) }))
     private fun heard(s: CompareState, answer: JSONObject, about: String, worked: String): CompareState {
