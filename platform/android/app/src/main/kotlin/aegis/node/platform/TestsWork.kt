@@ -102,6 +102,8 @@ internal object TestsWork {
 
     /** Beside the Node's question to the Hub. Whoever is not named hears a 404 and asks again a day later. */
     fun ask(c: Context, ended: () -> Boolean) {
+        // Nothing is asked or fetched before the owner has read the start words (REX T1 on 24ebfd44).
+        if (!SettingsStore(c).startTextIsRead()) return
         val now = SystemClock.elapsedRealtime(); if (lookAt != 0L && now < lookAt) return
         lookAt = now + TestsPlan.LOOK_MS
         val got = TestsHub.current(c) ?: run { lookAt = now + 600_000L; return } // nobody could say
