@@ -42,7 +42,10 @@ internal object OwnRunWork {
         val now = SystemClock.elapsedRealtime(); if (lookAt != 0L && now < lookAt) return
         lookAt = now + OwnPlan.LOOK_MS
         dir(c).deleteRecursively() // what a crash or a restart left
-        val said = data(call(c, "run.take", "{\"can\":[\"${OwnPlan.KIND}\"]}")) ?: return
+        val answer = call(c, "run.take", "{\"can\":[\"${OwnPlan.KIND}\"]}")
+        // A refused key or Node: nothing is kept, and no yes is shown.
+        if (OwnPlan.refused(answer.status)) { drop(c); c.getSharedPreferences("own", Context.MODE_PRIVATE).edit().remove("allowed").apply(); return }
+        val said = data(answer) ?: return
         if (said.has("allowed")) c.getSharedPreferences("own", Context.MODE_PRIVATE).edit().putBoolean("allowed", said.optBoolean("allowed")).apply()
         val taken = said.optJSONObject("ask") ?: return
         if (taken.optString("kind") != OwnPlan.KIND || !on()) return
@@ -96,12 +99,12 @@ internal object OwnRunWork {
         }
     }
 
-    /** False: the Hub says the run is not this phone's any more. No answer is not a no. */
+    /** False: the Hub says the run is not this phone's any more, or refuses its key: the Commander removed the phone or took the yes back. */
     private fun alive(c: Context, run: OwnRun): Boolean {
         val now = SystemClock.elapsedRealtime(); if (now - aliveAt < OwnPlan.ALIVE_MS) return true
         aliveAt = now
-        val said = runCatching { data(call(c, "run.alive", about(run.askId) + ",\"log_tail\":\"\"}")) }.getOrNull() ?: return true
-        return said.optBoolean("go_on", true)
+        val answer = runCatching { call(c, "run.alive", about(run.askId) + ",\"log_tail\":\"\"}") }.getOrNull()
+        return OwnPlan.goesOn(answer?.status, answer?.let(::data)?.optBoolean("go_on", true))
     }
 
     /**

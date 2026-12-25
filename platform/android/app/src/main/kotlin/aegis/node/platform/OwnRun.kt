@@ -44,6 +44,12 @@ internal object OwnPlan {
         else -> "PATH_REFUSED"
     }
 
+    /** A key or a run that the Hub refuses: no answer of this kind is a yes. A redirect is none either. */
+    fun refused(status: Int?): Boolean = status != null && status !in 200..299 && status != 429 && status < 500
+
+    /** After `run.alive`. No answer is not a no; `goOn` null: the Hub did not say. */
+    fun goesOn(status: Int?, goOn: Boolean?): Boolean = !refused(status) && goOn != false
+
     /** As the Hub takes it: no control signs and none that turn the writing or stand there unseen (run-record.mjs RANGES). */
     private fun seen(code: Int) = !(code in 0x00..0x08 || code in 0x0b..0x1f || code in 0x7f..0x9f || code in 0x200b..0x200f || code in 0x2028..0x202e || code in 0x2060..0x206f || code == 0xfeff || code in 0xe0000..0xe007f)
 

@@ -56,6 +56,15 @@ class OwnRunTest {
         for (i in names.indices) r = r.ended(i, end(code = 255, output = "\"\n\\".repeat(2_000)))
         assertTrue(r.json().toByteArray().size + 400 < OwnPlan.MOST_CALL)
     }
+    @Test fun aRefusedKeyOrRunStopsAtRunAlive() {
+        for (status in listOf(401, 403, 409, 404, 302)) assertEquals("$status", false, OwnPlan.goesOn(status, null))
+        assertEquals(false, OwnPlan.goesOn(200, false))
+    }
+    @Test fun noAnswerAServerFaultAndTooManyAsksAreNoNo() {
+        for (status in listOf<Int?>(null, 500, 503, 429)) assertTrue("$status", OwnPlan.goesOn(status, null))
+        assertTrue(OwnPlan.goesOn(200, true))
+        assertTrue(OwnPlan.goesOn(200, null))
+    }
     @Test fun whatAnAnswerToTheCodeAsksFor() {
         assertEquals(OwnPlan.Code.TAKE, OwnPlan.code(200, true, ""))
         for ((status, right) in listOf<Pair<Int?, Boolean>>(null to false, 503 to false, 429 to false, 200 to false)) assertEquals(OwnPlan.Code.AGAIN, OwnPlan.code(status, right, ""))
