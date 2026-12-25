@@ -37,6 +37,5 @@
     <string name="tests_closed">Closed box unavailable: the box did not pass its self-check on this phone.</string>
     <string name="own_run_came">Your own agent sent %1$d test files to this phone</string>
     <string name="own_run_done">Your own agent\'s tests ran: %1$d of %2$d ended right</string>
-    <string name="own_run_where">To let your own agent test code on this phone, say yes under My computers on AEGIS Hub.</string>
-    <string name="own_run_allowed">Your own agent may send tests to this phone (you allowed it on AEGIS Hub).</string>
+    <string name="own_run_note">While the Node is on, tests that your own agents send can run on this phone, closed off from your files and the net. Stop, or removing the phone, ends it.</string>
 </resources>

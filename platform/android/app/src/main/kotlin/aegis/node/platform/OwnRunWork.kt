@@ -21,8 +21,6 @@ internal object OwnRunWork {
     private fun bundle(c: Context) = File(dir(c).apply { mkdirs() }, "bundle.gz")
     fun drop(c: Context) { held = null; dir(c).deleteRecursively() }
     fun pending() = held != null
-    /** Whether the owner's yes stands on the Hub, as the last `run.take` said it; null: not heard yet. */
-    fun allowed(c: Context): Boolean? = c.getSharedPreferences("own", Context.MODE_PRIVATE).let { if (it.contains("allowed")) it.getBoolean("allowed", false) else null }
 
     private fun call(c: Context, verb: String, payload: String, key: String = "req_" + UUID.randomUUID()) = AndroidConnectEnrollment(ConnectCodeParser.HUB_ORIGIN).ownRun(c, verb, payload, key)
     private fun about(askId: String) = "{\"ask_id\":${OwnPlan.quote(askId)}"
@@ -36,17 +34,16 @@ internal object OwnRunWork {
         return on()
     }
 
-    /** Beside the Node's question to the Hub. Without the owner's yes on the Hub the answer is no run, and the Node asks again an hour later. */
+    /** Beside the Node's question to the Hub. Connecting the phone was the yes (Founder 3818); without a run the Node asks again an hour later. */
     fun ask(c: Context, on: () -> Boolean) {
         if (held != null || !on() || !SettingsStore(c).startTextIsRead() || !AndroidBackground.firstCheckDone(c)) return
         val now = SystemClock.elapsedRealtime(); if (lookAt != 0L && now < lookAt) return
         lookAt = now + OwnPlan.LOOK_MS
         dir(c).deleteRecursively() // what a crash or a restart left
         val answer = call(c, "run.take", "{\"can\":[\"${OwnPlan.KIND}\"]}")
-        // A refused key or Node: nothing is kept, and no yes is shown.
-        if (OwnPlan.refused(answer.status)) { drop(c); c.getSharedPreferences("own", Context.MODE_PRIVATE).edit().remove("allowed").apply(); return }
+        // A refused key or Node: nothing is kept.
+        if (OwnPlan.refused(answer.status)) { drop(c); return }
         val said = data(answer) ?: return
-        if (said.has("allowed")) c.getSharedPreferences("own", Context.MODE_PRIVATE).edit().putBoolean("allowed", said.optBoolean("allowed")).apply()
         val taken = said.optJSONObject("ask") ?: return
         if (taken.optString("kind") != OwnPlan.KIND || !on()) return
         val id = taken.getString("ask_id"); val input = taken.getString("input_sha256")
