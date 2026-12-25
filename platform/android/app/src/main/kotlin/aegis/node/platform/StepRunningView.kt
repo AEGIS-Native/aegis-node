@@ -448,6 +448,8 @@ internal class StepRunningView(
             val counts = listOf(above to above.layoutParams, facts to wide(0), below to below.layoutParams)
             val press = listOf(newWordsButton to wide(16), actionButton to wide(16))
             val order = if (showsCard) listOf(consent to wide(8)) + press + counts + listOf(feedback to wide(0), happened to wide(8))
+                // A small screen has no room for both above the button: there the three counts stand under it, and the shield keeps the size of version 8.
+                else if (c.resources.configuration.screenHeightDp < 840) listOf(happened to wide(8)) + press + counts + listOf(consent to wide(0), feedback to wide(0))
                 else counts + listOf(happened to wide(8)) + press + listOf(consent to wide(0), feedback to wide(0))
             order.forEach { body.removeView(it.first) }
             var at = body.indexOfChild(missionLink) + 1
@@ -603,7 +605,7 @@ internal class StepRunningView(
 
     fun renderAction(action: HomeAction, actionText: String, enabled: Boolean) {
         // design s5: the shield's floor. It is larger while the Node is on, and on a tall screen.
-        page.floorDp = (activity.resources.configuration.screenHeightDp * 36 / 100).coerceIn(220, 300)
+        page.floorDp = (activity.resources.configuration.screenHeightDp * 42 / 100).coerceIn(220, 330)
         actionButton.setTextIfChanged(actionText)
         if (lastAction != action) {
             lastAction = action
