@@ -554,6 +554,20 @@ mod tests {
         }
     }
     #[test]
+    fn a_block_of_this_phone_has_the_proof_that_the_hubs_own_computer_finds() {
+        // hashOf of scripts/node-xp-check.mjs on the Hub: start 0f.., block 2, three units, the same with each of its three programs.
+        for (target, want) in [(1, "d2fdbabe7999544fd1a09f8d01ff907132709e6e8b67a1ba59f9d03dccb6eadd"), (3, "2247622dd83c4ebb06df10e6933d09fc7b9e1f317bd7e18ddc407e7e7f7e5393")] {
+            let programs = open(target / 3).unwrap();
+            let mut all = vec![];
+            for number in 6..9 {
+                let (event, _, hash) = unit(&programs, target, proven_seed(&"0f".repeat(32), target, number), &mut |_, _| Some(true)).unwrap();
+                assert_eq!(event, Event::Unit(target as u8));
+                all.extend((0..32).map(|i| u8::from_str_radix(&hash[2 * i..2 * i + 2], 16).unwrap()));
+            }
+            assert_eq!(hex(&sha256(&all)), want);
+        }
+    }
+    #[test]
     fn targets_are_asked_for_by_their_numbers() {
         for (word, t) in [("012", vec![0, 1, 2]), ("35", vec![3, 5]), ("4", vec![4])] {
             assert_eq!(wanted(word), Some(t));
