@@ -77,7 +77,11 @@ internal object TestsWork {
     /** Memory that Android would give without ending others: half of what is free, and never into the part that the owner keeps free. */
     private fun freeMb(c: Context, keepFree: Long): Long = ActivityManager.MemoryInfo().also { c.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }.let { m ->
         minOf(m.availMem / 2, m.availMem - maxOf(keepFree, m.threshold)) / 1048576L }
-    fun next(c: Context, leftMs: Long, share: Int, keepFree: Long): TestsNext =
+    /** What goes wrong in the plan (a state that cannot be read) is logged and rests this kind ten minutes; the Node goes on (ATLAS T2 on 3a861888). */
+    fun next(c: Context, leftMs: Long, share: Int, keepFree: Long): TestsNext? = try { plan(c, leftMs, share, keepFree) } catch (e: Exception) {
+        troubleUntil = SystemClock.elapsedRealtime() + 600_000L; android.util.Log.w("AegisNode", "tests: plan ${e.javaClass.simpleName}"); null
+    }
+    private fun plan(c: Context, leftMs: Long, share: Int, keepFree: Long): TestsNext =
         TestsPlan.next(TestsStore.list(c), TestsStore.state(c), SettingsStore(c).startTextIsRead(), AndroidBackground.firstCheckDone(c), leftMs, AndroidBackground.cpuLeftMs(c), share, freeMb(c, keepFree), troubleUntil - SystemClock.elapsedRealtime())
 
     /** One file, from the first of its walls until its process is gone. `clear` is asked ten times a second and must answer at once. */

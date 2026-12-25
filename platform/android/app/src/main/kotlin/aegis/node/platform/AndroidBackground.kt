@@ -463,7 +463,7 @@ class NodeForegroundService : Service() {
         /** Between two questions: one child of COMPARE after another, or a rest with its reason. It holds no lock of a turn: a new version may come at any moment, and one unit is lost. */
         fun between(leftMs: Long) {
             // A project's test file comes first; what is left of the time is COMPARE's.
-            val test=if(mayCompare) runCatching { TestsWork.next(this,leftMs,AndroidResources.read(this)?.thermalDuty ?: 0,policy.minimumFreeMemory) as? TestsNext.File }.getOrNull() else null
+            val test=if(mayCompare) TestsWork.next(this,leftMs,AndroidResources.read(this)?.thermalDuty ?: 0,policy.minimumFreeMemory) as? TestsNext.File else null
             val next=if(mayCompare) CompareWork.next(this,leftMs) else null
             if(test==null && (next !is CompareNext.Work || next.wallMs<CompareState.SHORTEST_MS)) {
                 if(next==null)CompareWork.pause()

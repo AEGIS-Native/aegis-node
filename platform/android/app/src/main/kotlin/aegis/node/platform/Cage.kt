@@ -47,6 +47,10 @@ internal object CageRules {
         l.size == tryOut(planted).size && l.all { it.endsWith(" right") } && l.zip(tryOut(planted)).all { (line, call) -> line.startsWith("$call ") } }
     /** Processor time of the children that this process has taken home, in ticks: fields 16 and 17 of /proc/self/stat. The name in brackets may hold anything. */
     fun childTicks(stat: String): Long = stat.substringAfterLast(") ").split(' ').let { it[13].toLong() + it[14].toLong() }
+    /** Processor time of one process itself, in ticks: fields 14 and 15 of /proc/PID/stat. */
+    fun ownTicks(stat: String): Long = stat.substringAfterLast(") ").split(' ').let { it[11].toLong() + it[12].toLong() }
+    /** More than twice the wall time in processor time means many threads at once: the file meets its end, not the owner's heat (GEMINI's 64 threads, 6 cores). */
+    const val BUSY_FACTOR = 2L
     fun kilobytes(status: String, name: String): Long = status.lineSequence().firstOrNull { it.startsWith("$name:") }?.filter(Char::isDigit)?.toLongOrNull() ?: 0
     /** A child ended by a signal has 128 and its number. SIGABRT: Node.js met its own limit of memory. SIGKILL: Android took it. SIGSYS: it asked for what our wall ends. */
     fun endOf(code: Int) = when (code) { 134, 137 -> CageEnd.MEMORY; 159 -> CageEnd.WALL; else -> CageEnd.ENDED }
@@ -110,6 +114,7 @@ class CageService : Service() {
             end = when {
                 CageRules.kilobytes(status, "VmRSS") > memoryMb * 1024L -> CageEnd.MEMORY
                 SystemClock.elapsedRealtime() - t0 > CageRules.WALL_MS -> CageEnd.TIME
+                SystemClock.elapsedRealtime() - t0 > 2_000 && runCatching { CageRules.ownTicks(File("/proc/$pid/stat").readText()) * 1000 / android.system.Os.sysconf(android.system.OsConstants._SC_CLK_TCK) }.getOrDefault(0L) > CageRules.BUSY_FACTOR * (SystemClock.elapsedRealtime() - t0) -> CageEnd.TIME
                 else -> continue
             }
             node.destroyForcibly(); node.waitFor(); break

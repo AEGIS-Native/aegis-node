@@ -30,6 +30,7 @@ class CageTest {
     @Test fun whatTheKernelSaysIsReadRight() {
         val stat = "77 (a) name (x) S 1 2 3 4 5 6 7 8 9 10 11 12 130 20 20 0 1"
         assertEquals(150L, CageRules.childTicks(stat))
+        assertEquals(23L, CageRules.ownTicks(stat))
         val status = "Name:\tnode\nVmHWM:\t  181000 kB\nVmRSS:\t   90000 kB\n"
         assertEquals(181000L, CageRules.kilobytes(status, "VmHWM")); assertEquals(0L, CageRules.kilobytes("", "VmRSS"))
     }
