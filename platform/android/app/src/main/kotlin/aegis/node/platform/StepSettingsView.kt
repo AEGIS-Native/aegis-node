@@ -330,7 +330,7 @@ internal class StepSettingsView(
         val unknown = c.getString(R.string.limits_unknown)
         val draft = currentDraft()
         introText.setTextIfChanged(c.getString(if (draft.isRecommended(totalRamMiB)) R.string.settings_recommended else R.string.settings_own))
-        startMeans.setTextIfChanged(c.getString(R.string.sentence_ready, draft.effectiveBatteryPercent()))
+        startMeans.setTextIfChanged(if (draft.chargingOnly) c.getString(R.string.sentence_ready_charging) else c.getString(R.string.sentence_ready, draft.effectiveBatteryPercent()))
         batteryValue.setTextIfChanged(c.getString(R.string.settings_battery_from, draft.effectiveBatteryPercent()))
         cpuValue.setTextIfChanged(
             if (!cpuCap) c.getString(R.string.settings_cpu_no_limit)

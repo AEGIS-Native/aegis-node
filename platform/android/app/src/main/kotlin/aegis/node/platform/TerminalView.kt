@@ -6,6 +6,7 @@ internal enum class TermKind(val label: String, val color: String) {
     MATCH("[MATCH]", Palette.TERM_MATCH),
     HUB("[HUB]", Palette.TERM_HUB),
     THERM("[THERM]", Palette.TERM_THERM),
+    DEV("[DEV]", Palette.TERM_DEV),
     NODE("[NODE]", Palette.TERM_NODE)
 }
 
@@ -23,6 +24,7 @@ internal object TerminalView {
     fun kindOf(event: NodeTerminalEvent): TermKind = when (event.tag) {
         "work", "compare", "checked" -> TermKind.WORK
         "match" -> TermKind.MATCH
+        "dev" -> TermKind.DEV
         "hub", "check", "done", "working" -> TermKind.HUB
         "blocked" -> if (HomeScreen.blockedKind(event.message) == BlockedKind.HEAT) TermKind.THERM else TermKind.NODE
         "resting" -> if (event.message.startsWith("watching temperature")) TermKind.THERM else TermKind.NODE

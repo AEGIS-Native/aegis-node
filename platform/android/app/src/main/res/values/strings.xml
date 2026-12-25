@@ -4,7 +4,7 @@
     <string name="sentence_not_connected">Your phone works only when you allow it.</string>
     <string name="headline_ready">Ready to work</string>
     <string name="headline_new_words">Please read this and press Start once</string>
-    <string name="sentence_ready">While there is work, your phone works without rest, screen on or off, also on battery, down to %1$d percent. You can change that limit.\nThe work tests open-source security software for faults, inside the app. It does not read your files, messages or photos.\nIt gets warm, uses more power, and heavy use can age the battery faster. It stops by itself when it is too hot.\nPress Stop at any time and it stops.\nWhen an AEGIS mission needs this phone, that comes first. Once a day the app opens one of our own web pages, the list of missions on AEGIS Hub, to check it, and it keeps itself up to date. While it is on, it asks the Hub every few minutes whether there is work. It tells the Hub the version of the app, the daily limit you set, how much it can still work today, how many tests it ran and any difference it found. Every few hours it asks whether there is a new version. When it opens that page, it tells it, as any browser does, the model and Android version of this phone and the version of its browser; the page may count how long it took, the size of the screen and how fast the network was. The picture the app takes of that page stays on this phone.</string>
+    <string name="sentence_ready">What it does: tests open cryptography software and runs development tests. It also runs programs that other people wrote, in a closed space.\nWhat it sends: results, app version, your limits, kind of phone, heat, battery level.\nBattery: works down to %1$d%%, and stops when hot.\nIt regularly opens a page of the Hub to check it, and it keeps itself up to date.</string>
     <string name="headline_can_help">Ready to work</string>
     <string name="sentence_can_help">This phone can compute and reaches AEGIS. When a mission needs it, it gets to work on its own.\nNo mission is queued right now.</string>
     <string name="headline_waiting">Waiting</string>
@@ -122,10 +122,9 @@
     <string name="sentence_rest_trouble">The check could not run. It tries again by itself.</string>
     <string name="spoken_compare">Checks post-quantum cryptography. The numbers of today stand on the screen.</string>
     <string name="headline_testing">Testing open-source security</string>
-    <string name="card_work">While there is work, your phone tests open-source security software without rest, also on battery, down to %1$d percent.</string>
-    <string name="card_work_charging">While there is work, your phone tests open-source security software without rest, only while charging.</string>
-    <string name="card_warm">It gets warm, uses more power, and the battery may age faster. It stops when it is too hot or when you press Stop.</string>
-    <string name="card_told">AEGIS Hub is told the results, your limits and what kind of phone it is. Your files, messages and photos are not read.</string>
+    <string name="card_start_1">Press Start and this phone finds missions on AEGIS Hub and carries them out.</string>
+    <string name="card_start_2">It never touches your files or messages, and you can stop it at any time.</string>
+    <string name="sentence_ready_charging">What it does: tests open cryptography software and runs development tests. It also runs programs that other people wrote, in a closed space.\nWhat it sends: results, app version, your limits, kind of phone, heat, battery level.\nBattery: works only while charging, and stops when hot.\nIt regularly opens a page of the Hub to check it, and it keeps itself up to date.</string>
     <string name="card_read_all">Read all</string>
     <string name="card_close">Close</string>
     <string name="hud_cases">Cases today</string>

@@ -65,5 +65,18 @@ class TestsStateTest {
         assertNull("a mission of another form", TestsList.parse(with.text().replace("MSN-000230", "MSN-23")))
         assertNull("a name of a file never begins with @", TestsList.of("Org/open", "a".repeat(40), "b".repeat(64), 1000, listOf("@x.mjs")))
     }
+    @Test fun theNumbersThatAreThisPhonesAreKeptAndOnlyTheyRun() {
+        val files = listOf("a.test.mjs", "b.test.mjs", "c.test.mjs", "d.test.mjs")
+        val all = TestsList.of("Org/open", "a".repeat(40), "b".repeat(64), 1000, files)!!
+        assertEquals(listOf(0, 1, 2, 3), all.numbers)
+        val some = TestsList.of("Org/open", "a".repeat(40), "b".repeat(64), 1000, files, null, listOf(1, 3))!!
+        assertEquals(some, TestsList.parse(some.text())); assertEquals(listOf(1, 3), some.numbers)
+        val both = some.copy(mission = CompareMission.of("MSN-000230", "Run the tests", "/missions/node-tests")); assertEquals(both, TestsList.parse(both.text()))
+        val none = some.copy(mine = emptyList()); assertEquals(none, TestsList.parse(none.text()))
+        assertNull("a number outside the list", TestsList.of("Org/open", "a".repeat(40), "b".repeat(64), 1000, files, null, listOf(1, 4)))
+        assertNull("not in order", TestsList.of("Org/open", "a".repeat(40), "b".repeat(64), 1000, files, null, listOf(3, 1)))
+        assertEquals(TestsRest.DONE, why(next(l = some, s = state.ended(1, ran(CageEnd.ENDED)).ended(3, ran(CageEnd.ENDED)))))
+        assertEquals(TestsNext.File(3, 1024), next(l = some, s = state.ended(1, ran(CageEnd.ENDED))))
+    }
     @Test fun theNamesOfTheEndsAreTheHubs() = assertEquals(listOf("ENDED", "TIME", "MEMORY", "WALL", "STOPPED", "OPEN", "FAILED"), CageEnd.entries.map { it.name })
 }

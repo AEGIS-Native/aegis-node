@@ -1,15 +1,18 @@
 package aegis.node.platform
 
 /** The list beside a bundle of test files, as the Hub gives it (its page node-tests-v1). A list of any other shape is none. */
-internal data class TestsList(val project: String, val commit: String, val sha256: String, val bytes: Long, val files: List<String>, val mission: CompareMission? = null) {
+internal data class TestsList(val project: String, val commit: String, val sha256: String, val bytes: Long, val files: List<String>, val mission: CompareMission? = null, val mine: List<Int>? = null) {
+    /** The numbers of the files that this phone is to run: the Hub says them, none said is all. */
+    val numbers: List<Int> get() = mine ?: files.indices.toList()
     /** A mission is one more line behind the numbers, "@" and tabs; no name of a file can begin with "@". */
-    fun text(): String = (listOf(project, commit, sha256, bytes.toString()) + listOfNotNull(mission?.let { "@${it.number}\t${it.title}\t${it.path}" }) + files).joinToString("\n", postfix = "\n")
+    fun text(): String = (listOf(project, commit, sha256, bytes.toString()) + listOfNotNull(mission?.let { "@${it.number}\t${it.title}\t${it.path}" }, mine?.let { "#" + it.joinToString(",") }) + files).joinToString("\n", postfix = "\n")
     companion object {
         const val MOST_FILES = 2000
         const val MOST_BYTES = 64_000_000L
         /** What a bundle may become when it is opened. */
         const val MOST_OPEN = 256_000_000L
-        fun of(project: String, commit: String, sha256: String, bytes: Long, files: List<String>, mission: CompareMission? = null): TestsList? = TestsList(project, commit, sha256, bytes, files, mission).takeIf {
+        fun of(project: String, commit: String, sha256: String, bytes: Long, files: List<String>, mission: CompareMission? = null, mine: List<Int>? = null): TestsList? = TestsList(project, commit, sha256, bytes, files, mission, mine).takeIf {
+            mine?.let { m -> m.all { it in files.indices } && m.toSet().size == m.size && m == m.sorted() } != false &&
             project.matches(Regex("[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}")) && commit.matches(Regex("[0-9a-f]{40}")) && sha256.matches(Regex("[0-9a-f]{64}")) &&
                 bytes in 1..MOST_BYTES && files.size in 1..MOST_FILES && files.toSet().size == files.size && files.all(::name) }
         /** A name becomes a word of a command: it begins with a letter or a number and stays inside the archive. */
@@ -20,7 +23,9 @@ internal data class TestsList(val project: String, val commit: String, val sha25
             val at = l[4].takeIf { it.startsWith("@") }?.drop(1)?.split("\t")
             // A line of a mission that is not whole is no list at all.
             val mission = at?.let { if (it.size == 3) CompareMission.of(it[0], it[1], it[2]) ?: return null else return null }
-            of(l[0], l[1], l[2], bytes, l.subList(if (at != null) 5 else 4, l.size - 1), mission) }
+            val from = if (at != null) 5 else 4
+            val own = l[from].takeIf { it.startsWith("#") }?.drop(1)?.let { w -> if (w.isEmpty()) emptyList() else w.split(",").map { it.toIntOrNull() ?: return null } }
+            of(l[0], l[1], l[2], bytes, l.subList(if (own != null) from + 1 else from, l.size - 1), mission, own) }
     }
 }
 
@@ -39,6 +44,7 @@ internal data class TestsState(val sha256: String = "", val app: Long = 0, val l
         return copy(lines = lines + (file to line), tries = tries - file, closedApp = if (run.end == CageEnd.OPEN) app else closedApp)
     }
     /** The first that has not run; one that was stopped waits behind the others. */
+    fun next(of: List<Int>): Int? = of.filter { it !in lines }.minByOrNull { (tries[it] ?: 0) * 100_000 + it }
     fun next(files: Int): Int? = (0 until files).filter { it !in lines }.minByOrNull { (tries[it] ?: 0) * 100_000 + it }
     val waiting get() = lines.values.filter { !it.told }.sortedBy { it.file }
     fun told(files: Collection<Int>) = copy(lines = lines.mapValues { (n, l) -> if (n in files) l.copy(told = true) else l })
@@ -88,7 +94,7 @@ internal object TestsPlan {
     /** `share`: what the phone's heat allows now, in percent. A file can not run at half speed, so it begins only when the phone is cool. */
     fun next(list: TestsList?, s: TestsState, wordsRead: Boolean, checked: Boolean, leftMs: Long, cpuLeftMs: Long?, share: Int, freeMb: Long, troubleMs: Long): TestsNext {
         fun rest(why: TestsRest) = TestsNext.Rest(why)
-        val file = list?.let { s.next(it.files.size) }
+        val file = list?.let { s.next(it.numbers) }
         return when {
             list == null -> rest(TestsRest.NONE_GIVEN)
             !wordsRead -> rest(TestsRest.OLD_WORDS)

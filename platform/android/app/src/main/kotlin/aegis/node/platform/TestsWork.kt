@@ -47,6 +47,11 @@ internal object TestsStore {
         val l = list(c) ?: return; if (m == null || m == l.mission) return
         val next = l.copy(mission = m); write(c, "list", next.text()); list = next
     }
+    /** The same bundle, said again: its mission and the numbers that are this phone's may have changed; the files stay. */
+    @Synchronized fun refresh(c: Context, said: TestsList) {
+        val l = list(c) ?: return; val next = l.copy(mission = said.mission ?: l.mission, mine = said.mine ?: l.mine)
+        if (next != l) { write(c, "list", next.text()); list = next }
+    }
     /** Nothing of a project stays: neither its files nor what was counted. That a cage was open on this phone is kept. */
     @Synchronized fun drop(c: Context) {
         load(c); val closed = state!!.closedApp; if (dir(c).exists()) dir(c).deleteRecursively()
@@ -67,7 +72,7 @@ internal object TestsWork {
     private var tellNotBefore = 0L
 
     fun look(c: Context): TestsLook = TestsStore.list(c).let { l -> val s = TestsStore.state(c)
-        TestsLook(l != null, s.closedApp > 0 && s.closedApp == s.app, l?.mission, l?.project ?: "", l?.files?.size ?: 0, s.lines.size, s.right) }
+        TestsLook(l != null, s.closedApp > 0 && s.closedApp == s.app, l?.mission, l?.project ?: "", l?.numbers?.size ?: 0, s.lines.size, s.right) }
 
     /** Memory that Android would give without ending others: half of what is free, and never into the part that the owner keeps free. */
     private fun freeMb(c: Context, keepFree: Long): Long = ActivityManager.MemoryInfo().also { c.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }.let { m ->
@@ -83,6 +88,10 @@ internal object TestsWork {
         AndroidBackground.addCpu(c, run.cpuMs * 1000)
         if (TestsStore.list(c)?.sha256 != list.sha256) return
         TestsStore.change(c) { it.ended(next.number, run) }
+        // The last of the bundle: one row of the grid, in the person's words. What the phone saw is a hint: it says "differ", never "issue".
+        TestsStore.state(c).let { s -> if (s.next(list.numbers) == null) {
+            val n = s.lines.size; val odd = n - s.right
+            AndroidBackground.noteWork("dev", NodeTerminalLevel.INFO, if (odd == 0) c.getString(R.string.tests_done_all, n) else c.getString(R.string.tests_done_some, n, odd)) } }
         failed = if (run.end == CageEnd.FAILED) failed + 1 else 0
         TestsPlan.troubleMs(failed).let { if (it > 0) troubleUntil = SystemClock.elapsedRealtime() + it }
         val level = if (run.end == CageEnd.ENDED && run.code == 0) NodeTerminalLevel.DONE else NodeTerminalLevel.WARN
@@ -98,7 +107,9 @@ internal object TestsWork {
         val got = TestsHub.current(c) ?: run { lookAt = now + 600_000L; return } // nobody could say
         if (got.first == 404 || got.first == 401) { lookAt = now + TestsPlan.LOOK_NAMELESS_MS; if (TestsStore.list(c) != null) { TestsStore.drop(c); AndroidBackground.note("tests", NodeTerminalLevel.INFO, "the Hub gives no test files to this phone now; the old ones are deleted") }; return }
         val new = got.second ?: return
-        if (new.sha256 == TestsStore.list(c)?.sha256) { TestsStore.mission(c, new.mission); return }
+        // No file of this bundle is for this phone: nothing is fetched and nothing runs.
+        if (new.mine?.isEmpty() == true) { if (TestsStore.list(c) != null) TestsStore.drop(c); return }
+        if (new.sha256 == TestsStore.list(c)?.sha256) { TestsStore.refresh(c, new); return }
         // Other files: what is waiting is told first, then the old ones go.
         tell(c, true)
         val net = wifi(c) ?: run { lookAt = now + 600_000L; return }
@@ -116,7 +127,9 @@ internal object TestsWork {
         val list = TestsStore.list(c) ?: return; val now = SystemClock.elapsedRealtime(); if (now < tellNotBefore) return
         if (toldAt == 0L) toldAt = now
         while (true) {
-            val s = TestsStore.state(c); val waiting = s.waiting; val left = s.next(list.files.size) == null || s.closedApp == s.app
+            // A line of a file that is no longer this phone's (the Hub says other numbers now) is never sent: the Hub would refuse the whole message.
+            TestsStore.state(c).waiting.filter { it.file !in list.numbers }.map(TestsLine::file).takeIf { it.isNotEmpty() }?.let { gone -> TestsStore.change(c) { it.told(gone) } }
+            val s = TestsStore.state(c); val waiting = s.waiting; val left = s.next(list.numbers) == null || s.closedApp == s.app
             if (!(all && waiting.isNotEmpty()) && !TestsPlan.tellNow(waiting.size, left, now - toldAt)) return
             val some = waiting.take(TestsPlan.MOST_TOLD)
             val note = JSONObject().put("v", 1).put("app", s.app).put("sha256", list.sha256).put("battery", UpdateLook.power(c).first.coerceIn(0, 100))
@@ -145,7 +158,7 @@ internal object TestsHub {
                 if (status == 404 || status == 401) status to null else if (status != 200) null else {
                     val text = h.inputStream.use { i -> val b = java.io.ByteArrayOutputStream(); val part = ByteArray(8192); while (true) { val n = i.read(part); if (n < 0) break; b.write(part, 0, n); if (b.size() > 524_288) return null }; b.toString("UTF-8") }
                     val o = JSONObject(text); val files = o.getJSONArray("files")
-                    if (o.getInt("v") != 1) null else 200 to TestsList.of(o.getString("project"), o.getString("commit"), o.getString("sha256"), o.getLong("bytes"), (0 until files.length()).map(files::getString), o.optJSONObject("mission")?.let { CompareMission.of(it.optString("number"), it.optString("title"), it.optString("path")) })
+                    if (o.getInt("v") != 1) null else 200 to TestsList.of(o.getString("project"), o.getString("commit"), o.getString("sha256"), o.getLong("bytes"), (0 until files.length()).map(files::getString), o.optJSONObject("mission")?.let { CompareMission.of(it.optString("number"), it.optString("title"), it.optString("path")) }, o.optJSONArray("mine")?.let { a -> (0 until a.length()).map { a.getInt(it) } })
                 }
             } finally { h.disconnect() }
         } catch (_: java.io.IOException) { null } catch (_: org.json.JSONException) { null }

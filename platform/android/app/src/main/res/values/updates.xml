@@ -30,7 +30,9 @@
     <string name="update_off">Turned off in Settings.</string>
     <string name="update_refused">The file was not right and was not used.</string>
     <string name="licences_title">Open source licences</string>
-    <string name="sentence_tests">Running an open-project test program inside the closed box.</string>
-    <string name="tests_line">%1$s test programs: %2$d of %3$d done, %4$d passed.</string>
+    <string name="sentence_tests">Checking public tests · %1$d/%2$d</string>
+    <string name="tests_line">Public tests (%1$s): %2$d of %3$d checked, %4$d matched.</string>
+    <string name="tests_done_all">Checked %1$d public tests · all matched</string>
+    <string name="tests_done_some">Checked %1$d public tests · %2$d differ here</string>
     <string name="tests_closed">Closed box unavailable: the box did not pass its self-check on this phone.</string>
 </resources>

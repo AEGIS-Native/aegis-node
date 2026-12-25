@@ -134,7 +134,7 @@ internal class StepRunningView(
         headlineGroup.addView(headlineText)
         headlineGroup.addView(sentenceText, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        cardLines = List(3) {
+        cardLines = List(2) {
             TextView(c).apply {
                 words(12.5f, Palette.SUB)
                 setLineSpacing(0f, 1.1f)
@@ -475,11 +475,10 @@ internal class StepRunningView(
         root.addView(fade, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, c.dpInt(40), Gravity.BOTTOM))
     }
 
-    /** The three short lines (design s5) and the way to the whole text, which stands for every connected phone. */
+    /** The two sentences above Start (the Founder's words, CLO MAIL-CAD14AA3) and the way to the whole text, which stands for every connected phone. */
     fun renderCard(connected: Boolean, show: Boolean, batteryPercent: Int, chargingOnly: Boolean) {
-        startText = activity.getString(R.string.sentence_ready, batteryPercent)
-        val work = if (chargingOnly) activity.getString(R.string.card_work_charging) else activity.getString(R.string.card_work, batteryPercent)
-        listOf(work, activity.getString(R.string.card_warm), activity.getString(R.string.card_told)).forEachIndexed { i, words -> cardLines[i].setTextIfChanged(words) }
+        startText = if (chargingOnly) activity.getString(R.string.sentence_ready_charging) else activity.getString(R.string.sentence_ready, batteryPercent)
+        listOf(activity.getString(R.string.card_start_1), activity.getString(R.string.card_start_2)).forEachIndexed { i, words -> cardLines[i].setTextIfChanged(words) }
         val cardNow = if (connected && show) View.VISIBLE else View.GONE
         val linkNow = if (connected) View.VISIBLE else View.GONE
         if (card.visibility != cardNow || readAll.visibility != linkNow) page.fitAnew()
@@ -674,7 +673,7 @@ internal class StepRunningView(
 
     /** A line in the person's language: the work writes its own, the engine's are said as the home screen says them. */
     private fun terminalWords(event: NodeTerminalEvent): String {
-        if (event.tag in setOf("work", "match", "hub", "compare")) return event.message
+        if (event.tag in setOf("work", "match", "hub", "compare", "dev")) return event.message
         val number = Regex("\\d+").find(event.message)?.value?.toIntOrNull()
         if (event.tag == "resting" && number != null)
             return activity.getString(if (TerminalView.kindOf(event) == TermKind.THERM) R.string.line_temp else R.string.line_next, number)

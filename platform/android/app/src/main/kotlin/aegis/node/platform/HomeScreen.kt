@@ -255,7 +255,7 @@ internal object HomeScreen {
             whenKey = whenKey(input.requireCharging),
             whenBatteryPercent = effectiveBatteryPercent(input.ownerBatteryPercent),
             blockedKind = kind,
-            sentenceNumbers = workWords?.second.orEmpty(),
+            sentenceNumbers = workWords?.second ?: if (testRuns) listOf(input.tests.run, input.tests.files) else emptyList(),
             mission = mission,
             missionUrl = mission?.let { input.hubOrigin.trimEnd('/') + it.path },
             asksStart = asksStart,

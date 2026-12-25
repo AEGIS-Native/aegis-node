@@ -30,7 +30,9 @@
     <string name="update_off">설정에서 껐습니다.</string>
     <string name="update_refused">파일이 올바르지 않아 쓰지 않았습니다.</string>
     <string name="licences_title">오픈소스 라이선스</string>
-    <string name="sentence_tests">격리 상자 안에서 오픈 프로젝트 테스트 프로그램을 실행하고 있습니다.</string>
-    <string name="tests_line">테스트 프로그램(%1$s): 전체 %3$d건 중 %2$d건 완료, %4$d건 통과.</string>
+    <string name="sentence_tests">공개 테스트 검증 · %1$d/%2$d</string>
+    <string name="tests_line">공개 테스트(%1$s): 전체 %3$d건 중 %2$d건 검증, %4$d건 일치.</string>
+    <string name="tests_done_all">공개 테스트 %1$d건 검증 · 모두 일치</string>
+    <string name="tests_done_some">공개 테스트 %1$d건 검증 · %2$d건 다름</string>
     <string name="tests_closed">격리 상자를 사용할 수 없습니다. 이 기기에서 자체 점검을 통과하지 못했습니다.</string>
 </resources>
