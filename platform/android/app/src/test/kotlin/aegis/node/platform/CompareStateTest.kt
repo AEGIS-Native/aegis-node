@@ -118,4 +118,43 @@ class CompareStateTest {
         assertEquals("2026-12-24", CompareState.dayOf(1_798_156_799_999)); assertEquals("2026-12-25", CompareState.dayOf(1_798_156_800_000))
         assertEquals(1_798_156_800_000, CompareState.nextDayMs(1_798_156_799_999))
     }
+
+    private val start = "0f".repeat(32)
+    private fun given(units: Int = 2, a: Int = 100, on: String = day.day, value: String = start) = ProofDay.of(on, value, units, a)!!
+    private fun unit(s: CompareState, number: Long, answer: String = "ab".repeat(32), target: Int = 0) = s.add(day, set.targets[target], CompareEvent.Proven(target, number, answer), 1)
+
+    @Test fun aBlockIsComputedNumberAfterNumberAndItsProofIsTheHubs() {
+        var s = CompareState().forSet(set.hash).proofHeard(given()).opened(set, day.day)
+        assertEquals("0@$start@0@2", s.word(set, day.day))
+        s = unit(s, 0); assertEquals("0@$start@1@2", s.word(set, day.day))
+        assertEquals("a number twice is not taken twice", s.open, unit(s, 0).open)
+        s = unit(s, 1, "cd".repeat(32))
+        assertNull(s.open); assertEquals(1, s.blocks.size); assertEquals(64, s.blocks[0].proof.length)
+        assertEquals("the units count as ever", 48L, s.casesOn(day.day))
+        // proofOf of shared/node-xp.mjs on the Hub: the same hash for the same two answers.
+        assertEquals("a6a96ccb5233f068bf41343ffd5984bf8d4d7e591f1e4bdb12bda296534409b8", s.blocks[0].proof)
+        assertEquals("the next block, of the next target", "1@$start@2@4", s.opened(set, day.day).word(set, day.day))
+        val half = unit(s.opened(set, day.day), 2, target = 1)
+        assertEquals("a start of the process in the middle of a block", half, CompareState.parse(half.text()))
+    }
+    @Test fun aFindLeavesItsBlockAndAnOddOneDoesNot() {
+        val s = unit(CompareState().forSet(set.hash).proofHeard(given()).opened(set, day.day), 0)
+        assertEquals(s.open, s.add(day, set.targets[0], CompareEvent.Odd(0), 1).open)
+        assertNull(s.add(day, set.targets[0], CompareEvent.Find(0, seed, listOf("1".repeat(64), "2".repeat(64), "trap")), 1).open)
+    }
+    @Test fun withoutAStartOfTodayNothingIsProvenAndAnotherStartDropsWhatWasMadeWithTheOldOne() {
+        val none = CompareState().forSet(set.hash)
+        assertNull(none.opened(set, day.day).word(set, day.day))
+        var s = none.proofHeard(given(units = 1)).opened(set, day.day); s = unit(s, 0)
+        assertEquals(1, s.blocksFor(day).size)
+        assertNull("yesterday's start is not used today", s.opened(set, "2026-12-25").word(set, "2026-12-25"))
+        assertEquals("the same start again keeps all", s.blocks, s.proofHeard(given(units = 1)).blocks)
+        assertEquals("a new day keeps the blocks of the day before", 1, s.proofHeard(given(on = "2026-12-25", value = "11".repeat(32))).blocks.size)
+        assertTrue("another start for the same day", s.proofHeard(given(value = "11".repeat(32))).blocks.isEmpty())
+        val gone = s.proofHeard(null); assertNull(gone.proof); assertTrue(gone.blocks.isEmpty())
+        assertTrue(s.sent(day).blocks.isEmpty())
+        assertNull("no more than the Hub takes in a day", unit(none.proofHeard(given(units = 1, a = 1)).opened(set, day.day), 0).opened(set, day.day).open)
+        assertNull(ProofDay.of(day.day, start, 1001, 100)); assertNull(ProofDay.of(day.day, "x", 1000, 100))
+        assertEquals(CompareEvent.Proven(3, 2999, "ab".repeat(32)), CompareEvent.of("p3 2999 " + "ab".repeat(32)))
+    }
 }

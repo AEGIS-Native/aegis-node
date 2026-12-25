@@ -189,12 +189,13 @@ fn plant(_: &[u8; 32], _: bool, _: &mut [String; 3]) {}
 
 /// One unit, and a second time from the beginning when the three do not agree; with it, whether there is time for one more.
 /// Err: no line, the child ends; true when its time was over.
-fn unit(programs: &[Program; 3], target: usize, seed: [u8; 32], pace: Ask) -> Result<(Event, bool), bool> {
+fn unit(programs: &[Program; 3], target: usize, seed: [u8; 32], pace: Ask) -> Result<(Event, bool, String), bool> {
     let (first, more) = match round(programs, target, seed, false, pace) {
         Round::Done(a, more) => (a, more),
         Round::Late => return Err(true),
         Round::Gone => return Err(false),
     };
+    let hash = first[0].clone(); // of use only for a unit on which all three agree
     // This round has no time to lose a find to: it is computed to its end, the parent's wall alone may cut it.
     let event = settle(target as u8, &seed, first, || match round(programs, target, seed, true, &mut |_, _| Some(true)) {
         Round::Done(a, _) => Some(a),
@@ -202,7 +203,7 @@ fn unit(programs: &[Program; 3], target: usize, seed: [u8; 32], pace: Ask) -> Re
     });
     match event {
         // After a second round the child ends: its time was counted without one.
-        Some(event) => Ok((event.clone(), more && matches!(event, Event::Unit(_)))),
+        Some(event) => Ok((event.clone(), more && matches!(event, Event::Unit(_)), hash)),
         None => Err(false),
     }
 }
@@ -222,9 +223,35 @@ fn wanted(word: &str) -> Option<Vec<usize>> {
     let one_family = t.first().is_some_and(|f| t.iter().all(|x| *x < TARGETS.len() && x / 3 == f / 3));
     (one_family && t.windows(2).all(|w| w[0] < w[1])).then_some(t)
 }
+/// A block that the Hub can check (node-work-xp-v1, NX-START, NX-BLOCK): its start of the day, and the numbers `from..to` that are still to be computed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Prove {
+    start: String,
+    from: u64,
+    to: u64,
+}
+/// A block holds 1,000 units, a day's blocks of one target have numbers below 1,000.
+const LAST_NUMBER: u64 = 1_000_000;
+/// The seed that nobody chooses: one ASCII text, hashed.
+fn proven_seed(start: &str, target: usize, number: u64) -> [u8; 32] {
+    sha256(format!("{start}|{}|{number}", TARGETS[target].name).as_bytes())
+}
+/// What the parent asks for: targets of one family with seeds of the child's own drawing, or one target with the numbers of a block: "1@<start>@<from>@<to>".
+fn asked(word: &str) -> Option<(Vec<usize>, Option<Prove>)> {
+    let part: Vec<&str> = word.split('@').collect();
+    match part[..] {
+        [targets] => Some((wanted(targets)?, None)),
+        [target, start, from, to] => {
+            let number = |s: &str| s.parse::<u64>().ok().filter(|n| *n <= LAST_NUMBER && n.to_string() == s);
+            let (t, from, to) = (wanted(target)?, number(from)?, number(to)?);
+            (t.len() == 1 && is_hash(start) && from < to && to - from <= 1000).then_some((t, Some(Prove { start: start.into(), from, to })))
+        }
+        _ => None,
+    }
+}
 /// The child: limits first, then units until its time is nearly over.
 pub fn child(parent: u32, guard: u32, memory: u64, wall_ms: u64, targets: &str) -> i32 {
-    let Some(targets) = wanted(targets) else { return 20 };
+    let Some((targets, prove)) = asked(targets) else { return 20 };
     let rc = child_limits(parent, guard, memory, wall_ms);
     if rc != 0 {
         return rc;
@@ -241,12 +268,26 @@ pub fn child(parent: u32, guard: u32, memory: u64, wall_ms: u64, targets: &str) 
         Some(false) => return 0,
         None => return 24,
     }
+    let mut number = prove.as_ref().map_or(0, |p| p.from);
     loop {
         let target = targets[next % targets.len()];
         next += 1;
-        let Some(seed) = drawn() else { return 24 };
+        let seed = match &prove {
+            Some(p) => proven_seed(&p.start, target, number),
+            None => match drawn() {
+                Some(seed) => seed,
+                None => return 24,
+            },
+        };
         match unit(&programs, target, seed, &mut |worked, left| pace.rest(worked, left)) {
-            Ok((event, more)) => {
+            Ok((event, more, hash)) => {
+                // A unit of a block is told with its number and its answer; an odd one and a find as ever, and the parent decides what of the block.
+                let event = match (&prove, event) {
+                    (Some(_), Event::Unit(t)) => Event::Proven { target: t, number, hash },
+                    (_, event) => event,
+                };
+                let more = more && prove.as_ref().is_none_or(|p| number + 1 < p.to);
+                number += 1;
                 if std::io::stdout().write_all(event.line().as_bytes()).is_err() {
                     return 24;
                 }
@@ -264,6 +305,8 @@ pub fn child(parent: u32, guard: u32, memory: u64, wall_ms: u64, targets: &str) 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     Unit(u8),
+    /// A unit of a block, with its number and the answer of the three.
+    Proven { target: u8, number: u64, hash: String },
     /// The phone computed the same unit twice with two answers.
     Odd(u8),
     Find { target: u8, seed: String, answers: [String; 3] },
@@ -272,6 +315,7 @@ impl Event {
     pub fn line(&self) -> String {
         match self {
             Event::Unit(t) => format!("u{t}\n"),
+            Event::Proven { target, number, hash } => format!("p{target} {number} {hash}\n"),
             Event::Odd(t) => format!("o{t}\n"),
             Event::Find { target, seed, answers } => format!("f{target} {seed} {}\n", answers.join(" ")),
         }
@@ -282,6 +326,13 @@ impl Event {
         match line.as_bytes().first()? {
             b'u' => Some(Event::Unit(target(&line[1..])?)),
             b'o' => Some(Event::Odd(target(&line[1..])?)),
+            b'p' => {
+                let v: Vec<&str> = line[1..].split(' ').collect();
+                let [t, number, hash] = v[..] else { return None };
+                let n = number.parse::<u64>().ok().filter(|n| *n < LAST_NUMBER && n.to_string() == number)?;
+                is_hash(hash).then_some(())?;
+                Some(Event::Proven { target: target(t)?, number: n, hash: hash.into() })
+            }
             b'f' => {
                 let v: Vec<&str> = line[1..].split(' ').collect();
                 let [t, seed, a, b, c] = v[..] else { return None };
@@ -342,7 +393,7 @@ pub enum Ended {
 }
 /// The parent: the watcher of every other child, and the lines as they come. `each` says whether it kept the line; if not, the child ends.
 pub fn run(dir: &Path, targets: &str, wall_ms: u64, mut safe: impl FnMut() -> bool, duty: impl FnMut() -> u8, mut each: impl FnMut(Event) -> bool, failure: &mut ProbeDiagnostic) -> Ended {
-    let Some(asked) = wanted(targets) else { return Ended::Stopped };
+    let Some((asked, _)) = self::asked(targets) else { return Ended::Stopped };
     failure.phase = 4;
     let lines = RefCell::new(Lines { pipe: None, part: Vec::new(), asked: &asked, wrong: false });
     let each = RefCell::new(&mut each as &mut dyn FnMut(Event) -> bool);
@@ -401,7 +452,7 @@ pub unsafe extern "C" fn aegis_node_android_compare_v1(context: *mut std::ffi::c
         if v["facts"] == true {
             return host.op(27, facts().as_bytes(), 0).ok().map(|_| 0);
         }
-        let (dir, targets, wall) = (v["native_dir"].as_str()?, v["targets"].as_str().filter(|t| wanted(t).is_some())?, v["wall_ms"].as_u64().filter(|w| (1..=60_000).contains(w))?);
+        let (dir, targets, wall) = (v["native_dir"].as_str()?, v["targets"].as_str().filter(|t| asked(t).is_some())?, v["wall_ms"].as_u64().filter(|w| (1..=60_000).contains(w))?);
         let mut how = ProbeDiagnostic::new();
         let ended = run(
             Path::new(dir),
@@ -447,7 +498,7 @@ mod tests {
                     asked.push(left);
                     Some(true)
                 });
-                assert_eq!(got, Ok((Event::Unit((family * 3 + size) as u8), true)));
+                assert_eq!(got.map(|(event, more, _)| (event, more)), Ok((Event::Unit((family * 3 + size) as u8), true)));
             }
         }
         assert_eq!(asked, [2, 1, 3].repeat(6)); // the share of time is asked after every program
@@ -481,9 +532,26 @@ mod tests {
         // None of the three can compute it.
         assert_eq!(unit(&open(1).unwrap(), 1, [9; 32], &mut |_, _| Some(true)), Err(false));
         // The same three, whole: a unit, and no time for one more.
-        assert_eq!(unit(&open(0).unwrap(), 1, [9; 32], &mut |_, left| Some(left != 3)), Ok((Event::Unit(1), false)));
+        assert_eq!(unit(&open(0).unwrap(), 1, [9; 32], &mut |_, left| Some(left != 3)).map(|(event, more, _)| (event, more)), Ok((Event::Unit(1), false)));
         assert_eq!(unit(&mixed, 1, [9; 32], &mut |_, _| Some(false)), Err(true));
         assert_eq!(unit(&mixed, 1, [9; 32], &mut |_, _| None), Err(false));
+    }
+    #[test]
+    fn a_block_is_asked_with_its_start_and_numbers_and_its_seeds_are_the_hubs() {
+        let start = "0f".repeat(32);
+        assert_eq!(asked(&format!("4@{start}@2000@3000")), Some((vec![4], Some(Prove { start: start.clone(), from: 2000, to: 3000 }))));
+        assert_eq!(asked("012"), Some((vec![0, 1, 2], None)));
+        for bad in [format!("01@{start}@0@1"), format!("1@{start}@1@1"), format!("1@{start}@0@1001"), format!("1@{start}@00@1"), format!("1@{start}@0"), format!("1@{}@0@1", &start[2..]), format!("1@{start}@-1@1"), format!("1@{start}@999999@1000001")] {
+            assert_eq!(asked(&bad), None, "{bad}");
+        }
+        // seedOf of shared/node-xp.mjs on the Hub: the same bytes.
+        assert_eq!(hex(&proven_seed(&start, 1, 5)), "6f9d2058b6b01db501ef30ee3cdda14bea9e9fddf90245e46960ca09481f85d1");
+        let line = Event::Proven { target: 1, number: 2999, hash: "ab".repeat(32) };
+        assert_eq!(Event::parse(line.line().trim_end(), &[1]), Some(line.clone()));
+        assert_eq!(Event::parse(line.line().trim_end(), &[0]), None);
+        for bad in ["p1 5", "p1 05 ", "p1 -1 x"] {
+            assert_eq!(Event::parse(bad, &[1]), None, "{bad}");
+        }
     }
     #[test]
     fn targets_are_asked_for_by_their_numbers() {

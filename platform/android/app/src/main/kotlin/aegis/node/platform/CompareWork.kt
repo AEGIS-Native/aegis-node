@@ -84,7 +84,11 @@ internal object CompareWork {
         val set = CompareChild.set; val s = CompareStore.change(c, false) { it.forSet(set.hash) }
         val n = ComparePlan.next(s, set, today(), turn, leftMs, AndroidBackground.cpuLeftMs(c), SettingsStore(c).startTextIsRead(), AndroidBackground.firstCheckDone(c),
             troubleUntil - SystemClock.elapsedRealtime())
-        show(c, n is CompareNext.Work, (n as? CompareNext.Rest)?.why); return n
+        show(c, n is CompareNext.Work, (n as? CompareNext.Rest)?.why)
+        if (n !is CompareNext.Work) return n
+        // With a start of today from the Hub, the phone works on a block that the Hub can check; without, on seeds of its own drawing.
+        val word = CompareStore.change(c, false) { it.opened(set, today()) }.word(set, today())
+        return if (word == null) n else n.copy(targets = word)
     }
     /** One child, from its start to its end. `clear` is asked 25 times a second and must answer at once. */
     fun child(c: Context, work: CompareNext.Work, clear: () -> Boolean, share: () -> Int) {
@@ -92,11 +96,12 @@ internal object CompareWork {
         val before = CompareStore.read(c).casesOn(today())
         val child = CompareChild(clear, share) { line ->
             val e = CompareEvent.of(line) ?: return@CompareChild false
-            val target = when (e) { is CompareEvent.Agreed -> e.target; is CompareEvent.Odd -> e.target; is CompareEvent.Find -> e.target }
+            val target = when (e) { is CompareEvent.Agreed -> e.target; is CompareEvent.Odd -> e.target; is CompareEvent.Proven -> e.target; is CompareEvent.Find -> e.target }
             // An odd one and a find are on the disk before the child goes on; if that fails, the child ends.
-            CompareStore.change(c, e !is CompareEvent.Agreed) { it.add(CompareDay(today(), set.hash), set.targets[target], e, app) }
-            units++; last = set.targets[target].name; if (e !is CompareEvent.Agreed) differed = true
-            if (e !is CompareEvent.Agreed) AndroidBackground.note("compare", NodeTerminalLevel.WARN, c.getString(if (e is CompareEvent.Odd) R.string.line_odd else R.string.line_differs))
+            val agreed = e is CompareEvent.Agreed || e is CompareEvent.Proven
+            CompareStore.change(c, !agreed) { it.add(CompareDay(today(), set.hash), set.targets[target], e, app) }
+            units++; last = set.targets[target].name; if (!agreed) differed = true
+            if (!agreed) AndroidBackground.note("compare", NodeTerminalLevel.WARN, c.getString(if (e is CompareEvent.Odd) R.string.line_odd else R.string.line_differs))
             show(c, true, null, SystemClock.elapsedRealtime()); true
         }
         turn++
@@ -113,6 +118,8 @@ internal object CompareWork {
         // A child that was stopped by the phone's limits or by its owner is no trouble.
         barren = if (units > 0) 0 else if (end == 0 || clear()) barren + 1 else barren
         val wait = maxOf(ComparePlan.troubleMs(barren), if (end == 2) 600_000L else 0L) // no second child beside one that may live
+        // A number of a block that no child gets through is met again and again: the block is left, the next one has other numbers.
+        if (barren >= 3 && '@' in work.targets) CompareStore.change(c, true) { it.copy(open = null) }
         if (wait > 0) { troubleUntil = SystemClock.elapsedRealtime() + wait; AndroidBackground.note("compare", NodeTerminalLevel.WARN, c.getString(R.string.line_trouble, (wait / 60_000).toInt())) }
     }
 
@@ -133,15 +140,25 @@ internal object CompareWork {
                 day != null -> dayNote(app, day, s.lines.getValue(day))
                 else -> return
             }
-            val answer = try { AndroidConnectEnrollment(ConnectCodeParser.HUB_ORIGIN).noteWork(c, note) } catch (e: Exception) {
+            val answer = try { send(c, note, if (day != null) s.blocksFor(day) else emptyList()) } catch (e: Exception) {
                 android.util.Log.i("AegisNode", "work note: ${e.javaClass.simpleName}"); askNotBefore = now + 3_600_000L
                 if (e is java.io.IOException) return else continue
             }
             AndroidBackground.noteWork("hub", NodeTerminalLevel.DONE, c.getString(if (find != null) R.string.line_find else R.string.line_report))
             val worked = if (day != null && s.lines.getValue(day).values.any { it.cases > 0 }) day.day else ""
-            s = CompareStore.change(c, true) { old -> heard(if (find != null) old.taken(find) else old.sent(day!!), answer, (find?.set ?: day!!.set), worked) }
+            s = CompareStore.change(c, true) { old -> heard(if (find != null) old.taken(find) else old.sent(day!!).proofHeard(proofIn(answer)), answer, (find?.set ?: day!!.set), worked) }
         }
     }
+    /** A line with its blocks. A Hub that does not take them must not cost the line: then it goes without. */
+    private fun send(c: Context, note: JSONObject, blocks: List<ProvenBlock>): JSONObject {
+        val hub = AndroidConnectEnrollment(ConnectCodeParser.HUB_ORIGIN)
+        if (blocks.isEmpty()) return hub.noteWork(c, note)
+        note.put("blocks", JSONArray(blocks.map { JSONArray().put(it.target).put(it.block).put(it.proof) }))
+        return try { hub.noteWork(c, note) } catch (e: java.io.IOException) { throw e } catch (e: Exception) {
+            android.util.Log.i("AegisNode", "work note with blocks: ${e.javaClass.simpleName}"); note.remove("blocks"); hub.noteWork(c, note)
+        }
+    }
+    private fun proofIn(answer: JSONObject): ProofDay? = answer.optJSONObject("proof")?.let { ProofDay.of(it.optString("day"), it.optString("start"), it.optInt("units"), it.optInt("blocks_a_day", -1)) }
     private fun dayNote(app: Long, day: CompareDay, lines: Map<String, CompareCount>) = JSONObject().put("v", 1).put("app", app).put("programs", day.set).put("day", day.day)
         .put("lines", JSONArray(lines.map { (t, n) -> JSONObject().put("target", t).put("cases", n.cases).put("odd", n.odd.coerceAtMost(1000)) }))
     private fun heard(s: CompareState, answer: JSONObject, about: String, worked: String): CompareState {
@@ -162,13 +179,15 @@ internal object CompareWork {
         val now = SystemClock.elapsedRealtime(); if (now < todayNotBefore) return
         val s = CompareStore.read(c); val day = CompareDay(today(), CompareChild.set.hash); val lines = s.lines[day] ?: return
         val cases = lines.values.sumOf { it.cases }
-        if (!CompareState.todayDue(cases, if (told.first == day) told.second else 0, if (toldAt == 0L) null else now - toldAt, opened, againMs)) return
+        // A new day has a new start: the Hub that gave one is asked soon, not after the hours that it named.
+        val again = if (s.proof != null && s.proof.day != day.day) 600_000L else againMs
+        if (!CompareState.todayDue(cases, if (told.first == day) told.second else 0, if (toldAt == 0L) null else now - toldAt, opened, again)) return
         val app = c.packageManager.getPackageInfo(c.packageName, 0).longVersionCode
-        val answer = try { AndroidConnectEnrollment(ConnectCodeParser.HUB_ORIGIN).noteWork(c, dayNote(app, day, lines)) } catch (e: Exception) {
+        val answer = try { send(c, dayNote(app, day, lines), s.blocksFor(day)) } catch (e: Exception) {
             android.util.Log.i("AegisNode", "today's line: ${e.javaClass.simpleName}"); todayNotBefore = now + if (e is java.io.IOException) 600_000L else 3_600_000L; return
         }
         told = day to cases; toldAt = now; opened = false
-        CompareStore.change(c, true) { heard(it, answer, day.set, day.day) }
+        CompareStore.change(c, true) { heard(it.proofHeard(proofIn(answer)), answer, day.set, day.day) }
     }
     /** The words beside Start that say what this work does. */
 }
