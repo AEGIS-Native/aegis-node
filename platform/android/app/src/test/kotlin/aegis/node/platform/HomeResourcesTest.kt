@@ -85,10 +85,10 @@ class HomeResourcesTest {
         for (key in listOf("details_connected", "details_not_connected", "details_wait_list", "details_wait_check")) assertTrue(detailRes(key) != 0)
     }
 
-    /** ATLAS (MAIL-82F9B3A9): nobody presses Start without being told, on the short card itself, that other people's programs run here. */
-    @Test fun theCardNamesOtherPeoplesPrograms() {
-        assertEquals("It also runs test programs that other people wrote, in a closed space on this phone.", en().getValue("card_start_3").replace("\\'", "'"))
-        assertEquals("다른 사람이 만든 시험 프로그램도 이 폰 안의 닫힌 공간에서 돌립니다.", ko().getValue("card_start_3"))
+    /** Founder 3774 (ATLAS MAIL-E189F4B5): the short card says that the node is shared; the long page says what runs. */
+    @Test fun theCardSaysTheNodeIsShared() {
+        assertEquals("This node is shared.", en().getValue("card_start_3").replace("\\'", "'"))
+        assertEquals("노드는 공용입니다.", ko().getValue("card_start_3"))
     }
 
     /** The words of the approved drawing (dec:50789), letter by letter; those that said the phone looks for missions follow MAIL-5D98FFC6, and the words beside Start the one yes (Founder 3580). */

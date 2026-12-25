@@ -475,7 +475,7 @@ internal class StepRunningView(
         root.addView(fade, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, c.dpInt(40), Gravity.BOTTOM))
     }
 
-    /** The three sentences above Start (the first two the Founder's words, CLO MAIL-CAD14AA3; the third names the test programs of other people, ATLAS) and the way to the whole text, which stands for every connected phone. */
+    /** The three sentences above Start (the first two the Founder's words, CLO MAIL-CAD14AA3; the third says that the node is shared, Founder 3774) and the way to the whole text, which stands for every connected phone. */
     fun renderCard(connected: Boolean, show: Boolean, batteryPercent: Int, chargingOnly: Boolean) {
         startText = if (chargingOnly) activity.getString(R.string.sentence_ready_charging) else activity.getString(R.string.sentence_ready, batteryPercent)
         listOf(activity.getString(R.string.card_start_1), activity.getString(R.string.card_start_2), activity.getString(R.string.card_start_3)).forEachIndexed { i, words -> cardLines[i].setTextIfChanged(words) }
