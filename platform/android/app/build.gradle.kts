@@ -66,7 +66,7 @@ android {
         applicationId = "aegis.node.platform.trial"
         minSdk = 29
         targetSdk = 35
-        versionCode = 11
+        versionCode = 12
         versionName = "0.1.0-trial-$trialSourceLabel"
         ndk { abiFilters += selectedAbi }
         manifestPlaceholders["appLabel"] = "AEGIS Node — Trial"
