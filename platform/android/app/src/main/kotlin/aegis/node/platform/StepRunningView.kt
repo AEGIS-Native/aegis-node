@@ -575,7 +575,7 @@ internal class StepRunningView(
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, activity.dpInt(4), 0, activity.dpInt(4))
                 addView(column(clock.format(Date(line.timestampMs)), color(Palette.TERMINAL_DIM)))
-                addView(column(kind.label, color(kind.color)).apply { minEms = 5 },
+                addView(column(kind.label, color(kind.color)).apply { minWidth = paint.measureText("[THERM]").toInt() + 1 }, // one column for every kind
                     LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = activity.dpInt(8) })
                 addView(column(activity.getString(Happened.res(line.key)), color(if (i == 0) Palette.TEXT else Palette.SUB)),
                     LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = activity.dpInt(8) })
