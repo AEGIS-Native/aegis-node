@@ -237,6 +237,7 @@ internal class StepRunningView(
         terminalScroll = ScrollView(c).apply {
             background = roundedDrawable(Palette.TERMINAL, 4, Palette.HAIRLINE, context = c)
             addView(terminalText)
+            clipToOutline = true // the scrolled lines stay inside the box, whatever the page around it clips
             // A finger on the terminal moves the terminal while it has somewhere to go, not the page under it.
             setOnTouchListener { view, _ ->
                 view.parent.requestDisallowInterceptTouchEvent(canScrollVertically(1) || canScrollVertically(-1))
