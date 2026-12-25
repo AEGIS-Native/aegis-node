@@ -35,4 +35,7 @@
     <string name="tests_done_all">공개 테스트 %1$d건 검증 · 모두 일치</string>
     <string name="tests_done_some">공개 테스트 %1$d건 검증 · %2$d건 다름</string>
     <string name="tests_closed">격리 상자를 사용할 수 없습니다. 이 기기에서 자체 점검을 통과하지 못했습니다.</string>
+    <string name="own_run_came">내 에이전트가 시험 파일 %1$d개를 이 폰에 보냈습니다</string>
+    <string name="own_run_done">내 에이전트의 시험을 돌렸습니다: %2$d개 중 %1$d개가 바르게 끝났습니다</string>
+    <string name="own_run_where">내 에이전트가 이 폰에서 코드를 시험하게 하려면 AEGIS Hub의 My computers에서 허락하세요.</string>
 </resources>

@@ -35,4 +35,7 @@
     <string name="tests_done_all">Checked %1$d public tests · all matched</string>
     <string name="tests_done_some">Checked %1$d public tests · %2$d differ here</string>
     <string name="tests_closed">Closed box unavailable: the box did not pass its self-check on this phone.</string>
+    <string name="own_run_came">Your own agent sent %1$d test files to this phone</string>
+    <string name="own_run_done">Your own agent\'s tests ran: %1$d of %2$d ended right</string>
+    <string name="own_run_where">To let your own agent test code on this phone, say yes under My computers on AEGIS Hub.</string>
 </resources>

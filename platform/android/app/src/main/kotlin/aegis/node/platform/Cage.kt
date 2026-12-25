@@ -60,7 +60,8 @@ internal object CageRules {
 
 /**
  * PT-WALL-ANDROID: a user id of its own for each run, no permission, no net, no file of the app. It tries its own walls first, then gives one test file to
- * Node.js, measures it, and ends. The service itself reads nothing of what the project sent.
+ * Node.js, measures it, and ends. Of what a project sent the service reads nothing; a bundle that the person's own agent sent is looked at here, in this same
+ * walled process, before Node.js gets it (OW-UNPACK).
  */
 class CageService : Service() {
     @Volatile private var child: Process? = null
@@ -68,10 +69,18 @@ class CageService : Service() {
     override fun onBind(i: Intent): IBinder = object : Binder() {
         override fun onTransact(code: Int, q: Parcel, r: Parcel?, flags: Int): Boolean = when (code) {
             RUN -> {
-                val name = q.readString()!!; val memoryMb = q.readInt(); val planted = q.readString()!!
+                val name = q.readString()!!; val memoryMb = q.readInt(); val planted = q.readString()!!; val own = q.readInt() == 1
                 val from = ParcelFileDescriptor.CREATOR.createFromParcel(q); val to = ParcelFileDescriptor.CREATOR.createFromParcel(q)
-                val run = try { run(name, memoryMb, planted, from, to) } catch (e: Exception) { CageRun(CageEnd.FAILED, why = "${e.javaClass.simpleName} ${e.message}") }
+                val run = try { run(name, memoryMb, planted, own, from, to) } catch (e: Exception) { CageRun(CageEnd.FAILED, why = "${e.javaClass.simpleName} ${e.message}") }
                 r!!.apply { writeString(run.end.name); writeInt(run.code); writeLong(run.ms); writeLong(run.cpuMs); writeInt(run.peakMb); writeString(run.why.take(400)) }; true
+            }
+            LIST -> {
+                // The tests of an own bundle, or the word why it is refused. Nothing of it runs here.
+                val from = ParcelFileDescriptor.CREATOR.createFromParcel(q)
+                try { val got = ParcelFileDescriptor.AutoCloseInputStream(from).use(OwnBundle::read); r!!.writeInt(1); r.writeStringList(got.tests) }
+                catch (e: OwnBundle.Refused) { r!!.writeInt(0); r.writeString(e.why.take(200)) }
+                catch (e: Throwable) { r!!.writeInt(0); r.writeString(e.javaClass.simpleName) }
+                true
             }
             END -> { end(); true }
             else -> super.onTransact(code, q, r, flags)
@@ -94,17 +103,20 @@ class CageService : Service() {
         }.start().also { child = it }
     }
 
-    private fun run(name: String, memoryMb: Int, planted: String, from: ParcelFileDescriptor, to: ParcelFileDescriptor): CageRun {
+    private fun run(name: String, memoryMb: Int, planted: String, own: Boolean, from: ParcelFileDescriptor, to: ParcelFileDescriptor): CageRun {
         val probe = begin(listOf(PROBE) + CageRules.tryOut(planted)); probe.outputStream.close()
         // Its few lines fit into the pipe, so it can be waited for before it is read.
         if (!probe.waitFor(CageRules.TRYOUT_MS, TimeUnit.MILLISECONDS)) { probe.destroyForcibly(); probe.waitFor(); return CageRun(CageEnd.FAILED, why = "the try-out did not end") }
         val said = probe.inputStream.bufferedReader().readText(); val code = probe.exitValue()
         if (!CageRules.closed(code, said, planted)) return CageRun(CageEnd.OPEN, code, why = said.lines().filter { !it.endsWith(" right") }.joinToString("; "))
+        // An own bundle is read and written anew before Node.js starts; what was refused never starts it.
+        val bundle = if (own) ParcelFileDescriptor.AutoCloseInputStream(from).use(OwnBundle::read) else null
+        if (bundle != null && name !in bundle.tests) return CageRun(CageEnd.FAILED, why = "not a test of this bundle")
         val before = CageRules.childTicks(File("/proc/self/stat").readText())
         val js = assets.open("cage.cjs").bufferedReader().use { it.readText() }
         val t0 = SystemClock.elapsedRealtime()
         val node = begin(listOf(NODE, "--max-old-space-size=${CageRules.heapMb(memoryMb)}", "-e", js, "--", name))
-        thread { runCatching { ParcelFileDescriptor.AutoCloseInputStream(from).use { i -> node.outputStream.use { i.copyTo(it) } } } }
+        thread { runCatching { if (bundle != null) node.outputStream.use { it.write(bundle.tar) } else ParcelFileDescriptor.AutoCloseInputStream(from).use { i -> node.outputStream.use { i.copyTo(it) } } } }
         val out = thread { runCatching { ParcelFileDescriptor.AutoCloseOutputStream(to).use { o -> pass(node.inputStream, o) } } }
         val pid = Regex("pid=(\\d+)").find(node.toString())!!.groupValues[1]
         var peak = 0L; var end: CageEnd? = null
@@ -133,6 +145,7 @@ class CageService : Service() {
     companion object {
         internal const val RUN = 1
         internal const val END = 2
+        internal const val LIST = 3
         private const val NODE = "libaegis_node_js.so"
         private const val PROBE = "libaegis_node_wallprobe.so"
     }
@@ -149,7 +162,7 @@ internal object Cage {
      * One test file, from its start until its process is gone; the caller's thread waits. `archive`: a tar with the project. `clear` is asked ten times a
      * second and must answer at once; at its first no the run ends as STOPPED.
      */
-    fun run(c: Context, name: String, archive: File, memoryMb: Int, clear: () -> Boolean): CageRun {
+    fun run(c: Context, name: String, archive: File, memoryMb: Int, own: Boolean = false, clear: () -> Boolean): CageRun {
         val secret = runCatching { planted(c).path }.getOrNull() ?: return CageRun(CageEnd.FAILED, why = "no file to try the wall with")
         val up = CountDownLatch(1); val gone = CountDownLatch(1); var cage: IBinder? = null
         val line = object : ServiceConnection {
@@ -167,7 +180,7 @@ internal object Cage {
             val said = hands.submit<String> { ParcelFileDescriptor.AutoCloseInputStream(pipe[0]).use { String(it.readBytes(), Charsets.UTF_8) } }
             var run: CageRun? = null
             val began = SystemClock.elapsedRealtime()
-            val call = thread(name = "cage-run", isDaemon = true) { run = ask(b, name, archive, memoryMb, secret, pipe[1]) }
+            val call = thread(name = "cage-run", isDaemon = true) { run = ask(b, name, archive, memoryMb, secret, own, pipe[1]) }
             while (call.isAlive) { if (!clear()) break; call.join(100) }
             val stopped = call.isAlive
             // A run that brings no measurement of its own is charged the time it lasted, so that the owner's daily limit sees it.
@@ -180,11 +193,34 @@ internal object Cage {
             return CageRules.charged(if (stopped) CageRun(CageEnd.STOPPED) else run, lasted).copy(output = out)
         } finally { if (bound) runCatching { c.unbindService(line) }; pipe.forEach { runCatching { it.close() } }; hands.shutdown() }
     }
-    private fun ask(b: IBinder, name: String, archive: File, memoryMb: Int, planted: String, out: ParcelFileDescriptor): CageRun {
+    /** The test files of an own bundle as the cage reads it, or why it takes none of it. Null: Android gave no cage, which says nothing of the bundle. */
+    fun list(c: Context, bundle: File): Pair<List<String>?, String>? {
+        val up = CountDownLatch(1); var cage: IBinder? = null
+        val line = object : ServiceConnection {
+            override fun onServiceConnected(n: ComponentName, b: IBinder) { cage = b; up.countDown() }
+            override fun onServiceDisconnected(n: ComponentName) {}
+            override fun onNullBinding(n: ComponentName) { up.countDown() }
+        }
+        val hands = Executors.newSingleThreadExecutor { Thread(it, "cage-list").apply { isDaemon = true } }
+        var bound = false
+        try {
+            bound = c.bindIsolatedService(Intent(c, CageService::class.java), Context.BIND_AUTO_CREATE, "cage${number.incrementAndGet()}", hands, line)
+            if (!bound || !up.await(20, TimeUnit.SECONDS)) return null
+            val b = cage ?: return null
+            val q = Parcel.obtain(); val r = Parcel.obtain()
+            val said = try {
+                ParcelFileDescriptor.open(bundle, ParcelFileDescriptor.MODE_READ_ONLY).use { i -> i.writeToParcel(q, 0); b.transact(CageService.LIST, q, r, 0) }
+                if (r.readInt() == 1) ArrayList<String>().also(r::readStringList) to "" else null to (r.readString() ?: "no word")
+            } finally { q.recycle(); r.recycle() }
+            runCatching { val end = Parcel.obtain(); try { b.transact(CageService.END, end, null, IBinder.FLAG_ONEWAY) } finally { end.recycle() } }
+            return said
+        } catch (e: Exception) { return null } finally { if (bound) runCatching { c.unbindService(line) }; hands.shutdown() }
+    }
+    private fun ask(b: IBinder, name: String, archive: File, memoryMb: Int, planted: String, own: Boolean, out: ParcelFileDescriptor): CageRun {
         val q = Parcel.obtain(); val r = Parcel.obtain()
         return try {
             ParcelFileDescriptor.open(archive, ParcelFileDescriptor.MODE_READ_ONLY).use { i ->
-                q.writeString(name); q.writeInt(memoryMb); q.writeString(planted); i.writeToParcel(q, 0); out.writeToParcel(q, 0)
+                q.writeString(name); q.writeInt(memoryMb); q.writeString(planted); q.writeInt(if (own) 1 else 0); i.writeToParcel(q, 0); out.writeToParcel(q, 0)
                 b.transact(CageService.RUN, q, r, 0); out.close()
             }
             CageRun(CageEnd.valueOf(r.readString()!!), r.readInt(), r.readLong(), r.readLong(), r.readInt(), r.readString()!!)

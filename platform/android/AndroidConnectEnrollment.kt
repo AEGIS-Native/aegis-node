@@ -172,6 +172,37 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
         return hw.getJSONObject("data")
     }
 
+    /** One call of the own-run queue with this Node's key (own-runs-v1 section 6). `run.code` answers bytes and not JSON, and both answers may be larger than other words. */
+    fun ownRun(c: Context, verb: String, payload: JSONObject): OwnAnswer {
+        require(verb in setOf("run.take", "run.code", "run.alive", "run.return"))
+        val local = java.io.File(c.noBackupFilesDir, "aegis-enrollment-v1/node_id").readText(Charsets.UTF_8).trim()
+        val record = AndroidEnrollmentVault(c, local).readExisting()
+        val credential = try { JSONObject(record.toString(Charsets.UTF_8)).getString("credential") } finally { record.fill(0) }
+        require(credential.matches(Regex("aaw_nod_[0-9a-f]{12}_[0-9a-f]{48}")))
+        val id = "req_" + UUID.randomUUID()
+        val bytes = JSONObject().put("schema_version", "aegis.hearthwork.v0").put("request_id", id).put("idempotency_key", id)
+            .put("expected_revision", JSONObject.NULL).put("capability_requirements", JSONArray()).put("payload", payload).toString().toByteArray(Charsets.UTF_8)
+        require(bytes.size <= 16384)
+        val endpoint = "$origin/api/v2/hw/$verb"
+        val https = URL(endpoint).openConnection() as HttpsURLConnection
+        try {
+            https.instanceFollowRedirects = false; https.useCaches = false; https.connectTimeout = 15_000; https.readTimeout = 30_000
+            https.requestMethod = "POST"; https.doOutput = true
+            https.setRequestProperty("Content-Type", "application/json"); https.setRequestProperty("Authorization", "Bearer $credential")
+            https.setRequestProperty("Cache-Control", "no-store"); https.setRequestProperty("User-Agent", UpdateLook.nodeUserAgent()); https.setRequestProperty("Accept-Encoding", "identity")
+            https.setFixedLengthStreamingMode(bytes.size); https.outputStream.use { it.write(bytes) }
+            val status = https.responseCode
+            check(https.url.toExternalForm() == endpoint)
+            val until = SystemClock.elapsedRealtime() + 120_000L
+            val out = ByteArrayOutputStream()
+            (if (status in 200..299) https.inputStream else https.errorStream)?.use { s ->
+                val chunk = ByteArray(8192)
+                while (true) { check(SystemClock.elapsedRealtime() < until); val n = s.read(chunk); if (n < 0) break; check(out.size() + n <= OwnAnswer.MOST); out.write(chunk, 0, n) }
+            }
+            return OwnAnswer(status, https.getHeaderField("x-aegis-sha256"), out.toByteArray())
+        } finally { https.disconnect() }
+    }
+
     /** Redeem an independent STANDARD agent Connect code against the staging origin. */
     fun redeemAgentConnectCode(connectCode: String, agentId: String): ByteArray {
         require(ConnectCodeParser.isValidConnectCode(connectCode))

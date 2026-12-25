@@ -1,0 +1,105 @@
+package aegis.node.platform
+
+import android.content.Context
+import android.os.SystemClock
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * The phone's half of own runs (own-runs-v1 section 7): it asks once an hour, takes one run, fetches the bundle, runs its test files in the cage one after
+ * another and returns the record. Called by the Node's own loop alone, so private code and other work are never at work at the same time (OW-APART).
+ * The owner's Stop ends it without a further word; the bundle is deleted after every end.
+ */
+internal object OwnRunWork {
+    private var lookAt = 0L
+    private var held: OwnRun? = null
+    private var aliveAt = 0L
+    private var takenAt = 0L
+
+    private fun dir(c: Context) = File(c.noBackupFilesDir, "own")
+    private fun bundle(c: Context) = File(dir(c).apply { mkdirs() }, "bundle.gz")
+    fun drop(c: Context) { held = null; dir(c).deleteRecursively() }
+    fun pending() = held != null
+
+    private fun call(c: Context, verb: String, payload: JSONObject) = AndroidConnectEnrollment(ConnectCodeParser.HUB_ORIGIN).ownRun(c, verb, payload)
+    private fun data(a: OwnAnswer): JSONObject? = if (a.status !in 200..299) null else runCatching { JSONObject(a.body.toString(Charsets.UTF_8)).takeIf { it.getString("status") == "OK" }?.getJSONObject("data") }.getOrNull()
+    private fun version(c: Context) = c.packageManager.getPackageInfo(c.packageName, 0).versionName ?: "0"
+
+    /** Beside the Node's question to the Hub. Without the owner's yes on the Hub the answer is no run, and the Node asks again an hour later. */
+    fun ask(c: Context) {
+        if (held != null || !SettingsStore(c).startTextIsRead() || !AndroidBackground.firstCheckDone(c)) return
+        val now = SystemClock.elapsedRealtime(); if (lookAt != 0L && now < lookAt) return
+        lookAt = now + OwnPlan.LOOK_MS
+        dir(c).deleteRecursively() // what a crash or a restart left
+        val taken = data(call(c, "run.take", JSONObject().put("can", JSONArray().put(OwnPlan.KIND))))?.optJSONObject("ask") ?: return
+        if (taken.optString("kind") != OwnPlan.KIND) return
+        val id = taken.getString("ask_id"); val input = taken.getString("input_sha256")
+        val started = System.currentTimeMillis(); takenAt = SystemClock.elapsedRealtime(); aliveAt = takenAt
+        var keep = false
+        try {
+            var code: OwnAnswer? = null
+            for (attempt in 1..3) {
+                val a = runCatching { call(c, "run.code", JSONObject().put("ask_id", id)) }.getOrNull()
+                if (a != null && a.status in 200..299 && a.sha256 != null && OwnPlan.sha256(a.body) == a.sha256) { code = a; break }
+                // Refused for this run (STALE_HEAD, a yes taken back): it is not ours, and nothing is returned.
+                if (a != null && a.status in 400..499) return
+                if (attempt < 3) Thread.sleep(20_000L)
+            }
+            val got = code ?: return
+            if (got.body.size > OwnBundle.MOST_PACKED) { send(c, id, OwnRun.unrun(id, input, version(c), "NOT_STARTED", "REPOSITORY_TOO_LARGE", started, System.currentTimeMillis())); return }
+            bundle(c).writeBytes(got.body)
+            val listed = Cage.list(c, bundle(c))
+            val tests = listed?.first
+            if (tests == null) {
+                send(c, id, if (listed == null) OwnRun.unrun(id, input, version(c), "MACHINE_FAILED", "CAGE_FAILED", started, System.currentTimeMillis())
+                    else OwnRun.unrun(id, input, version(c), "NOT_STARTED", OwnPlan.reason(listed.second), started, System.currentTimeMillis()))
+                return
+            }
+            held = OwnRun(id, input, tests, started); keep = true
+            AndroidBackground.note("tests", NodeTerminalLevel.INFO, c.getString(R.string.own_run_came, tests.size))
+        } finally { if (!keep) drop(c) }
+    }
+
+    /** One record, once more if the Hub asks for it. */
+    private fun send(c: Context, askId: String, record: String) {
+        for (attempt in 1..2) {
+            val said = data(call(c, "run.return", JSONObject().put("record", JSONObject(record))))
+            if (said == null || said.optBoolean("kept") || !said.optBoolean("again")) { android.util.Log.i("AegisNode", "own run $askId: returned ${said?.optBoolean("kept")}"); return }
+        }
+    }
+
+    /** False: the Hub says the run is not this phone's any more. No answer is not a no. */
+    private fun alive(c: Context, run: OwnRun): Boolean {
+        val now = SystemClock.elapsedRealtime(); if (now - aliveAt < OwnPlan.ALIVE_MS) return true
+        aliveAt = now
+        val said = runCatching { data(call(c, "run.alive", JSONObject().put("ask_id", run.askId).put("log_tail", ""))) }.getOrNull() ?: return true
+        return said.optBoolean("go_on", true)
+    }
+
+    /**
+     * The whole run. `clear` is the Node's own word on heat, battery and limits, asked ten times a second while a file runs; `on` is false once the owner
+     * pressed Stop, and then nothing more is said to the Hub.
+     */
+    fun drive(c: Context, memoryMb: Int, on: () -> Boolean, clear: () -> Boolean) {
+        var run = held ?: return
+        var over = true // a run is dropped after every end; only a look that the owner pressed for leaves it for the next turn
+        try {
+            while (true) {
+                if (!on()) return
+                if (!alive(c, run)) return
+                val file = run.next()
+                if (file == null || SystemClock.elapsedRealtime() - takenAt > OwnPlan.TAKE_MS) break
+                if (!clear()) { if (SeeLooks.wanted) { over = false; return }; Thread.sleep(5_000L); continue } // resting: the run waits, within the take's time
+                val result = Cage.run(c, run.tests[file], bundle(c), memoryMb, true) { clear() }
+                AndroidBackground.addCpu(c, result.cpuMs * 1000)
+                if (!on()) return
+                run = run.ended(file, result); held = run
+            }
+            send(c, run.askId, run.record(version(c), System.currentTimeMillis()))
+            val right = run.lines.values.count { it.end == CageEnd.ENDED && it.code == 0 }
+            AndroidBackground.noteWork("dev", NodeTerminalLevel.INFO, c.getString(R.string.own_run_done, right, run.tests.size))
+        } catch (e: Exception) { android.util.Log.w("AegisNode", "own run: ${e.javaClass.simpleName}")
+        } finally { if (over) drop(c) }
+    }
+}

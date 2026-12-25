@@ -492,7 +492,7 @@ class TrialActivity : Activity() {
         )
         val deviceStatus = (
             (if (unreadable) listOf(statusText) else (detailLines(loaded, sample, paired) + if (snap.state == NodeUiState.WAITING) waitLines(snap.blockedReason) else emptyList()).map { getString(detailRes(it.key), *it.numbers.toTypedArray()) }) +
-                getString(R.string.details_version, appVersion, ConnectCodeParser.HUB_ORIGIN.removePrefix("https://")) + versionLine() + testsLine() +
+                getString(R.string.details_version, appVersion, ConnectCodeParser.HUB_ORIGIN.removePrefix("https://")) + versionLine() + testsLine() + "\n" + getString(R.string.own_run_where) +
                 listOfNotNull(frameMeter.last()?.let { getString(R.string.details_drawing, it.msEach, it.aSecond, it.percentOfACore) })
             ).joinToString("\n")
         val repairEnabled = !isRunning && !AndroidBackground.ledgerRepairActive &&
