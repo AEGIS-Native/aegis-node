@@ -36,3 +36,9 @@ Android's wall alone: 785 right. Both walls with JIT: 784. Both walls without JI
 How it is proven. In order: the wall's own calls on a real ARM machine; the app on a virtual phone, begun by the Node's service with the screen off; Stop, heat and an update in the middle of a file of 45 seconds, and the process gone; a phone that is not named gets nothing; a closed cage leaves the rest of the Node at work; then the Founder's phone with our own files, one hour below its own heat limit. After that the second reader and the hostile tests; and only then open missions, a week beside our own run without a wrong answer that our run did not show.
 
 Not here: private projects, a stranger's file on a stranger's phone, any effect on reviews, XP or money, an iPhone.
+
+## The owner's own agent (own-runs-v1 section 7 in aegis-hub; ATLAS MAIL-85FFE453, receipt 53931)
+PT-OWN: a Node that is on asks `run.take {can: ["node-files/1"]}` once an hour. It hears no run until its Commander said yes for this phone on the Hub; the app has no switch and only says where the yes is given.
+PT-OWN-BUNDLE: the answer of `run.code` is a gzipped tar with `files.json` and `code/`. The app compares the hash and reads nothing of it. The cage reads it (`OwnBundle`): at most 1 MB packed and 10 MB unpacked, plain files and folders alone, no link, no execute bit, no path that leaves its place, 1 to 64 test files of at most 120 signs. What passes is written anew, so that Node.js sees what was looked at.
+PT-OWN-APART: while such a run is here the Node does nothing else; each file has a process of its own; the bundle is deleted after every end, also after Stop and after what a restart left.
+PT-OWN-END: the record goes back with `machine` "own-phone". The owner's Stop says nothing more to the Hub. A run is held at most 35 minutes and its files at most 10.
