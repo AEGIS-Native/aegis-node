@@ -121,8 +121,8 @@ internal object AndroidBackground {
      * runner gate excludes a still-reaping service; no restart or claim. */
     fun repairEmptyLedgerPermissions(c: Context): String {
         val token=synchronized(lock) {
-            if (serviceActive || ledgerRepairActive || read(c)!=null) return "Pause and let the service stop first"
-            val slot=turns.acquire() ?: return "Previous native worker is still stopping"
+            if (serviceActive || ledgerRepairActive || read(c)!=null) return c.getString(R.string.repair_pause)
+            val slot=turns.acquire() ?: return c.getString(R.string.repair_wait)
             ledgerRepairActive=true;slot
         }
         return try {
@@ -148,20 +148,20 @@ internal object AndroidBackground {
                 when (vault.cpuStoreDir().list()?.toList()) {
                     emptyList<String>() -> {
                         check(vault.repairEmptyCpuDirectoryPermissions())
-                        "Empty ledger directory permissions verified; no records or allocation reset. Start only after review."
+                        c.getString(R.string.repair_empty)
                     }
                     listOf("device.lock") -> {
                         val rc=vault.archiveKnownFailedInitMarker(node)
-                        if (rc==0) "Repaired: failed-start empty ledger marker set aside. Start once to initialize."
-                        else "Repair refused: "+TurnDiagnostics.failure(rc,null)
+                        if (rc==0) c.getString(R.string.repair_done)
+                        else c.getString(R.string.repair_reason)+" "+TurnDiagnostics.failure(rc,null)
                     }
-                    else -> "Repair refused: existing or ambiguous ledger preserved"
+                    else -> c.getString(R.string.repair_existing)
                 }
             }
         } catch (_: Exception) {
-            "Repair refused; existing data preserved. Nonempty, missing or ambiguous ledger requires reconciliation."
+            c.getString(R.string.repair_ambiguous)
         } catch (_: LinkageError) {
-            "Repair unavailable; existing data preserved"
+            c.getString(R.string.repair_unavailable)
         } finally {
             synchronized(lock) { turns.release(token);ledgerRepairActive=false }
         }
@@ -379,6 +379,8 @@ internal enum class NativeTurnOutcome { SUBMITTED, IDLE, WAIT_FOR_SAFETY_CHANGE,
 /** Single explicitly started, non-exported foreground service. No auto-restart
  * or background-start exemption. Stop keeps the runner slot until native reap. */
 class NodeForegroundService : Service() {
+    override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(base.phoneWords())
+
     companion object {
         private const val CHANNEL="aegis-node-runtime"
         private const val NOTICE=0x414548
@@ -407,7 +409,7 @@ class NodeForegroundService : Service() {
         token=run
         try {
             val manager=getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(NotificationChannel(CHANNEL,"Node operation",NotificationManager.IMPORTANCE_LOW))
+            manager.createNotificationChannel(NotificationChannel(CHANNEL,getString(R.string.channel_node),NotificationManager.IMPORTANCE_LOW))
             check(manager.areNotificationsEnabled() && manager.getNotificationChannel(CHANNEL).importance!=NotificationManager.IMPORTANCE_NONE)
             val stop=PendingIntent.getService(this,NOTICE,Intent(this,NodeForegroundService::class.java)
                 .setAction(STOP).putExtra("generation",policy.generation),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)

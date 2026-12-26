@@ -31,6 +31,8 @@ import java.util.concurrent.Executors
  * Connect, Settings and Running. Each step owns its own ScrollView and views so the
  * 1-second refresh only changes text that changed and layout state stays put. */
 class TrialActivity : Activity() {
+    override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(base.phoneWords())
+
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val uiHandler = Handler(Looper.getMainLooper())
     private var tickerActive = false
@@ -657,10 +659,10 @@ class TrialActivity : Activity() {
     private fun confirmRepairLedger() {
         hideKeyboard(this, rootContainer, currentFocus)
         AlertDialog.Builder(this)
-            .setTitle("Repair known failed initialization")
-            .setMessage("Confirm only if this test installation has never initialized its ledger or executed a mission, and no ledger data was removed. Stop the service first. An empty folder may be made private, or its sole empty failed-start lock marker may be set aside, once. Any state, receipt, other file or busy lock is refused. Existing keys and files are preserved. If history is uncertain, Cancel.")
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Confirm never initialized / Repair") { _, _ ->
+            .setTitle(getString(R.string.repair_title))
+            .setMessage(getString(R.string.repair_warning))
+            .setNegativeButton(getString(R.string.repair_cancel), null)
+            .setPositiveButton(getString(R.string.repair_ok)) { _, _ ->
                 runningView.setRepairEnabled(false)
                 runningView.setActionEnabled(false)
                 ioExecutor.execute {

@@ -57,12 +57,28 @@ class HomeResourcesTest {
     private fun en() = load("values")
     private fun ko() = load("values-ko")
 
+    @Test fun allFourLanguagesCarryEveryMessageAndItsFormatArguments() {
+        val token = Regex("%(?:[0-9]+[$])?[,0-9.]*[dsf]")
+        for (file in listOf("strings.xml", "messages.xml", "details.xml", "updates.xml")) {
+            val source = load("values", file)
+            for (dir in listOf("values-ko", "values-zh", "values-hi")) {
+                val words = load(dir, file)
+                assertEquals("$dir/$file", source.keys, words.keys)
+                for ((key, text) in words) {
+                    assertTrue("$dir/$key", text.isNotBlank())
+                    fun args(value: String) = token.findAll(value).map { it.value }.sorted().toList()
+                    assertEquals("$dir/$key", args(source.getValue(key)), args(text))
+                }
+            }
+        }
+    }
+
     @Test fun dailyCountsAndFullMissionBeforeTheDetails() {
         val root = File(moduleDir(), "src/main/kotlin/aegis/node/platform")
         val screen = File(root, "StepRunningView.kt").readText()
         val totals = screen.indexOf("body.addView(dailyText,")
         val mission = screen.indexOf("body.addView(missionLink,")
-        assertTrue(totals >= 0 && totals < mission && mission < screen.indexOf("body.addView(lastJobLink)"))
+        assertTrue(totals >= 0 && totals < mission && mission < screen.indexOf("addView(lastJobLink)"))
         val link = screen.substringAfter("missionLink = TextView(c)").substringBefore("scheduleText =")
         assertTrue(link.contains("onOpenLastJob"))
         assertFalse(link.contains("ellipsize") || link.contains("maxLines") || link.contains("singleLine"))

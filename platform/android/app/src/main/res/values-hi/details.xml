@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What stands under Details, in the words of the person; only the box of the engine stays as the engine writes it. -->
+<resources>
+    <string name="details_blocked_code">%1$s (%2$s)</string>
+    <string name="details_last_check">AEGIS Hub का पिछला जवाब: %1$s</string>
+    <string name="details_never">अभी कोई नहीं</string>
+    <string name="details_runs">नोड चालू है।</string>
+    <string name="details_starting">नोड शुरू हो रहा है।</string>
+    <string name="details_stopped">नोड रुका है।</string>
+    <string name="details_today">आज: Hub से %1$d बार पूछा · एक बार के %2$d काम पूरे हुए · CPU %3$s</string>
+    <string name="details_month">इस महीने: %1$d मिशन</string>
+    <string name="details_month_working">इस महीने: %1$d मिशन (इनमें %2$s भी है)</string>
+    <string name="details_cpu_free">आपने CPU की कोई सीमा नहीं रखी।</string>
+    <string name="details_cpu_allowed">आपने रोज़ %1$d मिनट CPU की अनुमति दी है।</string>
+    <string name="details_mission">%1$s पर काम: %2$d सेकंड · CPU %3$.1f सेकंड</string>
+    <string name="details_library_missing">गणना का हिस्सा लोड नहीं हो सका। ऐप फिर इंस्टॉल करें।</string>
+    <string name="details_connected">यह फ़ोन AEGIS Hub से जुड़ा है।</string>
+    <string name="details_not_connected">यह फ़ोन AEGIS Hub से नहीं जुड़ा है।</string>
+    <string name="details_phone_unread">फ़ोन की स्थिति पढ़ी नहीं जा सकी।</string>
+    <string name="details_battery">बैटरी: %1$d प्रतिशत, चार्ज हो रहा है</string>
+    <string name="details_battery_free">बैटरी: %1$d प्रतिशत, चार्ज नहीं हो रहा है</string>
+    <string name="details_heat_ok">तापमान: सामान्य</string>
+    <string name="details_heat_watch">तापमान: और %1$d सेकंड तक निगरानी</string>
+    <string name="details_heat_stop">तापमान: काम के लिए बहुत गर्म</string>
+    <string name="details_saver">बैटरी सेवर चालू है।</string>
+    <string name="details_memory">खाली मेमोरी: %1$d MiB</string>
+    <string name="details_memory_low">खाली मेमोरी: %1$d MiB, बहुत कम</string>
+    <string name="details_version">AEGIS Node %1$s · %2$s</string>
+    <string name="details_drawing">चित्र: %1$.1f मिलीसेकंड प्रति फ़्रेम, %2$.0f प्रति सेकंड · यह ऐप: एक कोर का %3$.1f प्रतिशत</string>
+    <string name="details_wait_list">मिशन की सूची अधूरी मिली। फ़ोन फिर पूछेगा।</string>
+    <string name="details_wait_fit">वहाँ के मिशन इस फ़ोन के लिए उपयुक्त नहीं हैं।</string>
+    <string name="details_wait_limit">CPU सीमा में मिशन के लिए पर्याप्त समय नहीं बचा।</string>
+    <string name="details_wait_last">पिछले मिशन का नतीजा अभी तय नहीं हुआ।</string>
+    <string name="details_wait_report">AEGIS Hub को अभी इस फ़ोन की क्षमता पता नहीं है।</string>
+    <string name="details_wait_check">फ़ोन की जाँच अभी पूरी नहीं हुई।</string>
+</resources>

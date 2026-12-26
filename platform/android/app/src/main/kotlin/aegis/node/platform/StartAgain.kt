@@ -35,7 +35,8 @@ internal object StartAgain {
         StartCause.BY_ALARM -> R.string.start_again_one_tap_ended
         else -> R.string.start_again_one_tap_restarted
     }
-    private fun oneTap(c: Context, cause: StartCause) {
+    private fun oneTap(base: Context, cause: StartCause) {
+        val c = base.phoneWords()
         runCatching {
             val m = c.getSystemService(NotificationManager::class.java)
             m.createNotificationChannel(NotificationChannel(CHANNEL, c.getString(R.string.start_again_title), NotificationManager.IMPORTANCE_DEFAULT))

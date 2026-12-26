@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="updater_perm_title">ऐप अपडेट रखें</string>
+    <string name="updater_perm_body">इस ऐप को AEGIS Hub से नए संस्करण इंस्टॉल करने दें। Android एक बार सेटिंग खोलेगा जहाँ आप अनुमति दे सकते हैं। इसे कभी भी बंद कर सकते हैं।</string>
+    <string name="updater_perm_allow">सेटिंग में अनुमति दें</string>
+    <string name="updater_perm_later">अभी नहीं</string>
+    <string name="updater_perm_still_off">सेटिंग में अनुमति देने तक अपने आप अपडेट बंद है।</string>
+    <string name="updater_switch_title">अपने आप अपडेट करें</string>
+    <string name="updater_switch_note">खाली समय में AEGIS Hub से नए संस्करण डाउनलोड करता है। बंद होने पर कुछ डाउनलोड नहीं होता।</string>
+    <string name="updater_ready_title">नया संस्करण %1$s तैयार है</string>
+    <string name="updater_ready_install">अभी इंस्टॉल करें</string>
+    <string name="updater_look">नया संस्करण खोजें</string>
+    <string name="see_switch_title">रोज़ एक बार AEGIS Hub देखें</string>
+    <string name="see_switch_note">एक पेज खोलकर समय मापता है। कुछ नहीं भेजता। समय और तस्वीर इसी फ़ोन में रहते हैं।</string>
+    <string name="sleep_line_title">Android की बैटरी सेटिंग</string>
+    <string name="sleep_line_note">गहरी नींद में फ़ोन देर से जवाब देता है। यहाँ बदलाव किए बिना भी ऐप काम करता है।</string>
+    <string name="update_line">नए संस्करण: %1$s पिछली जाँच: %2$s</string>
+    <string name="update_never">अभी जाँच नहीं हुई।</string>
+    <string name="update_newest">नया संस्करण उपलब्ध नहीं है।</string>
+    <string name="update_ready">संस्करण %1$s तैयार है।</string>
+    <string name="update_soon">संस्करण %1$s जल्द आएगा।</string>
+    <string name="update_loading">संस्करण %1$s डाउनलोड हो रहा है।</string>
+    <string name="update_wifi">संस्करण %1$s वाई-फ़ाई के लिए अधिकतम तीन दिन इंतज़ार करेगा।</string>
+    <string name="update_only_wifi">संस्करण %1$s को वाई-फ़ाई का इंतज़ार है। मोबाइल डेटा पर अपने आप डाउनलोड नहीं होगा।</string>
+    <string name="update_mobile">संस्करण %1$s अभी मोबाइल डेटा पर डाउनलोड करें (%2$s MB)</string>
+    <string name="update_mobile_on">डाउनलोड जारी है। प्रगति विवरण में देखें।</string>
+    <string name="update_battery">संस्करण %1$s को बैटरी चार्ज होने का इंतज़ार है।</string>
+    <string name="update_room">संस्करण %1$s को और खाली जगह चाहिए।</string>
+    <string name="update_again">लोड नहीं हुआ। ऐप फिर कोशिश करेगा।</string>
+    <string name="update_off">सेटिंग में बंद है।</string>
+    <string name="update_refused">फ़ाइल सही नहीं थी और इस्तेमाल नहीं की गई।</string>
+    <string name="licences_title">ओपन सोर्स लाइसेंस</string>
+    <string name="sentence_tests">सार्वजनिक परीक्षण · %1$d/%2$d</string>
+    <string name="tests_line">सार्वजनिक परीक्षण (%1$s): %2$d जाँचे, कुल %3$d, %4$d मिले।</string>
+    <string name="tests_done_all">%1$d सार्वजनिक परीक्षण जाँचे · सभी मिले</string>
+    <string name="tests_done_some">%1$d सार्वजनिक परीक्षण जाँचे · यहाँ %2$d अलग हैं</string>
+    <string name="tests_closed">अलग सुरक्षित जगह उपलब्ध नहीं है। इस फ़ोन पर उसकी अपनी जाँच सफल नहीं हुई।</string>
+    <string name="own_run_came">आपके एजेंट ने इस फ़ोन को %1$d परीक्षण फ़ाइलें भेजीं</string>
+    <string name="own_run_done">आपके एजेंट के परीक्षण चले: %1$d सही पूरे हुए, कुल %2$d</string>
+    <string name="own_run_note">नोड चालू होने पर आपके एजेंट के भेजे परीक्षण इस फ़ोन पर आपकी फ़ाइलों और इंटरनेट से अलग चल सकते हैं। रोकें दबाने या फ़ोन हटाने से वे बंद हो जाते हैं।</string>
+</resources>

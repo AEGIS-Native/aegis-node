@@ -55,6 +55,7 @@ internal class StepRunningView(
     private val sentenceText: TextView
     private val dailyText: TextView
     private val scheduleText: TextView
+    private val nextCheck: TextView
     private val stageView: AegisShieldStageView
     private val lastJobLink: TextView
     private val missionLink: TextView
@@ -105,27 +106,26 @@ internal class StepRunningView(
         scrollView = page
         body = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(c.dpInt(20), c.dpInt(8), c.dpInt(20), c.dpInt(24))
+            setPadding(c.dpInt(12), 0, c.dpInt(12), c.dpInt(12))
         }
 
         stageView = AegisShieldStageView(c)
         headlineText = TextView(c).apply {
-            words(25f, Palette.HEADLINE, 700)
+            breakStrategy = LineBreaker.BREAK_STRATEGY_BALANCED
+            words(21f, Palette.HEADLINE, 700)
             letterSpacing = -0.02f
             gravity = Gravity.CENTER
         }
         sentenceText = TextView(c).apply {
-            words(15f, Palette.SUB)
-            setLineSpacing(0f, 1.2f)
+            words(14f, Palette.SUB)
             gravity = Gravity.CENTER
-            maxWidth = c.dpInt(280)
+            maxWidth = c.dpInt(420)
             breakStrategy = LineBreaker.BREAK_STRATEGY_BALANCED
             setPadding(0, c.dpInt(6), 0, 0)
         }
         headlineGroup = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            minimumHeight = c.dpInt(94) // two lines of words do not move the button
             isFocusable = true
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -151,7 +151,7 @@ internal class StepRunningView(
         }
         readAll = TextView(c).apply {
             text = c.getString(R.string.card_read_all)
-            words(14f, Palette.LINK)
+            words(13f, Palette.LINK)
             paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
             minimumHeight = c.dpInt(44)
             gravity = Gravity.CENTER
@@ -164,23 +164,25 @@ internal class StepRunningView(
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             addView(card, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-            addView(readAll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         }
 
         fun fact(name: Int): Pair<LinearLayout, TextView> {
             val value = TextView(c).apply {
-                words(20f, Palette.TEXT, 600)
+                words(16f, Palette.TEXT, 600)
+                maxLines = 1
+                setAutoSizeTextTypeUniformWithConfiguration(11, 16, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
                 fontFeatureSettings = "tnum"
                 gravity = Gravity.CENTER
             }
             val cell = LinearLayout(c).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(c.dpInt(4), c.dpInt(12), c.dpInt(4), c.dpInt(12))
+                setPadding(c.dpInt(2), c.dpInt(4), c.dpInt(2), c.dpInt(4))
                 addView(value)
                 addView(TextView(c).apply {
                     text = c.getString(name)
-                    words(12.5f, Palette.NOTE)
+                    words(12f, Palette.NOTE)
+                    breakStrategy = LineBreaker.BREAK_STRATEGY_BALANCED
                     gravity = Gravity.CENTER
                 })
             }
@@ -195,12 +197,11 @@ internal class StepRunningView(
         batteryFact = battery
         listOf(missionsCell, cpuCell, batteryCell).forEachIndexed { i, cell ->
             if (i > 0) facts.addView(hairline(c), LinearLayout.LayoutParams(c.dpInt(1).coerceAtLeast(1), LinearLayout.LayoutParams.MATCH_PARENT))
-            facts.addView(cell, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+            facts.addView(cell, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, if (i == 1) 1.45f else 1f))
         }
 
         happened = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
-            minimumHeight = c.dpInt(112) // three lines: what stands below does not move while they arrive
         }
         lastJobLink = TextView(c).apply {
             text = c.getString(R.string.link_last_job)
@@ -214,7 +215,8 @@ internal class StepRunningView(
             setOnClickListener { currentLastJobUrl?.let(onOpenLastJob) }
         }
         dailyText = TextView(c).apply {
-            words(13.5f, Palette.NOTE)
+            words(13f, Palette.NOTE)
+            breakStrategy = LineBreaker.BREAK_STRATEGY_BALANCED
             gravity = Gravity.CENTER
             visibility = View.GONE
         }
@@ -223,11 +225,16 @@ internal class StepRunningView(
             paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
             minimumHeight = c.dpInt(48)
             gravity = Gravity.CENTER
-            // Keep the full mission name readable on narrow screens.
+            breakStrategy = LineBreaker.BREAK_STRATEGY_BALANCED
             isClickable = true
             isFocusable = true
             visibility = View.GONE
             setOnClickListener { missionUrl?.let(onOpenLastJob) }
+        }
+        nextCheck = TextView(c).apply {
+            words(13f, Palette.NOTE)
+            gravity = Gravity.CENTER
+            breakStrategy = LineBreaker.BREAK_STRATEGY_BALANCED
         }
         scheduleText = TextView(c).apply {
             words(13.5f, Palette.NOTE)
@@ -280,7 +287,7 @@ internal class StepRunningView(
         hud = values
 
         actionButton = Button(c).apply {
-            setPadding(c.dpInt(12), c.dpInt(12), c.dpInt(12), c.dpInt(12))
+            setPadding(c.dpInt(12), c.dpInt(8), c.dpInt(12), c.dpInt(8))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -313,8 +320,7 @@ internal class StepRunningView(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = c.dpInt(8)
-                bottomMargin = c.dpInt(14)
+                topMargin = c.dpInt(5)
             }
         }
         val settingsBtn = Button(c).apply {
@@ -326,6 +332,8 @@ internal class StepRunningView(
                 marginEnd = c.dpInt(8)
             }
             styleSecondaryButton(this, c)
+            words(13f, Palette.TEXT, 600)
+            setPadding(c.dpInt(3), 0, c.dpInt(3), 0)
             setOnClickListener { onOpenSettings() }
         }
         val connectionBtn = Button(c).apply {
@@ -335,6 +343,8 @@ internal class StepRunningView(
             setPadding(c.dpInt(8), c.dpInt(8), c.dpInt(8), c.dpInt(8))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             styleSecondaryButton(this, c)
+            words(13f, Palette.TEXT, 600)
+            setPadding(c.dpInt(3), 0, c.dpInt(3), 0)
             setOnClickListener { onOpenConnection() }
         }
         secondaryRow.addView(settingsBtn)
@@ -425,6 +435,16 @@ internal class StepRunningView(
             it.textSize = 11.5f
             it.setLineSpacing(0f, 1.35f)
         }
+        // Keep the fold control beside Settings and Connection, with the original toggle and accessibility state.
+        detailsFold.card.removeView(detailsFold.header)
+        detailsFold.card.removeView(detailsFold.content)
+        detailsFold.header.apply {
+            background = roundedDrawable(Palette.CARD, 4, Palette.CARD_LINE, context = c)
+            setPadding(c.dpInt(6), 0, c.dpInt(6), 0)
+            (getChildAt(0) as TextView).words(13f, Palette.TEXT, 600)
+        }
+        secondaryRow.addView(detailsFold.header, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = c.dpInt(8) })
+        detailsFold.content.addView(scheduleText)
         detailsFold.content.addView(stateBadge)
         hudRows.forEach { detailsFold.content.addView(it) }
         detailsFold.content.addView(prompt("aegis-node $ log"))
@@ -444,33 +464,47 @@ internal class StepRunningView(
             .apply { topMargin = c.dpInt(top) }
         body.addView(stageView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             .apply { gravity = Gravity.CENTER_HORIZONTAL })
-        body.addView(headlineGroup, wide(16))
+        body.addView(headlineGroup, wide(4))
         body.addView(dailyText, wide(0))
         body.addView(missionLink, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.CENTER_HORIZONTAL })
-        // Under the shield stands as little as can be (Founder 3646: the shield never shrinks, and the lines are seen without scrolling).
-        val above = hairline(c).apply { layoutParams = wide(16).apply { height = c.dpInt(1).coerceAtLeast(1) } }
-        val below = hairline(c)
+        body.addView(nextCheck, wide(0))
+        body.addView(hairline(c), wide(4).apply { height = c.dpInt(1) })
+        body.addView(facts, wide(0))
+        body.addView(hairline(c))
+        body.addView(consent, wide(0))
+        val links = LinearLayout(c).apply {
+            gravity = Gravity.CENTER
+            addView(readAll)
+            lastJobLink.gravity = Gravity.CENTER
+            lastJobLink.breakStrategy = LineBreaker.BREAK_STRATEGY_BALANCED
+            addView(lastJobLink)
+        }
+        consent.addView(links, wide(0))
+        // On short screens the activity log stays available in Details.
+        var foldLog = false
         arrange = { showsCard ->
-            val counts = listOf(above to above.layoutParams, facts to wide(0), below to below.layoutParams)
-            // A small screen with the card: less air over the button, so that it stands clear of the fade at the bottom.
-            val press = listOf(newWordsButton to wide(16), actionButton to wide(if (showsCard && c.resources.configuration.screenHeightDp < 840) 4 else 16))
-            val order = if (showsCard) listOf(consent to wide(8)) + press + counts + listOf(feedback to wide(0), happened to wide(8))
-                // A small screen has no room for both above the button: there the three counts stand under it, and the shield keeps the size of version 8.
-                else if (c.resources.configuration.screenHeightDp < 840) listOf(happened to wide(8)) + press + counts + listOf(consent to wide(0), feedback to wide(0))
-                else counts + listOf(happened to wide(8)) + press + listOf(consent to wide(0), feedback to wide(0))
-            order.forEach { body.removeView(it.first) }
-            var at = body.indexOfChild(missionLink) + 1
-            order.forEach { body.addView(it.first, at++, it.second) }
+            (happened.parent as? LinearLayout)?.removeView(happened)
+            if (foldLog || showsCard) detailsFold.content.addView(happened, 0, wide(4))
+            else body.addView(happened, body.indexOfChild(consent), wide(4))
         }
         arrange(false)
-        body.addView(lastJobLink)
-        body.addView(scheduleText)
+        body.addView(newWordsButton, wide(4))
+        body.addView(actionButton, wide(4))
+        body.addView(feedback, wide(0))
         body.addView(secondaryRow)
-        body.addView(detailsFold.card)
+        body.addView(detailsFold.content, wide(0))
         scrollView.addView(body)
         page.stage = stageView
-        page.button = actionButton
-        page.onRoom = { room -> fitFade(room) }
+        page.button = secondaryRow
+        page.floorDp = 48
+        page.onRoom = { room ->
+            fitFade(room)
+            // Exhaust spacing and the duplicate log before giving up space for the shield.
+            if (!foldLog && !cardStands && stageView.measuredHeight < minOf(c.dpInt(330), body.measuredWidth - body.paddingLeft - body.paddingRight)) {
+                foldLog = true
+                page.post { arrange(cardStands); page.fitAnew() }
+            }
+        }
         // The page runs on under the system's bar and fades out there; no line of words is cut.
         fade = View(c).apply {
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(color(Palette.NIGHT) and 0xFFFFFF, color(Palette.NIGHT)))
@@ -496,7 +530,6 @@ internal class StepRunningView(
             page.fitAnew()
         }
         readAll.setVisibilityIfChanged(linkNow)
-        headlineGroup.minimumHeight = if (cardNow == View.VISIBLE) 0 else activity.dpInt(94)
     }
 
     /** The Start text as it is, in a sheet from below. */
@@ -513,7 +546,7 @@ internal class StepRunningView(
             addView(TextView(c).apply {
                 text = startText
                 words(15f, Palette.TEXT)
-                setLineSpacing(0f, 1.25f)
+                setLineSpacing(0f, 1f)
             })
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         page.addView(Button(c).apply {
@@ -542,7 +575,7 @@ internal class StepRunningView(
 
     fun setBottomBar(px: Int) {
         page.barPx = px
-        body.setPadding(body.paddingLeft, body.paddingTop, body.paddingRight, activity.dpInt(40) + px)
+        body.setPadding(body.paddingLeft, body.paddingTop, body.paddingRight, activity.dpInt(12) + px)
         fade.layoutParams = fade.layoutParams.apply { height = activity.dpInt(40) + px }
     }
 
@@ -553,7 +586,10 @@ internal class StepRunningView(
         sentenceText.setVisibilityIfChanged(if (sentence.isEmpty()) View.GONE else View.VISIBLE)
         dailyText.setTextIfChanged(daily)
         dailyText.setVisibilityIfChanged(if (daily.isBlank()) View.GONE else View.VISIBLE)
-        scheduleText.setTextIfChanged(schedule)
+        scheduleText.setTextIfChanged(schedule.substringBefore('\n'))
+        val next = schedule.substringAfter('\n', "")
+        nextCheck.setTextIfChanged(next)
+        nextCheck.setVisibilityIfChanged(if (next.isBlank()) View.GONE else View.VISIBLE)
         val description = listOf(headline, spoken).filter { it.isNotEmpty() }.joinToString(". ")
         if (lastHeaderDescription != description) {
             headlineGroup.contentDescription = description
@@ -579,13 +615,10 @@ internal class StepRunningView(
     private var asksNewWords = false
     private var hasMission = false
 
-    /** Under new words Start is the button that has to stand whole. A small screen has no room for it and the mission's line: the line waits. */
+    /** The last control row remains the fit target even with both Start and Stop. */
     private fun standNewWords() {
-        val small = activity.resources.configuration.screenHeightDp < 840
         newWordsButton.setVisibilityIfChanged(if (asksNewWords) View.VISIBLE else View.GONE)
-        missionLink.setVisibilityIfChanged(if (!hasMission || (asksNewWords && small)) View.GONE else View.VISIBLE)
-        val first = if (asksNewWords) newWordsButton else actionButton
-        if (page.button !== first) { page.button = first; page.fitAnew() }
+        missionLink.setVisibilityIfChanged(if (!hasMission || asksNewWords) View.GONE else View.VISIBLE)
     }
 
     fun renderStage(mode: StageMode) = stageView.setMode(mode)
@@ -613,7 +646,7 @@ internal class StepRunningView(
             setPadding(0, activity.dpInt(8), 0, activity.dpInt(8))
         })
         happened.background = roundedDrawable(Palette.TERMINAL, 4, Palette.HAIRLINE, context = activity)
-        happened.setPadding(activity.dpInt(10), activity.dpInt(8), activity.dpInt(10), activity.dpInt(8))
+        happened.setPadding(activity.dpInt(8), activity.dpInt(3), activity.dpInt(8), activity.dpInt(3))
         lines.forEachIndexed { i, line ->
             val kind = TerminalView.kindOfKey(line.key)
             fun column(words: String, ink: Int) = TextView(activity).apply {
@@ -625,9 +658,9 @@ internal class StepRunningView(
             }
             happened.addView(LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
-                setPadding(0, activity.dpInt(4), 0, activity.dpInt(4))
+                setPadding(0, activity.dpInt(1), 0, activity.dpInt(1))
                 addView(column(clock.format(Date(line.timestampMs)), color(Palette.TERMINAL_DIM)))
-                addView(column(kind.label, color(kind.color)).apply { minWidth = paint.measureText("[THERM]").toInt() + 1 }, // one column for every kind
+                addView(column(labelOf(kind), color(kind.color)).apply { minWidth = TermKind.values().maxOf { paint.measureText(labelOf(it)).toInt() } + 1 }, // one column for every kind
                     LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = activity.dpInt(8) })
                 addView(column(activity.getString(Happened.res(line.key)), color(if (i == 0) Palette.TEXT else Palette.SUB)),
                     LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = activity.dpInt(8) })
@@ -637,18 +670,26 @@ internal class StepRunningView(
     }
 
     fun renderAction(action: HomeAction, actionText: String, enabled: Boolean) {
-        // design s5: the shield's floor. It is larger while the Node is on, and on a tall screen.
-        page.floorDp = (activity.resources.configuration.screenHeightDp * 42 / 100).coerceIn(220, 330)
         actionButton.setTextIfChanged(actionText)
         if (lastAction != action) {
             lastAction = action
             styleMainButton(actionButton, activity, quiet = action == HomeAction.STOP)
+            actionButton.minimumHeight = activity.dpInt(48)
         }
         if (lastActionEnabled != enabled) {
             actionButton.setPressable(enabled)
             lastActionEnabled = enabled
         }
     }
+
+    private fun labelOf(kind: TermKind) = "[" + activity.getString(when (kind) {
+        TermKind.WORK -> R.string.log_work
+        TermKind.MATCH -> R.string.log_match
+        TermKind.HUB -> R.string.log_hub
+        TermKind.THERM -> R.string.log_heat
+        TermKind.DEV -> R.string.log_dev
+        TermKind.NODE -> R.string.log_node
+    }) + "]"
 
     fun renderTerminal() {
         val events = TerminalView.lines(AndroidBackground.terminal.recent(20), AndroidBackground.workLog.recent(100))
@@ -669,8 +710,8 @@ internal class StepRunningView(
             val kind = TerminalView.kindOf(event)
             val from = builder.length
             appendColor(builder, format.format(Date(event.timestampMs)) + " ", color(Palette.TERMINAL_DIM))
-            appendColor(builder, kind.label.padEnd(8, ' '), color(kind.color))
-            val prefix = terminalText.paint.measureText("00:00:00 [THERM] ").toInt()
+            appendColor(builder, labelOf(kind) + " ", color(kind.color))
+            val prefix = terminalText.paint.measureText("00:00:00 " + labelOf(kind) + " ").toInt()
             appendColor(builder, terminalWords(event), if (event.level == NodeTerminalLevel.WARN) event.level.colorHex else color(Palette.TERMINAL_TEXT))
             builder.setSpan(android.text.style.LeadingMarginSpan.Standard(0, prefix), from, builder.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
@@ -683,6 +724,7 @@ internal class StepRunningView(
     private fun terminalWords(event: NodeTerminalEvent): String {
         if (event.tag in setOf("work", "match", "hub", "compare", "dev")) return event.message
         val number = Regex("\\d+").find(event.message)?.value?.toIntOrNull()
+        if (event.tag == "slept" && number != null) return activity.getString(R.string.line_slept, number)
         if (event.tag == "resting" && number != null)
             return activity.getString(if (TerminalView.kindOf(event) == TermKind.THERM) R.string.line_temp else R.string.line_next, number)
         return Happened.keyOf(event)?.let { activity.getString(Happened.res(it)) } ?: event.message

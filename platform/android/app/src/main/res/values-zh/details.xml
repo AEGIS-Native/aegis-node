@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What stands under Details, in the words of the person; only the box of the engine stays as the engine writes it. -->
+<resources>
+    <string name="details_blocked_code">%1$s（%2$s）</string>
+    <string name="details_last_check">AEGIS Hub 上次响应：%1$s</string>
+    <string name="details_never">暂无</string>
+    <string name="details_runs">节点正在运行。</string>
+    <string name="details_starting">节点正在启动。</string>
+    <string name="details_stopped">节点已停止。</string>
+    <string name="details_today">今日：询问 Hub %1$d 次 · 完成一次性任务 %2$d 项 · CPU %3$s</string>
+    <string name="details_month">本月：%1$d 项任务</string>
+    <string name="details_month_working">本月：%1$d 项任务（包括 %2$s）</string>
+    <string name="details_cpu_free">你未限制 CPU 用量。</string>
+    <string name="details_cpu_allowed">你允许每天使用 CPU %1$d 分钟。</string>
+    <string name="details_mission">正在执行 %1$s：%2$d 秒 · CPU %3$.1f 秒</string>
+    <string name="details_library_missing">无法加载计算组件，请重新安装应用。</string>
+    <string name="details_connected">手机已连接 AEGIS Hub。</string>
+    <string name="details_not_connected">手机未连接 AEGIS Hub。</string>
+    <string name="details_phone_unread">无法读取手机状态。</string>
+    <string name="details_battery">电量：%1$d％，正在充电</string>
+    <string name="details_battery_free">电量：%1$d％，未充电</string>
+    <string name="details_heat_ok">温度：正常</string>
+    <string name="details_heat_watch">温度：继续监测 %1$d 秒</string>
+    <string name="details_heat_stop">温度：过高，无法工作</string>
+    <string name="details_saver">省电模式已开启。</string>
+    <string name="details_memory">可用内存：%1$d MiB</string>
+    <string name="details_memory_low">可用内存：%1$d MiB，不足</string>
+    <string name="details_version">AEGIS Node %1$s · %2$s</string>
+    <string name="details_drawing">画面：每帧 %1$.1f 毫秒，每秒 %2$.0f 帧 · 本应用占用单核的 %3$.1f％</string>
+    <string name="details_wait_list">任务列表不完整，将再次请求。</string>
+    <string name="details_wait_fit">这些任务不适合此手机。</string>
+    <string name="details_wait_limit">CPU 限额所剩时间不足以完成任务。</string>
+    <string name="details_wait_last">上次任务的结果尚未确定。</string>
+    <string name="details_wait_report">AEGIS Hub 尚不了解此手机的计算能力。</string>
+    <string name="details_wait_check">手机检查尚未完成。</string>
+</resources>

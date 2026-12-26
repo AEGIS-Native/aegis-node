@@ -231,3 +231,19 @@ internal fun hairline(context: Context): View = View(context).apply {
     setBackgroundColor(color(Palette.HAIRLINE))
     layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, context.dpInt(1).coerceAtLeast(1))
 }
+
+/** Use the first requested language, even if Android would select a secondary language.
+ * Keep en-IN in English and serve the Simplified set for all Chinese locales. */
+internal fun Context.phoneWords(): Context {
+    val first = if (android.os.Build.VERSION.SDK_INT >= 33) {
+        val manager = getSystemService(android.app.LocaleManager::class.java)
+        manager?.applicationLocales?.get(0) ?: manager?.systemLocales?.get(0)
+    } else android.content.res.Resources.getSystem().configuration.locales[0]
+    val locale = when (first?.language) {
+        "ko" -> java.util.Locale.KOREAN
+        "zh" -> java.util.Locale.SIMPLIFIED_CHINESE
+        "hi" -> java.util.Locale.forLanguageTag("hi")
+        else -> java.util.Locale.ENGLISH
+    }
+    return createConfigurationContext(android.content.res.Configuration().apply { setLocale(locale) })
+}

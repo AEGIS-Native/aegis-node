@@ -1,5 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
+        <activity android:name=".LayoutWalk" android:exported="true" android:process=":layoutwalk"/>
         <!-- Our own walks alone; the app that people get has no such screen. -->
         <activity android:name=".CageWalk" android:exported="true">
             <!-- A test service starts it on real phones; it then walks the two files of this app's own assets. -->

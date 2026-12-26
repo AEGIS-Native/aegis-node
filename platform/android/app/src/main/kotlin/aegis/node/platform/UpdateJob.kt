@@ -39,6 +39,8 @@ import javax.net.ssl.HttpsURLConnection
  * whose Node does not start is still repaired by the next one.
  */
 class UpdateJob : JobService() {
+    override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(base.phoneWords())
+
     /** One flag for each job that runs: Android may keep this service, and a job that it ended must not end the one after it. */
     private val stops = ConcurrentHashMap<Int, AtomicBoolean>()
     override fun onStartJob(p: JobParameters): Boolean {

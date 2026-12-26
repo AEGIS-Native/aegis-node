@@ -126,8 +126,16 @@ internal object TestsWork {
         failed = if (run.end == CageEnd.FAILED) failed + 1 else 0
         TestsPlan.troubleMs(failed).let { if (it > 0) troubleUntil = SystemClock.elapsedRealtime() + it }
         val level = if (run.end == CageEnd.ENDED && run.code == 0) NodeTerminalLevel.DONE else NodeTerminalLevel.WARN
-        val how = when { run.end == CageEnd.ENDED && run.code == 0 -> "ended right"; run.end == CageEnd.ENDED -> "ended with ${run.code}"; run.end == CageEnd.OPEN -> "not run: a wall of the box is open on this phone, so none of these runs here"; else -> "not run: ${run.end.name.lowercase()}" }
-        AndroidBackground.note("tests", level, "$name $how, ${run.ms} ms")
+        val how = when (run.end) {
+            CageEnd.ENDED -> c.getString(R.string.file_exit, run.code)
+            CageEnd.TIME -> c.getString(R.string.file_timeout)
+            CageEnd.MEMORY -> c.getString(R.string.file_memory)
+            CageEnd.WALL -> c.getString(R.string.file_wall)
+            CageEnd.STOPPED -> c.getString(R.string.happened_stopped)
+            CageEnd.OPEN -> c.getString(R.string.tests_closed)
+            CageEnd.FAILED -> c.getString(R.string.file_failed)
+        }
+        AndroidBackground.note("tests", level, c.getString(R.string.file_elapsed, name, how, run.ms))
         if (run.why.isNotEmpty()) android.util.Log.i("AegisNode", "cage: ${run.end} ${run.why}")
     }
 
@@ -138,7 +146,7 @@ internal object TestsWork {
         val now = SystemClock.elapsedRealtime(); if (lookAt != 0L && now < lookAt) return
         lookAt = now + TestsPlan.LOOK_MS
         val got = TestsHub.current(c) ?: run { lookAt = now + 600_000L; return } // nobody could say
-        if (got.first == 404 || got.first == 401) { if (TestsStore.list(c) != null) { TestsStore.drop(c); AndroidBackground.note("tests", NodeTerminalLevel.INFO, "the Hub gives no test files to this phone now; the old ones are deleted") }; return }
+        if (got.first == 404 || got.first == 401) { if (TestsStore.list(c) != null) { TestsStore.drop(c); AndroidBackground.note("tests", NodeTerminalLevel.INFO, c.getString(R.string.file_empty)) }; return }
         val previous = TestsStore.list(c)
         val wall = System.currentTimeMillis()
         val new = if (previous == null) got.second else previous.checkedRefresh(got.second, wall)
@@ -170,7 +178,7 @@ internal object TestsWork {
         if (!TestsHub.load(c, net, new) { ended() }) { TestsStore.part(c).delete(); lookAt = now + 600_000L; return }
         if (!TestsStore.take(c, new)) return
         toldAt = 0L
-        AndroidBackground.note("tests", NodeTerminalLevel.INFO, "${new.files.size} test files of ${new.project} are here")
+        AndroidBackground.note("tests", NodeTerminalLevel.INFO, c.getString(R.string.file_arrived, new.files.size, new.project))
     }
     /** The Wi-Fi that costs nothing by the byte, or null. What is loaded comes over this one alone: when it goes, the load is cut. */
     private fun wifi(c: Context): Network? { val m = c.getSystemService(ConnectivityManager::class.java); val on = m.activeNetwork ?: return null; val n = runCatching { m.getNetworkCapabilities(on) }.getOrNull() ?: return null

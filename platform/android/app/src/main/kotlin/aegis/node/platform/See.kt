@@ -179,6 +179,8 @@ internal object SeeFiles {
  * in memory: a page that is not shown waits with its drawing, and its times would be false (seen in step 0).
  */
 class SeeService : Service() {
+    override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(base.phoneWords())
+
     private val main = Handler(Looper.getMainLooper())
     private val eyes = HandlerThread("see-picture")
     private val power by lazy { getSystemService(PowerManager::class.java) }

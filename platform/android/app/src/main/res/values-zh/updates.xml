@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="updater_perm_title">保持应用为最新版本</string>
+    <string name="updater_perm_body">允许本应用安装来自 AEGIS Hub 的新版本。Android 会打开一次设置供你授权，你随时可以关闭。</string>
+    <string name="updater_perm_allow">在设置中允许</string>
+    <string name="updater_perm_later">暂不</string>
+    <string name="updater_perm_still_off">在设置中允许后才会自动更新。</string>
+    <string name="updater_switch_title">自动更新</string>
+    <string name="updater_switch_note">空闲时从 AEGIS Hub 下载新版本。关闭后不会下载。</string>
+    <string name="updater_ready_title">新版本 %1$s 已就绪</string>
+    <string name="updater_ready_install">立即安装</string>
+    <string name="updater_look">检查新版本</string>
+    <string name="see_switch_title">每天检查一次 AEGIS Hub</string>
+    <string name="see_switch_note">打开一个页面并计时。不会发送数据，计时和截图仅保存在本机。</string>
+    <string name="sleep_line_title">Android 电池设置</string>
+    <string name="sleep_line_note">手机深度休眠时应用响应会延迟。无需修改设置也能工作。</string>
+    <string name="update_line">新版本：%1$s 上次检查：%2$s</string>
+    <string name="update_never">尚未检查。</string>
+    <string name="update_newest">暂无更新。</string>
+    <string name="update_ready">版本 %1$s 已就绪。</string>
+    <string name="update_soon">版本 %1$s 即将推出。</string>
+    <string name="update_loading">正在下载版本 %1$s。</string>
+    <string name="update_wifi">版本 %1$s 等待 Wi-Fi，最长三天。</string>
+    <string name="update_only_wifi">版本 %1$s 正在等待 Wi-Fi，不会自动使用移动数据下载。</string>
+    <string name="update_mobile">立即使用移动数据下载版本 %1$s（%2$s MB）</string>
+    <string name="update_mobile_on">正在下载，请在详情中查看进度。</string>
+    <string name="update_battery">版本 %1$s 等待电池充电。</string>
+    <string name="update_room">版本 %1$s 需要更多可用空间。</string>
+    <string name="update_again">无法加载，将自动重试。</string>
+    <string name="update_off">已在设置中关闭。</string>
+    <string name="update_refused">文件不正确，未使用。</string>
+    <string name="licences_title">开源许可</string>
+    <string name="sentence_tests">检查公开测试 · %1$d/%2$d</string>
+    <string name="tests_line">公开测试（%1$s）：已检查 %2$d 项，共 %3$d 项，%4$d 项一致。</string>
+    <string name="tests_done_all">已检查 %1$d 项公开测试 · 全部一致</string>
+    <string name="tests_done_some">已检查 %1$d 项公开测试 · 本机有 %2$d 项不同</string>
+    <string name="tests_closed">隔离环境不可用：未通过本机自检。</string>
+    <string name="own_run_came">你的智能体向此手机发送了 %1$d 个测试文件</string>
+    <string name="own_run_done">你的智能体的测试已运行：%1$d 项正常结束，共 %2$d 项</string>
+    <string name="own_run_note">节点开启时，你的智能体发送的测试可在本机运行，与文件和网络隔离。停止节点或移除手机即可终止。</string>
+</resources>
