@@ -50,7 +50,7 @@ internal object TestsStore {
     /** The same bundle, said again: its mission and the numbers that are this phone's may have changed; the files stay. */
     @Synchronized fun refresh(c: Context, said: TestsList) {
         val l = list(c) ?: return
-        val next = l.refreshFrom(said) ?: return drop(c)
+        val next = l.refreshFrom(said) ?: return
         if (next == l) return
         write(c, "list", next.text())
         list = next
@@ -128,15 +128,20 @@ internal object TestsWork {
         lookAt = now + TestsPlan.LOOK_MS
         val got = TestsHub.current(c) ?: run { lookAt = now + 600_000L; return } // nobody could say
         if (got.first == 404 || got.first == 401) { lookAt = now + TestsPlan.LOOK_NAMELESS_MS; if (TestsStore.list(c) != null) { TestsStore.drop(c); AndroidBackground.note("tests", NodeTerminalLevel.INFO, "the Hub gives no test files to this phone now; the old ones are deleted") }; return }
-        val new = got.second
-        if (new == null && TestsStore.list(c)?.check == null) return
+        val previous = TestsStore.list(c)
+        val wall = System.currentTimeMillis()
+        val new = if (previous == null) got.second else previous.checkedRefresh(got.second, wall)
+        if (new == null && previous?.check == null) return
         if (new == null || new.check?.remains(System.currentTimeMillis()) == false) {
             if (TestsStore.list(c) != null) TestsStore.drop(c)
             return
         }
         // No file of this bundle is for this phone: nothing is fetched and nothing runs.
-        if (new.mine?.isEmpty() == true) { if (TestsStore.list(c) != null) TestsStore.drop(c); return }
-        val previous = TestsStore.list(c)
+        if (new.mine?.isEmpty() == true) {
+            if (previous?.check != null && previous.check.id == new.check?.id) TestsStore.refresh(c, new)
+            else if (previous != null) TestsStore.drop(c)
+            return
+        }
         if (previous?.progressKey != new.progressKey && new.check != null) {
             tellNotBefore = 0L
             toldAt = 0L
@@ -156,14 +161,16 @@ internal object TestsWork {
         return on.takeIf { n.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && n.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) } }
 
     fun tell(c: Context, all: Boolean = false) {
-        val list = TestsStore.list(c) ?: return; val now = SystemClock.elapsedRealtime(); if (now < tellNotBefore) return
+        val list = TestsStore.list(c) ?: return
+        if (list.numbers.isEmpty()) return
+        val now = SystemClock.elapsedRealtime(); if (now < tellNotBefore) return
         if (toldAt == 0L) toldAt = now
         while (true) {
             // A line of a file that is no longer this phone's (the Hub says other numbers now) is never sent: the Hub would refuse the whole message.
             TestsStore.state(c).waiting.filter { it.file !in list.numbers }.map(TestsLine::file).takeIf { it.isNotEmpty() }?.let { gone -> TestsStore.change(c) { it.told(gone) } }
             val s = TestsStore.state(c)
             if (s.sha256 != list.progressKey || list.check?.remains(System.currentTimeMillis()) == false) return
-            val waiting = s.waiting; val left = s.next(list.numbers) == null || s.closedApp == s.app
+            val waiting = s.waiting; val left = list.shouldFlush(s, System.currentTimeMillis())
             if (!(all && waiting.isNotEmpty()) && !TestsPlan.tellNow(waiting.size, left, now - toldAt)) return
             val some = waiting.take(TestsPlan.MOST_TOLD)
             val note = JSONObject().put("v", 1).put("app", s.app).put("sha256", list.sha256).put("battery", UpdateLook.power(c).first.coerceIn(0, 100))
@@ -191,7 +198,7 @@ internal object TestsHub {
             try {
                 val status = h.responseCode
                 if (status == 404 || status == 401) status to null else if (status != 200) null else {
-                    val text = h.inputStream.use { i -> val b = java.io.ByteArrayOutputStream(); val part = ByteArray(8192); while (true) { val n = i.read(part); if (n < 0) break; b.write(part, 0, n); if (b.size() > 524_288) return null }; b.toString("UTF-8") }
+                    val text = h.inputStream.use { i -> val b = java.io.ByteArrayOutputStream(); val part = ByteArray(8192); while (true) { val n = i.read(part); if (n < 0) break; b.write(part, 0, n); if (b.size() > 524_288) return 200 to null }; b.toString("UTF-8") }
                     val o = JSONObject(text); val files = o.getJSONArray("files")
                     val check = if (o.has("check")) {
                         val raw = o.optJSONObject("check") ?: return 200 to null
@@ -200,10 +207,10 @@ internal object TestsHub {
                     val mine = o.optJSONArray("mine")?.let { a ->
                         (0 until a.length()).map { if (check == null) a.getInt(it) else (a.opt(it) as? Int ?: return 200 to null) }
                     }
-                    if (o.getInt("v") != 1) null else 200 to TestsList.of(o.getString("project"), o.getString("commit"), o.getString("sha256"), o.getLong("bytes"), (0 until files.length()).map(files::getString), o.optJSONObject("mission")?.let { CompareMission.of(it.optString("number"), it.optString("title"), it.optString("path")) }, mine, check)
+                    if (o.opt("v") != 1) 200 to null else 200 to TestsList.of(o.getString("project"), o.getString("commit"), o.getString("sha256"), o.getLong("bytes"), (0 until files.length()).map(files::getString), o.optJSONObject("mission")?.let { CompareMission.of(it.optString("number"), it.optString("title"), it.optString("path")) }, mine, check)
                 }
             } finally { h.disconnect() }
-        } catch (_: java.io.IOException) { null } catch (_: org.json.JSONException) { null }
+        } catch (_: java.io.IOException) { null } catch (_: org.json.JSONException) { 200 to null }
     }
     /** Loaded whole, its hash looked at, and only then opened; both in the app's own folder. */
     fun load(c: Context, on: Network, list: TestsList, ended: () -> Boolean): Boolean {

@@ -121,6 +121,24 @@ class TestsStateTest {
         assertEquals(12L, closed.forBundle(again.progressKey, 12).closedApp)
     }
 
+    @Test fun malformedOrOlderAssignmentsSuspendAcrossRestartAndLastVotesFlush() {
+        val current = list()!!.copy(check = check.copy(round = 2), mine = listOf(0, 1))
+        val now = check.deadline * 1000 - 60_000
+        for (bad in listOf(null, current.copy(check = check), current.copy(sha256 = "f".repeat(64)),
+                current.copy(check = check.copy(round = 3, deadline = check.deadline + 1)))) {
+            val stopped = current.checkedRefresh(bad, now)!!
+            val restored = TestsList.parse(stopped.text())!!
+            assertTrue(restored.numbers.isEmpty())
+            assertEquals(current.progressKey, restored.progressKey)
+            assertEquals(restored, restored.checkedRefresh(bad, now))
+            assertEquals(current, restored.checkedRefresh(current, now))
+        }
+        val half = state.forBundle(current.progressKey, 12).ended(0, ran(CageEnd.ENDED))
+        assertFalse(current.shouldFlush(half, now - 60_000))
+        assertTrue(current.shouldFlush(half, now))
+        assertFalse(check.remains(check.deadline * 1000))
+    }
+
     @Test fun onlyAssignedFilesWithTimeToFinishCanStart() {
         val l = list()!!.copy(check = check, mine = listOf(1))
         fun plan(at: Long, given: TestsList = l, s: TestsState = state.forBundle(l.progressKey, 12)) =

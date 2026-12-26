@@ -27,6 +27,15 @@ internal data class TestsList(val project: String, val commit: String, val sha25
         }
         return said
     }
+    /** A bad refresh suspends work without forgetting the round we already accepted. */
+    fun checkedRefresh(said: TestsList?, nowMs: Long): TestsList? {
+        val prior = check ?: return said
+        if (!prior.remains(nowMs)) return said?.takeUnless { it.check?.id == prior.id }
+        if (said == null || (said.check?.id == prior.id && refreshFrom(said) == null)) return copy(mine = emptyList())
+        return said
+    }
+    fun shouldFlush(s: TestsState, nowMs: Long) = s.next(numbers) == null || s.closedApp == s.app ||
+        check?.remains(nowMs, TestsPlan.WHOLE_MS) == false
     /** The numbers of the files that this phone is to run: the Hub says them, none said is all. */
     val numbers: List<Int> get() = mine ?: files.indices.toList()
     /** A mission is one more line behind the numbers, "@" and tabs; no name of a file can begin with "@". */
