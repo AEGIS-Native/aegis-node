@@ -63,3 +63,11 @@ NC-FIND: A difference that comes twice reaches the Hub once, with its seed, also
 NC-END: Every target has its number written before it starts, and leaves when it is reached.
 NC-HEAT: Below 40.0 degrees of the battery full speed, half from 40.0, a quarter from 43.0, none from 45.0; the system's own word counts when it is stricter.
 NC-WORD: What the Node counted itself is shown as counted, never as proven, and earns nothing.
+
+## 11. Automatic pickup (Founder 3969–3975, supersedes the order in section 1)
+
+NC-JOBS: Between foreground turns give the owner's run first place. Refresh authenticated node.work.note jobs and the test bundle every 30 minutes while eligible, including after 401/404. A new supported mission id or test bundle goes first. Rotate finite jobs at child boundaries. Empty jobs means rest. Ignore unsupported programs and kinds. COMPARE fills gaps only until a runnable codes job arrives, then retires across restarts. Preserve limits, first check, start words, recall and Stop.
+
+NC-CODES: Use only the bundled slot/1 constant-weight program by digest and the existing monitored child. Accept 1–20 bounded cells per codes job. Count completed units by UTC day and cell, up to 6,000,000 each. Persist the best improvement per cell pending a Hub answer (at most 20). A repeated code is harmless. No more than eight code notes per UTC day. Hub checks the words, an agent submits a find to the mission, independent review precedes acceptance and World credit to the Commander. External sending requires separate approval. No automatic external submission.
+
+NC-SCREEN: Name the mission taken, the current job and who uses the result. Show separate daily counts in English and Korean. On staging start with COMPARE, open a new codes mission without touching the phone, observe the name and the first completed unit within one hour and check the Hub receipt. Then close the mission, restart and verify no return to COMPARE.
