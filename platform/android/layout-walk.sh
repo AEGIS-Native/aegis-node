@@ -5,7 +5,7 @@ export HOME=/root PATH=$PATH:/w/sdk/platform-tools
 pkg=aegis.node.platform.trial
 test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
 test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 34
-# The host supplies the exact reviewed head. The trial embeds its first eight hex digits.
+# The package name includes a short label. Match the full build revision in each result.
 revision=${1:?expected source commit}
 [[ $revision =~ ^[0-9a-f]{40}$ ]]
 adb shell dumpsys package "$pkg" | tr -d '\r' | grep -E "version(Code|Name)=" > installed.txt
@@ -22,7 +22,7 @@ walk() {
     adb exec-out screencap -p > "$stem.png"
     adb logcat -d -v raw --pid="$(adb shell pidof "$pkg:layoutwalk" | tr -d '\r')" NodeFit:I '*:S' > "$stem.log"
     cat "$stem.log"
-    if ! grep -Fq "$3 $1 $lang $scale $size buttons=" "$stem.log" || ! test -s "$stem.png"; then
+    if ! grep -Eq "^$3 $1 $lang $scale $size buttons=[0-9]+ revision=$revision safe=" "$stem.log" || ! test -s "$stem.png"; then
         echo "BAD $stem"
         failed=1
     fi

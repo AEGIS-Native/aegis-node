@@ -112,7 +112,7 @@ class LayoutWalk : Activity() {
             if (screen.scrollView.scrollY != 0 || screen.scrollView.canScrollVertically(1)) errors.add("page")
             val cfg = resources.configuration
             val status = if (errors.isEmpty()) "PASS" else "FAIL"
-            Log.i("NodeFit", "$status $state ${cfg.locales[0]?.language} ${cfg.fontScale} ${column.width}x${column.height} buttons=$controls safe=$safe $errors")
+            Log.i("NodeFit", "$status $state ${cfg.locales[0]?.language} ${cfg.fontScale} ${column.width}x${column.height} buttons=$controls revision=${BuildConfig.LAYOUT_SOURCE} safe=$safe $errors")
         }, 800)
     }
 }
