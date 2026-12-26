@@ -355,7 +355,7 @@ internal class StepConnectView(
                     } finally { record.fill(0) }
                     if (known == true) throw DevicePairingException("ALREADY_PAIRED")
                     if (known == null) throw DevicePairingException("HUB_CHECK_FAILED")
-                    enrollmentStage(EnrollmentStage.SLOT_ACCESS) { vault.retireDisconnected(); TestsStore.drop(activity.applicationContext) }
+                    enrollmentStage(EnrollmentStage.SLOT_ACCESS) { PhoneJobs.disconnected(activity.applicationContext); vault.retireDisconnected(); TestsStore.drop(activity.applicationContext) }
                     vault = openVault()
                 }
                 val pub = enrollmentStage(EnrollmentStage.EXISTING_KEY) { vault.ensureDevicePublicKey() }

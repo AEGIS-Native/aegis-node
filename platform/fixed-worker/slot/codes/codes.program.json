@@ -1,0 +1,19 @@
+{
+  "schema": "aegis.node.program/v1",
+  "name": "codes",
+  "version": "1.0.0",
+  "program_sha256": "1eb359055f9e2f5504ab8b3e51039a14d722ca997212eaca529234296276c61e",
+  "source_url": "unpublished: AEGIS Labs ADVANCE codes.rs",
+  "source_commit": "source-sha256:eb640c14641af9db2482b6ef4f20daceca323232745d98a14e7d120b73719fe9",
+  "licence": "Copyright 2026 AEGIS Labs. All rights reserved.",
+  "abi": "slot/1",
+  "seeded": true,
+  "memory_bytes": 2097152,
+  "output_bytes": 1024,
+  "engine": "wasmi",
+  "engine_version": "2.0.6",
+  "fuel_per_unit_max": 100000000,
+  "cpu_us_per_unit_max": 1000000,
+  "wall_ms_per_unit_max": 1000,
+  "native": {}
+}

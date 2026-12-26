@@ -399,10 +399,16 @@ class TrialActivity : Activity() {
                 testRuns = isRunning && TestsWork.running
             )
         )
-        val headline = getString(homeStringRes(copy.headlineKey))
+        val job = PhoneJobs.current?.takeIf { paired && isRunning && !copy.asksStart && snap.state != NodeUiState.RUNNING }
+        val fresh = job != null && SystemClock.elapsedRealtime() < PhoneJobs.newUntil
+        val headline = when {
+            fresh -> getString(R.string.job_taken)
+            job?.kind == "codes" -> getString(R.string.job_codes)
+            else -> getString(homeStringRes(copy.headlineKey))
+        }
         val left = secondsOf(sample?.thermalWaitMs ?: 0)
         val settling = copy.sentenceKey == "sentence_settling"
-        val sentence = if (settling) getString(R.string.sentence_settling, left) else if (copy.sentenceKey == "sentence_ready") "" else copy.sentenceKey?.let {
+        val sentence = if (job?.kind == "codes") getString(R.string.job_use) else if (settling) getString(R.string.sentence_settling, left) else if (copy.sentenceKey == "sentence_ready") "" else copy.sentenceKey?.let {
             // The day of the counts is one of UTC; a person reads the hour of their own clock.
             if (it in HomeScreen.withHour) getString(homeStringRes(it), android.text.format.DateFormat.getTimeFormat(this).format(Date(CompareState.nextDayMs(System.currentTimeMillis()))))
             else getString(homeStringRes(it), *copy.sentenceNumbers.toTypedArray())
@@ -413,16 +419,24 @@ class TrialActivity : Activity() {
             // The counts grow every second: the reader hears the sentence without them.
             else if (copy.sentenceKey == "sentence_compare") getString(R.string.spoken_compare) else sentence
         val schedule = getString(homeStringRes(copy.whenKey), copy.whenBatteryPercent)
-        runningView.renderHeader(headline, sentence, schedule, spoken)
+        val totals = PhoneJobs.totals(this)
+        val counts = if (paired) getString(R.string.job_counts, CompareStore.read(this).casesOn(CompareState.dayOf(System.currentTimeMillis())), totals.first, totals.second) else ""
+        val action = when(job?.kind) {
+            "compare" -> getString(R.string.job_compare_use)
+            "tests" -> getString(R.string.job_tests_use)
+            else -> ""
+        }
+        runningView.renderHeader(headline, sentence, listOf(counts,action,schedule).filter { it.isNotBlank() }.joinToString("\n"), spoken)
         runningView.renderNewWords(copy.asksStart)
         runningView.renderCard(paired, copy.card, copy.whenBatteryPercent, limits.chargingOnly)
-        runningView.renderMission(copy.mission?.let { getString(R.string.link_mission, it.number, it.title) }, copy.missionUrl)
+        val mission = job?.mission
+        runningView.renderMission(mission?.let { getString(R.string.link_mission, it.number, it.title) }, mission?.let { ConnectCodeParser.HUB_ORIGIN.trimEnd('/') + it.path })
         if (!HomeScreen.startMessageHolds(snap.state)) {
             runningView.dropMessage(getString(R.string.msg_started), getString(R.string.msg_new_settings))
         }
         topBar.show(HomeScreen.lampOf(paired, snap.state, snap.blockedReason, isRunning, Happened.lastLookFailed(AndroidBackground.terminal.recent(20))))
         val atWork = HomeScreen.atWork(paired, snap.state, snap.blockedReason, isRunning, work)
-        runningView.renderStage(if (isRunning && TestsWork.running) StageMode.WORK else if (atWork) HomeScreen.stageOfWork(SystemClock.elapsedRealtime() - work.lastUnitAt) else HomeScreen.stageOf(paired, snap.state, snap.blockedReason))
+        runningView.renderStage(if (job?.kind == "codes" || isRunning && TestsWork.running) StageMode.WORK else if (atWork) HomeScreen.stageOfWork(SystemClock.elapsedRealtime() - work.lastUnitAt) else HomeScreen.stageOf(paired, snap.state, snap.blockedReason))
         val (cpuKey, cpuNumbers) = HomeScreen.cpuWords(snap.cpuUsedUsToday)
         runningView.renderFacts(
             copy.monthCount,

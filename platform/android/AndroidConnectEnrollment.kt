@@ -156,6 +156,7 @@ internal class AndroidConnectEnrollment(private val origin: String) : AndroidEnr
     }
 
     /** One line of a day or one find (the Hub's node-work-note-v1), with the Node's own key: {kept, done, stop}. */
+    fun noteCodes(c: Context, note: JSONObject): JSONObject = ofNode(c, "node.work.note", note)
     fun noteWork(c: Context, note: JSONObject): JSONObject = ofNode(c, "node.work.note", note).also { check(it.getBoolean("kept")) }
     /** How our own test files ended on this phone (phone-tests-v1, PT-SAID). Only a Node that is named in the Hub is heard. */
     fun tellTests(c: Context, note: JSONObject): JSONObject = ofNode(c, "node.tests.tell", note)

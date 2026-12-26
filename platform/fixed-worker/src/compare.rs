@@ -2,6 +2,8 @@
 //! cryptography compute the same fresh cases in the program slot; their `fresh_hash` must be the same. The programs and units lie
 //! in the package by hash; the child gets a family and a share of time, and says one line for each finished unit.
 use crate::*;
+#[path = "codes.rs"]
+mod codes;
 use aegis_node_program_slot::{hex, sha256, Fail, Program, Unit};
 use std::cell::RefCell;
 use std::io::{Read, Write};
@@ -249,9 +251,14 @@ fn asked(word: &str) -> Option<(Vec<usize>, Option<Prove>)> {
         _ => None,
     }
 }
+// An empty target vector is reserved for a validated codes request.
+fn request(s: &str) -> Option<(Vec<usize>, Option<Prove>)> {
+    if codes::cell(s).is_some() { Some((vec![], None)) } else { asked(s) }
+}
 /// The child: limits first, then units until its time is nearly over.
 pub fn child(parent: u32, guard: u32, memory: u64, wall_ms: u64, targets: &str) -> i32 {
-    let Some((targets, prove)) = asked(targets) else { return 20 };
+    let cell = codes::cell(targets);
+    let Some((targets, prove)) = request(targets) else { return 20 };
     let rc = child_limits(parent, guard, memory, wall_ms);
     if rc != 0 {
         return rc;
@@ -260,6 +267,7 @@ pub fn child(parent: u32, guard: u32, memory: u64, wall_ms: u64, targets: &str) 
         return 22;
     }
     let mut pace = Pace { parent, until: Instant::now() + Duration::from_millis(wall_ms), share: 0, longest: Duration::ZERO };
+    if let Some(bytes) = cell { return codes::work(pace, bytes).unwrap_or(24); }
     let (Some(programs), Some(start)) = (open(targets[0] / 3), drawn()) else { return 24 };
     // Where the round of the sizes begins is drawn too: a child that is ended early does not always leave out the last.
     let mut next = usize::from(start[0]);
@@ -304,6 +312,7 @@ pub fn child(parent: u32, guard: u32, memory: u64, wall_ms: u64, targets: &str) 
 /// What a child says of one unit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
+    Code(Vec<u32>),
     Unit(u8),
     /// A unit of a block, with its number and the answer of the three.
     Proven { target: u8, number: u64, hash: String },
@@ -314,6 +323,7 @@ pub enum Event {
 impl Event {
     pub fn line(&self) -> String {
         match self {
+            Event::Code(words) => format!("c{}\n", serde_json::to_string(words).unwrap()),
             Event::Unit(t) => format!("u{t}\n"),
             Event::Proven { target, number, hash } => format!("p{target} {number} {hash}\n"),
             Event::Odd(t) => format!("o{t}\n"),
@@ -324,6 +334,10 @@ impl Event {
     pub fn parse(line: &str, asked: &[usize]) -> Option<Event> {
         let target = |s: &str| s.parse::<u8>().ok().filter(|t| s.len() == 1 && asked.contains(&usize::from(*t)));
         match line.as_bytes().first()? {
+            b'c' if asked.is_empty() => {
+                let v: Vec<u32> = serde_json::from_str(&line[1..]).ok()?;
+                (1..=64).contains(&v.len()).then_some(Event::Code(v))
+            }
             b'u' => Some(Event::Unit(target(&line[1..])?)),
             b'o' => Some(Event::Odd(target(&line[1..])?)),
             b'p' => {
@@ -344,7 +358,8 @@ impl Event {
         }
     }
 }
-/// The longest line is that of a find.
+/// Up to 64 unsigned decimal masks with delimiters.
+const CODE_LINE: usize = 3 + 64 * 11;
 const LONGEST_LINE: usize = 2 + 4 * 65 + 1;
 struct Lines<'a, R> {
     pipe: Option<R>,
@@ -365,7 +380,7 @@ impl<R: Read> Lines<'_, R> {
             for &byte in &b[..n] {
                 if byte != b'\n' {
                     self.part.push(byte);
-                    self.wrong |= self.part.len() > LONGEST_LINE;
+                    self.wrong |= self.part.len() > if self.asked.is_empty() { CODE_LINE } else { LONGEST_LINE };
                 } else {
                     match std::str::from_utf8(&self.part).ok().and_then(|l| Event::parse(l, self.asked)) {
                         Some(event) => self.wrong = !each(event),
@@ -393,7 +408,7 @@ pub enum Ended {
 }
 /// The parent: the watcher of every other child, and the lines as they come. `each` says whether it kept the line; if not, the child ends.
 pub fn run(dir: &Path, targets: &str, wall_ms: u64, mut safe: impl FnMut() -> bool, duty: impl FnMut() -> u8, mut each: impl FnMut(Event) -> bool, failure: &mut ProbeDiagnostic) -> Ended {
-    let Some((asked, _)) = self::asked(targets) else { return Ended::Stopped };
+    let Some((asked, _)) = self::request(targets) else { return Ended::Stopped };
     failure.phase = 4;
     let lines = RefCell::new(Lines { pipe: None, part: Vec::new(), asked: &asked, wrong: false });
     let each = RefCell::new(&mut each as &mut dyn FnMut(Event) -> bool);
@@ -434,7 +449,7 @@ pub fn run(dir: &Path, targets: &str, wall_ms: u64, mut safe: impl FnMut() -> bo
 #[cfg(any(target_os = "android", test))]
 fn facts() -> String {
     let targets: Vec<_> = TARGETS.iter().map(|t| serde_json::json!({"name": t.name, "cases": t.cases, "end": t.end})).collect();
-    serde_json::json!({"set": SET_SHA256, "targets": targets}).to_string()
+    serde_json::json!({"set": SET_SHA256, "targets": targets, "codes": hex(&sha256(codes::WASM))}).to_string()
 }
 /// One child for the app. `request`: {"native_dir","targets","wall_ms"}, or {"facts":true}, answered with 27. The app answers 17 (may it go on), 19 (share of time), keeps each
 /// line it is given with 25, and hears with 26 the processor time in microseconds, also of a child that was stopped. The answer: `Ended`, or -1.
@@ -452,7 +467,7 @@ pub unsafe extern "C" fn aegis_node_android_compare_v1(context: *mut std::ffi::c
         if v["facts"] == true {
             return host.op(27, facts().as_bytes(), 0).ok().map(|_| 0);
         }
-        let (dir, targets, wall) = (v["native_dir"].as_str()?, v["targets"].as_str().filter(|t| asked(t).is_some())?, v["wall_ms"].as_u64().filter(|w| (1..=60_000).contains(w))?);
+        let (dir, targets, wall) = (v["native_dir"].as_str()?, v["targets"].as_str().filter(|t| self::request(t).is_some())?, v["wall_ms"].as_u64().filter(|w| (1..=60_000).contains(w))?);
         let mut how = ProbeDiagnostic::new();
         let ended = run(
             Path::new(dir),

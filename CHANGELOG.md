@@ -1,5 +1,9 @@
 # aegis-node change history
 
+## Automatic phone jobs (candidate, Founder 3969–3975)
+
+Android refreshes the job list, runs new finite work first, retires COMPARE when codes arrive and reports checked code candidates through the existing Node identity. See [the phone loop](docs/design/node-compare-v1.md#11-automatic-pickup-founder-39693975-supersedes-the-order-in-section-1). The untouched-device walk is pending.
+
 ## Foundry reports on the common pool (runner 0.4.0, candidate)
 
 The runner accepts `foundry-test/1` for a Solidity diff and counts the completed tests from Forge JSON. It uses the image’s pinned Forge and solc inside the existing offline cage. If the base enables FFI, the runner mounts a read-only configuration for the test and checks that only FFI changed. A diff that adds or changes project settings is refused. The starter, machine image and Hub must support this kind before use. See RP-FOUNDRY in docs/design/node-pool-s1-v1.md.

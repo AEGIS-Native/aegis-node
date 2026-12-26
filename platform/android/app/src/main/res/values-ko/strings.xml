@@ -140,4 +140,12 @@
     <string name="line_odd">한 묶음이 두 가지 답을 냈어요</string>
     <string name="line_differs">두 번 계산해도 다른 답</string>
     <string name="line_trouble">검사가 일찍 끝남 · %1$d분 뒤 다시</string>
+    <string name="job_taken">새 임무를 받았습니다</string>
+    <string name="job_codes">더 좋은 부호 탐색 중</string>
+    <string name="job_use">허브가 더 좋은 부호를 검증해 임무 제출에 씁니다.</string>
+    <string name="job_counts">오늘(UTC) · 비교 %1$d · 탐색 %2$d · 파일 %3$d</string>
+    <string name="job_compare_use">결과가 다르면 검토를 위해 보고합니다.</string>
+    <string name="job_tests_use">예상과 다른 결과를 개발자가 확인합니다.</string>
+    <string name="code_kept">허브가 더 좋은 부호를 저장했습니다.</string>
+    <string name="code_known">허브에 같거나 더 좋은 부호가 있습니다.</string>
 </resources>

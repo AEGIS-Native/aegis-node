@@ -63,3 +63,7 @@ the attempt. EOF or uncertain completion leaves the run spent. Reconcile
 the existing record before starting a new run. A new gcpbuild invocation
 is a new run, even for identical source. The local candidate records the
 trusted executor's evidence, without asserting Hub acceptance or credit.
+
+## Android background work
+
+See [the job order and pickup test](docs/design/node-compare-v1.md) for automatic mission discovery, the bundled codes program, daily counts and the boundary between the phone and Hub review.

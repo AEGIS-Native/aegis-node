@@ -30,9 +30,13 @@ internal class CompareChild(private val clear: () -> Boolean, private val share:
     companion object {
         init { System.loadLibrary("aegis_node_platform_jni") }
         /** The set in this app, from the native library itself: named in one place. */
-        val set: CompareSet by lazy {
+        private val info: JSONObject by lazy {
             val child = CompareChild({ false }, { 0 }, { false }); check(child.run("""{"facts":true}""".toByteArray()) == 0)
-            val o = JSONObject(checkNotNull(child.facts)); val t = o.getJSONArray("targets")
+            JSONObject(checkNotNull(child.facts))
+        }
+        val codes: String get() = info.getString("codes")
+        val set: CompareSet by lazy {
+            val o = info; val t = o.getJSONArray("targets")
             CompareSet(o.getString("set"), (0 until t.length()).map { i -> t.getJSONObject(i).let { CompareTarget(it.getString("name"), it.getInt("cases"), it.getLong("end")) } })
         }
     }
@@ -145,6 +149,7 @@ internal object CompareWork {
                 if (e is java.io.IOException) return else continue
             }
             AndroidBackground.noteWork("hub", NodeTerminalLevel.DONE, c.getString(if (find != null) R.string.line_find else R.string.line_report))
+            if (day != null) PhoneJobs.receive(c, answer)
             val worked = if (day != null && s.lines.getValue(day).values.any { it.cases > 0 }) day.day else ""
             s = CompareStore.change(c, true) { old -> heard(if (find != null) old.taken(find) else old.sent(day!!).proofHeard(proofIn(answer)), answer, (find?.set ?: day!!.set), worked) }
         }
@@ -188,6 +193,7 @@ internal object CompareWork {
         val answer = try { send(c, dayNote(app, day, lines), s.blocksFor(day)) } catch (e: Exception) {
             android.util.Log.i("AegisNode", "today's line: ${e.javaClass.simpleName}"); todayNotBefore = now + if (e is java.io.IOException) 600_000L else 3_600_000L; return
         }
+        PhoneJobs.receive(c, answer)
         told = day to cases; toldAt = now; opened = false
         CompareStore.change(c, true) { heard(it.proofHeard(proofIn(answer)), answer, day.set, day.day) }
     }

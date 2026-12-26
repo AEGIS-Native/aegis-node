@@ -140,4 +140,12 @@
     <string name="line_odd">One unit gave two answers</string>
     <string name="line_differs">A difference, computed twice</string>
     <string name="line_trouble">A run ended early · next in %1$d min</string>
+    <string name="job_taken">New mission taken</string>
+    <string name="job_codes">Searching for better codes</string>
+    <string name="job_use">The Hub checks better codes for submission to the mission.</string>
+    <string name="job_counts">Today (UTC) · Checks %1$d · Searches %2$d · Files %3$d</string>
+    <string name="job_compare_use">We report differences for review.</string>
+    <string name="job_tests_use">Developers check unexpected results.</string>
+    <string name="code_kept">The Hub kept a better code.</string>
+    <string name="code_known">The Hub already has an equal or better code.</string>
 </resources>

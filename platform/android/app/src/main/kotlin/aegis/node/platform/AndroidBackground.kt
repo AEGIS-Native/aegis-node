@@ -439,6 +439,7 @@ class NodeForegroundService : Service() {
         var askAt=0L
         var askedAt=0L
         var mayCompare=false
+        PhoneJobs.started()
         fun active()=!run.get() && AndroidBackground.current(this)==policy
         // PS-WHEN: a look by itself keeps the limits of the Node; one at a press is the person's own and has those of the look.
         fun looksEnd(byItself: Boolean): SeeEnd? = when {
@@ -460,17 +461,19 @@ class NodeForegroundService : Service() {
             val late=if(long) SystemClock.elapsedRealtime()-end else 0L // a phone that waits for its limits is not late
             NodeWake.sleptWords(0,late)?.let { AndroidBackground.note("slept",NodeTerminalLevel.WAIT,it) }
         }
-        /** Between two questions: one child of COMPARE after another, or a rest with its reason. It holds no lock of a turn: a new version may come at any moment, and one unit is lost. */
+        // NC-JOBS. Only one monitored child at a time.
         fun between(leftMs: Long) {
-            // A run that the person's own agent sent comes first, and nothing else is at work while it is here (OW-APART). Then a project's test file, then COMPARE.
-            val own=mayCompare && OwnRunWork.pending()
-            val test=if(mayCompare) TestsWork.next(this,leftMs,AndroidResources.read(this)?.thermalDuty ?: 0,policy.minimumFreeMemory) as? TestsNext.File else null
-            val next=if(mayCompare && !own) CompareWork.next(this,leftMs) else null
-            if(!own && test==null && (next !is CompareNext.Work || next.wallMs<CompareState.SHORTEST_MS)) {
-                if(next==null)CompareWork.pause()
-                waitWhileActive(leftMs);return
+            val own = mayCompare && OwnRunWork.pending()
+            val eligible = mayCompare && !own && SettingsStore(this).startTextIsRead() && AndroidBackground.firstCheckDone(this)
+            val test = if (eligible) TestsWork.next(this,leftMs,AndroidResources.read(this)?.thermalDuty ?: 0,policy.minimumFreeMemory) as? TestsNext.File else null
+            val wall = minOf(leftMs, CompareState.LONGEST_MS, AndroidBackground.cpuLeftMs(this) ?: Long.MAX_VALUE)
+            val job = if (eligible) PhoneJobs.choose(this, test != null, wall) else null
+            val next = if (job?.kind == "compare") CompareWork.next(this,leftMs) as? CompareNext.Work else null
+            if (next == null) CompareWork.pause()
+            if (!own && (job == null || job.kind == "compare" && (next == null || next.wallMs < CompareState.SHORTEST_MS))) {
+                waitWhileActive(leftMs)
+                return
             }
-            // Should Android end the app in the middle of it, this alarm brings it back.
             NodeWake.ringAt(this,askAt+60_000L)
             var readAt=0L;var heldAt=0L;var calledAt=0L;var share=0
             fun clear(): Boolean {
@@ -486,9 +489,16 @@ class NodeForegroundService : Service() {
                 return share>0
             }
             if(own) { CompareWork.pause();OwnRunWork.drive(this,512,{ active() },{ UpdateStore.stopsThis(this) },::clear);return }
-            if(test!=null) { CompareWork.pause();TestsWork.file(this,test,::clear);return }
-            CompareWork.child(this,next as CompareNext.Work,::clear) { share }
-            if(active()) runCatching { CompareWork.tellToday(this) }.onFailure { android.util.Log.w("AegisNode","today's line: ${it.javaClass.simpleName}") }
+            if (job == null || !clear()) { CompareWork.pause(); waitWhileActive(minOf(1000L,leftMs)); return }
+            PhoneJobs.begin(job)
+            try {
+                when (job.kind) {
+                    "tests" -> TestsWork.file(this,checkNotNull(test),::clear)
+                    "codes" -> PhoneJobs.search(this,job,wall,::clear) { share }
+                    "compare" -> CompareWork.child(this,checkNotNull(next),::clear) { share }
+                }
+            } finally { PhoneJobs.end(); CompareWork.pause() }
+            if(active() && job.kind == "compare") runCatching { CompareWork.tellToday(this) }.onFailure { android.util.Log.w("AegisNode","today's line: ${it.javaClass.simpleName}") }
         }
         // After a deep sleep the net needs a moment; a look that begins before it only fails, and the next is a long way off.
         fun waitForNet() {
@@ -557,10 +567,11 @@ class NodeForegroundService : Service() {
                     AndroidBackground.noteAnswer(this)
                     if(active()) runCatching { CompareWork.tell(this) }.onFailure { android.util.Log.w("AegisNode","work note: ${it.javaClass.simpleName}") }
                     if(active()) runCatching { OwnRunWork.ask(this) { active() } }.onFailure { android.util.Log.w("AegisNode","own run: ${it.javaClass.simpleName}") }
+                    if(active()) runCatching { PhoneJobs.ask(this,::active) }.onFailure { android.util.Log.w("AegisNode","jobs: ${it.javaClass.simpleName}") }
                     if(active()) runCatching { TestsWork.tell(this);TestsWork.ask(this) { !active() } }.onFailure { android.util.Log.w("AegisNode","tests: ${it.javaClass.simpleName}") }
                 }
                 // The Hub knows this Node no more: a project's files do not stay on the phone (PT-HUB-ONLY).
-                if(AndroidNativeTurn.refusedByHub) runCatching { TestsStore.drop(this);OwnRunWork.drop(this) }
+                if(AndroidNativeTurn.refusedByHub) runCatching { PhoneJobs.started(); TestsStore.drop(this);OwnRunWork.drop(this) }
                 askedAt=SystemClock.elapsedRealtime()
                 mayCompare=(outcome==NativeTurnOutcome.IDLE || outcome==NativeTurnOutcome.LOOK_AGAIN) && !AndroidNativeTurn.refusedByHub
                 when(outcome) {

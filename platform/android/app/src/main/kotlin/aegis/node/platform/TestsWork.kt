@@ -68,6 +68,7 @@ internal object TestsWork {
     private var failed = 0
     private var troubleUntil = 0L
     private var lookAt = 0L
+    fun started() { lookAt = 0L }
     private var toldAt = 0L
     private var tellNotBefore = 0L
 
@@ -99,6 +100,7 @@ internal object TestsWork {
         AndroidBackground.addCpu(c, run.cpuMs * 1000)
         if (TestsStore.list(c)?.sha256 != list.sha256) return
         TestsStore.change(c) { it.ended(next.number, run) }
+        if (run.end == CageEnd.ENDED) PhoneJobs.fileDone(c)
         // The last of the bundle: one row of the grid, in the person's words. What the phone saw is a hint: it says "differ", never "issue".
         TestsStore.state(c).let { s -> if (s.next(list.numbers) == null) {
             val n = s.lines.size; val odd = n - s.right
@@ -111,7 +113,7 @@ internal object TestsWork {
         if (run.why.isNotEmpty()) android.util.Log.i("AegisNode", "cage: ${run.end} ${run.why}")
     }
 
-    /** Beside the Node's question to the Hub. Whoever is not named hears a 404 and asks again a day later. */
+    /** Beside the Node's question to the Hub. Whoever is not named hears a 404 and asks again within the hour. */
     fun ask(c: Context, ended: () -> Boolean) {
         // Nothing is asked or fetched before the owner has read the start words (REX T1 on 24ebfd44).
         if (!SettingsStore(c).startTextIsRead()) return
