@@ -1,17 +1,43 @@
 package aegis.node.platform
 
+/** PT-VOTE. Only the Hub issues these values. Reject strings and decimals for JSON integers. */
+internal data class PhoneCheck(val id: String, val round: Int, val deadline: Long) {
+    val valid get() = id.matches(Regex("[a-f0-9]{64}")) && round >= 0 && deadline in 1L..(Long.MAX_VALUE / 1000)
+    fun remains(nowMs: Long, needMs: Long = 0) = valid && nowMs >= 0 && deadline * 1000 - nowMs > needMs
+
+    companion object {
+        fun fromWire(id: Any?, round: Any?, deadline: Any?): PhoneCheck? {
+            if (id !is String || round !is Int || (deadline !is Int && deadline !is Long)) return null
+            return PhoneCheck(id, round, (deadline as Number).toLong()).takeIf { it.valid }
+        }
+    }
+}
+
 /** The list beside a bundle of test files, as the Hub gives it (its page node-tests-v1). A list of any other shape is none. */
-internal data class TestsList(val project: String, val commit: String, val sha256: String, val bytes: Long, val files: List<String>, val mission: CompareMission? = null, val mine: List<Int>? = null) {
+internal data class TestsList(val project: String, val commit: String, val sha256: String, val bytes: Long, val files: List<String>, val mission: CompareMission? = null, val mine: List<Int>? = null, val check: PhoneCheck? = null) {
+    // Keep the tar across rounds, never the old progress or unsent answers.
+    val progressKey get() = check?.let { "$sha256:${it.id}:${it.round}" } ?: sha256
+    fun refreshFrom(said: TestsList): TestsList? {
+        if (sha256 != said.sha256) return null
+        val incoming = said.check
+        if (check == null && incoming == null) return copy(mission = said.mission ?: mission, mine = said.mine ?: mine)
+        if (check != null && incoming != null && incoming.id == check.id) {
+            if (incoming.round < check.round || incoming.deadline != check.deadline ||
+                project != said.project || commit != said.commit || files != said.files || bytes != said.bytes) return null
+        }
+        return said
+    }
     /** The numbers of the files that this phone is to run: the Hub says them, none said is all. */
     val numbers: List<Int> get() = mine ?: files.indices.toList()
     /** A mission is one more line behind the numbers, "@" and tabs; no name of a file can begin with "@". */
-    fun text(): String = (listOf(project, commit, sha256, bytes.toString()) + listOfNotNull(mission?.let { "@${it.number}\t${it.title}\t${it.path}" }, mine?.let { "#" + it.joinToString(",") }) + files).joinToString("\n", postfix = "\n")
+    fun text(): String = (listOf(project, commit, sha256, bytes.toString()) + listOfNotNull(mission?.let { "@${it.number}\t${it.title}\t${it.path}" }, mine?.let { "#" + it.joinToString(",") }) + listOfNotNull(check?.let { "!${it.id}:${it.round}:${it.deadline}" }) + files).joinToString("\n", postfix = "\n")
     companion object {
         const val MOST_FILES = 2000
         const val MOST_BYTES = 64_000_000L
         /** What a bundle may become when it is opened. */
         const val MOST_OPEN = 256_000_000L
-        fun of(project: String, commit: String, sha256: String, bytes: Long, files: List<String>, mission: CompareMission? = null, mine: List<Int>? = null): TestsList? = TestsList(project, commit, sha256, bytes, files, mission, mine).takeIf {
+        fun of(project: String, commit: String, sha256: String, bytes: Long, files: List<String>, mission: CompareMission? = null, mine: List<Int>? = null, check: PhoneCheck? = null): TestsList? = TestsList(project, commit, sha256, bytes, files, mission, mine, check).takeIf {
+            (check == null || (check.valid && mine != null && bytes <= 1_000_000L)) &&
             mine?.let { m -> m.all { it in files.indices } && m.toSet().size == m.size && m == m.sorted() } != false &&
             project.matches(Regex("[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}")) && commit.matches(Regex("[0-9a-f]{40}")) && sha256.matches(Regex("[0-9a-f]{64}")) &&
                 bytes in 1..MOST_BYTES && files.size in 1..MOST_FILES && files.toSet().size == files.size && files.all(::name) }
@@ -25,7 +51,13 @@ internal data class TestsList(val project: String, val commit: String, val sha25
             val mission = at?.let { if (it.size == 3) CompareMission.of(it[0], it[1], it[2]) ?: return null else return null }
             val from = if (at != null) 5 else 4
             val own = l[from].takeIf { it.startsWith("#") }?.drop(1)?.let { w -> if (w.isEmpty()) emptyList() else w.split(",").map { it.toIntOrNull() ?: return null } }
-            of(l[0], l[1], l[2], bytes, l.subList(if (own != null) from + 1 else from, l.size - 1), mission, own) }
+            val start = if (own != null) from + 1 else from
+            val check = l[start].takeIf { it.startsWith("!") }?.let {
+                val parts = it.drop(1).split(":")
+                if (parts.size != 3) return null
+                PhoneCheck.fromWire(parts[0], parts[1].toIntOrNull(), parts[2].toLongOrNull()) ?: return null
+            }
+            of(l[0], l[1], l[2], bytes, l.subList(if (check == null) start else start + 1, l.size - 1), mission, own, check) }
     }
 }
 
@@ -92,11 +124,13 @@ internal object TestsPlan {
     const val MOST_TOLD = 50
 
     /** `share`: what the phone's heat allows now, in percent. A file can not run at half speed, so it begins only when the phone is cool. */
-    fun next(list: TestsList?, s: TestsState, wordsRead: Boolean, checked: Boolean, leftMs: Long, cpuLeftMs: Long?, share: Int, freeMb: Long, troubleMs: Long): TestsNext {
+    fun next(list: TestsList?, s: TestsState, wordsRead: Boolean, checked: Boolean, leftMs: Long, cpuLeftMs: Long?, share: Int, freeMb: Long, troubleMs: Long, nowMs: Long = System.currentTimeMillis()): TestsNext {
         fun rest(why: TestsRest) = TestsNext.Rest(why)
         val file = list?.let { s.next(it.numbers) }
         return when {
             list == null -> rest(TestsRest.NONE_GIVEN)
+            list.check != null && s.sha256 != list.progressKey -> rest(TestsRest.NONE_GIVEN)
+            list.check?.remains(nowMs, WHOLE_MS) == false -> rest(TestsRest.NO_TIME)
             !wordsRead -> rest(TestsRest.OLD_WORDS)
             s.closedApp == s.app && s.app > 0 -> rest(TestsRest.CLOSED)
             !checked -> rest(TestsRest.NOT_CHECKED)

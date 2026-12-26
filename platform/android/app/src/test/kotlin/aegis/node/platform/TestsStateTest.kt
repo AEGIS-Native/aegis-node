@@ -78,5 +78,60 @@ class TestsStateTest {
         assertEquals(TestsRest.DONE, why(next(l = some, s = state.ended(1, ran(CageEnd.ENDED)).ended(3, ran(CageEnd.ENDED)))))
         assertEquals(TestsNext.File(3, 1024), next(l = some, s = state.ended(1, ran(CageEnd.ENDED))))
     }
+    private val check = PhoneCheck("b".repeat(64), 0, 2_000_000_000L)
+
+    @Test fun checkedAssignmentsRequireExplicitNumbersAndStrictWireValues() {
+        val l = list()!!
+        fun checked(mine: List<Int>?) = TestsList.of(l.project, l.commit, sha, l.bytes, l.files, null, mine, check)
+        assertNull(checked(null))
+        assertNull(checked(listOf(0, 0)))
+        assertNull(checked(listOf(3)))
+        assertTrue(checked(emptyList())!!.numbers.isEmpty())
+        assertEquals(check, PhoneCheck.fromWire(check.id, 0, 2_000_000_000))
+        assertNull(PhoneCheck.fromWire(check.id, "0", check.deadline))
+        assertNull(PhoneCheck.fromWire(check.id, -1, check.deadline))
+        assertNull(PhoneCheck.fromWire(check.id, 1, 0))
+        assertNull(PhoneCheck.fromWire(check.id, 1, Long.MAX_VALUE))
+        assertNull(PhoneCheck.fromWire(check.id.uppercase(), 0, check.deadline))
+        assertNull(PhoneCheck.fromWire(check.id, 0, 1.5))
+        val one = checked(listOf(1))!!
+        assertEquals(one, TestsList.parse(one.text()))
+        assertNull(TestsList.parse(one.text().replace(":0:", ":-1:")))
+        assertNull(TestsList.parse(one.text().replace("#1\n", "")))
+        assertNull(TestsList.parse(one.copy(bytes = 1_000_001).text()))
+    }
+
+    @Test fun restartRetainsPendingVoteOnlyForTheSameRound() {
+        val l = list()!!.copy(check = check, mine = listOf(1))
+        val old = state.forBundle(l.progressKey, 12).ended(1, ran(CageEnd.ENDED))
+        val saved = TestsState.parse(old.text())!!
+        assertEquals(old, saved.forBundle(TestsList.parse(l.text())!!.progressKey, 12))
+        val again = l.refreshFrom(l.copy(check = check.copy(round = 1), mine = listOf(0, 1)))!!
+        assertNull(again.refreshFrom(l))
+        assertNull(l.refreshFrom(l.copy(files = l.files.reversed())))
+        assertNull(l.refreshFrom(l.copy(check = check.copy(deadline = check.deadline + 1))))
+        for (next in listOf(again, l.copy(check = check.copy(id = "f".repeat(64))), list()!!)) {
+            val reset = saved.forBundle(next.progressKey, 12)
+            assertTrue(reset.waiting.isEmpty())
+            assertEquals(0, reset.next(next.numbers))
+        }
+        assertTrue(saved.forBundle(l.progressKey, 13).waiting.isEmpty())
+        assertTrue(saved.told(listOf(1)).forBundle(again.progressKey, 12).lines.isEmpty())
+        val closed = saved.ended(0, ran(CageEnd.OPEN))
+        assertEquals(12L, closed.forBundle(again.progressKey, 12).closedApp)
+    }
+
+    @Test fun onlyAssignedFilesWithTimeToFinishCanStart() {
+        val l = list()!!.copy(check = check, mine = listOf(1))
+        fun plan(at: Long, given: TestsList = l, s: TestsState = state.forBundle(l.progressKey, 12)) =
+            TestsPlan.next(given, s, true, true, 300_000, null, 100, 4000, 0, at)
+        val edge = check.deadline * 1000 - TestsPlan.WHOLE_MS
+        assertEquals(TestsNext.File(1, 1024), plan(edge - 1))
+        assertEquals(TestsRest.NO_TIME, why(plan(edge)))
+        assertEquals(TestsRest.NO_TIME, why(plan(check.deadline * 1000)))
+        assertEquals(TestsRest.NONE_GIVEN, why(plan(edge - 1, s = state)))
+        assertEquals(TestsRest.DONE, why(plan(edge - 1, l.copy(mine = emptyList()))))
+    }
+
     @Test fun theNamesOfTheEndsAreTheHubs() = assertEquals(listOf("ENDED", "TIME", "MEMORY", "WALL", "STOPPED", "OPEN", "FAILED"), CageEnd.entries.map { it.name })
 }

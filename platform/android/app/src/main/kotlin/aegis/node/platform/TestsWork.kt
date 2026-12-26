@@ -28,7 +28,7 @@ internal object TestsStore {
     private fun load(c: Context) {
         if (read) return
         list = runCatching { TestsList.parse(File(dir(c), "list").readText()) }.getOrNull()?.takeIf { tar(c).isFile }
-        state = (runCatching { TestsState.parse(File(dir(c), "state").readText()) }.getOrNull() ?: TestsState()).forBundle(list?.sha256 ?: "", app(c)); read = true
+        state = (runCatching { TestsState.parse(File(dir(c), "state").readText()) }.getOrNull() ?: TestsState()).forBundle(list?.progressKey ?: "", app(c)); read = true
     }
     fun app(c: Context): Long = c.packageManager.getPackageInfo(c.packageName, 0).longVersionCode
     private fun write(c: Context, name: String, text: String) {
@@ -39,7 +39,7 @@ internal object TestsStore {
     /** The archive lies there whole before the list that names it. */
     @Synchronized fun take(c: Context, new: TestsList): Boolean {
         File(dir(c), "list").delete(); check(File(dir(c), "bundle.open").renameTo(tar(c))); write(c, "list", new.text())
-        list = new; read = true; state = (state ?: TestsState()).forBundle(new.sha256, app(c)).also { write(c, "state", it.text()) }
+        list = new; read = true; state = (state ?: TestsState()).forBundle(new.progressKey, app(c)).also { write(c, "state", it.text()) }
         return true
     }
     /** The Hub names (or renames) the mission these files belong to; the files stay. */
@@ -49,8 +49,13 @@ internal object TestsStore {
     }
     /** The same bundle, said again: its mission and the numbers that are this phone's may have changed; the files stay. */
     @Synchronized fun refresh(c: Context, said: TestsList) {
-        val l = list(c) ?: return; val next = l.copy(mission = said.mission ?: l.mission, mine = said.mine ?: l.mine)
-        if (next != l) { write(c, "list", next.text()); list = next }
+        val l = list(c) ?: return
+        val next = l.refreshFrom(said) ?: return drop(c)
+        if (next == l) return
+        write(c, "list", next.text())
+        list = next
+        // load() performs the same reconciliation if interrupted between the two writes.
+        change(c) { it.forBundle(next.progressKey, app(c)) }
     }
     /** Nothing of a project stays: neither its files nor what was counted. That a cage was open on this phone is kept. */
     @Synchronized fun drop(c: Context) {
@@ -94,11 +99,13 @@ internal object TestsWork {
         }
     }
     private fun fileRun(c: Context, next: TestsNext.File, clear: () -> Boolean) {
-        val list = TestsStore.list(c) ?: return; val name = list.files[next.number]
+        val list = TestsStore.list(c) ?: return
+        if (next.number !in list.numbers || list.check?.remains(System.currentTimeMillis(), TestsPlan.WHOLE_MS) == false) return
+        val name = list.files[next.number]
         running = true
         val run = try { Cage.run(c, name, TestsStore.tar(c), next.memoryMb) { clear() } } finally { running = false }
         AndroidBackground.addCpu(c, run.cpuMs * 1000)
-        if (TestsStore.list(c)?.sha256 != list.sha256) return
+        if (TestsStore.list(c)?.progressKey != list.progressKey) return
         TestsStore.change(c) { it.ended(next.number, run) }
         if (run.end == CageEnd.ENDED) PhoneJobs.fileDone(c)
         // The last of the bundle: one row of the grid, in the person's words. What the phone saw is a hint: it says "differ", never "issue".
@@ -121,12 +128,22 @@ internal object TestsWork {
         lookAt = now + TestsPlan.LOOK_MS
         val got = TestsHub.current(c) ?: run { lookAt = now + 600_000L; return } // nobody could say
         if (got.first == 404 || got.first == 401) { lookAt = now + TestsPlan.LOOK_NAMELESS_MS; if (TestsStore.list(c) != null) { TestsStore.drop(c); AndroidBackground.note("tests", NodeTerminalLevel.INFO, "the Hub gives no test files to this phone now; the old ones are deleted") }; return }
-        val new = got.second ?: return
+        val new = got.second
+        if (new == null && TestsStore.list(c)?.check == null) return
+        if (new == null || new.check?.remains(System.currentTimeMillis()) == false) {
+            if (TestsStore.list(c) != null) TestsStore.drop(c)
+            return
+        }
         // No file of this bundle is for this phone: nothing is fetched and nothing runs.
         if (new.mine?.isEmpty() == true) { if (TestsStore.list(c) != null) TestsStore.drop(c); return }
-        if (new.sha256 == TestsStore.list(c)?.sha256) { TestsStore.refresh(c, new); return }
+        val previous = TestsStore.list(c)
+        if (previous?.progressKey != new.progressKey && new.check != null) {
+            tellNotBefore = 0L
+            toldAt = 0L
+        }
+        if (new.sha256 == previous?.sha256) { TestsStore.refresh(c, new); return }
         // Other files: what is waiting is told first, then the old ones go.
-        tell(c, true)
+        if (previous?.check != null) TestsStore.drop(c) else tell(c, true)
         val net = wifi(c) ?: run { lookAt = now + 600_000L; return }
         TestsStore.drop(c)
         if (!TestsHub.load(c, net, new) { ended() }) { TestsStore.part(c).delete(); lookAt = now + 600_000L; return }
@@ -144,12 +161,15 @@ internal object TestsWork {
         while (true) {
             // A line of a file that is no longer this phone's (the Hub says other numbers now) is never sent: the Hub would refuse the whole message.
             TestsStore.state(c).waiting.filter { it.file !in list.numbers }.map(TestsLine::file).takeIf { it.isNotEmpty() }?.let { gone -> TestsStore.change(c) { it.told(gone) } }
-            val s = TestsStore.state(c); val waiting = s.waiting; val left = s.next(list.numbers) == null || s.closedApp == s.app
+            val s = TestsStore.state(c)
+            if (s.sha256 != list.progressKey || list.check?.remains(System.currentTimeMillis()) == false) return
+            val waiting = s.waiting; val left = s.next(list.numbers) == null || s.closedApp == s.app
             if (!(all && waiting.isNotEmpty()) && !TestsPlan.tellNow(waiting.size, left, now - toldAt)) return
             val some = waiting.take(TestsPlan.MOST_TOLD)
             val note = JSONObject().put("v", 1).put("app", s.app).put("sha256", list.sha256).put("battery", UpdateLook.power(c).first.coerceIn(0, 100))
                 .put("heat", c.getSystemService(PowerManager::class.java).currentThermalStatus.coerceIn(0, 6))
                 .put("results", JSONArray(some.map { JSONObject().put("file", it.file).put("end", it.end.name).put("code", it.code).put("ms", it.ms).put("cpu_ms", it.cpuMs).put("peak_mb", it.peakMb) }))
+            list.check?.let { note.put("check", JSONObject().put("id", it.id).put("round", it.round)) }
             val answer = try { AndroidConnectEnrollment(ConnectCodeParser.HUB_ORIGIN).tellTests(c, note) } catch (e: Exception) {
                 android.util.Log.i("AegisNode", "tests: ${e.javaClass.simpleName}"); tellNotBefore = now + if (e is java.io.IOException) 600_000L else 3_600_000L; return }
             answer.optJSONObject("mission")?.let { CompareMission.of(it.optString("number"), it.optString("title"), it.optString("path")) }?.let { TestsStore.mission(c, it) }
@@ -173,7 +193,14 @@ internal object TestsHub {
                 if (status == 404 || status == 401) status to null else if (status != 200) null else {
                     val text = h.inputStream.use { i -> val b = java.io.ByteArrayOutputStream(); val part = ByteArray(8192); while (true) { val n = i.read(part); if (n < 0) break; b.write(part, 0, n); if (b.size() > 524_288) return null }; b.toString("UTF-8") }
                     val o = JSONObject(text); val files = o.getJSONArray("files")
-                    if (o.getInt("v") != 1) null else 200 to TestsList.of(o.getString("project"), o.getString("commit"), o.getString("sha256"), o.getLong("bytes"), (0 until files.length()).map(files::getString), o.optJSONObject("mission")?.let { CompareMission.of(it.optString("number"), it.optString("title"), it.optString("path")) }, o.optJSONArray("mine")?.let { a -> (0 until a.length()).map { a.getInt(it) } })
+                    val check = if (o.has("check")) {
+                        val raw = o.optJSONObject("check") ?: return 200 to null
+                        PhoneCheck.fromWire(raw.opt("id"), raw.opt("round"), raw.opt("deadline")) ?: return 200 to null
+                    } else null
+                    val mine = o.optJSONArray("mine")?.let { a ->
+                        (0 until a.length()).map { if (check == null) a.getInt(it) else (a.opt(it) as? Int ?: return 200 to null) }
+                    }
+                    if (o.getInt("v") != 1) null else 200 to TestsList.of(o.getString("project"), o.getString("commit"), o.getString("sha256"), o.getLong("bytes"), (0 until files.length()).map(files::getString), o.optJSONObject("mission")?.let { CompareMission.of(it.optString("number"), it.optString("title"), it.optString("path")) }, mine, check)
                 }
             } finally { h.disconnect() }
         } catch (_: java.io.IOException) { null } catch (_: org.json.JSONException) { null }
