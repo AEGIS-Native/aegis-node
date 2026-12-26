@@ -23,6 +23,8 @@ The AEGIS Node core in Rust (see `README.md`). It is safety-critical glue: it de
 
 ## Run the tests (before every submission)
 
+When tests are required, native land runs [the declared test](.aegis/land_test), which calls [the owner build recipe](.aegis/land_gcp.sh). It does not run [the historical Android diagnostics workflow](.github/workflows/aki-android-diagnostics.yml). That workflow targets pushes to one old diagnostics branch. Use the native land result for the candidate commit.
+
 ```sh
 cargo test --locked
 cargo test --locked --manifest-path connect_adapter/Cargo.toml
