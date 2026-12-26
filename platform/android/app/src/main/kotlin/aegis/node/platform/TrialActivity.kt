@@ -427,7 +427,8 @@ class TrialActivity : Activity() {
             "tests" -> getString(R.string.job_tests_use)
             else -> ""
         }
-        runningView.renderHeader(headline, sentence, listOf(counts,action,schedule).filter { it.isNotBlank() }.joinToString("\n"), spoken)
+        runningView.renderHeader(headline, sentence, schedule, spoken,
+            listOf(counts, action).filter { it.isNotBlank() }.joinToString("\n"))
         runningView.renderNewWords(copy.asksStart)
         runningView.renderCard(paired, copy.card, copy.whenBatteryPercent, limits.chargingOnly)
         val mission = taken?.mission

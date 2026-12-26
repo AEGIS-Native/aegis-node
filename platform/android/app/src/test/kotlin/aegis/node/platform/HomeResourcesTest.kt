@@ -57,6 +57,21 @@ class HomeResourcesTest {
     private fun en() = load("values")
     private fun ko() = load("values-ko")
 
+    @Test fun dailyCountsAndFullMissionBeforeTheDetails() {
+        val root = File(moduleDir(), "src/main/kotlin/aegis/node/platform")
+        val screen = File(root, "StepRunningView.kt").readText()
+        val totals = screen.indexOf("body.addView(dailyText,")
+        val mission = screen.indexOf("body.addView(missionLink,")
+        assertTrue(totals >= 0 && totals < mission && mission < screen.indexOf("body.addView(lastJobLink)"))
+        val link = screen.substringAfter("missionLink = TextView(c)").substringBefore("scheduleText =")
+        assertTrue(link.contains("onOpenLastJob"))
+        assertFalse(link.contains("ellipsize") || link.contains("maxLines") || link.contains("singleLine"))
+        for (strings in listOf(en(), ko())) {
+            val label = strings.getValue("job_counts")
+            for (n in 1..3) assertTrue(label.contains("%" + n + "\$d"))
+        }
+    }
+
     @Test fun bothLanguagesHaveEveryKey() {
         val en = en()
         val ko = ko()

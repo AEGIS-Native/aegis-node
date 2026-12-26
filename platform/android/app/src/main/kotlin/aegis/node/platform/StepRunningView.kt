@@ -53,6 +53,7 @@ internal class StepRunningView(
     private var arrange: (Boolean) -> Unit = {}
     private var cardStands = false
     private val sentenceText: TextView
+    private val dailyText: TextView
     private val scheduleText: TextView
     private val stageView: AegisShieldStageView
     private val lastJobLink: TextView
@@ -212,14 +213,17 @@ internal class StepRunningView(
             visibility = View.GONE
             setOnClickListener { currentLastJobUrl?.let(onOpenLastJob) }
         }
+        dailyText = TextView(c).apply {
+            words(13.5f, Palette.NOTE)
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+        }
         missionLink = TextView(c).apply {
             words(14f, Palette.LINK)
             paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
             minimumHeight = c.dpInt(48)
             gravity = Gravity.CENTER
-            maxWidth = c.dpInt(320)
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
+            // Keep the full mission name readable on narrow screens.
             isClickable = true
             isFocusable = true
             visibility = View.GONE
@@ -441,6 +445,7 @@ internal class StepRunningView(
         body.addView(stageView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             .apply { gravity = Gravity.CENTER_HORIZONTAL })
         body.addView(headlineGroup, wide(16))
+        body.addView(dailyText, wide(0))
         body.addView(missionLink, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.CENTER_HORIZONTAL })
         // Under the shield stands as little as can be (Founder 3646: the shield never shrinks, and the lines are seen without scrolling).
         val above = hairline(c).apply { layoutParams = wide(16).apply { height = c.dpInt(1).coerceAtLeast(1) } }
@@ -541,11 +546,13 @@ internal class StepRunningView(
         fade.layoutParams = fade.layoutParams.apply { height = activity.dpInt(40) + px }
     }
 
-    fun renderHeader(headline: String, sentence: String, schedule: String, spoken: String = sentence) {
+    fun renderHeader(headline: String, sentence: String, schedule: String, spoken: String, daily: String) {
         if (headlineText.text.toString() != headline) page.fitAnew()
         headlineText.setTextIfChanged(headline)
         sentenceText.setTextIfChanged(sentence)
         sentenceText.setVisibilityIfChanged(if (sentence.isEmpty()) View.GONE else View.VISIBLE)
+        dailyText.setTextIfChanged(daily)
+        dailyText.setVisibilityIfChanged(if (daily.isBlank()) View.GONE else View.VISIBLE)
         scheduleText.setTextIfChanged(schedule)
         val description = listOf(headline, spoken).filter { it.isNotEmpty() }.joinToString(". ")
         if (lastHeaderDescription != description) {
@@ -556,6 +563,7 @@ internal class StepRunningView(
 
     /** What the phone works for; a press opens its page on the Hub. */
     fun renderMission(words: String?, url: String?) {
+        if (missionUrl != url || (words != null && words != missionLink.text.toString())) page.fitAnew()
         missionUrl = url
         if (words != null) missionLink.setTextIfChanged(words)
         hasMission = words != null && url != null
