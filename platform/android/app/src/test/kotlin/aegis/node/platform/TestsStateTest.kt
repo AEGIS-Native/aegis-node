@@ -110,10 +110,10 @@ class TestsStateTest {
         assertNull(again.refreshFrom(l))
         assertNull(l.refreshFrom(l.copy(files = l.files.reversed())))
         assertNull(l.refreshFrom(l.copy(check = check.copy(deadline = check.deadline + 1))))
-        for (next in listOf(again, l.copy(check = check.copy(id = "f".repeat(64))), list()!!)) {
+        for ((next, expected) in listOf(again to 0, l.copy(check = check.copy(id = "f".repeat(64))) to 1, list()!! to 0)) {
             val reset = saved.forBundle(next.progressKey, 12)
             assertTrue(reset.waiting.isEmpty())
-            assertEquals(0, reset.next(next.numbers))
+            assertEquals(expected, reset.next(next.numbers))
         }
         assertTrue(saved.forBundle(l.progressKey, 13).waiting.isEmpty())
         assertTrue(saved.told(listOf(1)).forBundle(again.progressKey, 12).lines.isEmpty())
