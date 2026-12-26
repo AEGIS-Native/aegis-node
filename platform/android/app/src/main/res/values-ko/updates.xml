@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="updater_perm_title">앱을 최신 버전으로 유지</string>
+    <string name="updater_perm_body">이 앱이 AEGIS Hub의 새 버전을 설치할 수 있게 허용해 주세요. Android 설정이 한 번 열리며, 언제든 다시 끌 수 있습니다.</string>
+    <string name="updater_perm_allow">설정에서 허용</string>
+    <string name="updater_perm_later">나중에</string>
+    <string name="updater_perm_still_off">설정에서 허용하기 전에는 자동 업데이트를 하지 않습니다.</string>
+    <string name="updater_switch_title">스스로 업데이트</string>
+    <string name="updater_switch_note">폰이 쉴 때 AEGIS Hub에서 새 버전을 받습니다. 끄면 아무것도 받지 않습니다.</string>
+    <string name="updater_ready_title">새 버전 %1$s이 준비됐어요</string>
+    <string name="updater_ready_install">지금 설치</string>
+    <string name="updater_look">새 버전 찾아보기</string>
+    <string name="see_switch_title">하루 한 번 AEGIS Hub 보기</string>
+    <string name="see_switch_note">화면 하나를 열어 시간을 잽니다. 아무것도 보내지 않으며, 시간과 사진은 이 폰에만 남습니다.</string>
+    <string name="sleep_line_title">Android 배터리 설정</string>
+    <string name="sleep_line_note">폰이 깊이 잠들면 앱이 조금 늦게 답합니다. 여기서 아무것도 바꾸지 않아도 일합니다.</string>
+    <string name="update_line">새 버전: %1$s 마지막 확인: %2$s</string>
+    <string name="update_never">아직 확인하지 않았습니다.</string>
+    <string name="update_newest">더 새로운 버전이 없습니다.</string>
+    <string name="update_ready">버전 %1$s이 준비됐습니다.</string>
+    <string name="update_soon">버전 %1$s이 곧 옵니다.</string>
+    <string name="update_loading">내려받는 중: 버전 %1$s</string>
+    <string name="update_wifi">버전 %1$s이 Wi-Fi를 기다립니다. 길어도 3일입니다.</string>
+    <string name="update_only_wifi">Wi-Fi 연결 대기 중: 버전 %1$s. 모바일 데이터로는 자동으로 내려받지 않습니다.</string>
+    <string name="update_mobile">지금 모바일 데이터로 내려받기: 버전 %1$s (%2$s MB)</string>
+    <string name="update_mobile_on">내려받는 중입니다. 진행 상태는 자세히에서 확인할 수 있습니다.</string>
+    <string name="update_battery">버전 %1$s이 배터리 충전을 기다립니다.</string>
+    <string name="update_room">버전 %1$s을 받을 저장 공간이 모자랍니다.</string>
+    <string name="update_again">받지 못했습니다. 스스로 다시 시도합니다.</string>
+    <string name="update_off">설정에서 껐습니다.</string>
+    <string name="update_refused">파일이 올바르지 않아 쓰지 않았습니다.</string>
+    <string name="licences_title">오픈소스 라이선스</string>
+    <string name="sentence_tests">공개 테스트 검증 · %1$d/%2$d</string>
+    <string name="tests_line">공개 테스트(%1$s): 전체 %3$d건 중 %2$d건 검증, %4$d건 일치.</string>
+    <string name="tests_done_all">공개 테스트 %1$d건 검증 · 모두 일치</string>
+    <string name="tests_done_some">공개 테스트 %1$d건 검증 · %2$d건 다름</string>
+    <string name="tests_closed">격리 상자를 사용할 수 없습니다. 이 기기에서 자체 점검을 통과하지 못했습니다.</string>
+    <string name="own_run_came">내 에이전트가 시험 파일 %1$d개를 이 폰에 보냈습니다</string>
+    <string name="own_run_done">내 에이전트의 시험을 돌렸습니다: %2$d개 중 %1$d개가 바르게 끝났습니다</string>
+    <string name="own_run_note">Node가 켜져 있는 동안, 내 에이전트가 보낸 시험이 이 폰에서 돌아갈 수 있습니다. 파일과 인터넷은 닿지 않습니다. 중지하거나 폰을 삭제하면 끝납니다.</string>
+</resources>

@@ -1,0 +1,10 @@
+AEGIS Node
+Copyright 2026 AEGIS Labs
+
+Third-party components retain their respective licenses.
+The Android application includes library attribution and license texts in
+platform/android/app/src/main/res/raw/licences.txt, including the comparison
+programs identified there by SHA-256. The Inter font license is also in
+platform/android/app/INTER_FONT_LICENSE.txt. Node.js, libc++ and Android CPU
+feature notices are in platform/android/licences/texts/. The source of the
+Android Node.js patches is recorded in platform/android/cage/node/patches/FROM.

@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Our own walks alone; the app that people get has no such screen. -->
+        <activity android:name=".CageWalk" android:exported="true">
+            <!-- A test service starts it on real phones; it then walks the two files of this app's own assets. -->
+            <intent-filter><action android:name="com.google.intent.action.TEST_LOOP"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="application/javascript"/></intent-filter>
+        </activity>
+    </application>
+</manifest>

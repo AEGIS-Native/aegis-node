@@ -1,0 +1,19 @@
+{
+  "schema": "aegis.node.program/v1",
+  "name": "s1-fips204",
+  "version": "0.5.2",
+  "program_sha256": "95629b25b09cf714c9966b809bd06ad4b59484854edd9bf5cba5dda68f4b664d",
+  "source_url": "unpublished: private development, native ws ledger/s1-pqc",
+  "source_commit": "f642dc2e2baaaceceae5e9f47e9247c3d0eed53f",
+  "licence": "Apache-2.0",
+  "abi": "slot/1",
+  "seeded": true,
+  "memory_bytes": 16777216,
+  "output_bytes": 1024,
+  "engine": "wasmi",
+  "engine_version": "2.0.6",
+  "fuel_per_unit_max": 2000000000,
+  "cpu_us_per_unit_max": 1000000,
+  "wall_ms_per_unit_max": 2000,
+  "native": {}
+}

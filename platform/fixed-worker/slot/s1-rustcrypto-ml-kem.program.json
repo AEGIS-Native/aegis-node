@@ -1,0 +1,19 @@
+{
+  "schema": "aegis.node.program/v1",
+  "name": "s1-rustcrypto-ml-kem",
+  "version": "0.4.3",
+  "program_sha256": "9c3f596e724eb0808fde051eb9993adcb2db4785031a3a48a0acd4c5e61e7cf8",
+  "source_url": "unpublished: private development, native ws ledger/s1-pqc",
+  "source_commit": "f642dc2e2baaaceceae5e9f47e9247c3d0eed53f",
+  "licence": "Apache-2.0",
+  "abi": "slot/1",
+  "seeded": true,
+  "memory_bytes": 16777216,
+  "output_bytes": 1024,
+  "engine": "wasmi",
+  "engine_version": "2.0.6",
+  "fuel_per_unit_max": 500000000,
+  "cpu_us_per_unit_max": 1000000,
+  "wall_ms_per_unit_max": 2000,
+  "native": {}
+}

@@ -1,0 +1,116 @@
+{
+  "about": "TEST KEY ONLY. platform linux-x86_64, origin https://staging.example, now_ms 1800000000000, last = what the earlier file left, if any",
+  "cases": [
+    {
+      "answer": "ok",
+      "file": "{\"build_manifest_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"bytes\":1000,\"expires_at_ms\":1800086400000,\"issued_at_ms\":1799913600000,\"origin\":\"https://staging.example\",\"platform\":\"linux-x86_64\",\"schema\":\"aegis.node.release/v1\",\"seq\":7,\"sha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"share_percent\":100,\"stopped\":[],\"url\":\"https://staging.example/node/1.2.0/a.tar.gz\",\"version\":\"1.2.0\"}",
+      "name": "good",
+      "signature": "e12cca9c9a5d7c2ae636286c2ce45f89312968618263a7df59c7ba15d0ed743e093e3f1b0ea92e84c51afa018c17408fbca1fda9bd4e9f56ed8cd06fa203580d"
+    },
+    {
+      "answer": "ok",
+      "file": "{\"build_manifest_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"bytes\":1000,\"expires_at_ms\":1800086400000,\"issued_at_ms\":1799913600000,\"origin\":\"https://staging.example\",\"platform\":\"linux-x86_64\",\"schema\":\"aegis.node.release/v1\",\"seq\":7,\"sha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"share_percent\":100,\"stopped\":[],\"url\":\"https://staging.example/node/1.2.0/a.tar.gz\",\"version\":\"1.2.0\"}",
+      "name": "reserve key",
+      "signature": "a3f4efa83f98986342b036bbb419b514ff50d80a4363b8682053e17c9d04c49836e4da6aef4437e104f1463f540c637b4bf8333ed2279a8fb7f374f823b7b904"
+    },
+    {
+      "answer": "Signature",
+      "file": "{\"build_manifest_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"bytes\":1000,\"expires_at_ms\":1800086400000,\"issued_at_ms\":1799913600000,\"origin\":\"https://staging.example\",\"platform\":\"linux-x86_64\",\"schema\":\"aegis.node.release/v1\",\"seq\":7,\"sha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"share_percent\":100,\"stopped\":[],\"url\":\"https://staging.example/node/1.2.0/a.tar.gz\",\"version\":\"1.2.0\"}",
+      "name": "a third key",
+      "signature": "6ff7b82a1d46f8d83f7c5fa4f64739e5b02881dcc0d25a5f1ee22032b58c1eef9a82d67aca33de0be5719b26f9210272b4c981cbefc5f93877fabc4ee9c27a02"
+    },
+    {
+      "answer": "Signature",
+      "file": "{\"build_manifest_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"bytes\":1000,\"expires_at_ms\":1800086400000,\"issued_at_ms\":1799913600000,\"origin\":\"https://staging.example\",\"platform\":\"linux-x86_64\",\"schema\":\"aegis.node.release/v1\",\"seq\":8,\"sha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"share_percent\":100,\"stopped\":[],\"url\":\"https://staging.example/node/1.2.0/a.tar.gz\",\"version\":\"1.2.0\"}",
+      "name": "changed byte",
+      "signature": "e12cca9c9a5d7c2ae636286c2ce45f89312968618263a7df59c7ba15d0ed743e093e3f1b0ea92e84c51afa018c17408fbca1fda9bd4e9f56ed8cd06fa203580d"
+    },
+    {
+      "answer": "Platform",
+      "file": "{\"build_manifest_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"bytes\":1000,\"expires_at_ms\":1800086400000,\"issued_at_ms\":1799913600000,\"origin\":\"https://staging.example\",\"platform\":\"windows-x86_64\",\"schema\":\"aegis.node.release/v1\",\"seq\":7,\"sha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"share_percent\":100,\"stopped\":[],\"url\":\"https://staging.example/node/1.2.0/a.tar.gz\",\"version\":\"1.2.0\"}",
+      "name": "other platform",
+      "signature": "3c3132b2f023be21a7e104599ae4b49eff93e627e33d0b5f0d619a7af32c8c09799ef6575d3c7ae0ac402a29b60c233817c46ddcf3720cc2720c6802871baa07"
+    },
+    {
+      "answer": "Origin",
+      "file": "{\"build_manifest_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"bytes\":1000,\"expires_at_ms\":1800086400000,\"issued_at_ms\":1799913600000,\"origin\":\"https://hub.aegishome.org\",\"platform\":\"linux-x86_64\",\"schema\":\"aegis.node.release/v1\",\"seq\":7,\"sha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"share_percent\":100,\"stopped\":[],\"url\":\"https://staging.example/node/1.2.0/a.tar.gz\",\"version\":\"1.2.0\"}",
+      "name": "other Hub",
+      "signature": "8bd812bc2700fd77f5c8433a8bd81d2e3d4e4795d445c3ad1568282d781dca2a1c07e0d0548450df4939b0fa0cb4f8089165758c501028c7334ab06a03d5910e"
+    },
+    {
+      "answer": "Expired",
+      "file": "{\"build_manifest_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"bytes\":1000,\"expires_at_ms\":1799913600000,\"issued_at_ms\":1799740800000,\"origin\":\"https://staging.example\",\"platform\":\"linux-x86_64\",\"schema\":\"aegis.node.release/v1\",\"seq\":7,\"sha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"share_percent\":100,\"stopped\":[],\"url\":\"https://staging.example/node/1.2.0/a.tar.gz\",\"version\":\"1.2.0\"}",
+      "name": "expired",
+      "signature": "efa99ff2eb896fe1d4b72db2e39c93b8a246fb656ab1e35a6d43d14fcf513c59e68ac40a8a3a7bb752c7e4572d2f036c3cc8a4cffe93878fa9eb3c28cdb96b08"
+    },
+    {
+      "answer": "NotYet",
+      "file": "{\"build_manifest_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"bytes\":1000,\"expires_at_ms\":1800172800000,\"issued_at_ms\":1800086400000,\"origin\":\"https://staging.example\",\"platform\":\"linux-x86_64\",\"schema\":\"aegis.node.release/v1\",\"seq\":7,\"sha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"share_percent\":100,\"stopped\":[],\"url\":\"https://staging.example/node/1.2.0/a.tar.gz\",\"version\":\"1.2.0\"}",
+      "name": "from the future",
+      "signature": "27ba75ffaf80412fe5f84e9d8132d9905f7b4e3f935ad88cfe4642ca938496911fc0494f26a23be9979668445d2d531c4812e8d0c91741f73319c83a83182e02"
+    },
+    {
+      "answer": "Format",
+      "file": "{\"build_manifest_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"bytes\":1000,\"expires_at_ms\":1800086400000,\"issued_at_ms\":1799913600000,\"note\":1,\"origin\":\"https://staging.example\",\"platform\":\"linux-x86_64\",\"schema\":\"aegis.node.release/v1\",\"seq\":7,\"sha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"share_percent\":100,\"stopped\":[],\"url\":\"https://staging.example/node/1.2.0/a.tar.gz\",\"version\":\"1.2.0\"}",
+      "name": "unknown field",
+      "signature": "5cd753e487012a18a1d672b42bdd82c9b889a53063e770ce6d950abb32cd5801c447648247350b8eff7ded2e7a25f25c9573a10dfb2ff6cfee6f0caeeaf84a0e"
+    },
+    {
+      "answer": "Origin",
+      "file": "{\"build_manifest_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"bytes\":1000,\"expires_at_ms\":1800086400000,\"issued_at_ms\":1799913600000,\"origin\":\"https://staging.example\",\"platform\":\"linux-x86_64\",\"schema\":\"aegis.node.release/v1\",\"seq\":7,\"sha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"share_percent\":100,\"stopped\":[],\"url\":\"https://other.example/a\",\"version\":\"1.2.0\"}",
+      "name": "archive elsewhere",
+      "signature": "011fae819290406d0d9b579f3f49e5c2a322754876ffa5e54da5ee819e0574239e5e1d842cc63ab1f6bd56e272bc6f29688e03cddc881af613ebc32fdd12680c"
+    },
+    {
+      "answer": "Older",
+      "file": "{\"build_manifest_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"bytes\":1000,\"expires_at_ms\":1800086400000,\"issued_at_ms\":1799913600000,\"origin\":\"https://staging.example\",\"platform\":\"linux-x86_64\",\"schema\":\"aegis.node.release/v1\",\"seq\":7,\"sha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"share_percent\":100,\"stopped\":[],\"url\":\"https://staging.example/node/1.2.0/a.tar.gz\",\"version\":\"1.2.0\"}",
+      "last": {
+        "retired": [],
+        "seq": 8,
+        "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      },
+      "name": "lower number",
+      "signature": "e12cca9c9a5d7c2ae636286c2ce45f89312968618263a7df59c7ba15d0ed743e093e3f1b0ea92e84c51afa018c17408fbca1fda9bd4e9f56ed8cd06fa203580d"
+    },
+    {
+      "answer": "ok",
+      "file": "{\"build_manifest_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"bytes\":1000,\"expires_at_ms\":1800086400000,\"issued_at_ms\":1799913600000,\"origin\":\"https://staging.example\",\"platform\":\"linux-x86_64\",\"schema\":\"aegis.node.release/v1\",\"seq\":7,\"sha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"share_percent\":100,\"stopped\":[],\"url\":\"https://staging.example/node/1.2.0/a.tar.gz\",\"version\":\"1.2.0\"}",
+      "last": {
+        "retired": [],
+        "seq": 18446744073709551615,
+        "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      },
+      "name": "reserve takes over in spite of the number",
+      "signature": "a3f4efa83f98986342b036bbb419b514ff50d80a4363b8682053e17c9d04c49836e4da6aef4437e104f1463f540c637b4bf8333ed2279a8fb7f374f823b7b904"
+    },
+    {
+      "answer": "RetiredKey",
+      "file": "{\"build_manifest_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"bytes\":1000,\"expires_at_ms\":1800086400000,\"issued_at_ms\":1799913600000,\"origin\":\"https://staging.example\",\"platform\":\"linux-x86_64\",\"schema\":\"aegis.node.release/v1\",\"seq\":7,\"sha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"share_percent\":100,\"stopped\":[],\"url\":\"https://staging.example/node/1.2.0/a.tar.gz\",\"version\":\"1.2.0\"}",
+      "last": {
+        "retired": [
+          "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+        ],
+        "seq": 1,
+        "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      },
+      "name": "retired primary",
+      "signature": "e12cca9c9a5d7c2ae636286c2ce45f89312968618263a7df59c7ba15d0ed743e093e3f1b0ea92e84c51afa018c17408fbca1fda9bd4e9f56ed8cd06fa203580d"
+    },
+    {
+      "answer": "Older",
+      "file": "{\"build_manifest_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"bytes\":1000,\"expires_at_ms\":1800086400000,\"issued_at_ms\":1799913600000,\"origin\":\"https://staging.example\",\"platform\":\"linux-x86_64\",\"schema\":\"aegis.node.release/v1\",\"seq\":7,\"sha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"share_percent\":100,\"stopped\":[],\"url\":\"https://staging.example/node/1.2.0/a.tar.gz\",\"version\":\"1.2.0\"}",
+      "last": {
+        "retired": [
+          "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+        ],
+        "seq": 8,
+        "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      },
+      "name": "reserve again, lower number",
+      "signature": "a3f4efa83f98986342b036bbb419b514ff50d80a4363b8682053e17c9d04c49836e4da6aef4437e104f1463f540c637b4bf8333ed2279a8fb7f374f823b7b904"
+    }
+  ],
+  "now_ms": 1800000000000,
+  "public_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+  "reserve_public_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+}

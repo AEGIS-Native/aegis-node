@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="service_notice">폰이 할 수 있을 때 일하고 있어요.</string>
+    <string name="service_stop">멈춤</string>
+    <string name="see_title">AEGIS가 페이지를 살펴봅니다</string>
+    <string name="see_notice">AEGIS Hub 페이지가 이 휴대폰에서 어떻게 열리는지 잽니다. 1분이 걸리지 않습니다.</string>
+    <string name="msg_allow_notifications">알림을 허용해 주세요. 일하는 중인지 보여 주고, 거기서 바로 멈출 수 있어요.</string>
+    <string name="msg_started">시작했어요.</string>
+    <string name="msg_start_refused">Android가 시작을 허용하지 않았어요. 폰의 앱 설정을 확인해 주세요.</string>
+    <string name="msg_stopped">멈췄어요. 새 임무를 받지 않습니다.</string>
+    <string name="msg_stop_not_saved">멈춤을 저장하지 못했어요. 멈춤을 다시 눌러 주세요.</string>
+    <string name="msg_new_settings">지금부터 새 설정으로 일해요.</string>
+    <string name="msg_settings_restart">새 설정으로 다시 시작하고 있어요.</string>
+    <string name="msg_restart_not_saved">다시 시작을 저장하지 못했어요. 시작을 다시 눌러 주세요.</string>
+    <string name="msg_limits_invalid">이 폰에 맞지 않는 제한이 있어요. 설정을 열어 주세요.</string>
+    <string name="msg_no_browser">AEGIS Hub를 열 브라우저가 없어요.</string>
+    <string name="msg_unreadable">연결 정보를 읽지 못했어요. 앱을 닫았다가 다시 열어 주세요.</string>
+    <string name="msg_finish_in_browser">브라우저에서 마저 해 주세요. 처음부터 하려면 AEGIS Hub에 연결을 누르세요.</string>
+    <string name="msg_opening_browser">AEGIS Hub에 물은 뒤 브라우저가 열려요...</string>
+    <string name="msg_connecting">AEGIS Hub에 연결하고 있어요...</string>
+    <string name="msg_completing">연결을 마치고 있어요...</string>
+    <string name="pair_error_device_code_invalid">연결 코드가 올바르지 않아요. AEGIS Hub에 연결을 다시 눌러 주세요.</string>
+    <string name="pair_error_device_code_expired">연결 코드의 시간이 지났어요. AEGIS Hub에 연결을 다시 눌러 주세요.</string>
+    <string name="pair_error_device_code_expired_or_used">연결 코드의 시간이 지났거나 이미 쓰였어요. AEGIS Hub에 연결을 다시 누르고 1분 안에 마쳐 주세요.</string>
+    <string name="pair_error_device_clock_skew">폰의 시계가 5분 넘게 어긋나 있어요. 날짜와 시간을 자동으로 바꾼 뒤 다시 연결해 주세요.</string>
+    <string name="pair_error_device_proof_invalid">폰의 키를 확인하지 못했어요. AEGIS Hub에 연결을 다시 눌러 주세요.</string>
+    <string name="pair_error_max_nodes_reached">계정에 연결할 수 있는 기기 수를 다 썼어요. AEGIS Hub에서 하나를 먼저 지워 주세요.</string>
+    <string name="pair_error_agent_not_yours">그 에이전트는 이 계정의 것이 아니에요.</string>
+    <string name="pair_error_consent_denied">허락하지 않으셔서 연결하지 않았어요.</string>
+    <string name="pair_error_state_mismatch">이 요청에 대한 답이 아니었어요. AEGIS Hub에 연결을 다시 눌러 주세요.</string>
+    <string name="pair_error_missing_verifier">진행 중인 요청이 없었어요. AEGIS Hub에 연결을 다시 눌러 주세요.</string>
+    <string name="pair_error_return_uri_invalid">돌아온 링크가 이 AEGIS Hub의 것이 아니에요.</string>
+    <string name="pair_error_network_unavailable">인터넷에 연결되어 있지 않아요. 와이파이나 데이터를 켜고 다시 해 주세요.</string>
+    <string name="pair_error_hub_timeout">AEGIS Hub의 답이 늦어요. 연결을 확인하고 다시 해 주세요.</string>
+    <string name="pair_error_already_paired">이 폰은 아직 연결되어 있어요. 새로 연결하려면 AEGIS Hub에서 먼저 지운 뒤 다시 연결을 눌러 주세요.</string>
+    <string name="pair_error_stop_first">먼저 멈춤을 누른 뒤 다시 연결을 눌러 주세요.</string>
+    <string name="pair_error_hub_check_failed">AEGIS Hub가 이 폰의 상태를 확인해 주지 않았어요. 바뀐 것은 없어요. 다시 해 주세요.</string>
+    <string name="pair_error_failed">연결을 마치지 못했어요. 다시 해 주세요.</string>
+    <string name="msg_connect_failed">폰을 연결하지 못했어요. AEGIS Hub에서 다시 해 주세요. (코드 %1$d)</string>
+    <string name="app_words_name">AEGIS 노드</string>
+    <string name="start_again_title">폰을 켜면 이어서 하기</string>
+    <string name="start_again_note">폰을 껐다 켜거나 앱이 업데이트되면 스스로 이어서 합니다. 멈춤을 눌렀다면 계속 쉽니다.</string>
+    <string name="start_again_one_tap_restarted">폰이 다시 켜졌어요. 여기를 누른 뒤 시작을 눌러 주세요.</string>
+    <string name="start_again_one_tap_updated">앱이 업데이트됐어요. 여기를 누른 뒤 시작을 눌러 주세요.</string>
+    <string name="start_again_one_tap_ended">Android가 앱을 끝냈습니다. 여기를 누르고 시작을 눌러 주세요.</string>
+</resources>

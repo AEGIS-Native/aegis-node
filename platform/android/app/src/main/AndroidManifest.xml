@@ -1,0 +1,61 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Explicit user-visible service. It starts by itself after a restart only when the owner chose that. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <!-- The app puts its own new versions in, signed and checked (node-release-v1, section 5). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <application android:label="${appLabel}" android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false" android:usesCleartextTraffic="false"
+        android:theme="@style/Night"
+        android:supportsRtl="true">
+        <service android:name=".NodeForegroundService" android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Explicit user-started visible opt-in AEGIS fixed-workload node with stop action and device safety monitoring"/>
+        </service>
+        <!-- SEE: one public page, in a process that ends with the look. What the browser counts about itself stays off. -->
+        <service android:name=".SeeService" android:exported="false" android:process=":see"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Opens one public page of a short fixed list for at most 45 seconds and measures how it comes up on this phone"/>
+        </service>
+        <meta-data android:name="android.webkit.WebView.MetricsOptOut" android:value="true"/>
+        <!-- A project's tests (phone-tests-v1): a user id of its own for each run, no permission, no net, no file of the app. -->
+        <service android:name=".CageService" android:exported="false" android:isolatedProcess="true" android:process=":cage"/>
+        <!-- Looks for a new version, in a process of its own: it lives also when the Node does not. -->
+        <service android:name=".UpdateJob" android:exported="false" android:process=":update"
+            android:permission="android.permission.BIND_JOB_SERVICE"/>
+        <!-- The alarm that ends a wait while the phone sleeps. -->
+        <receiver android:name=".NodeWakeReceiver" android:exported="false"/>
+        <receiver android:name=".StartAgainReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
+        <activity android:name=".TrialActivity" android:exported="true"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:enableOnBackInvokedCallback="false"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="https"
+                    android:host="${callbackHost}"
+                    android:path="/device/return"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What stands under Details, in the words of the person; only the box of the engine stays as the engine writes it. -->
+<resources>
+    <string name="details_blocked_code">%1$s (%2$s)</string>
+    <string name="details_last_check">AEGIS Hub가 마지막으로 답한 때: %1$s</string>
+    <string name="details_never">아직 없음</string>
+    <string name="details_runs">노드가 켜져 있습니다.</string>
+    <string name="details_starting">노드를 켜는 중입니다.</string>
+    <string name="details_stopped">노드가 멈춰 있습니다.</string>
+    <string name="details_today">오늘: Hub에 %1$d번 물어봄 · 마친 일회성 일 %2$d개 · CPU %3$s</string>
+    <string name="details_month">이번 달 임무: %1$d개</string>
+    <string name="details_month_working">이번 달 임무: %1$d개 (%2$s 포함)</string>
+    <string name="details_cpu_free">CPU 사용 시간에 제한을 두지 않았습니다.</string>
+    <string name="details_cpu_allowed">CPU를 하루 %1$d분까지 쓰도록 했습니다.</string>
+    <string name="details_mission">%1$s 계산 중: %2$d초 · CPU %3$.1f초</string>
+    <string name="details_library_missing">계산하는 부분을 불러오지 못했습니다. 앱을 다시 설치해 주세요.</string>
+    <string name="details_connected">이 폰은 AEGIS Hub와 이어져 있습니다.</string>
+    <string name="details_not_connected">이 폰은 AEGIS Hub와 이어져 있지 않습니다.</string>
+    <string name="details_phone_unread">폰의 상태를 읽지 못했습니다.</string>
+    <string name="details_battery">배터리: %1$d퍼센트, 충전기에 꽂힘</string>
+    <string name="details_battery_free">배터리: %1$d퍼센트, 충전기에 꽂히지 않음</string>
+    <string name="details_heat_ok">온도: 괜찮음</string>
+    <string name="details_heat_watch">온도: %1$d초 더 살핌</string>
+    <string name="details_heat_stop">온도: 일하기에는 너무 따뜻함</string>
+    <string name="details_saver">절전 모드가 켜져 있습니다.</string>
+    <string name="details_memory">남은 메모리: %1$d MiB</string>
+    <string name="details_memory_low">남은 메모리: %1$d MiB, 부족함</string>
+    <string name="details_version">AEGIS Node %1$s · %2$s</string>
+    <string name="details_drawing">그림: 한 장에 %1$.1f ms, 1초에 %2$.0f장 · 이 앱: 코어 하나의 %3$.1f퍼센트</string>
+    <string name="details_wait_list">임무 목록이 다 오지 않았습니다. 다시 물어봅니다.</string>
+    <string name="details_wait_fit">지금 있는 임무는 이 폰에 맞지 않습니다.</string>
+    <string name="details_wait_limit">정해 두신 CPU 시간이 임무 하나에 모자랍니다.</string>
+    <string name="details_wait_last">지난 임무의 결과가 아직 정리되지 않았습니다.</string>
+    <string name="details_wait_report">AEGIS Hub가 이 폰이 얼마나 할 수 있는지 아직 모릅니다.</string>
+    <string name="details_wait_check">이 폰의 확인이 아직 끝나지 않았습니다.</string>
+</resources>

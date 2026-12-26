@@ -1,0 +1,763 @@
+package aegis.node.platform
+
+import android.app.Activity
+import android.app.Dialog
+import android.graphics.Paint
+import android.graphics.drawable.GradientDrawable
+import android.graphics.text.LineBreaker
+import android.graphics.Typeface
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.view.Gravity
+import android.view.View
+import android.view.Window
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** Step 3: Running. Headline and sentence, AEGIS shield stage, month and last job,
+ * engine terminal strip, Start/Stop, Settings and Connection, folded Details. */
+internal class StepRunningView(
+    private val activity: Activity,
+    private val onStart: () -> Unit,
+    private val onStop: () -> Unit,
+    private val onOpenSettings: () -> Unit,
+    private val onOpenConnection: () -> Unit,
+    private val onRefreshStatus: () -> Unit,
+    private val onRepairLedger: () -> Unit,
+    private val onLookForVersion: () -> Unit,
+    private val onOpenLastJob: (String) -> Unit
+) {
+    val root: FrameLayout
+    val scrollView: ScrollView
+    private val page: StageScroll
+    private val fade: View
+    val body: LinearLayout
+    val detailsFold: FoldSection
+
+    private val headlineGroup: LinearLayout
+    private val headlineText: TextView
+    private val missionsFact: TextView
+    private val cpuFact: TextView
+    private val batteryFact: TextView
+    private val happened: LinearLayout
+    private var lastHappened: List<Happened.Line>? = null
+    private var arrange: (Boolean) -> Unit = {}
+    private var cardStands = false
+    private val sentenceText: TextView
+    private val scheduleText: TextView
+    private val stageView: AegisShieldStageView
+    private val lastJobLink: TextView
+    private val missionLink: TextView
+    private var missionUrl: String? = null
+    private val terminalText: TextView
+    private val actionButton: Button
+    private val newWordsButton: Button
+    private val feedback: TextView
+    private val stateBadge: TextView
+    private val wakeSummary: TextView
+    private val countersText: TextView
+    private val cpuProgressBar: ProgressBar
+    private val card: LinearLayout
+    private val cardLines: List<TextView>
+    private val readAll: TextView
+    private val consent: LinearLayout
+    private val terminalScroll: ScrollView
+    private val hud: List<TextView>
+    private var startText = ""
+    private var followTerminal = true
+    private val activeMissionText: TextView
+    private val limitsSummaryText: TextView
+    private val deviceStatusText: TextView
+    private val refreshBtn: Button
+    private val repairBtn: Button
+    private val updateBtn: Button
+
+    private var currentLastJobUrl: String? = null
+    private var lastAction: HomeAction? = null
+    private var lastActionEnabled: Boolean? = null
+    private var lastTerminalSignature: String? = null
+    private var lastBadgeSignature: String? = null
+    private var lastHeaderDescription: String? = null
+    private var lastCpuProgress: Int? = null
+    private var lastLimitsSummary: String? = null
+
+    init {
+        val c = activity
+        page = StageScroll(c).apply {
+            isFillViewport = true
+            clipToPadding = false
+            overScrollMode = View.OVER_SCROLL_NEVER // a stretched page is a layer of its own, and the emblem needs the night behind it
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        scrollView = page
+        body = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(c.dpInt(20), c.dpInt(8), c.dpInt(20), c.dpInt(24))
+        }
+
+        stageView = AegisShieldStageView(c)
+        headlineText = TextView(c).apply {
+            words(25f, Palette.HEADLINE, 700)
+            letterSpacing = -0.02f
+            gravity = Gravity.CENTER
+        }
+        sentenceText = TextView(c).apply {
+            words(15f, Palette.SUB)
+            setLineSpacing(0f, 1.2f)
+            gravity = Gravity.CENTER
+            maxWidth = c.dpInt(280)
+            breakStrategy = LineBreaker.BREAK_STRATEGY_BALANCED
+            setPadding(0, c.dpInt(6), 0, 0)
+        }
+        headlineGroup = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            minimumHeight = c.dpInt(94) // two lines of words do not move the button
+            isFocusable = true
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        headlineText.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        sentenceText.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        headlineGroup.addView(headlineText)
+        headlineGroup.addView(sentenceText, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        cardLines = List(2) {
+            TextView(c).apply {
+                words(12.5f, Palette.SUB)
+                setLineSpacing(0f, 1.1f)
+                setPadding(0, c.dpInt(3), 0, c.dpInt(3))
+            }
+        }
+        card = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedDrawable(Palette.CARD, 4, Palette.CARD_LINE, context = c)
+            setPadding(c.dpInt(12), c.dpInt(6), c.dpInt(12), c.dpInt(6))
+            visibility = View.GONE
+            cardLines.forEach { addView(it) }
+        }
+        readAll = TextView(c).apply {
+            text = c.getString(R.string.card_read_all)
+            words(14f, Palette.LINK)
+            paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
+            minimumHeight = c.dpInt(44)
+            gravity = Gravity.CENTER
+            setPadding(c.dpInt(14), 0, c.dpInt(14), 0) // the pressed box does not touch the letters
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { showStartText() }
+        }
+        consent = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(card, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            addView(readAll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
+
+        fun fact(name: Int): Pair<LinearLayout, TextView> {
+            val value = TextView(c).apply {
+                words(20f, Palette.TEXT, 600)
+                fontFeatureSettings = "tnum"
+                gravity = Gravity.CENTER
+            }
+            val cell = LinearLayout(c).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(c.dpInt(4), c.dpInt(12), c.dpInt(4), c.dpInt(12))
+                addView(value)
+                addView(TextView(c).apply {
+                    text = c.getString(name)
+                    words(12.5f, Palette.NOTE)
+                    gravity = Gravity.CENTER
+                })
+            }
+            return cell to value
+        }
+        val facts = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL }
+        val (missionsCell, missions) = fact(R.string.fact_missions)
+        val (cpuCell, cpu) = fact(R.string.fact_cpu)
+        val (batteryCell, battery) = fact(R.string.fact_battery)
+        missionsFact = missions
+        cpuFact = cpu
+        batteryFact = battery
+        listOf(missionsCell, cpuCell, batteryCell).forEachIndexed { i, cell ->
+            if (i > 0) facts.addView(hairline(c), LinearLayout.LayoutParams(c.dpInt(1).coerceAtLeast(1), LinearLayout.LayoutParams.MATCH_PARENT))
+            facts.addView(cell, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+        }
+
+        happened = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            minimumHeight = c.dpInt(112) // three lines: what stands below does not move while they arrive
+        }
+        lastJobLink = TextView(c).apply {
+            text = c.getString(R.string.link_last_job)
+            words(14f, Palette.LINK)
+            paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
+            minimumHeight = c.dpInt(48)
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            setOnClickListener { currentLastJobUrl?.let(onOpenLastJob) }
+        }
+        missionLink = TextView(c).apply {
+            words(14f, Palette.LINK)
+            paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
+            minimumHeight = c.dpInt(48)
+            gravity = Gravity.CENTER
+            maxWidth = c.dpInt(320)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            setOnClickListener { missionUrl?.let(onOpenLastJob) }
+        }
+        scheduleText = TextView(c).apply {
+            words(13.5f, Palette.NOTE)
+            setPadding(0, c.dpInt(4), 0, c.dpInt(4))
+        }
+
+        terminalText = TextView(c).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 11.5f
+            setTextColor(color(Palette.TERMINAL_TEXT))
+            setPadding(c.dpInt(12), c.dpInt(12), c.dpInt(12), c.dpInt(12))
+            setLineSpacing(0f, 1.35f)
+            contentDescription = c.getString(R.string.terminal_content_desc)
+        }
+        terminalScroll = ScrollView(c).apply {
+            background = roundedDrawable(Palette.TERMINAL, 4, Palette.HAIRLINE, context = c)
+            addView(terminalText)
+            clipToOutline = true // the scrolled lines stay inside the box, whatever the page around it clips
+            // A finger on the terminal moves the terminal while it has somewhere to go, not the page under it.
+            setOnTouchListener { view, _ ->
+                view.parent.requestDisallowInterceptTouchEvent(canScrollVertically(1) || canScrollVertically(-1))
+                view.post { followTerminal = !view.canScrollVertically(1) }
+                false
+            }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, c.dpInt(240))
+                .apply { topMargin = c.dpInt(12); bottomMargin = c.dpInt(12) }
+        }
+        val values = ArrayList<TextView>()
+        fun cell(name: Int): LinearLayout = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedDrawable(Palette.TERMINAL, 4, Palette.HAIRLINE, context = c)
+            setPadding(c.dpInt(10), c.dpInt(8), c.dpInt(10), c.dpInt(8))
+            addView(TextView(c).apply { text = c.getString(name); words(11f, Palette.NOTE) })
+            addView(TextView(c).apply {
+                typeface = Typeface.MONOSPACE
+                textSize = 15f
+                setTextColor(color(Palette.TEXT))
+                values.add(this)
+            })
+        }
+        val hudRows = listOf(listOf(R.string.fact_missions, R.string.fact_cpu), listOf(R.string.hud_cases, R.string.hud_heat)).map { names ->
+            LinearLayout(c).apply {
+                orientation = LinearLayout.HORIZONTAL
+                names.forEachIndexed { i, name ->
+                    addView(cell(name), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply { if (i > 0) marginStart = c.dpInt(6) })
+                }
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = c.dpInt(6) }
+            }
+        }
+        hud = values
+
+        actionButton = Button(c).apply {
+            setPadding(c.dpInt(12), c.dpInt(12), c.dpInt(12), c.dpInt(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener {
+                when (lastAction) {
+                    HomeAction.STOP -> onStop()
+                    HomeAction.START -> onStart()
+                    HomeAction.CONNECT -> onOpenConnection()
+                    null -> Unit
+                }
+            }
+        }
+        newWordsButton = Button(c).apply {
+            text = c.getString(R.string.action_start)
+            setPadding(c.dpInt(12), c.dpInt(12), c.dpInt(12), c.dpInt(12))
+            styleMainButton(this, c, quiet = false)
+            visibility = View.GONE
+            setOnClickListener { onStart() }
+        }
+        feedback = TextView(c).apply {
+            words(13.5f, Palette.NOTE)
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setPadding(0, c.dpInt(8), 0, 0)
+        }
+        val secondaryRow = LinearLayout(c).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = c.dpInt(8)
+                bottomMargin = c.dpInt(14)
+            }
+        }
+        val settingsBtn = Button(c).apply {
+            text = c.getString(R.string.action_settings)
+            textSize = 14f
+            minimumHeight = c.dpInt(44)
+            setPadding(c.dpInt(8), c.dpInt(8), c.dpInt(8), c.dpInt(8))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = c.dpInt(8)
+            }
+            styleSecondaryButton(this, c)
+            setOnClickListener { onOpenSettings() }
+        }
+        val connectionBtn = Button(c).apply {
+            text = c.getString(R.string.title_connection)
+            textSize = 14f
+            minimumHeight = c.dpInt(44)
+            setPadding(c.dpInt(8), c.dpInt(8), c.dpInt(8), c.dpInt(8))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            styleSecondaryButton(this, c)
+            setOnClickListener { onOpenConnection() }
+        }
+        secondaryRow.addView(settingsBtn)
+        secondaryRow.addView(connectionBtn)
+
+        detailsFold = makeFold(c, c.getString(R.string.title_details), startOpen = false)
+        if (BuildConfig.SCOPE_NOTICE.isNotEmpty()) detailsFold.content.addView(TextView(c).apply {
+            text = BuildConfig.SCOPE_NOTICE
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(color(Palette.TEXT))
+            setPadding(0, 0, 0, c.dpInt(8))
+        })
+        stateBadge = TextView(c).apply {
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(c.dpInt(12), c.dpInt(6), c.dpInt(12), c.dpInt(6))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = c.dpInt(8) }
+        }
+        wakeSummary = TextView(c).apply {
+            textSize = 13f
+            setTextColor(color(Palette.SUB))
+        }
+        countersText = TextView(c).apply {
+            textSize = 13f
+            setTextColor(color(Palette.LABEL))
+            setPadding(0, c.dpInt(6), 0, c.dpInt(4))
+        }
+        cpuProgressBar = ProgressBar(c, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 1000
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                c.dpInt(8)
+            ).apply { bottomMargin = c.dpInt(8) }
+        }
+        activeMissionText = TextView(c).apply {
+            textSize = 13f
+            setTextColor(color(Palette.ACCENT))
+            visibility = View.GONE
+            setPadding(0, 0, 0, c.dpInt(6))
+        }
+        limitsSummaryText = TextView(c).apply {
+            textSize = 12f
+            setTextColor(color(Palette.NOTE))
+            setPadding(0, 0, 0, c.dpInt(4))
+        }
+        deviceStatusText = TextView(c).apply {
+            textSize = 12f
+            setTextColor(color(Palette.NOTE))
+        }
+        refreshBtn = Button(c).apply {
+            text = c.getString(R.string.details_refresh)
+            minimumHeight = c.dpInt(44)
+            styleSecondaryButton(this, c)
+            setOnClickListener { onRefreshStatus() }
+        }
+        updateBtn = Button(c).apply {
+            text = c.getString(R.string.updater_look)
+            minimumHeight = c.dpInt(44)
+            styleSecondaryButton(this, c)
+            setOnClickListener { onLookForVersion() }
+        }
+        repairBtn = Button(c).apply {
+            text = c.getString(R.string.details_repair)
+            minimumHeight = c.dpInt(44)
+            styleSecondaryButton(this, c)
+            visibility = if (BuildConfig.FLAVOR == "trial") View.VISIBLE else View.GONE
+            setOnClickListener { onRepairLedger() }
+        }
+        fun prompt(words: String) = TextView(c).apply {
+            text = words
+            typeface = Typeface.MONOSPACE
+            textSize = 12f
+            setTextColor(color(Palette.TERM_MATCH))
+            setPadding(0, c.dpInt(4), 0, c.dpInt(6))
+        }
+        val console = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedDrawable(Palette.TERMINAL, 4, Palette.HAIRLINE, context = c)
+            setPadding(c.dpInt(12), c.dpInt(8), c.dpInt(12), c.dpInt(8))
+        }
+        console.addView(prompt("aegis-node $ status"))
+        listOf(wakeSummary, countersText, activeMissionText, limitsSummaryText, deviceStatusText).forEach {
+            it.typeface = Typeface.MONOSPACE
+            it.textSize = 11.5f
+            it.setLineSpacing(0f, 1.35f)
+        }
+        detailsFold.content.addView(stateBadge)
+        hudRows.forEach { detailsFold.content.addView(it) }
+        detailsFold.content.addView(prompt("aegis-node $ log"))
+        detailsFold.content.addView(terminalScroll)
+        detailsFold.content.addView(console)
+        console.addView(wakeSummary)
+        console.addView(countersText)
+        console.addView(cpuProgressBar)
+        console.addView(activeMissionText)
+        console.addView(limitsSummaryText)
+        console.addView(deviceStatusText)
+        detailsFold.content.addView(updateBtn)
+        detailsFold.content.addView(refreshBtn)
+        detailsFold.content.addView(repairBtn)
+
+        fun wide(top: Int) = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = c.dpInt(top) }
+        body.addView(stageView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            .apply { gravity = Gravity.CENTER_HORIZONTAL })
+        body.addView(headlineGroup, wide(16))
+        body.addView(missionLink, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        // Under the shield stands as little as can be.
+        val above = hairline(c).apply { layoutParams = wide(16).apply { height = c.dpInt(1).coerceAtLeast(1) } }
+        val below = hairline(c)
+        arrange = { showsCard ->
+            val counts = listOf(above to above.layoutParams, facts to wide(0), below to below.layoutParams)
+            // A small screen with the card: less air over the button, so that it stands clear of the fade at the bottom.
+            val press = listOf(newWordsButton to wide(16), actionButton to wide(if (showsCard && c.resources.configuration.screenHeightDp < 840) 4 else 16))
+            val order = if (showsCard) listOf(consent to wide(8)) + press + counts + listOf(feedback to wide(0), happened to wide(8))
+                // A small screen has no room for both above the button: there the three counts stand under it, and the shield keeps the size of version 8.
+                else if (c.resources.configuration.screenHeightDp < 840) listOf(happened to wide(8)) + press + counts + listOf(consent to wide(0), feedback to wide(0))
+                else counts + listOf(happened to wide(8)) + press + listOf(consent to wide(0), feedback to wide(0))
+            order.forEach { body.removeView(it.first) }
+            var at = body.indexOfChild(missionLink) + 1
+            order.forEach { body.addView(it.first, at++, it.second) }
+        }
+        arrange(false)
+        body.addView(lastJobLink)
+        body.addView(scheduleText)
+        body.addView(secondaryRow)
+        body.addView(detailsFold.card)
+        scrollView.addView(body)
+        page.stage = stageView
+        page.button = actionButton
+        page.onRoom = { room -> fitFade(room) }
+        // The page runs on under the system's bar and fades out there; no line of words is cut.
+        fade = View(c).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(color(Palette.NIGHT) and 0xFFFFFF, color(Palette.NIGHT)))
+        }
+        root = FrameLayout(c)
+        root.addView(scrollView)
+        root.addView(fade, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, c.dpInt(40), Gravity.BOTTOM))
+    }
+
+    /** The two sentences above Start and the way to the whole text, which stands for every connected phone. */
+    fun renderCard(connected: Boolean, show: Boolean, batteryPercent: Int, chargingOnly: Boolean) {
+        startText = if (chargingOnly) activity.getString(R.string.sentence_ready_charging) else activity.getString(R.string.sentence_ready, batteryPercent)
+        listOf(activity.getString(R.string.card_start_1), activity.getString(R.string.card_start_2)).forEachIndexed { i, words -> cardLines[i].setTextIfChanged(words) }
+        val cardNow = if (connected && show) View.VISIBLE else View.GONE
+        val linkNow = if (connected) View.VISIBLE else View.GONE
+        if (card.visibility != cardNow || readAll.visibility != linkNow) page.fitAnew()
+        card.setVisibilityIfChanged(cardNow)
+        if (cardStands != (cardNow == View.VISIBLE)) {
+            cardStands = cardNow == View.VISIBLE
+            arrange(cardStands)
+            lastHappened = null
+            renderHappened()
+            page.fitAnew()
+        }
+        readAll.setVisibilityIfChanged(linkNow)
+        headlineGroup.minimumHeight = if (cardNow == View.VISIBLE) 0 else activity.dpInt(94)
+    }
+
+    /** The Start text as it is, in a sheet from below. */
+    private fun showStartText() {
+        val c = activity
+        val sheet = Dialog(c)
+        sheet.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val page = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(color(Palette.NIGHT))
+            setPadding(c.dpInt(20), c.dpInt(16), c.dpInt(20), c.dpInt(12))
+        }
+        page.addView(ScrollView(c).apply {
+            addView(TextView(c).apply {
+                text = startText
+                words(15f, Palette.TEXT)
+                setLineSpacing(0f, 1.25f)
+            })
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        page.addView(Button(c).apply {
+            text = c.getString(R.string.card_close)
+            styleSecondaryButton(this, c)
+            setOnClickListener { sheet.dismiss() }
+            markPresses(this)
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = c.dpInt(10) })
+        sheet.setContentView(page)
+        sheet.show()
+        sheet.window?.apply {
+            setGravity(Gravity.BOTTOM)
+            setLayout(WindowManager.LayoutParams.MATCH_PARENT, (c.resources.displayMetrics.heightPixels * 0.85).toInt())
+        }
+    }
+
+    fun renderHud(missions: String, cpu: String, cases: String, heat: String) =
+        listOf(missions, cpu, cases, heat).forEachIndexed { i, words -> hud[i].setTextIfChanged(words) }
+
+    /** The fade at the bottom never lies over the button where it stands at rest; under the system's bar it stays. */
+    private fun fitFade(room: Int) {
+        val full = activity.dpInt(40) + page.barPx
+        val want = if (room < 0) full else room.coerceIn(page.barPx, full)
+        if (fade.layoutParams.height != want) fade.post { fade.layoutParams = fade.layoutParams.apply { height = want } }
+    }
+
+    fun setBottomBar(px: Int) {
+        page.barPx = px
+        body.setPadding(body.paddingLeft, body.paddingTop, body.paddingRight, activity.dpInt(40) + px)
+        fade.layoutParams = fade.layoutParams.apply { height = activity.dpInt(40) + px }
+    }
+
+    fun renderHeader(headline: String, sentence: String, schedule: String, spoken: String = sentence) {
+        if (headlineText.text.toString() != headline) page.fitAnew()
+        headlineText.setTextIfChanged(headline)
+        sentenceText.setTextIfChanged(sentence)
+        sentenceText.setVisibilityIfChanged(if (sentence.isEmpty()) View.GONE else View.VISIBLE)
+        scheduleText.setTextIfChanged(schedule)
+        val description = listOf(headline, spoken).filter { it.isNotEmpty() }.joinToString(". ")
+        if (lastHeaderDescription != description) {
+            headlineGroup.contentDescription = description
+            lastHeaderDescription = description
+        }
+    }
+
+    /** What the phone works for; a press opens its page on the Hub. */
+    fun renderMission(words: String?, url: String?) {
+        missionUrl = url
+        if (words != null) missionLink.setTextIfChanged(words)
+        hasMission = words != null && url != null
+        standNewWords()
+    }
+
+    /** Start under new words, for a Node that is on already; Stop stays below it. */
+    fun renderNewWords(asks: Boolean) {
+        asksNewWords = asks
+        standNewWords()
+    }
+
+    private var asksNewWords = false
+    private var hasMission = false
+
+    /** Under new words Start is the button that has to stand whole. A small screen has no room for it and the mission's line: the line waits. */
+    private fun standNewWords() {
+        val small = activity.resources.configuration.screenHeightDp < 840
+        newWordsButton.setVisibilityIfChanged(if (asksNewWords) View.VISIBLE else View.GONE)
+        missionLink.setVisibilityIfChanged(if (!hasMission || (asksNewWords && small)) View.GONE else View.VISIBLE)
+        val first = if (asksNewWords) newWordsButton else actionButton
+        if (page.button !== first) { page.button = first; page.fitAnew() }
+    }
+
+    fun renderStage(mode: StageMode) = stageView.setMode(mode)
+
+    fun renderFacts(missions: Long, cpu: String, battery: String, lastJobUrl: String?) {
+        missionsFact.setTextIfChanged(missions.toString())
+        cpuFact.setTextIfChanged(cpu)
+        batteryFact.setTextIfChanged(battery)
+        currentLastJobUrl = lastJobUrl
+        lastJobLink.setVisibilityIfChanged(if (lastJobUrl == null) View.GONE else View.VISIBLE)
+    }
+
+    /** The last three things that happened, newest first and brightest. */
+    fun renderHappened() {
+        // Above the button only the two newest, so that the shield keeps its size.
+        val lines = Happened.latest(AndroidBackground.terminal.recent(20)).let { if (cardStands) it else it.take(2) }
+        happened.minimumHeight = if (cardStands) activity.dpInt(112) else 0
+        if (lines == lastHappened) return
+        lastHappened = lines
+        happened.removeAllViews()
+        val clock = SimpleDateFormat("HH:mm", Locale.US)
+        if (lines.isEmpty()) happened.addView(TextView(activity).apply {
+            text = activity.getString(R.string.terminal_empty)
+            words(14f, Palette.NOTE)
+            setPadding(0, activity.dpInt(8), 0, activity.dpInt(8))
+        })
+        happened.background = roundedDrawable(Palette.TERMINAL, 4, Palette.HAIRLINE, context = activity)
+        happened.setPadding(activity.dpInt(10), activity.dpInt(8), activity.dpInt(10), activity.dpInt(8))
+        lines.forEachIndexed { i, line ->
+            val kind = TerminalView.kindOfKey(line.key)
+            fun column(words: String, ink: Int) = TextView(activity).apply {
+                text = words
+                typeface = Typeface.MONOSPACE
+                textSize = 12f
+                setTextColor(ink)
+                setLineSpacing(0f, 1.25f)
+            }
+            happened.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, activity.dpInt(4), 0, activity.dpInt(4))
+                addView(column(clock.format(Date(line.timestampMs)), color(Palette.TERMINAL_DIM)))
+                addView(column(kind.label, color(kind.color)).apply { minWidth = paint.measureText("[THERM]").toInt() + 1 }, // one column for every kind
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = activity.dpInt(8) })
+                addView(column(activity.getString(Happened.res(line.key)), color(if (i == 0) Palette.TEXT else Palette.SUB)),
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = activity.dpInt(8) })
+            })
+        }
+        finishWords(happened)
+    }
+
+    fun renderAction(action: HomeAction, actionText: String, enabled: Boolean) {
+        // design s5: the shield's floor. It is larger while the Node is on, and on a tall screen.
+        page.floorDp = (activity.resources.configuration.screenHeightDp * 42 / 100).coerceIn(220, 330)
+        actionButton.setTextIfChanged(actionText)
+        if (lastAction != action) {
+            lastAction = action
+            styleMainButton(actionButton, activity, quiet = action == HomeAction.STOP)
+        }
+        if (lastActionEnabled != enabled) {
+            actionButton.setPressable(enabled)
+            lastActionEnabled = enabled
+        }
+    }
+
+    fun renderTerminal() {
+        val events = TerminalView.lines(AndroidBackground.terminal.recent(20), AndroidBackground.workLog.recent(100))
+        // The newest line comes into view, unless the person has scrolled up to read an older one.
+        if (followTerminal && terminalScroll.canScrollVertically(1)) terminalScroll.scrollTo(0, terminalText.height)
+        val signature = events.joinToString("\n") { "${it.timestampMs}|${it.tag}|${it.message}" }
+        if (signature == lastTerminalSignature) return
+        lastTerminalSignature = signature
+        if (events.isEmpty()) {
+            terminalText.text = activity.getString(R.string.terminal_empty)
+            terminalText.setTextColor(color(Palette.TERMINAL_DIM))
+            return
+        }
+        val builder = SpannableStringBuilder()
+        val format = SimpleDateFormat("HH:mm:ss", Locale.US)
+        events.forEachIndexed { index, event ->
+            if (index > 0) builder.append('\n')
+            val kind = TerminalView.kindOf(event)
+            val from = builder.length
+            appendColor(builder, format.format(Date(event.timestampMs)) + " ", color(Palette.TERMINAL_DIM))
+            appendColor(builder, kind.label.padEnd(8, ' '), color(kind.color))
+            val prefix = terminalText.paint.measureText("00:00:00 [THERM] ").toInt()
+            appendColor(builder, terminalWords(event), if (event.level == NodeTerminalLevel.WARN) event.level.colorHex else color(Palette.TERMINAL_TEXT))
+            builder.setSpan(android.text.style.LeadingMarginSpan.Standard(0, prefix), from, builder.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        terminalText.setTextColor(color(Palette.TERMINAL_TEXT))
+        terminalText.text = builder
+        if (followTerminal) terminalScroll.post { terminalScroll.scrollTo(0, terminalText.height) }
+    }
+
+    /** A line in the person's language: the work writes its own, the engine's are said as the home screen says them. */
+    private fun terminalWords(event: NodeTerminalEvent): String {
+        if (event.tag in setOf("work", "match", "hub", "compare", "dev")) return event.message
+        val number = Regex("\\d+").find(event.message)?.value?.toIntOrNull()
+        if (event.tag == "resting" && number != null)
+            return activity.getString(if (TerminalView.kindOf(event) == TermKind.THERM) R.string.line_temp else R.string.line_next, number)
+        return Happened.keyOf(event)?.let { activity.getString(Happened.res(it)) } ?: event.message
+    }
+
+    private fun appendColor(builder: SpannableStringBuilder, text: String, colorInt: Int) {
+        val start = builder.length
+        builder.append(text)
+        builder.setSpan(
+            ForegroundColorSpan(colorInt),
+            start,
+            builder.length,
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+        )
+    }
+
+    fun renderDetails(
+        state: NodeUiState,
+        stateWords: String,
+        wakeLine: String,
+        countersLine: String,
+        cpuProgress: Int?,
+        activeMissionLine: String?,
+        limitsSummary: String,
+        deviceStatus: String,
+        refreshEnabled: Boolean,
+        repairEnabled: Boolean
+    ) {
+        val badgeSignature = "$state|$stateWords"
+        if (lastBadgeSignature != badgeSignature) {
+            lastBadgeSignature = badgeSignature
+            stateBadge.setTextIfChanged(stateWords)
+            val (bg, fg) = Palette.chipOf(state)
+            stateBadge.setTextColor(color(fg))
+            stateBadge.background = roundedDrawable(bg, 99, context = activity)
+        }
+        wakeSummary.setTextIfChanged(wakeLine)
+        countersText.setTextIfChanged(countersLine)
+        if (cpuProgress == null) {
+            cpuProgressBar.setVisibilityIfChanged(View.GONE)
+        } else {
+            cpuProgressBar.setVisibilityIfChanged(View.VISIBLE)
+            if (lastCpuProgress != cpuProgress) {
+                cpuProgressBar.progress = cpuProgress
+                lastCpuProgress = cpuProgress
+            }
+        }
+        if (activeMissionLine == null) {
+            activeMissionText.setVisibilityIfChanged(View.GONE)
+        } else {
+            activeMissionText.setVisibilityIfChanged(View.VISIBLE)
+            activeMissionText.setTextIfChanged(activeMissionLine)
+        }
+        if (lastLimitsSummary != limitsSummary) {
+            lastLimitsSummary = limitsSummary
+            limitsSummaryText.setTextIfChanged(limitsSummary)
+        }
+        deviceStatusText.setTextIfChanged(deviceStatus)
+        if (refreshBtn.isEnabled != refreshEnabled) refreshBtn.isEnabled = refreshEnabled
+        if (repairBtn.isEnabled != repairEnabled) repairBtn.isEnabled = repairEnabled
+    }
+
+    fun showMessage(message: String) {
+        showResult(activity, feedback, message)
+        feedback.visibility = View.VISIBLE
+    }
+
+    /** Takes one of these words away when they are what stands there. */
+    fun dropMessage(vararg words: String) {
+        if (feedback.text?.toString() in words) {
+            feedback.setTextIfChanged("")
+            feedback.visibility = View.GONE
+        }
+    }
+
+    fun setRepairEnabled(enabled: Boolean) {
+        if (repairBtn.isEnabled != enabled) repairBtn.isEnabled = enabled
+    }
+
+    fun setActionEnabled(enabled: Boolean) {
+        if (lastActionEnabled != enabled) {
+            actionButton.setPressable(enabled)
+            lastActionEnabled = enabled
+        }
+    }
+}

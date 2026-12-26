@@ -1,0 +1,36 @@
+[package]
+name = "aegis-node-connect-adapter"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# For our own walks of an update on Android, never in an app that is handed out: the test keys instead of ours.
+[features]
+update-walk = []
+
+[dependencies]
+aegis-node-core = { path = ".." }
+aegis-node-release = { path = "../node_release" }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.149"
+
+[target.'cfg(windows)'.dependencies]
+sha2 = { version = "=0.10.9", default-features = false }
+
+[[bin]]
+name = "qualify_cpu"
+path = "../platform/windows/qualify_cpu.rs"
+
+[[bin]]
+name = "aegis-node-windows-host"
+path = "src/bin/windows_host.rs"
+
+# For our own walks of an update, never in a package that is handed out: a folder instead of the Hub, the test keys instead of ours.
+[[bin]]
+name = "aegis-node-windows-host-trial"
+path = "src/bin/windows_host.rs"
+
+# One source gives one file, and the file carries no table of names (windows-node-v1 WN-ZIP).
+[profile.release]
+strip = "symbols"
+codegen-units = 1
