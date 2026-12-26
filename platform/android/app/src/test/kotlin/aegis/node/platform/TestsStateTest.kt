@@ -123,6 +123,12 @@ class TestsStateTest {
 
     @Test fun malformedOrOlderAssignmentsSuspendAcrossRestartAndLastVotesFlush() {
         val current = list()!!.copy(check = check.copy(round = 2), mine = listOf(0, 1))
+        val empty = TestsList.parse(current.copy(mine = emptyList()).text())!!
+        assertTrue(empty.canRestore(false))
+        assertFalse(current.canRestore(false))
+        assertFalse(list()!!.canRestore(false))
+        assertNull(empty.refreshFrom(current.copy(check = check)))
+        assertNull(list()!!.copy(bytes = 2_000_000).refreshFrom(current))
         val now = check.deadline * 1000 - 60_000
         for (bad in listOf(null, current.copy(check = check), current.copy(sha256 = "f".repeat(64)),
                 current.copy(check = check.copy(round = 3, deadline = check.deadline + 1)))) {

@@ -18,7 +18,7 @@ internal data class TestsList(val project: String, val commit: String, val sha25
     // Keep the tar across rounds, never the old progress or unsent answers.
     val progressKey get() = check?.let { "$sha256:${it.id}:${it.round}" } ?: sha256
     fun refreshFrom(said: TestsList): TestsList? {
-        if (sha256 != said.sha256) return null
+        if (sha256 != said.sha256 || bytes != said.bytes) return null
         val incoming = said.check
         if (check == null && incoming == null) return copy(mission = said.mission ?: mission, mine = said.mine ?: mine)
         if (check != null && incoming != null && incoming.id == check.id) {
@@ -34,6 +34,7 @@ internal data class TestsList(val project: String, val commit: String, val sha25
         if (said == null || (said.check?.id == prior.id && refreshFrom(said) == null)) return copy(mine = emptyList())
         return said
     }
+    fun canRestore(hasTar: Boolean) = hasTar || (check != null && mine?.isEmpty() == true)
     fun shouldFlush(s: TestsState, nowMs: Long) = s.next(numbers) == null || s.closedApp == s.app ||
         check?.remains(nowMs, TestsPlan.WHOLE_MS) == false
     /** The numbers of the files that this phone is to run: the Hub says them, none said is all. */

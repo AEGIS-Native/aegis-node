@@ -27,7 +27,7 @@ internal object TestsStore {
     @Synchronized fun state(c: Context): TestsState { load(c); return state!! }
     private fun load(c: Context) {
         if (read) return
-        list = runCatching { TestsList.parse(File(dir(c), "list").readText()) }.getOrNull()?.takeIf { tar(c).isFile }
+        list = runCatching { TestsList.parse(File(dir(c), "list").readText()) }.getOrNull()?.takeIf { it.canRestore(tar(c).isFile) }
         state = (runCatching { TestsState.parse(File(dir(c), "state").readText()) }.getOrNull() ?: TestsState()).forBundle(list?.progressKey ?: "", app(c)); read = true
     }
     fun app(c: Context): Long = c.packageManager.getPackageInfo(c.packageName, 0).longVersionCode
@@ -55,6 +55,16 @@ internal object TestsStore {
         write(c, "list", next.text())
         list = next
         // load() performs the same reconciliation if interrupted between the two writes.
+        change(c) { it.forBundle(next.progressKey, app(c)) }
+    }
+    /** Remember even a first empty assignment without fetching a tar. */
+    @Synchronized fun remember(c: Context, next: TestsList) {
+        require(next.check != null && next.mine?.isEmpty() == true)
+        val old = list(c)
+        if (old?.sha256 == next.sha256) { refresh(c, next); return }
+        if (old != null || tar(c).exists()) drop(c)
+        write(c, "list", next.text())
+        list = next
         change(c) { it.forBundle(next.progressKey, app(c)) }
     }
     /** Nothing of a project stays: neither its files nor what was counted. That a cage was open on this phone is kept. */
@@ -138,7 +148,7 @@ internal object TestsWork {
         }
         // No file of this bundle is for this phone: nothing is fetched and nothing runs.
         if (new.mine?.isEmpty() == true) {
-            if (previous?.check != null && previous.check.id == new.check?.id) TestsStore.refresh(c, new)
+            if (new.check != null) TestsStore.remember(c, new)
             else if (previous != null) TestsStore.drop(c)
             return
         }
@@ -146,11 +156,16 @@ internal object TestsWork {
             tellNotBefore = 0L
             toldAt = 0L
         }
-        if (new.sha256 == previous?.sha256) { TestsStore.refresh(c, new); return }
+        if (previous != null && new.sha256 == previous.sha256) {
+            if (previous.bytes != new.bytes) return
+            if (TestsStore.tar(c).isFile) { TestsStore.refresh(c, new); return }
+        }
         // Other files: what is waiting is told first, then the old ones go.
-        if (previous?.check != null) TestsStore.drop(c) else tell(c, true)
+        if (previous?.check == null) tell(c, true)
+        if (new.check != null) TestsStore.remember(c, new.copy(mine = emptyList()))
+        else if (previous?.check != null) TestsStore.drop(c)
         val net = wifi(c) ?: run { lookAt = now + 600_000L; return }
-        TestsStore.drop(c)
+        if (new.check == null) TestsStore.drop(c)
         if (!TestsHub.load(c, net, new) { ended() }) { TestsStore.part(c).delete(); lookAt = now + 600_000L; return }
         if (!TestsStore.take(c, new)) return
         toldAt = 0L
