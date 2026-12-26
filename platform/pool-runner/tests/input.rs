@@ -124,7 +124,7 @@ fn the_longest_record_fits_into_what_the_machine_hands_out() {
         let tap: String = (1..=300).map(|n| format!("ok {n} - {}\n", sign.repeat(4000))).collect();
         let found = record::tests(tap.as_bytes(), &Default::default());
         assert!(found.len() == 300 && found.iter().all(|(n, _)| n.len() <= 120), "{sign:?}");
-        let r = Ran { end: End::Exit(0), out: sign.repeat(1 << 18).into(), log_sha256: "f".repeat(64), log_bytes: u64::MAX, took: Default::default() };
+        let r = Ran { end: End::Exit(0), stdout: None, out: sign.repeat(1 << 18).into(), log_sha256: "f".repeat(64), log_bytes: u64::MAX, took: Default::default() };
         let mut v = record::ran(&i, &r, Some(&found), u64::MAX, u64::MAX);
         record::Project { own: Some(sign.repeat(4000)), scripts_set_back: Some(false), parts_changed: Some(false), parts: Some(3000), parts_unbuilt: Some(3000), known: true }.add(&mut v);
         let s = v.to_string();
@@ -165,7 +165,7 @@ fn foundry_counts_only_complete_results() {
         j["text"] = "".into();
     }).is_none());
     let run = |s: &str, end, extra| {
-        let r = Ran { end, out: s.as_bytes().to_vec(), log_bytes: s.len() as u64 + extra,
+        let r = Ran { end, stdout: Some(s.as_bytes().to_vec()), out: s.as_bytes().to_vec(), log_bytes: s.len() as u64 + extra,
             log_sha256: sha256_hex(s.as_bytes()), took: Default::default() };
         record::ran(&i, &r, None, 1, 2)
     };

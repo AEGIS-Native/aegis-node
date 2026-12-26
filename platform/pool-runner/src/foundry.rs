@@ -44,11 +44,11 @@ fn verify() -> io::Result<()> {
 fn config(seen: &cage::Seen<'_>, json: bool) -> Result<Vec<u8>, Stop> {
     let mut args = command("config");
     if json { args.push("--json"); }
-    let r = cage::run(seen, &args, cage::LOG_MAX as usize, &[])?;
+    let r = cage::report(seen, &args, cage::Clock { seconds: cage::OUR_SECONDS, every: cage::LIVE_EVERY, live: &mut |_| {} })?;
     if r.end != cage::End::Exit(0) || r.log_bytes != r.out.len() as u64 {
         return Err(Stop::Path);
     }
-    Ok(r.out)
+    r.stdout.ok_or(Stop::CageFailed)
 }
 
 fn effective(seen: &cage::Seen<'_>) -> Result<serde_json::Value, Stop> {
@@ -85,7 +85,7 @@ pub fn run(disk: &cage::Disk, clock: cage::Clock<'_>) -> Result<cage::Ran, Stop>
     } else { seen };
     let mut args = command("test");
     args.push("--json");
-    cage::work(&seen, &args, cage::LOG_MAX as usize, &[], clock)
+    cage::report(&seen, &args, clock)
 }
 
 /// Snapshot the base settings before applying the diff. Never follow project links.

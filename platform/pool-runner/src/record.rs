@@ -129,7 +129,7 @@ pub fn ran(i: &Input, r: &Ran, found: Option<&[(String, bool)]>, started_at_ms: 
     let mut v = base(i, started_at_ms, took_ms);
     let forge = i.kind == crate::input::KIND_FOUNDRY;
     let report = if forge && matches!(r.end, End::Exit(_)) && r.log_bytes == r.out.len() as u64 {
-        forge_tests(&r.out)
+        r.stdout.as_deref().and_then(forge_tests)
     } else { None };
     let found = if forge { report.as_deref() } else { found };
     let (outcome, code, limit) = match &r.end {

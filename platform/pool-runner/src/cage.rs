@@ -114,6 +114,8 @@ pub enum End {
 pub struct Ran {
     pub end: End,
     pub out: Vec<u8>,
+    /// A machine-readable answer, separate from the combined log.
+    pub stdout: Option<Vec<u8>>,
     pub log_sha256: String,
     pub log_bytes: u64,
     pub took: Duration,
@@ -141,6 +143,15 @@ pub fn run(seen: &Seen, command: &[&str], keep: usize, without: &[&str]) -> Resu
     work(seen, command, keep, without, Clock { seconds: OUR_SECONDS, every: LIVE_EVERY, live: &mut |_| {} })
 }
 pub fn work(seen: &Seen, command: &[&str], keep: usize, without: &[&str], clock: Clock) -> Result<Ran, Stop> {
+    execute(seen, command, keep, without, clock, false)
+}
+
+/// A diagnostic must count against the log limit without becoming part of the answer.
+pub(crate) fn report(seen: &Seen, command: &[&str], clock: Clock) -> Result<Ran, Stop> {
+    execute(seen, command, LOG_MAX as usize, &[], clock, true)
+}
+
+fn execute(seen: &Seen, command: &[&str], keep: usize, without: &[&str], clock: Clock, split: bool) -> Result<Ran, Stop> {
     let unit = format!("aegis-pool-{}-{}.service", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
     let mut c = Command::new("/usr/bin/systemd-run");
     c.args(["--quiet", "--pipe", "--wait", "--service-type=exec"]).arg(format!("--unit={unit}"));
@@ -162,15 +173,27 @@ pub fn work(seen: &Seen, command: &[&str], keep: usize, without: &[&str], clock:
     // Everything it writes is open to the next step, which has another user.
     c.args(["-p", "UMask=0000", "-p", "WorkingDirectory=/run/pool/work", "-p", "Environment=HOME=/tmp TMPDIR=/tmp LANG=C.UTF-8 PATH=/usr/bin:/bin CI=1", "--"]);
     // systemd-run looks for the program outside the cage, where ours is not.
-    // Its error output goes into the same log.
-    c.args(["/usr/bin/sh", "-c", "exec /usr/bin/env \"$@\" 2>&1", "sh"]).args(command);
+    if split {
+        c.arg("/usr/bin/env").args(command).stderr(Stdio::piped());
+    } else {
+        c.args(["/usr/bin/sh", "-c", "exec /usr/bin/env \"$@\" 2>&1", "sh"]).args(command);
+    }
     let started = Instant::now();
-    let mut child = c.env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().map_err(|_| Stop::CageFailed)?;
+    let child = c.env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).spawn().map_err(|_| Stop::CageFailed)?;
+    capture(child, &unit, keep, without, clock, started)
+}
+
+fn capture(mut child: std::process::Child, unit: &str, keep: usize, without: &[&str], clock: Clock, started: Instant) -> Result<Ran, Stop> {
     let mut pipe = child.stdout.take().ok_or(Stop::CageFailed)?;
+    let mut err = child.stderr.take();
+    let mut stdout = err.as_ref().map(|_| Vec::new());
+    let watch = |fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    let mut wait = [watch(pipe.as_raw_fd()), watch(err.as_ref().map_or(-1, AsRawFd::as_raw_fd))];
     let (mut hash, mut bytes, mut tail, mut flood) = (Sha256::new(), 0u64, VecDeque::with_capacity(keep + 65536), false);
     let mut b = [0u8; 65536];
     let (mut told, mut told_bytes) = (Instant::now(), 0u64);
-    loop {
+    let mut broken = false;
+    'drain: while wait.iter().any(|p| p.fd >= 0) {
         if told.elapsed() >= clock.every {
             if bytes != told_bytes {
                 let end: Vec<u8> = tail.range(tail.len().saturating_sub(LOG_TAIL * 2)..).copied().collect();
@@ -179,38 +202,46 @@ pub fn work(seen: &Seen, command: &[&str], keep: usize, without: &[&str], clock:
             (told, told_bytes) = (Instant::now(), bytes);
         }
         // A project that says something and is then silent is told all the same.
-        let mut wait = libc::pollfd { fd: pipe.as_raw_fd(), events: libc::POLLIN, revents: 0 };
         let left = clock.every.saturating_sub(told.elapsed()).as_millis() as i32 + 1;
-        if unsafe { libc::poll(&mut wait, 1, left) } == 0 {
-            continue;
+        let ready = unsafe { libc::poll(wait.as_mut_ptr(), wait.len() as _, left) };
+        if ready < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted { continue; }
+            broken = true;
+            break;
         }
-        let n = match pipe.read(&mut b) {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
-        };
-        if flood {
-            continue; // the unit is being ended; empty the pipe
-        }
-        hash.update(&b[..n]);
-        bytes += n as u64;
-        tail.extend(&b[..n]);
-        while tail.len() > keep {
-            tail.pop_front();
-        }
-        if bytes > LOG_MAX && !without.contains(&"log") {
-            flood = true;
-            let _ = ours("/usr/bin/systemctl", &["kill".as_ref(), "--signal=KILL".as_ref(), unit.as_ref()]);
+        // Drain both ready pipes fairly, including buffered data on hangup.
+        for (index, fd) in wait.iter_mut().enumerate() {
+            if fd.revents == 0 { continue; }
+            let read = if index == 0 { pipe.read(&mut b) } else { err.as_mut().ok_or(Stop::CageFailed)?.read(&mut b) };
+            let n = match read {
+                Ok(0) => { fd.fd = -1; continue; }
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => { broken = true; break 'drain; }
+            };
+            if flood { continue; }
+            hash.update(&b[..n]);
+            bytes += n as u64;
+            if index == 0 {
+                if let Some(answer) = &mut stdout { answer.extend_from_slice(&b[..n]); }
+            }
+            tail.extend(&b[..n]);
+            while tail.len() > keep { tail.pop_front(); }
+            if bytes > LOG_MAX && !without.contains(&"log") {
+                flood = true;
+                let _ = ours("/usr/bin/systemctl", &["kill".as_ref(), "--signal=KILL".as_ref(), unit.as_ref()]);
+            }
         }
     }
+    drop((pipe, err));
     let status = child.wait().map_err(|_| Stop::CageFailed)?;
     let took = started.elapsed();
     // A unit that ended badly stays known until it is forgotten here.
-    let result = if status.success() { "success".to_string() } else { show(&unit) };
+    let result = if status.success() { "success".to_string() } else { show(unit) };
     if !status.success() {
         let _ = ours("/usr/bin/systemctl", &["reset-failed".as_ref(), unit.as_ref()]);
     }
+    if broken { return Err(Stop::CageFailed); }
     let end = match (flood, result.as_str(), status.code()) {
         (true, _, _) => End::Limit("log"),
         (_, "success", Some(0)) => End::Exit(0),
@@ -220,7 +251,7 @@ pub fn work(seen: &Seen, command: &[&str], keep: usize, without: &[&str], clock:
         (_, "exit-code", Some(n)) => End::Exit(n),
         _ => End::NoCage,
     };
-    Ok(Ran { end, out: tail.into(), log_sha256: hash.finalize().iter().map(|v| format!("{v:02x}")).collect(), log_bytes: bytes, took })
+    Ok(Ran { end, stdout, out: tail.into(), log_sha256: hash.finalize().iter().map(|v| format!("{v:02x}")).collect(), log_bytes: bytes, took })
 }
 fn show(unit: &str) -> String {
     Command::new("/usr/bin/systemctl").args(["show", "-p", "Result", "--value", unit]).env_clear().output()
@@ -294,4 +325,19 @@ fn connects(a: &str) -> bool {
 pub fn tries(word: &str, secret: &str, pid: &str) {
     let open: Vec<_> = TRIES.iter().filter(|(_, f)| f(secret, pid)).map(|(n, _)| *n).collect();
     println!("TRIED {word} {}: {}", TRIES.len(), open.join(" "));
+}
+
+#[test]
+fn diagnostics_count_but_cannot_supply_a_report() {
+    // More than a pipe on stderr, including JSON, then stdout closes first.
+    let child = Command::new("/usr/bin/sh").args(["-c",
+        "/usr/bin/head -c 262144 /dev/zero >&2; printf '{}'; exec 1>&-; printf '{\"fake\":1}' >&2"])
+        .env_clear().stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let clock = Clock { seconds: OUR_SECONDS, every: LIVE_EVERY, live: &mut |_| {} };
+    let r = capture(child, "fixture", LOG_MAX as usize, &[], clock, Instant::now()).unwrap();
+    assert_eq!(r.end, End::Exit(0));
+    assert_eq!(r.stdout.as_deref(), Some(&b"{}"[..]));
+    assert_eq!(r.log_bytes, 262144 + 2 + 10);
+    assert_eq!(r.log_bytes, r.out.len() as u64);
+    assert_eq!(r.log_sha256, crate::input::sha256_hex(&r.out));
 }

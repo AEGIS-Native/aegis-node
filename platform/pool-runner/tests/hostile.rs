@@ -395,11 +395,12 @@ fn foundry_runs_in_the_same_cage() {
         assert!(try_out_with(Path::new(&me), &d, &p.0.join("secret"), &[]).unwrap().is_empty());
         foundry_project(&d.work(), &format!(
             "pragma solidity >=0.8.0; contract Check {{ function testOne() public pure {{ require({condition}); }} }}"
-        ), None);
+        ), Some(("foundry.toml", "[profile.default]\nunknown_setting = true\n")));
         let clock = Clock { seconds: OUR_SECONDS, every: LIVE_EVERY, live: &mut |_| {} };
         let r = pool_runner::foundry::run(&d, clock).unwrap();
         assert_eq!(r.end, End::Exit(code), "{}", said(&r));
-        let v = fixture_report(condition, &r.out);
+        assert!(said(&r).contains("unknown_setting"));
+        let v = fixture_report(condition, r.stdout.as_deref().unwrap());
         assert_eq!(v["test/Check.t.sol:Check"]["test_results"]["testOne()"]["status"], status);
     }
     for (name, base) in [("foundry.toml", "[profile.default]\nffi = true\n"), (".env", "FOUNDRY_FFI=true\n")] {
@@ -410,6 +411,7 @@ fn foundry_runs_in_the_same_cage() {
         foundry_project(&d.work(), r#"pragma solidity >=0.8.0;
 interface Vm { function ffi(string[] calldata) external returns (bytes memory); }
 contract Check {
+    /// forge-config: default.ffi = true
     function testFfiOff() public {
         Vm vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
         string[] memory cmd = new string[](2);
@@ -424,7 +426,7 @@ contract Check {
         let clock = Clock { seconds: OUR_SECONDS, every: LIVE_EVERY, live: &mut |_| {} };
         let r = pool_runner::foundry::run(&d, clock).unwrap();
         assert_eq!(r.end, End::Exit(0), "{name}: {}", said(&r));
-        let v = fixture_report(name, &r.out);
+        let v = fixture_report(name, r.stdout.as_deref().unwrap());
         assert_eq!(v["test/Check.t.sol:Check"]["test_results"]["testFfiOff()"]["status"], "Success");
         assert_eq!(fs::read_to_string(d.work().join(name)).unwrap(), base);
     }
