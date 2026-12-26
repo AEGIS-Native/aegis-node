@@ -546,8 +546,8 @@ internal class StepRunningView(
         fade.layoutParams = fade.layoutParams.apply { height = activity.dpInt(40) + px }
     }
 
-    fun renderHeader(headline: String, sentence: String, schedule: String, spoken: String, daily: String) {
-        if (headlineText.text.toString() != headline) page.fitAnew()
+    fun renderHeader(headline: String, sentence: String, schedule: String, spoken: String = sentence, daily: String = "") {
+        if (headlineText.text.toString() != headline || (dailyText.visibility == View.VISIBLE) != daily.isNotBlank()) page.fitAnew()
         headlineText.setTextIfChanged(headline)
         sentenceText.setTextIfChanged(sentence)
         sentenceText.setVisibilityIfChanged(if (sentence.isEmpty()) View.GONE else View.VISIBLE)
