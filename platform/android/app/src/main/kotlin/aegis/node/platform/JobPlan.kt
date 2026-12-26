@@ -30,5 +30,7 @@ internal class JobPlan {
         const val REFRESH_MS = 1_800_000L
         const val DAILY = 6_000_000
         const val NOTES = 8
+        fun reservation(used: Int) = minOf(DAILY,used + 32)
+        fun previousFirst(old: Set<String>, open: Set<String>) = old.any { it in open }
     }
 }

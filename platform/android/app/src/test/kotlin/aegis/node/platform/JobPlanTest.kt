@@ -4,6 +4,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class JobPlanTest {
+    @Test fun anInterruptedBlockConsumesOnlyItsReservationAndStopsAtTheCap() {
+        assertEquals(32, JobPlan.reservation(0))
+        assertEquals(64, JobPlan.reservation(32))
+        assertEquals(JobPlan.DAILY, JobPlan.reservation(JobPlan.DAILY-2))
+        assertEquals(JobPlan.DAILY, JobPlan.reservation(JobPlan.DAILY))
+        assertFalse(JobPlan.previousFirst(setOf("old"),setOf("new")))
+        assertTrue(JobPlan.previousFirst(setOf("same"),setOf("same")))
+    }
+    @Test fun aBundleKeepsItsTurnAfterCooling() {
+        val plan = JobPlan()
+        val test = PhoneJob("t:bundle","tests",null)
+        val search = PhoneJob("s","codes",null)
+        val listed = setOf(test.id,search.id)
+        assertTrue(plan.taken(test))
+        assertEquals(search,plan.choose(listOf(search),listed))
+        assertTrue(plan.taken(search))
+        assertFalse(plan.taken(test))
+        assertTrue(plan.taken(test.copy(id="t:next")))
+    }
     @Test fun newMissionDisplacesFillerAndFiniteWorkRotates() {
         val p = JobPlan()
         val a = PhoneJob("a", "compare", null)

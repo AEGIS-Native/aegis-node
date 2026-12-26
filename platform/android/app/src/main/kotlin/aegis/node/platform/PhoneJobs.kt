@@ -17,6 +17,8 @@ internal object PhoneJobs {
     private var uncertainUntil = 0L
     @Volatile var current: PhoneJob? = null
         private set
+    @Volatile var taken: PhoneJob? = null
+        private set
     @Volatile var newUntil = 0L
         private set
     private fun prefs(c: Context) = c.getSharedPreferences("phone-jobs", Context.MODE_PRIVATE)
@@ -33,6 +35,8 @@ internal object PhoneJobs {
         plan = JobPlan()
         refresh = 0L
         current = null
+        taken = null
+        newUntil = 0L
         TestsWork.started()
     }
 
@@ -61,14 +65,13 @@ internal object PhoneJobs {
     }
 
     fun receive(c: Context, answer: JSONObject) {
-        val list = answer.optJSONArray("jobs") ?: return
         jobs = emptyList()
+        val list = answer.optJSONArray("jobs") ?: run { taken = null; return }
         if (list.length() > 8) return
         val next = (0 until list.length()).mapNotNull { i -> runCatching { parse(list.getJSONObject(i)) }.getOrNull() }.distinctBy { it.id }
-        if (next.any { it.kind == "codes" } && !prefs(c).getBoolean("retired", false))
-            check(prefs(c).edit().putBoolean("retired", true).commit())
         cursors.keys.retainAll(next.map { it.id }.toSet())
         jobs = next.filterNot { it.kind == "compare" && prefs(c).getBoolean("retired", false) }
+        if (jobs.none { it.mission == taken?.mission }) taken = null
         expires = now() + 2 * JobPlan.REFRESH_MS
     }
 
@@ -96,6 +99,14 @@ internal object PhoneJobs {
 
     /** Empty lines are a read. Retry received counts by replacement and keep an improvement until answered. */
     fun ask(c: Context, active: () -> Boolean) {
+        try { exchange(c,active) } catch (e: Exception) {
+            jobs = emptyList()
+            taken = null
+            throw e
+        }
+    }
+
+    private fun exchange(c: Context, active: () -> Boolean) {
         if (!SettingsStore(c).startTextIsRead() || !AndroidBackground.firstCheckDone(c)) return
         val hub = AndroidConnectEnrollment(ConnectCodeParser.HUB_ORIGIN)
         fun base() = JSONObject().put("v",1).put("app",TestsStore.app(c)).put("programs",CompareChild.codes)
@@ -104,28 +115,35 @@ internal object PhoneJobs {
         if (active() && now() >= refresh) {
             refresh = now() + JobPlan.REFRESH_MS
             save(c,d)
-            val previous = p.getString("previous",null)
-            val report = previous?.let { JSONObject(it) } ?: d
+            val previous = p.getString("previous",null)?.let { JSONObject(it) }
+            val open = jobs.flatMap { it.cells }.map { it.target }.toSet()
+            // A day replaces its predecessor in full. One registered program set has at most 20 targets.
+            val report = if (JobPlan.previousFirst(previous?.getJSONObject("counts")?.keys()?.asSequence()?.toSet().orEmpty(),open))
+                checkNotNull(previous) else d
             val counts = report.getJSONObject("counts")
             val lines = JSONArray()
-            val open = jobs.flatMap { it.cells }.map { it.target }.toSet()
-            counts.keys().asSequence().filter { it in open }.take(20).forEach {
+            counts.keys().asSequence().filter { counts.length() <= 20 || it in open }.forEach {
                 lines.put(JSONObject().put("target", it).put("cases", counts.getInt(it)).put("odd", 0))
             }
+            // A rejected or malformed list cannot authorize the next turn.
+            jobs = emptyList()
             val answer = try {
                 hub.noteCodes(c, base().put("day", report.getString("day")).put("lines", lines)).also {
-                    if (previous != null && lines.length() > 0 && it.optBoolean("kept")) check(p.edit().remove("previous").commit())
+                    if (report === previous && it.optBoolean("kept")) check(p.edit().remove("previous").commit())
                 }
             } catch (e: java.io.IOException) { throw e } catch (e: Exception) {
-                if (lines.length() == 0 || !active()) throw e
-                hub.noteCodes(c, base().put("day", d.getString("day")).put("lines", JSONArray()))
+                if (lines.length() == 0 || hub.refusedByHub || !active()) throw e
+                val fresh = hub.noteCodes(c, base().put("day", d.getString("day")).put("lines", JSONArray()))
+                if (report === previous && fresh.has("jobs")) check(p.edit().remove("previous").commit())
+                fresh
             }
             if (!active()) return
             receive(c, answer)
             refresh = now() + (answer.optLong("again_s",1800L).coerceIn(900L,1800L) * 1000)
         }
         val pending = JSONObject(p.getString("pending",null) ?: return)
-        val target = pending.keys().asSequence().maxByOrNull { pending.getJSONObject(it).getInt("gain") } ?: return
+        val available = jobs.flatMap { it.cells }.map { it.target }.toSet()
+        val target = pending.keys().asSequence().filter { it in available }.maxByOrNull { pending.getJSONObject(it).getInt("gain") } ?: return
         val code = pending.getJSONObject(target).getJSONObject("code")
         if (!active() || now() < retry || d.optInt("notes") >= JobPlan.NOTES) return
         retry = now() + 600_000L
@@ -140,31 +158,37 @@ internal object PhoneJobs {
 
     fun choose(c: Context, test: Boolean, wall: Long): PhoneJob? {
         if (now() >= expires || now() < uncertainUntil) return null
-        val list = if (test) TestsStore.list(c) else null
+        val list = TestsStore.list(c)
         val d = day(c)
         val counts = d.getJSONObject("counts")
         val pending = JSONObject(prefs(c).getString("pending","{}") ?: "{}")
         val ready = jobs.mapNotNull { job ->
             when (job.kind) {
-                "tests" -> if (list != null && job.project == list.project)
+                "tests" -> if (test && list != null && job.project == list.project && (list.mission == null || list.mission.number == job.mission?.number))
                     job.copy(id = job.id + ":" + list.sha256) else null
-                "codes" -> job.copy(cells = job.cells.filter { counts.optInt(it.target) < JobPlan.DAILY &&
+                "codes" -> job.copy(cells = job.cells.filter { maxOf(counts.optInt(it.target), d.optInt("reserve:"+it.target)) < JobPlan.DAILY &&
                     maxOf(d.optInt(it.target),pending.optJSONObject(it.target)?.optJSONObject("code")?.optJSONArray("words")?.length() ?: 0) < it.upper &&
                     (pending.length() < 20 || pending.has(it.target)) })
                     .takeIf { wall >= CompareState.SHORTEST_MS && now() >= trouble && it.cells.isNotEmpty() }
                 else -> job
             }
         }
-        return plan.choose(ready, jobs.map { it.id }.toSet() + ready.map { it.id })
+        val listed = jobs.map { if (it.kind == "tests" && list != null) it.id + ":" + list.sha256 else it.id }.toSet()
+        return plan.choose(ready,listed)
     }
 
     fun begin(job: PhoneJob) {
-        if (plan.taken(job)) newUntil = now() + 8_000L else newUntil = 0L
+        if (plan.taken(job)) newUntil = now() + 8_000L else if (taken?.id != job.id) newUntil = 0L
+        taken = job
         current = job
     }
     fun end() { current = null }
 
     fun search(c: Context, job: PhoneJob, wall: Long, clear: () -> Boolean, share: () -> Int) {
+        if (!prefs(c).getBoolean("retired",false)) {
+            check(prefs(c).edit().putBoolean("retired",true).commit())
+            jobs = jobs.filterNot { it.kind == "compare" }
+        }
         val index = (cursors[job.id] ?: 0) % job.cells.size
         val cell = job.cells[index]
         cursors[job.id] = index + 1
@@ -173,13 +197,27 @@ internal object PhoneJobs {
         val p = prefs(c)
         var units = counts.optInt(cell.target)
         val before = units
+        // Reserve in small blocks. On process loss the remainder consumes quota but is never reported as work.
+        val key = "reserve:" + cell.target
+        var used = maxOf(units,d.optInt(key))
+        var reserved = used
+        var counted = units
+        fun reserve() {
+            reserved = JobPlan.reservation(used)
+            counts.put(cell.target,units)
+            save(c,d.put(key,reserved).put("units",d.optInt("units")+units-counted))
+            counted = units
+        }
+        reserve()
         val pending = JSONObject(p.getString("pending","{}") ?: "{}")
+        // The Hub asks for improvements over its own beat, including below the published record (NW-CODES).
         var best = maxOf(cell.beat,d.optInt(cell.target),pending.optJSONObject(cell.target)?.getJSONObject("code")?.getJSONArray("words")?.length() ?: 0)
         val child = CompareChild(clear, share) { line ->
-            if (!line.startsWith("c[") || today() != d.getString("day") || units >= JobPlan.DAILY) return@CompareChild false
+            if (!line.startsWith("c[") || today() != d.getString("day") || used >= reserved) return@CompareChild false
             val words = JSONArray(line.substring(1))
             require(words.length() in 1..cell.upper)
             units++
+            used++
             if (words.length() > best) {
                 val code = JSONObject().put("target",cell.target).put("words",words)
                 pending.put(cell.target,JSONObject().put("code",code).put("gain",words.length()-cell.known))
@@ -187,7 +225,8 @@ internal object PhoneJobs {
                 best = words.length()
                 d.put(cell.target,best)
             }
-            units < JobPlan.DAILY && best < cell.upper
+            if (used == reserved && used < JobPlan.DAILY && best < cell.upper) reserve()
+            used < JobPlan.DAILY && best < cell.upper
         }
         val end = try {
             child.start(c.applicationInfo.nativeLibraryDir, CompareNext.Work(cell.copy(beat = best).request(),wall))
@@ -195,6 +234,6 @@ internal object PhoneJobs {
         if (end == 2) uncertainUntil = now() + 600_000L
         if (units == before) trouble = now() + 600_000L
         counts.put(cell.target,units)
-        save(c,d.put("units",d.optInt("units")+units-before))
+        save(c,d.put(key,used).put("units",d.optInt("units")+units-counted))
     }
 }

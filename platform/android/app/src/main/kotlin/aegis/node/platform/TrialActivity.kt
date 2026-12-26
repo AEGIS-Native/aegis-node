@@ -400,7 +400,8 @@ class TrialActivity : Activity() {
             )
         )
         val job = PhoneJobs.current?.takeIf { paired && isRunning && !copy.asksStart && snap.state != NodeUiState.RUNNING }
-        val fresh = job != null && SystemClock.elapsedRealtime() < PhoneJobs.newUntil
+        val taken = PhoneJobs.taken?.takeIf { paired && isRunning && !copy.asksStart && snap.state != NodeUiState.RUNNING }
+        val fresh = taken != null && (job != null || snap.state == NodeUiState.WAITING) && SystemClock.elapsedRealtime() < PhoneJobs.newUntil
         val headline = when {
             fresh -> getString(R.string.job_taken)
             job?.kind == "codes" -> getString(R.string.job_codes)
@@ -429,7 +430,7 @@ class TrialActivity : Activity() {
         runningView.renderHeader(headline, sentence, listOf(counts,action,schedule).filter { it.isNotBlank() }.joinToString("\n"), spoken)
         runningView.renderNewWords(copy.asksStart)
         runningView.renderCard(paired, copy.card, copy.whenBatteryPercent, limits.chargingOnly)
-        val mission = job?.mission
+        val mission = taken?.mission
         runningView.renderMission(mission?.let { getString(R.string.link_mission, it.number, it.title) }, mission?.let { ConnectCodeParser.HUB_ORIGIN.trimEnd('/') + it.path })
         if (!HomeScreen.startMessageHolds(snap.state)) {
             runningView.dropMessage(getString(R.string.msg_started), getString(R.string.msg_new_settings))
