@@ -304,8 +304,8 @@ fn a_tree_with_a_way_out_is_refused() {
     fs::remove_dir_all(&p).unwrap();
 }
 
-/// An archive as GitHub writes it, with one entry more.
-fn archive(commit: &str, name: &str, kind: tar::EntryType) -> Vec<u8> {
+/// An archive as GitHub writes it, with the supplied entries.
+fn archive(commit: &str, entries: &[(&str, tar::EntryType, &[u8])]) -> Vec<u8> {
     let mut b = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
     let mut put = |name: &str, kind, data: &[u8]| {
         let mut h = tar::Header::new_ustar();
@@ -322,7 +322,7 @@ fn archive(commit: &str, name: &str, kind: tar::EntryType) -> Vec<u8> {
     put("pax_global_header", tar::EntryType::XGlobalHeader, format!("52 comment={commit}\n").as_bytes());
     put("p-1/", tar::EntryType::Directory, b"");
     put("p-1/README.md", tar::EntryType::Regular, b"x");
-    put(name, kind, if kind == tar::EntryType::Regular { b"y" } else { b"" });
+    for &(name, kind, data) in entries { put(name, kind, data); }
     b.into_inner().unwrap().finish().unwrap()
 }
 #[test]
@@ -335,7 +335,7 @@ fn an_archive_that_leads_out_is_refused() {
         n += 1;
         let to = base.join(n.to_string());
         fs::create_dir_all(&to).unwrap();
-        fetch::unpack(&archive(commit, name, kind), c, &to).map(|_| fs::read(to.join("a/b.js")).unwrap_or_default())
+        fetch::unpack(&archive(commit, &[(name, kind, if kind == Regular { b"y" } else { b"" })]), c, &to).map(|_| fs::read(to.join("a/b.js")).unwrap_or_default())
     };
     assert_eq!(go("p-1/a/b.js", Regular, c), Ok(b"y".to_vec()));
     assert_eq!(go("p-1/a/b.js", Regular, &c.replace('4', "5")), Err(Stop::CommitNotFound));
@@ -346,6 +346,45 @@ fn an_archive_that_leads_out_is_refused() {
     fs::remove_dir_all(&base).unwrap();
 }
 
+// The guest builds as root with umask 077. Use the same unpack as a job so
+// the dynamic user can traverse test/ and read both the source and settings.
+fn foundry_project(work: &Path, source: &str, settings: Option<(&str, &str)>) {
+    use tar::EntryType::{Directory, Regular};
+    let commit = "4d00ebc2f0ca6b057ce9943c35392227893d659b";
+    let mut entries = vec![("p-1/test/", Directory, &b""[..]), ("p-1/test/Check.t.sol", Regular, source.as_bytes())];
+    let path;
+    if let Some((name, text)) = settings {
+        path = format!("p-1/{name}");
+        entries.push((&path, Regular, text.as_bytes()));
+    }
+    fetch::unpack(&archive(commit, &entries), commit, work).unwrap();
+}
+
+fn fixture_report(case: &str, bytes: &[u8]) -> serde_json::Value {
+    serde_json::from_slice(bytes).unwrap_or_else(|e| {
+        let first = String::from_utf8_lossy(&bytes[..bytes.len().min(96)]);
+        panic!("FOUNDRY_JSON {case} first={first:?} bytes={} {e}", bytes.len())
+    })
+}
+
+#[test]
+fn foundry_inputs_are_readable_by_the_cage_user() {
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::env::temp_dir().join(format!("aegis-foundry-inputs-{}", std::process::id()));
+    fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+    let p = Place(path);
+    foundry_project(&p.0, "source", Some((".env", "FOUNDRY_FFI=true")));
+    for (name, bits) in [("test", 5), ("test/Check.t.sol", 4), (".env", 4)] {
+        assert_eq!(fs::metadata(p.0.join(name)).unwrap().permissions().mode() & bits, bits, "{name}");
+    }
+}
+
+#[test]
+#[should_panic(expected = "FOUNDRY_JSON true first=\"Nothing to compile\"")]
+fn foundry_parse_error_names_the_fixture_and_first_bytes() {
+    fixture_report("true", b"Nothing to compile");
+}
+
 #[test]
 #[ignore = "throwaway systemd machine with the pinned Foundry image"]
 fn foundry_runs_in_the_same_cage() {
@@ -354,24 +393,21 @@ fn foundry_runs_in_the_same_cage() {
         let p = Place::new();
         let d = Disk::new(&p.0).unwrap();
         assert!(try_out_with(Path::new(&me), &d, &p.0.join("secret"), &[]).unwrap().is_empty());
-        fs::create_dir_all(d.work().join("test")).unwrap();
-        fs::write(d.work().join("test/Check.t.sol"), format!(
+        foundry_project(&d.work(), &format!(
             "pragma solidity >=0.8.0; contract Check {{ function testOne() public pure {{ require({condition}); }} }}"
-        )).unwrap();
+        ), None);
         let clock = Clock { seconds: OUR_SECONDS, every: LIVE_EVERY, live: &mut |_| {} };
         let r = pool_runner::foundry::run(&d, clock).unwrap();
         assert_eq!(r.end, End::Exit(code), "{}", said(&r));
-        let v: serde_json::Value = serde_json::from_slice(&r.out).unwrap();
+        let v = fixture_report(condition, &r.out);
         assert_eq!(v["test/Check.t.sol:Check"]["test_results"]["testOne()"]["status"], status);
     }
     for (name, base) in [("foundry.toml", "[profile.default]\nffi = true\n"), (".env", "FOUNDRY_FFI=true\n")] {
         let p = Place::new();
         let d = Disk::new(&p.0).unwrap();
         assert!(try_out_with(Path::new(&me), &d, &p.0.join("secret"), &[]).unwrap().is_empty());
-        fs::write(d.work().join(name), base).unwrap();
-        fs::create_dir_all(d.work().join("test")).unwrap();
         // Check the specific refusal. A missing executable must not count as FFI being off.
-        fs::write(d.work().join("test/Check.t.sol"), r#"pragma solidity >=0.8.0;
+        foundry_project(&d.work(), r#"pragma solidity >=0.8.0;
 interface Vm { function ffi(string[] calldata) external returns (bytes memory); }
 contract Check {
     function testFfiOff() public {
@@ -384,11 +420,11 @@ contract Check {
             require(keccak256(reason) == keccak256(abi.encodeWithSignature("CheatcodeError(string)", "vm.ffi: FFI is disabled; add the `--ffi` flag to allow tests to call external commands")), "unexpected failure");
         }
     }
-}"#).unwrap();
+}"#, Some((name, base)));
         let clock = Clock { seconds: OUR_SECONDS, every: LIVE_EVERY, live: &mut |_| {} };
         let r = pool_runner::foundry::run(&d, clock).unwrap();
         assert_eq!(r.end, End::Exit(0), "{name}: {}", said(&r));
-        let v: serde_json::Value = serde_json::from_slice(&r.out).unwrap();
+        let v = fixture_report(name, &r.out);
         assert_eq!(v["test/Check.t.sol:Check"]["test_results"]["testFfiOff()"]["status"], "Success");
         assert_eq!(fs::read_to_string(d.work().join(name)).unwrap(), base);
     }
