@@ -95,7 +95,8 @@ internal class StepRunningView(
     init {
         val c = activity
         page = StageScroll(c).apply {
-            isFillViewport = true
+            // Keep the column at its natural height, even when it fits with room left.
+            isFillViewport = false
             clipToPadding = false
             overScrollMode = View.OVER_SCROLL_NEVER // a stretched page is a layer of its own, and the emblem needs the night behind it
             layoutParams = LinearLayout.LayoutParams(
@@ -188,7 +189,16 @@ internal class StepRunningView(
             }
             return cell to value
         }
-        val facts = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL }
+        val facts = LinearLayout(c).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            // A MATCH_PARENT child can consume the viewport on the second measure.
+            dividerDrawable = GradientDrawable().apply {
+                setColor(color(Palette.HAIRLINE))
+                setSize(c.dpInt(1).coerceAtLeast(1), 1)
+            }
+            showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
+        }
         val (missionsCell, missions) = fact(R.string.fact_missions)
         val (cpuCell, cpu) = fact(R.string.fact_cpu)
         val (batteryCell, battery) = fact(R.string.fact_battery)
@@ -196,8 +206,7 @@ internal class StepRunningView(
         cpuFact = cpu
         batteryFact = battery
         listOf(missionsCell, cpuCell, batteryCell).forEachIndexed { i, cell ->
-            if (i > 0) facts.addView(hairline(c), LinearLayout.LayoutParams(c.dpInt(1).coerceAtLeast(1), LinearLayout.LayoutParams.MATCH_PARENT))
-            facts.addView(cell, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, if (i == 1) 1.45f else 1f))
+            facts.addView(cell, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, if (i == 1) 1.45f else 1f))
         }
 
         happened = LinearLayout(c).apply {
@@ -481,7 +490,7 @@ internal class StepRunningView(
         }
         consent.addView(links, wide(0))
         // On short screens the activity log stays available in Details.
-        var foldLog = false
+        var foldLog = true
         arrange = { showsCard ->
             (happened.parent as? LinearLayout)?.removeView(happened)
             if (foldLog || showsCard) detailsFold.content.addView(happened, 0, wide(4))
@@ -497,19 +506,19 @@ internal class StepRunningView(
         page.stage = stageView
         page.button = secondaryRow
         page.floorDp = 48
-        page.onRoom = { room ->
-            fitFade(room)
-            // Compare the same natural height with or without the log. A shorter
-            // title or a return to portrait can bring it back without oscillation.
-            if (!cardStands) {
-                val width = body.measuredWidth - body.paddingLeft - body.paddingRight
+        page.onRoom = ::fitFade
+        // Start with the log in Details. Move it only after the actual viewport
+        // has been laid out, never in response to an intermediate measure pass.
+        page.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (!cardStands && page.height > 0 && body.width > 0) {
+                val width = body.width - body.paddingLeft - body.paddingRight
                 val inFront = happened.parent === body
                 if (!inFront) happened.measure(
                     View.MeasureSpec.makeMeasureSpec(width.coerceAtLeast(0), View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
-                val needed = minOf(c.dpInt(330), width) + c.dpInt(12) + page.barPx +
-                    if (inFront) 0 else happened.measuredHeight + c.dpInt(4)
-                val fold = stageView.measuredHeight + room < needed
+                val extra = if (inFront) 0 else happened.measuredHeight + c.dpInt(4)
+                val space = page.height - body.paddingBottom - secondaryRow.bottom + stageView.height
+                val fold = space < minOf(c.dpInt(330), width) + extra
                 if (foldLog != fold) {
                     foldLog = fold
                     page.post { arrange(cardStands); page.fitAnew() }

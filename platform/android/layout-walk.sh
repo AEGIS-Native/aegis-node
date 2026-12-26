@@ -18,11 +18,19 @@ walk() {
     stem=$size-$lang-$scale-$1
     adb shell am force-stop "$pkg"
     adb shell am start -W -n "$pkg/aegis.node.platform.LayoutWalk" --es state "$1" --ez clip "$2" >"$stem.start"
-    sleep 1.5
-    adb exec-out screencap -p > "$stem.png"
+    # The system bars can appear before the app surface. On this trial a
+    # bars-only PNG was 9.8 KiB, the deliberate clip 89 KiB, real pages >200 KiB.
+    # Allow composition to finish. Never retry a failed layout check.
+    sleep 2
+    for attempt in 1 2 3; do
+        adb exec-out screencap -p > "$stem.png"
+        if [ "$(wc -c < "$stem.png")" -ge 32768 ]; then break; fi
+        echo "Incomplete capture $stem attempt $attempt"
+        sleep 1
+    done
     adb logcat -d -v raw --pid="$(adb shell pidof "$pkg:layoutwalk" | tr -d '\r')" NodeFit:I '*:S' > "$stem.log"
     cat "$stem.log"
-    if ! grep -Eq "^$3 $1 $lang $scale $size buttons=[0-9]+ revision=$revision safe=" "$stem.log" || ! test -s "$stem.png"; then
+    if ! grep -Eq "^$3 $1 $lang $scale $size buttons=[0-9]+ revision=$revision safe=" "$stem.log" || [ "$(wc -c < "$stem.png")" -lt 32768 ]; then
         echo "BAD $stem"
         failed=1
     fi
