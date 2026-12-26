@@ -26,6 +26,7 @@ internal class JobPlan {
         return seen.add(job.id)
     }
     companion object {
+        // The existing foreground turn consumes this deadline. No alarm wakes a resting phone.
         const val REFRESH_MS = 1_800_000L
         const val DAILY = 6_000_000
         const val NOTES = 8
