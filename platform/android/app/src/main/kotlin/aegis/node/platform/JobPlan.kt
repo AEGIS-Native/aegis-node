@@ -1,5 +1,19 @@
 package aegis.node.platform
 
+/** An Activity signals only. The service consumes a burst once, between children. */
+internal class JobRefresh {
+    private val pending = java.util.concurrent.atomic.AtomicBoolean(false)
+    fun opened() = pending.set(true)
+    fun requested() = pending.get()
+    fun take() = pending.getAndSet(false)
+
+    fun minutes(now: Long, jobs: Long, tests: Long): Int {
+        if (requested()) return 0
+        val left = minOf(jobs, tests) - now
+        return if (left <= 0L) 0 else ((left + 59_999L) / 60_000L).toInt()
+    }
+}
+
 internal data class CodeCell(val target: String, val n: Int, val d: Int, val w: Int, val known: Int, val upper: Int, val beat: Int) {
     fun valid() = n in 2..32 && w in 1..n/2 && d in 2..2*w && d % 2 == 0 &&
         known in 1..63 && upper in (known+1)..64 && beat in 0 until upper && target == "cw-$n-$d-$w"

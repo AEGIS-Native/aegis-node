@@ -130,7 +130,6 @@ internal object TestsPlan {
     const val LEAST_MB = 256
     const val MOST_MB = 1024
     const val LOOK_MS = JobPlan.REFRESH_MS
-    const val LOOK_NAMELESS_MS = LOOK_MS
     const val MOST_TOLD = 50
 
     /** `share`: what the phone's heat allows now, in percent. A file can not run at half speed, so it begins only when the phone is cool. */

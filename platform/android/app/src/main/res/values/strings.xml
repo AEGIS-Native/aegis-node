@@ -143,6 +143,8 @@
     <string name="job_taken">New mission taken</string>
     <string name="job_codes">Searching for better codes</string>
     <string name="job_use">The Hub checks better codes for submission to the mission.</string>
+    <string name="jobs_due">Checking for work when ready</string>
+    <string name="jobs_next">Next work check in about %1$d min</string>
     <string name="job_counts">Today (UTC) · Checks %1$d · Searches %2$d · Files %3$d</string>
     <string name="job_compare_use">We report differences for review.</string>
     <string name="job_tests_use">Developers check unexpected results.</string>

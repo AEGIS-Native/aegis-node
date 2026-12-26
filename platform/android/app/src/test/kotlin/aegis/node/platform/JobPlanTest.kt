@@ -38,7 +38,22 @@ class JobPlanTest {
         assertEquals(d, take(d,a,b,c))
         assertEquals(c, take(d,a,b,c))
         assertNull(take())
-        assertTrue(TestsPlan.LOOK_NAMELESS_MS <= JobPlan.REFRESH_MS)
+        assertEquals(1_800_000L, TestsPlan.LOOK_MS)
+    }
+    @Test fun openingCoalescesAndOverridesBothWorkTimers() {
+        val r = JobRefresh()
+        val now = 5000L
+        val normal = now + TestsPlan.LOOK_MS
+        assertEquals(30, r.minutes(now, normal, normal))
+        assertEquals(10, r.minutes(now, normal, now + 600_000L))
+        assertEquals(1, r.minutes(now, now + 1, normal))
+        repeat(3) { r.opened() }
+        assertEquals(0, r.minutes(now, normal, normal))
+        assertTrue(r.take())
+        assertFalse(r.take())
+        assertEquals(0, r.minutes(now, 0, normal))
+        assertEquals(0, r.minutes(now, normal, now))
+        assertEquals(30, r.minutes(now, normal, normal))
     }
     @Test fun boundedCellsOnly() {
         val c = CodeCell("cw-32-16-13",32,16,13,25,26,0)

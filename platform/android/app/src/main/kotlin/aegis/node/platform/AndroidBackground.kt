@@ -448,13 +448,13 @@ class NodeForegroundService : Service() {
                 SeeEnd(SeeOutcome.STOPPED_AT_LIMIT,"the limits of this Node")
             else -> null
         }
-        fun waitWhileActive(ms: Long) {
+        fun waitWhileActive(ms: Long, idle: Boolean = false) {
             val end=SystemClock.elapsedRealtime()+ms
             val long=ms>=30_000L
             if(long) { NodeWake.ringAt(this,end);NodeWake.letGo() } else NodeWake.ringWhileBlocked(this)
             while(active()) {
                 val left=end-SystemClock.elapsedRealtime()
-                if(left<=0)break
+                if(left<=0 || (idle && mayCompare && failedLooks == 0 && PhoneJobs.requests.requested()))break
                 SeeLooks.ifPressed(this) { looksEnd(false) }
                 Thread.sleep(minOf(left,1000L))
             }
@@ -462,6 +462,12 @@ class NodeForegroundService : Service() {
             NodeWake.sleptWords(0,late)?.let { AndroidBackground.note("slept",NodeTerminalLevel.WAIT,it) }
         }
         // NC-JOBS. Only one monitored child at a time.
+        fun askLists() {
+            if (!active()) return
+            PhoneJobs.refreshIfOpened()
+            if(active()) runCatching { PhoneJobs.ask(this,::active) }.onFailure { android.util.Log.w("AegisNode","jobs: ${it.javaClass.simpleName}") }
+            if(active()) runCatching { TestsWork.tell(this);if(active()) TestsWork.ask(this) { !active() } }.onFailure { android.util.Log.w("AegisNode","tests: ${it.javaClass.simpleName}") }
+        }
         fun between(leftMs: Long) {
             val own = mayCompare && OwnRunWork.pending()
             val eligible = mayCompare && !own && SettingsStore(this).startTextIsRead() && AndroidBackground.firstCheckDone(this)
@@ -471,7 +477,7 @@ class NodeForegroundService : Service() {
             val next = if (job?.kind == "compare") CompareWork.next(this,leftMs) as? CompareNext.Work else null
             if (next == null) CompareWork.pause()
             if (!own && (job == null || job.kind == "compare" && (next == null || next.wallMs < CompareState.SHORTEST_MS))) {
-                waitWhileActive(leftMs)
+                waitWhileActive(leftMs, idle = true)
                 return
             }
             NodeWake.ringAt(this,askAt+60_000L)
@@ -539,7 +545,16 @@ class NodeForegroundService : Service() {
                 // outcomes still stop the runner and require reconciliation.
                 if(waitingForSafetyChange){CompareWork.pause();NodeWake.letGo();waitWhileActive(1000L);continue}
                 val left=askAt-SystemClock.elapsedRealtime()
-                if(left>0 && !UpdateStore.stopsThis(this)) { between(left);continue }
+                if(left>0 && !UpdateStore.stopsThis(this)) {
+                    // A normal idle wait can yield. Never skip retry backoff or interrupt a file.
+                    if (mayCompare && failedLooks == 0 && PhoneJobs.requests.requested()) {
+                        NodeWake.hold(this)
+                        askLists()
+                        continue // time, limits or the running version may have changed
+                    }
+                    between(left)
+                    continue
+                }
                 NodeWake.hold(this)
                 waitForNet()
                 if(!active())continue
@@ -567,8 +582,7 @@ class NodeForegroundService : Service() {
                     AndroidBackground.noteAnswer(this)
                     if(active()) runCatching { CompareWork.tell(this) }.onFailure { android.util.Log.w("AegisNode","work note: ${it.javaClass.simpleName}") }
                     if(active()) runCatching { OwnRunWork.ask(this) { active() } }.onFailure { android.util.Log.w("AegisNode","own run: ${it.javaClass.simpleName}") }
-                    if(active()) runCatching { PhoneJobs.ask(this,::active) }.onFailure { android.util.Log.w("AegisNode","jobs: ${it.javaClass.simpleName}") }
-                    if(active()) runCatching { TestsWork.tell(this);TestsWork.ask(this) { !active() } }.onFailure { android.util.Log.w("AegisNode","tests: ${it.javaClass.simpleName}") }
+                    askLists()
                 }
                 // The Hub knows this Node no more: a project's files do not stay on the phone (PT-HUB-ONLY).
                 if(AndroidNativeTurn.refusedByHub) runCatching { PhoneJobs.started(); TestsStore.drop(this);OwnRunWork.drop(this) }

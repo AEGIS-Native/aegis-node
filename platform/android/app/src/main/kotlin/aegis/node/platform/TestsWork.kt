@@ -82,7 +82,8 @@ internal object TestsWork {
     @Volatile var running = false; private set
     private var failed = 0
     private var troubleUntil = 0L
-    private var lookAt = 0L
+    @Volatile var lookAt = 0L
+        private set
     fun started() { lookAt = 0L }
     private var toldAt = 0L
     private var tellNotBefore = 0L
@@ -130,14 +131,14 @@ internal object TestsWork {
         if (run.why.isNotEmpty()) android.util.Log.i("AegisNode", "cage: ${run.end} ${run.why}")
     }
 
-    /** Beside the Node's question to the Hub. Whoever is not named hears a 404 and asks again within the hour. */
+    /** Beside the Node's question to the Hub. A 401 or 404 keeps the ordinary deadline set before the read. */
     fun ask(c: Context, ended: () -> Boolean) {
         // Nothing is asked or fetched before the owner has read the start words (REX T1 on 24ebfd44).
         if (!SettingsStore(c).startTextIsRead()) return
         val now = SystemClock.elapsedRealtime(); if (lookAt != 0L && now < lookAt) return
         lookAt = now + TestsPlan.LOOK_MS
         val got = TestsHub.current(c) ?: run { lookAt = now + 600_000L; return } // nobody could say
-        if (got.first == 404 || got.first == 401) { lookAt = now + TestsPlan.LOOK_NAMELESS_MS; if (TestsStore.list(c) != null) { TestsStore.drop(c); AndroidBackground.note("tests", NodeTerminalLevel.INFO, "the Hub gives no test files to this phone now; the old ones are deleted") }; return }
+        if (got.first == 404 || got.first == 401) { if (TestsStore.list(c) != null) { TestsStore.drop(c); AndroidBackground.note("tests", NodeTerminalLevel.INFO, "the Hub gives no test files to this phone now; the old ones are deleted") }; return }
         val previous = TestsStore.list(c)
         val wall = System.currentTimeMillis()
         val new = if (previous == null) got.second else previous.checkedRefresh(got.second, wall)

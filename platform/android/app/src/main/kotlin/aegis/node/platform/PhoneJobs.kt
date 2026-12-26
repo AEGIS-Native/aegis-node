@@ -9,7 +9,16 @@ import org.json.JSONObject
 internal object PhoneJobs {
     private var plan = JobPlan()
     private var jobs = emptyList<PhoneJob>()
-    private var refresh = 0L
+    val requests = JobRefresh()
+    @Volatile private var refresh = 0L
+    fun nextMinutes() = requests.minutes(now(), refresh, TestsWork.lookAt)
+    fun refreshIfOpened() {
+        if (requests.take()) {
+            refresh = 0L
+            TestsWork.started()
+        }
+    }
+
     private var retry = 0L
     private var trouble = 0L
     private var expires = 0L
@@ -31,6 +40,7 @@ internal object PhoneJobs {
     }
 
     fun started() {
+        requests.take()
         jobs = emptyList()
         plan = JobPlan()
         refresh = 0L

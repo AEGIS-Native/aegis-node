@@ -419,7 +419,11 @@ class TrialActivity : Activity() {
         val spoken = if (settling) getString(R.string.sentence_settling, (left + 9) / 10 * 10)
             // The counts grow every second: the reader hears the sentence without them.
             else if (copy.sentenceKey == "sentence_compare") getString(R.string.spoken_compare) else sentence
-        val schedule = getString(homeStringRes(copy.whenKey), copy.whenBatteryPercent)
+        val schedule = getString(homeStringRes(copy.whenKey), copy.whenBatteryPercent) +
+            if (paired && isRunning && !copy.asksStart) {
+                val minutes = PhoneJobs.nextMinutes()
+                "\n" + if (minutes == 0) getString(R.string.jobs_due) else getString(R.string.jobs_next, minutes)
+            } else ""
         val totals = PhoneJobs.totals(this)
         val counts = if (paired) getString(R.string.job_counts, CompareStore.read(this).casesOn(CompareState.dayOf(System.currentTimeMillis())), totals.first, totals.second) else ""
         val action = when(job?.kind) {
@@ -680,6 +684,11 @@ class TrialActivity : Activity() {
     }
 
     override fun dispatchTouchEvent(e: android.view.MotionEvent): Boolean { frameMeter.touched(); return super.dispatchTouchEvent(e) }
+
+    override fun onStart() {
+        super.onStart()
+        if (AndroidBackground.serviceActive) PhoneJobs.requests.opened()
+    }
 
     override fun onResume() {
         super.onResume()

@@ -143,6 +143,8 @@
     <string name="job_taken">새 임무를 받았습니다</string>
     <string name="job_codes">더 좋은 부호 탐색 중</string>
     <string name="job_use">허브가 더 좋은 부호를 검증해 임무 제출에 씁니다.</string>
+    <string name="jobs_due">실행 조건이 맞으면 바로 일감을 확인합니다</string>
+    <string name="jobs_next">약 %1$d분 후 일감을 다시 확인합니다</string>
     <string name="job_counts">오늘(UTC) · 비교 %1$d · 탐색 %2$d · 파일 %3$d</string>
     <string name="job_compare_use">결과가 다르면 검토를 위해 보고합니다.</string>
     <string name="job_tests_use">예상과 다른 결과를 개발자가 확인합니다.</string>
