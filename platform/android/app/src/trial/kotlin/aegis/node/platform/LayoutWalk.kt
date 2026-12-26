@@ -77,16 +77,29 @@ class LayoutWalk : Activity() {
             val safe = Rect(bars.left, bars.top, column.width - bars.right, column.height - bars.bottom)
             var controls = 0
             val errors = mutableListOf<String>()
+            val required = mutableSetOf(getString(R.string.action_settings), getString(R.string.title_connection),
+                getString(R.string.card_read_all), getString(R.string.title_details))
+            if (!running) required.add(getString(R.string.action_start))
+            if (running || renew) required.add(getString(R.string.action_stop))
+            if (running) required.add(getString(R.string.link_mission, "MSN-000073", title))
+            if (!start) required.add(getString(R.string.link_last_job))
+            val cpu = getString(R.string.fact_hours, 123, 59)
+            var oneLineCpu = false
             fun inspect(v: View) {
                 if (v.visibility != View.VISIBLE) return
                 if (v is Button || v.isClickable) {
                     controls++
+                    if (v.isClickable && v.isEnabled && v.isShown) {
+                        if (v === screen.detailsFold.header) required.remove(getString(R.string.title_details))
+                        if (v is TextView) required.remove(v.text.toString())
+                    }
                     if (!v.getGlobalVisibleRect(bounds) || !safe.contains(bounds) ||
                         bounds.width() < v.width || bounds.height() < v.height || v.width <= 0 || v.height <= 0)
                         errors.add("control$controls")
                 }
                 if (v is TextView && v.text.isNotEmpty()) {
                     val l = v.layout
+                    if (v.text.toString() == cpu) oneLineCpu = l?.lineCount == 1
                     if (l == null || l.lineCount == 0 || l.getLineEnd(l.lineCount - 1) < v.text.length ||
                         (0 until l.lineCount).any { l.getEllipsisCount(it) > 0 || l.getLineMax(it) > l.width + 1 })
                         errors.add("text$controls")
@@ -94,7 +107,9 @@ class LayoutWalk : Activity() {
                 if (v is ViewGroup) for (i in 0 until v.childCount) inspect(v.getChildAt(i))
             }
             inspect(column)
-            if (controls < 5 || screen.scrollView.scrollY != 0 || screen.scrollView.canScrollVertically(1)) errors.add("page")
+            if (required.isNotEmpty()) errors.add("missing=$required")
+            if (!oneLineCpu) errors.add("cpu")
+            if (screen.scrollView.scrollY != 0 || screen.scrollView.canScrollVertically(1)) errors.add("page")
             val cfg = resources.configuration
             val status = if (errors.isEmpty()) "PASS" else "FAIL"
             Log.i("NodeFit", "$status $state ${cfg.locales[0]?.language} ${cfg.fontScale} ${column.width}x${column.height} buttons=$controls safe=$safe $errors")

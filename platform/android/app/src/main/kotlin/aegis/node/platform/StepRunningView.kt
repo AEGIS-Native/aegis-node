@@ -499,10 +499,21 @@ internal class StepRunningView(
         page.floorDp = 48
         page.onRoom = { room ->
             fitFade(room)
-            // Exhaust spacing and the duplicate log before giving up space for the shield.
-            if (!foldLog && !cardStands && stageView.measuredHeight < minOf(c.dpInt(330), body.measuredWidth - body.paddingLeft - body.paddingRight)) {
-                foldLog = true
-                page.post { arrange(cardStands); page.fitAnew() }
+            // Compare the same natural height with or without the log. A shorter
+            // title or a return to portrait can bring it back without oscillation.
+            if (!cardStands) {
+                val width = body.measuredWidth - body.paddingLeft - body.paddingRight
+                val inFront = happened.parent === body
+                if (!inFront) happened.measure(
+                    View.MeasureSpec.makeMeasureSpec(width.coerceAtLeast(0), View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                val needed = minOf(c.dpInt(330), width) + c.dpInt(12) + page.barPx +
+                    if (inFront) 0 else happened.measuredHeight + c.dpInt(4)
+                val fold = stageView.measuredHeight + room < needed
+                if (foldLog != fold) {
+                    foldLog = fold
+                    page.post { arrange(cardStands); page.fitAnew() }
+                }
             }
         }
         // The page runs on under the system's bar and fades out there; no line of words is cut.

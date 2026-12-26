@@ -5,8 +5,14 @@ export HOME=/root PATH=$PATH:/w/sdk/platform-tools
 pkg=aegis.node.platform.trial
 test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
 test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 34
-adb shell dumpsys package "$pkg" | grep 'versionCode=14 '
-trap 'adb shell am force-stop "$pkg"; adb shell wm size reset; adb shell wm density reset; adb shell settings put system font_scale 1.0; adb shell cmd locale set-app-locales "$pkg" --user 0 --locales ""' EXIT
+# The host supplies the exact reviewed head. The trial embeds its first eight hex digits.
+revision=${1:?expected source commit}
+[[ $revision =~ ^[0-9a-f]{40}$ ]]
+adb shell dumpsys package "$pkg" | tr -d '\r' | grep -E "version(Code|Name)=" > installed.txt
+grep 'versionCode=14 ' installed.txt
+grep -Eq "^[[:space:]]*versionName=0[.]1[.]0-trial-${revision:0:8}[[:space:]]*$" installed.txt
+echo "$revision" > expected.txt
+trap 'adb shell am force-stop "$pkg"; adb shell wm size reset; adb shell wm density reset; adb shell settings put system font_scale 1.0; adb shell cmd locale set-app-locales "$pkg" --user 0' EXIT
 failed=0
 walk() {
     stem=$size-$lang-$scale-$1
