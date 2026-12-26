@@ -20,6 +20,8 @@ An AEGIS Hub mission can name the resources it needs (compute units and AI token
 | `docs/core.md` | Design notes of the core. |
 | `docs/design/NODE_ARCHITECTURE_NE1-12_G0.md`, `docs/clause-status.md` | The approved NE1-NE12 text (verbatim) and what of it exists. |
 
+The common pool runner lives in `platform/pool-runner`. Run its offline checks with `cargo test --locked --offline --manifest-path platform/pool-runner/Cargo.toml`. See [the pool design](docs/design/node-pool-s1-v1.md) for machine prerequisites and the separate systemd tests.
+
 ## Status (honest)
 
 Early. The core, the durable device window, the supervisor and the Connect composition are implemented and tested, including against a real Hub in isolated fixture runs where the worker is a fixed test process or a text artifact written by a model outside Node. **Not implemented:** worker containment (sandboxing a model or program), WASM or other engines, peer-to-peer networking, device identity, rewards. The state API must never be exposed to untrusted network requests. Unix only. No stability promise for the API yet.

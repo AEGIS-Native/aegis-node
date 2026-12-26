@@ -357,3 +357,28 @@ fn a_command_that_tested_nothing_is_told_apart() {
     }
     assert_eq!(record::plain("a\u{1b}[31;1mred\u{1b}[0m \u{1b}[2Kb \u{1b}[".as_bytes()), "ared b ");
 }
+
+#[test]
+fn foundry_settings_are_bound_to_the_base() {
+    use pool_runner::foundry::settings;
+    for name in ["foundry.toml", "remappings.txt", ".env"] {
+        let d = Dir::new(&[]);
+        let empty = settings(&d.0).unwrap();
+        let file = d.0.join(name);
+        let added = match name {
+            "foundry.toml" => "[profile.default]\nffi = true\n",
+            ".env" => "FOUNDRY_FFI=true\n",
+            _ => "",
+        };
+        fs::write(&file, added).unwrap();
+        let base = settings(&d.0).unwrap();
+        assert_ne!(base, empty, "adding {name} must change the settings snapshot");
+        fs::write(&file, "new").unwrap();
+        assert_ne!(base, settings(&d.0).unwrap());
+        fs::write(&file, vec![0; 128 * 1024 + 1]).unwrap();
+        assert_eq!(settings(&d.0), Err(Stop::Path));
+        let linked = Dir::new(&[("target", "old")]);
+        symlink("target", linked.0.join(name)).unwrap();
+        assert_eq!(settings(&linked.0), Err(Stop::Path));
+    }
+}

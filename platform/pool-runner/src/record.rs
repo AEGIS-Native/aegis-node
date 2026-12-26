@@ -127,7 +127,14 @@ pub fn stopped(i: &Input, s: Stop, started_at_ms: u64, took_ms: u64) -> Value {
 /// `found`: None when the project reports its tests in a way of its own.
 pub fn ran(i: &Input, r: &Ran, found: Option<&[(String, bool)]>, started_at_ms: u64, took_ms: u64) -> Value {
     let mut v = base(i, started_at_ms, took_ms);
+    let forge = i.kind == crate::input::KIND_FOUNDRY;
+    let report = if forge && matches!(r.end, End::Exit(_)) && r.log_bytes == r.out.len() as u64 {
+        forge_tests(&r.out)
+    } else { None };
+    let found = if forge { report.as_deref() } else { found };
     let (outcome, code, limit) = match &r.end {
+        // A contradictory or unreadable success is a report error. No usable exit code.
+        End::Exit(0) if forge && found.is_none_or(|rows| rows.iter().any(|(_, ok)| !ok)) => ("ENDED_ERROR", None, None),
         End::Exit(0) if found.map_or_else(|| none_ran(&r.out), <[_]>::is_empty) => ("NO_TESTS", Some(0), None),
         End::Exit(0) => ("ENDED_OK", Some(0), None),
         End::Exit(n) => ("ENDED_ERROR", Some(*n), None),
@@ -148,4 +155,31 @@ pub fn ran(i: &Input, r: &Ran, found: Option<&[(String, bool)]>, started_at_ms: 
     v["log_sha256"] = json!(r.log_sha256);
     v["log_bytes"] = json!(r.log_bytes);
     v
+}
+
+/// Count only completed Forge tests. Ignore unrelated report fields, never
+/// accept a prefix, a partial log, or an unknown test state as a clean run.
+fn forge_tests(raw: &[u8]) -> Option<Vec<(String, bool)>> {
+    if raw.trim_ascii() == b"Nothing to compile" {
+        return Some(Vec::new());
+    }
+    // Bound the tree allocated by serde_json independently of the cage's log cap.
+    if raw.len() > 4 * 1024 * 1024 {
+        return None;
+    }
+    let report: Value = serde_json::from_slice(raw).ok()?;
+    let mut found = Vec::new();
+    for (suite, body) in report.as_object()? {
+        for (test, row) in body.get("test_results")?.as_object()? {
+            let ok = match row.get("status")?.as_str()? {
+                "Success" => true,
+                "Failure" => false,
+                "Skipped" => continue,
+                _ => return None,
+            };
+            let name = format!("{} · {}", start_of(test, MAX_NAME), start_of(suite, MAX_NAME));
+            found.push((start_of(&plain(name.as_bytes()), MAX_NAME).to_owned(), ok));
+        }
+    }
+    Some(found)
 }

@@ -11,6 +11,7 @@ pub const KIND: &str = "node-test/1";
 pub const KIND_PROJECT: &str = "node-project/1";
 /// The same project as it is, without any change: asked by the Hub alone.
 pub const KIND_BASE: &str = "node-project-base/1";
+pub const KIND_FOUNDRY: &str = "foundry-test/1";
 
 pub fn sha256_hex(b: &[u8]) -> String {
     Sha256::digest(b).iter().map(|v| format!("{v:02x}")).collect()
@@ -42,7 +43,7 @@ pub fn input_sha256(repository: &str, commit: &str, text: &str) -> String {
 impl Input {
     /// The project's own command, with a change or without.
     pub fn project(&self) -> bool {
-        self.kind != KIND
+        matches!(self.kind.as_str(), KIND_PROJECT | KIND_BASE)
     }
     /// What the starter hands over. A wrong form or hash is no run at all.
     pub fn parse(raw: &[u8]) -> Option<Self> {
@@ -58,7 +59,7 @@ impl Input {
         let (ask_id, kind) = (s("ask_id")?, s("kind")?);
         let i = Input { ask_id, kind, repository: s("repository")?, commit: s("commit")?, text: s("text")?, input_sha256: s("input_sha256")? };
         let ask = !i.ask_id.is_empty() && i.ask_id.len() <= 96 && i.ask_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'));
-        (ask && matches!(i.kind.as_str(), KIND | KIND_PROJECT | KIND_BASE) && i.text.is_empty() == (i.kind == KIND_BASE) && repository(&i.repository) && hex(&i.commit, 40) && i.text.len() <= MAX_TEXT
+        (ask && matches!(i.kind.as_str(), KIND | KIND_PROJECT | KIND_BASE | KIND_FOUNDRY) && i.text.is_empty() == (i.kind == KIND_BASE) && repository(&i.repository) && hex(&i.commit, 40) && i.text.len() <= MAX_TEXT
             && i.input_sha256 == input_sha256(&i.repository, &i.commit, &i.text))
         .then_some(i)
     }

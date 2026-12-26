@@ -1,5 +1,9 @@
 # aegis-node change history
 
+## Foundry reports on the common pool (runner 0.4.0, candidate)
+
+The runner accepts `foundry-test/1` for a Solidity diff and counts the completed tests from Forge JSON. It uses the image’s pinned Forge and solc inside the existing offline cage. If the base enables FFI, the runner mounts a read-only configuration for the test and checks that only FFI changed. A diff that adds or changes project settings is refused. The starter, machine image and Hub must support this kind before use. See RP-FOUNDRY in docs/design/node-pool-s1-v1.md.
+
 ## The common pool runs a project the way its makers test it
 
 A second kind, `node-project/1`: the project's own `npm test` from the base commit, after its own `prepare` and `build`, with the parts of its `package-lock.json`. The runner fetches each part from npm's registry and compares its SHA-512; npm lays them out inside the cage, without a network and without their scripts. A change can not turn its own judge off: `scripts` and `.npmrc` go back to the base. See docs/design/node-pool-project-v1.md.

@@ -96,6 +96,7 @@ fn one(i: &Input, node: &Path, live: &Path, p: &mut record::Project) -> Result<(
     fetch::unpack(&gz, &i.commit, &disk.work())?;
     step("unpack");
     // Before the change: the base decides how its tests are called.
+    let config = (i.kind == input::KIND_FOUNDRY).then(|| pool_runner::foundry::settings(&disk.work())).transpose()?;
     let own = if i.project() { parts::Own::of(&disk.work())? } else { None };
     let foreign = if i.project() { Some(parts::foreign(&disk.work())?) } else { None };
     p.known = true;
@@ -108,6 +109,14 @@ fn one(i: &Input, node: &Path, live: &Path, p: &mut record::Project) -> Result<(
         cage::lay(&disk, &[(&patch, "--whitespace=nowarn"), (&counted, "--recount")])?;
     }
     step("diff");
+    if let Some(base) = config {
+        if pool_runner::foundry::settings(&disk.work())? != base { return Err(Stop::Path); }
+        fetch::look(&disk.work())?;
+        let clock = cage::Clock { seconds: cage::WORK_SECONDS, every: cage::LIVE_EVERY, live: &mut |raw| tell(live, raw) };
+        let r = pool_runner::foundry::run(&disk, clock)?;
+        step("foundry");
+        return Ok((r, None));
+    }
     let starts = cage::run(&cage::Seen { disk: &disk, files: &[(node, "/run/pool/node")] }, &["/run/pool/node", "--version"], 64, &[])?;
     if starts.end != cage::End::Exit(0) {
         return Err(cage::failed("node in the cage"));

@@ -154,3 +154,42 @@ fn a_line_that_stalls_is_given_up_and_asked_again() {
     let took = started.elapsed().as_secs();
     assert!((11..20).contains(&took), "{took} s");
 }
+
+#[test]
+fn foundry_counts_only_complete_results() {
+    use pool_runner::cage::{End, Ran};
+    let i = handed(|j| j["kind"] = KIND_FOUNDRY.into()).unwrap();
+    assert!(!i.project());
+    assert!(handed(|j| {
+        j["kind"] = KIND_FOUNDRY.into();
+        j["text"] = "".into();
+    }).is_none());
+    let run = |s: &str, end, extra| {
+        let r = Ran { end, out: s.as_bytes().to_vec(), log_bytes: s.len() as u64 + extra,
+            log_sha256: sha256_hex(s.as_bytes()), took: Default::default() };
+        record::ran(&i, &r, None, 1, 2)
+    };
+    let good = r#"{"T":{"test_results":{"one()":{"status":"Success"},"two()":{"status":"Skipped"}}}}"#;
+    let v = run(good, End::Exit(0), 0);
+    assert_eq!(v["outcome"], "ENDED_OK");
+    assert_eq!(v["tests_seen"], 1);
+    assert_eq!(v["tests_ok"], 1);
+    assert_eq!(v["tests"][0]["name"], "one() · T");
+    let bad = good.replace("Skipped", "Failure");
+    let v = run(&bad, End::Exit(1), 0);
+    assert_eq!(v["outcome"], "ENDED_ERROR");
+    assert_eq!(v["exit_code"], 1);
+    assert_eq!(v["tests_seen"], 2);
+    assert_eq!(v["tests_ok"], 1);
+    for s in ["{}", "Nothing to compile\n", &good.replace("Success", "Skipped")] {
+        assert_eq!(run(s, End::Exit(0), 0)["outcome"], "NO_TESTS");
+    }
+    for s in ["", "{", "[]", r#"{"T":{}}"#, &bad, &good.replace("Skipped", "Unknown")] {
+        let v = run(s, End::Exit(0), 0);
+        assert_eq!(v["outcome"], "ENDED_ERROR");
+        assert!(v["exit_code"].is_null());
+    }
+    assert_eq!(run(good, End::Exit(0), 1)["outcome"], "ENDED_ERROR");
+    assert_eq!(run(good, End::Exit(1), 0)["outcome"], "ENDED_ERROR");
+    assert_eq!(run(good, End::Limit("time"), 0)["outcome"], "STOPPED_AT_LIMIT");
+}

@@ -4,6 +4,7 @@
 //! stranger's: nothing it prints or writes is believed here.
 pub mod cage;
 pub mod fetch;
+pub mod foundry;
 pub mod input;
 pub mod parts;
 pub mod record;

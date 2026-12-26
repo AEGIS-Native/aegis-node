@@ -345,3 +345,51 @@ fn an_archive_that_leads_out_is_refused() {
     }
     fs::remove_dir_all(&base).unwrap();
 }
+
+#[test]
+#[ignore = "throwaway systemd machine with the pinned Foundry image"]
+fn foundry_runs_in_the_same_cage() {
+    let me = std::env::var("AEGIS_POOL_RUNNER").unwrap_or(env!("CARGO_BIN_EXE_aegis-pool-runner").into());
+    for (condition, code, status) in [("true", 0, "Success"), ("false", 1, "Failure")] {
+        let p = Place::new();
+        let d = Disk::new(&p.0).unwrap();
+        assert!(try_out_with(Path::new(&me), &d, &p.0.join("secret"), &[]).unwrap().is_empty());
+        fs::create_dir_all(d.work().join("test")).unwrap();
+        fs::write(d.work().join("test/Check.t.sol"), format!(
+            "pragma solidity >=0.8.0; contract Check {{ function testOne() public pure {{ require({condition}); }} }}"
+        )).unwrap();
+        let clock = Clock { seconds: OUR_SECONDS, every: LIVE_EVERY, live: &mut |_| {} };
+        let r = pool_runner::foundry::run(&d, clock).unwrap();
+        assert_eq!(r.end, End::Exit(code), "{}", said(&r));
+        let v: serde_json::Value = serde_json::from_slice(&r.out).unwrap();
+        assert_eq!(v["test/Check.t.sol:Check"]["test_results"]["testOne()"]["status"], status);
+    }
+    for (name, base) in [("foundry.toml", "[profile.default]\nffi = true\n"), (".env", "FOUNDRY_FFI=true\n")] {
+        let p = Place::new();
+        let d = Disk::new(&p.0).unwrap();
+        assert!(try_out_with(Path::new(&me), &d, &p.0.join("secret"), &[]).unwrap().is_empty());
+        fs::write(d.work().join(name), base).unwrap();
+        fs::create_dir_all(d.work().join("test")).unwrap();
+        // Check the specific refusal. A missing executable must not count as FFI being off.
+        fs::write(d.work().join("test/Check.t.sol"), r#"pragma solidity >=0.8.0;
+interface Vm { function ffi(string[] calldata) external returns (bytes memory); }
+contract Check {
+    function testFfiOff() public {
+        Vm vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
+        string[] memory cmd = new string[](2);
+        cmd[0] = "/usr/bin/printf";
+        cmd[1] = "0x01";
+        try vm.ffi(cmd) returns (bytes memory) { revert("FFI enabled"); }
+        catch (bytes memory reason) {
+            require(keccak256(reason) == keccak256(abi.encodeWithSignature("CheatcodeError(string)", "vm.ffi: FFI is disabled; add the `--ffi` flag to allow tests to call external commands")), "unexpected failure");
+        }
+    }
+}"#).unwrap();
+        let clock = Clock { seconds: OUR_SECONDS, every: LIVE_EVERY, live: &mut |_| {} };
+        let r = pool_runner::foundry::run(&d, clock).unwrap();
+        assert_eq!(r.end, End::Exit(0), "{name}: {}", said(&r));
+        let v: serde_json::Value = serde_json::from_slice(&r.out).unwrap();
+        assert_eq!(v["test/Check.t.sol:Check"]["test_results"]["testFfiOff()"]["status"], "Success");
+        assert_eq!(fs::read_to_string(d.work().join(name)).unwrap(), base);
+    }
+}
