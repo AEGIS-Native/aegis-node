@@ -36,7 +36,7 @@ internal data class ProofDay(val day: String, val start: String, val units: Int,
         private val HEX = Regex("[0-9a-f]{64}"); private val DAY = Regex("20[0-9]{2}-[01][0-9]-[0-3][0-9]")
         /** Another form, or numbers outside what a block may be: nothing is proven. */
         fun of(day: String, start: String, units: Int, blocksADay: Int): ProofDay? =
-            if (DAY.matches(day) && HEX.matches(start) && units in 1..1000 && blocksADay in 0..100) ProofDay(day, start, units, blocksADay) else null
+            if (DAY.matches(day) && HEX.matches(start) && units in 1..1000 && blocksADay in 0..200) ProofDay(day, start, units, blocksADay) else null
     }
 }
 /** The block that is being computed: the answers so far, 64 hex signs each, in the order of their numbers. */

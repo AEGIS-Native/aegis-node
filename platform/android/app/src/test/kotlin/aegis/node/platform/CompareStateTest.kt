@@ -123,6 +123,26 @@ class CompareStateTest {
     private fun given(units: Int = 2, a: Int = 100, on: String = day.day, value: String = start) = ProofDay.of(on, value, units, a)!!
     private fun unit(s: CompareState, number: Long, answer: String = "ab".repeat(32), target: Int = 0) = s.add(day, set.targets[target], CompareEvent.Proven(target, number, answer), 1)
 
+    @Test fun dailyAllowanceSurvivesRestartAndStopsAtTheHubLimit() {
+        val empty = CompareState().forSet(set.hash)
+        for (limit in listOf(0, 100, 101, 200)) {
+            val state = empty.proofHeard(given(a = limit))
+            assertEquals(state, CompareState.parse(state.text()))
+            assertEquals(limit == 0, state.opened(set, day.day).open == null)
+        }
+        val state = empty.proofHeard(given(a = 200))
+        for (bad in listOf(-1, 201)) {
+            assertNull(ProofDay.of(day.day, start, 2, bad))
+            assertNull(CompareState.parse(state.text().replace(" 200 0", " $bad 0")))
+        }
+        val blocks = List(200) { ProvenBlock(day, set.targets[0].name, it, start) }
+        val full = state.copy(blocks = blocks)
+        val restored = CompareState.parse(full.text())!!
+        assertEquals(200, restored.blocksFor(day).size)
+        assertNull(restored.opened(set, day.day).open)
+        assertNotNull(restored.copy(blocks = blocks.dropLast(1)).opened(set, day.day).open)
+    }
+
     @Test fun aBlockIsComputedNumberAfterNumberAndItsProofIsTheHubs() {
         var s = CompareState().forSet(set.hash).proofHeard(given()).opened(set, day.day)
         assertEquals("0@$start@0@2", s.word(set, day.day))
