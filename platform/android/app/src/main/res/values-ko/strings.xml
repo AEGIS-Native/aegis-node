@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="headline_not_connected">이 휴대폰으로 연합 돕기</string>
-    <string name="sentence_not_connected">휴대폰을 연결한 다음 언제 작업할지 정하세요.</string>
+    <string name="sentence_not_connected">휴대폰을 연결한 다음 언제 일할지 정하세요.</string>
     <string name="headline_ready">일할 준비가 됐어요</string>
     <string name="headline_new_words">읽고 시작을 한 번 눌러 주세요</string>
     <string name="sentence_ready">하는 일: 공개 암호 소프트웨어 검사, 개발 시험. 다른 사람이 만든 프로그램도 닫힌 공간에서 실행합니다.\n보내는 것: 작업 결과, 앱 버전, 정해 둔 한도, 폰 종류, 열, 배터리 잔량.\n배터리: %1$d%%까지 쓰고, 뜨거우면 멈춥니다.\nHub 페이지를 정기적으로 열어 살펴보고, 앱을 스스로 최신으로 유지합니다.</string>
@@ -142,7 +142,7 @@
     <string name="line_trouble">검사가 일찍 끝남 · %1$d분 뒤 다시</string>
     <string name="job_taken">새 임무를 받았습니다</string>
     <string name="job_codes">더 나은 무선 신호 부호를 찾고 있어요</string>
-    <string name="job_use">허브에서 더 나은 부호를 확인한 뒤 미션에 제출해요.</string>
+    <string name="job_use">허브에서 더 나은 부호를 확인한 뒤 임무에 제출해요.</string>
     <string name="jobs_due">실행 조건이 맞으면 바로 일감을 확인합니다</string>
     <string name="jobs_next">약 %1$d분 후 일감을 다시 확인합니다</string>
     <string name="job_counts">오늘(UTC) · 비교 %1$d · 탐색 %2$d · 파일 %3$d</string>
