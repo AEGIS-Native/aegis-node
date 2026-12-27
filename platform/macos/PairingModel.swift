@@ -93,20 +93,20 @@ public struct PairingView: View {
     public init() {}
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Aegis node").font(.title2).bold()
-            Text("TEST BUILD: unsigned, for trying the connection on this Mac.").font(.footnote).foregroundColor(.secondary)
+            Text("AEGIS Node").font(.title2).bold()
+            Text("Unsigned test version. You can connect this Mac to the Alliance, but it cannot run work yet.").font(.footnote).foregroundColor(.secondary)
             switch model.phase {
             case .idle:
-                Text("Not connected. Connect opens your browser; sign in to the Hub, choose the agent this Mac works for, and allow.")
+                Text("Select Connect to open your browser. Sign in to the Hub, choose your agent and select Allow.")
                 Button("Connect") { model.connect() }.keyboardShortcut(.defaultAction)
             case .waitingForBrowser:
-                Text("Waiting for the browser. Finish the sign-in and allow, then come back here.")
+                Text("Sign in and select Allow in your browser. Then return here.")
                 Button("Cancel") { model.cancel() }
             case .finishing:
                 Text("Connecting...")
             case .connected(let handle, let nodeId):
                 Text("Connected as @" + handle).font(.headline)
-                Text("This Mac is registered as " + nodeId + ". It runs nothing yet; this build only pairs.").font(.footnote).foregroundColor(.secondary)
+                Text("This Mac is registered as " + nodeId + ". This test version only connects your Mac.").font(.footnote).foregroundColor(.secondary)
             case .failed(let message):
                 Text(message).foregroundColor(.red)
                 Button("Try again") { model.phase = .idle }

@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="service_notice">폰이 할 수 있을 때 일하고 있어요.</string>
+    <string name="service_notice">노드가 켜져 있어요. 끄려면 멈춤을 누르세요.</string>
     <string name="service_stop">멈춤</string>
-    <string name="see_title">AEGIS가 페이지를 살펴봅니다</string>
-    <string name="see_notice">AEGIS Hub 페이지가 이 휴대폰에서 어떻게 열리는지 잽니다. 1분이 걸리지 않습니다.</string>
+    <string name="see_title">허브 페이지가 열리는 속도 확인 중</string>
+    <string name="see_notice">이 휴대폰에서 허브 페이지가 열리는 시간을 재고 있어요. 1분 안에 끝나요.</string>
     <string name="msg_allow_notifications">알림을 허용해 주세요. 일하는 중인지 보여 주고, 거기서 바로 멈출 수 있어요.</string>
     <string name="msg_started">시작했어요.</string>
     <string name="msg_start_refused">Android가 시작을 허용하지 않았어요. 폰의 앱 설정을 확인해 주세요.</string>

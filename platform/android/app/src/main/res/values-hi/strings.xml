@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="headline_not_connected">फ़ोन जोड़ें</string>
-    <string name="sentence_not_connected">फ़ोन आपकी अनुमति से ही काम करता है।</string>
+    <string name="headline_not_connected">इस फ़ोन से एलायंस की मदद करें</string>
+    <string name="sentence_not_connected">फ़ोन जोड़ें और चुनें कि यह कब काम करे।</string>
     <string name="headline_ready">काम के लिए तैयार</string>
     <string name="headline_new_words">इसे पढ़ें और एक बार शुरू करें दबाएँ</string>
     <string name="sentence_ready">काम: खुले स्रोत वाले क्रिप्टोग्राफ़ी सॉफ़्टवेयर की जाँच और विकास के परीक्षण। दूसरों के लिखे प्रोग्राम भी अलग सुरक्षित जगह में चलते हैं।\nक्या भेजा जाता है: नतीजे, ऐप का संस्करण, आपकी सीमाएँ, फ़ोन का प्रकार, तापमान और बैटरी का स्तर।\nबैटरी: %1$d%% तक काम करता है। फ़ोन गर्म होने पर रुक जाता है।\nयह नियमित रूप से Hub का एक पेज खोलकर उसकी जाँच करता है और खुद को अपडेट रखता है।</string>
@@ -141,8 +141,8 @@
     <string name="line_differs">दो बार गणना में अंतर मिला</string>
     <string name="line_trouble">काम जल्दी रुका · फिर %1$d मिनट में</string>
     <string name="job_taken">नया मिशन मिला</string>
-    <string name="job_codes">बेहतर कोड की तलाश</string>
-    <string name="job_use">Hub बेहतर कोड जाँचकर मिशन के लिए तैयार करता है।</string>
+    <string name="job_codes">रेडियो सिग्नल के लिए बेहतर कोड खोज रहे हैं</string>
+    <string name="job_use">Hub बेहतर कोड की जाँच करके उन्हें मिशन में भेजता है।</string>
     <string name="jobs_due">तैयार होने पर काम की जाँच होगी</string>
     <string name="jobs_next">लगभग %1$d मिनट में अगली जाँच</string>
     <string name="job_counts">आज (UTC) · जाँच %1$d · खोज %2$d · फ़ाइलें %3$d</string>

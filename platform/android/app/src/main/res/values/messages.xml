@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="service_notice">Your phone works when it can.</string>
+    <string name="service_notice">Node is on. Tap Stop to turn it off.</string>
     <string name="service_stop">Stop</string>
-    <string name="see_title">AEGIS looks at a page</string>
-    <string name="see_notice">It measures how a page of AEGIS Hub comes up on your phone. It takes less than a minute.</string>
+    <string name="see_title">Checking how fast a Hub page opens</string>
+    <string name="see_notice">AEGIS measures how long a Hub page takes to open on this phone. This takes less than a minute.</string>
     <string name="msg_allow_notifications">Allow notifications: they show that AEGIS works, and you can stop it there.</string>
     <string name="msg_started">Started.</string>
     <string name="msg_start_refused">Android did not allow the start. Check the app\'s settings.</string>

@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="service_notice">स्थितियाँ अनुकूल होने पर फ़ोन काम करता है।</string>
+    <string name="service_notice">नोड चालू है। बंद करने के लिए रोकें दबाएँ।</string>
     <string name="service_stop">रोकें</string>
-    <string name="see_title">AEGIS एक पेज जाँच रहा है</string>
-    <string name="see_notice">यह मापता है कि आपके फ़ोन पर AEGIS Hub का पेज कैसे खुलता है। इसमें एक मिनट से कम लगता है।</string>
+    <string name="see_title">Hub का पेज खुलने की गति जाँची जा रही है</string>
+    <string name="see_notice">AEGIS मापता है कि इस फ़ोन पर Hub का पेज खुलने में कितना समय लगता है। इसमें एक मिनट से कम लगता है।</string>
     <string name="msg_allow_notifications">सूचनाओं की अनुमति दें। इनमें AEGIS का काम दिखता है और आप उसे रोक सकते हैं।</string>
     <string name="msg_started">शुरू हो गया।</string>
     <string name="msg_start_refused">Android ने शुरू करने की अनुमति नहीं दी। ऐप की सेटिंग देखें।</string>

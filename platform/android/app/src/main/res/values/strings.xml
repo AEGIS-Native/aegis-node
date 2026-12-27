@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="headline_not_connected">Connect your phone</string>
-    <string name="sentence_not_connected">Your phone works only when you allow it.</string>
+    <string name="headline_not_connected">Put this phone to work for the Alliance</string>
+    <string name="sentence_not_connected">Connect your phone, then choose when it can work.</string>
     <string name="headline_ready">Ready to work</string>
     <string name="headline_new_words">Please read this and press Start once</string>
     <string name="sentence_ready">What it does: tests open cryptography software and runs development tests. It also runs programs that other people wrote, in a closed space.\nWhat it sends: results, app version, your limits, kind of phone, heat, battery level.\nBattery: works down to %1$d%%, and stops when hot.\nIt regularly opens a page of the Hub to check it, and it keeps itself up to date.</string>
@@ -141,8 +141,8 @@
     <string name="line_differs">A difference, computed twice</string>
     <string name="line_trouble">A run ended early · next in %1$d min</string>
     <string name="job_taken">New mission taken</string>
-    <string name="job_codes">Searching for better codes</string>
-    <string name="job_use">The Hub checks better codes for submission to the mission.</string>
+    <string name="job_codes">Finding better radio signal codes</string>
+    <string name="job_use">The Hub checks better codes before sending them to the mission.</string>
     <string name="jobs_due">Checking for work when ready</string>
     <string name="jobs_next">Next work check in about %1$d min</string>
     <string name="job_counts">Today (UTC) · Checks %1$d · Searches %2$d · Files %3$d</string>

@@ -188,9 +188,9 @@ static class Shell {
     }
 
     static readonly Dictionary<string, Entry> table = new Dictionary<string, Entry> {
-        {NotInstalled, new Entry("Let this PC do small jobs for AEGIS while you do not need it.", "Not connected", MainAction.Connect, false)},
-        {Updating, new Entry("A new version is put in place. This takes some seconds; nothing is needed from you.", "Updating", MainAction.None, false)},
-        {Removing, new Entry("Windows takes AEGIS Node away now. This window closes by itself.", "Removing", MainAction.None, false)},
+        {NotInstalled, new Entry("Put this PC to work for the Alliance.", "Not connected", MainAction.Connect, false)},
+        {Updating, new Entry("Installing an update. This takes a few seconds.", "Updating", MainAction.None, false)},
+        {Removing, new Entry("Windows is removing AEGIS Node. This window will close automatically.", "Removing", MainAction.None, false)},
         {CannotStart, new Entry("AEGIS Node cannot start on this PC. Remove it in Windows, Settings, Apps, and get a new one from AEGIS Hub.", "Cannot start", MainAction.None, true)},
         {WaitingBrowser, new Entry("Waiting for your browser. Choose your agent on AEGIS Hub and press Allow there.", "Waiting for browser", MainAction.Stop, false)},
         {Finishing, new Entry("Finishing the connection. Keep this PC on; this takes a moment.", "Finishing", MainAction.None, false)},
@@ -198,7 +198,7 @@ static class Shell {
         {Stopped, new Entry("Paused. AEGIS is not using this PC now. Press Start to let it work again.", "Paused", MainAction.Start, false)},
         {Cancelled, new Entry("Cancelled. Nothing was connected, and nothing stays on this PC.", "Cancelled", MainAction.Connect, false)},
         {NotConnected, new Entry("Could not connect to AEGIS Hub, and nothing stays on this PC. Check the internet connection, then try again.", "Not connected", MainAction.Connect, true)},
-        {ClockWrong, new Entry("This PC's clock is more than two minutes wrong. Turn on Set time automatically in Windows, then AEGIS can go on.", "Clock is wrong", MainAction.Connect, true)},
+        {ClockWrong, new Entry("This PC’s clock is off by more than two minutes. Turn on Set time automatically in Windows and try again.", "Clock is wrong", MainAction.Connect, true)},
         {SetupIncomplete, new Entry("Setup did not finish, so nothing is connected. Ask AEGIS for help; your data was kept.", "Setup incomplete", MainAction.None, true)},
         {AlreadyConnected, new Entry("This PC is already connected to AEGIS Hub. Nothing was changed.", "Already connected", MainAction.None, true)},
         {Uncertain, new Entry("The result is not certain. Nothing new was started. Ask AEGIS for help before you try again.", "Result not certain", MainAction.None, true)},
@@ -319,7 +319,7 @@ static class Allowance {
     // The whole agreement, read above the one button before it is pressed.
     public static string Words { get {
         return "You agree to: " + Share + ", until you press Stop or Remove. AEGIS gives way as soon as you use this PC, begins again after a restart, and gets new versions by itself.\n" +
-            "The press opens your browser, where you choose your agent. At the same moment AEGIS begins to measure this PC; for about three minutes that uses the processor.";
+            "Connect this PC opens your browser so you can choose your agent. AEGIS starts to measure this PC immediately. This uses the processor for about three minutes.";
     } }
     public static string Holds { get { return "Your agreement: " + Share + ", until you press Stop or Remove."; } }
     // The day of the agreement is the UTC day; a person reads when it begins by the clock on this PC.

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="headline_not_connected">连接手机</string>
-    <string name="sentence_not_connected">只有获得你的允许，手机才会工作。</string>
+    <string name="headline_not_connected">用这部手机为联盟出力</string>
+    <string name="sentence_not_connected">连接手机后，你可以选择何时让它工作。</string>
     <string name="headline_ready">准备就绪</string>
     <string name="headline_new_words">请阅读并点一次“开始”</string>
     <string name="sentence_ready">工作内容：测试开源密码软件，运行开发测试。还会在隔离环境中运行他人编写的程序。\n发送内容：结果、应用版本、你设置的限制、手机类型、温度和电量。\n电池：电量低于 %1$d%% 或手机过热时停止。\n手机会定期打开 Hub 页面进行检查，并自动更新应用。</string>
@@ -141,8 +141,8 @@
     <string name="line_differs">两次计算均发现差异</string>
     <string name="line_trouble">运行提前结束 · %1$d 分钟后重试</string>
     <string name="job_taken">已接收新任务</string>
-    <string name="job_codes">正在搜索更优的编码</string>
-    <string name="job_use">Hub 会验证更优的编码，用于提交任务结果。</string>
+    <string name="job_codes">正在寻找更好的无线电信号编码</string>
+    <string name="job_use">Hub 会先验证更好的编码，再提交给任务。</string>
     <string name="jobs_due">准备就绪后检查新工作</string>
     <string name="jobs_next">约 %1$d 分钟后检查新工作</string>
     <string name="job_counts">今日 (UTC) · 比对 %1$d · 搜索 %2$d · 文件 %3$d</string>

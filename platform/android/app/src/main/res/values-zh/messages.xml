@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="service_notice">手机会在条件允许时工作。</string>
+    <string name="service_notice">节点已开启。点按“停止”即可关闭。</string>
     <string name="service_stop">停止</string>
-    <string name="see_title">AEGIS 正在检查页面</string>
-    <string name="see_notice">正在测量 AEGIS Hub 页面在手机上的加载情况，用时不到一分钟。</string>
+    <string name="see_title">正在检查 Hub 页面打开速度</string>
+    <string name="see_notice">AEGIS 正在测量这部手机打开 Hub 页面需要的时间。不到一分钟即可完成。</string>
     <string name="msg_allow_notifications">请允许通知，以便查看 AEGIS 的运行状态并随时停止。</string>
     <string name="msg_started">已开始。</string>
     <string name="msg_start_refused">Android 不允许启动，请检查应用设置。</string>

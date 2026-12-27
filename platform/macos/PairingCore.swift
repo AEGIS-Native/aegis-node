@@ -10,18 +10,18 @@ enum PairingError: Error, Equatable {
     case responseInvalid, server(String), network, storage(Int32), proof, listener
     var sentence: String {
         switch self {
-        case .returnInvalid: return "The browser came back with an address this app did not expect. Start again."
+        case .returnInvalid: return "The browser returned to the wrong address. Try again."
         case .stateMismatch: return "The answer did not match this request. Start again."
         case .consentDenied: return "You chose not to connect this Mac."
         case .codeInvalid: return "The Hub did not send a connection code. Start again."
         case .expired: return "The connection took too long. Start again."
         case .cancelled: return "Cancelled."
-        case .responseInvalid: return "The Hub's answer was not what this app expects. Nothing was saved."
+        case .responseInvalid: return "The app could not read the Hub’s reply. Nothing was saved. Try again."
         case .server(let why): return "The Hub refused the connection (" + why + "). Start again."
         case .network: return "Could not reach the Hub. Check the network and start again."
         case .storage(let status): return "This Mac's Keychain refused the save (code " + String(status) + "). Nothing was saved."
         case .proof: return "This Mac could not sign the connection proof. Nothing was saved."
-        case .listener: return "This app could not open its local return address. Start again."
+        case .listener: return "This Mac could not receive the browser response. Try again."
         }
     }
 }
