@@ -33,7 +33,7 @@ final class PairingModel: ObservableObject {
         listener = loopback
         do {
             let prepared = try PairingStore.prepareKey()
-            storageNote = prepared.storage.dataProtection ? "Key: protected app Keychain." : "Key: this Mac's login Keychain (test build, not the protected app Keychain)."
+            storageNote = prepared.storage.dataProtection ? "This Mac keeps your connection key in the app’s protected Keychain." : "This test version uses your Mac’s login Keychain. The app’s protected Keychain is unavailable."
             let port = try await loopback.start()
             let pending = PairingCore.newPending(port: port, publicKey: prepared.publicKey)
             loopback.arm(state: pending.state)

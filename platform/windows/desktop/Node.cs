@@ -293,14 +293,14 @@ sealed class LocalNode {
         Check(Environment.Is64BitProcess && Path.IsPathRooted(parent) && parent.Length > 3 &&
               parent[1] == ':' && Path.GetFullPath(parent) == parent, "Use a local Windows x64 profile.");
         DriveInfo disk = new DriveInfo(Path.GetPathRoot(parent));
-        Check(disk.DriveType == DriveType.Fixed && disk.DriveFormat == "NTFS", "A fixed NTFS drive is required.");
+        Check(disk.DriveType == DriveType.Fixed && disk.DriveFormat == "NTFS", "Use a built-in drive formatted as NTFS.");
         root = home = Path.Combine(parent,"AEGIS-Node");
         programs = Path.Combine(parent, @"Programs\AEGIS Node");
         Parents();
     }
     void Parents() {
         for (var dir = Directory.GetParent(home); dir != null; dir = dir.Parent)
-            Check(dir.Exists && (dir.Attributes & FileAttributes.ReparsePoint)==0,"Linked or unavailable profile.");
+            Check(dir.Exists && (dir.Attributes & FileAttributes.ReparsePoint)==0,"AEGIS Node cannot use this Windows account folder. Choose a local account with its own folder.");
     }
     void MakePrivate(string path) {
         var acl = new DirectorySecurity();
@@ -330,13 +330,13 @@ sealed class LocalNode {
         StreamEntry data;
         var h=FindFirstStreamW(path,0,out data,0);
         if(h==new IntPtr(-1)) {
-            Check(Marshal.GetLastWin32Error()==38,"Cannot inspect NTFS streams.");
+            Check(Marshal.GetLastWin32Error()==38,"Windows could not check this file for extra data. Try again.");
             return;
         }
         try {
-            do {Check(data.Name=="::$DATA","Extra NTFS data preserved.");}
+            do {Check(data.Name=="::$DATA","Windows found extra data in this file and kept it.");}
             while(FindNextStreamW(h,out data));
-            Check(Marshal.GetLastWin32Error()==38,"Incomplete NTFS inspection.");
+            Check(Marshal.GetLastWin32Error()==38,"Windows could not finish checking this file. Try again.");
         } finally {FindClose(h);}
     }
     // The last answer of Windows, also a no; what another program holds for a moment is asked for again.
@@ -356,7 +356,7 @@ sealed class LocalNode {
                   "Missing, linked or unexpected file.");
             if (!program) CheckStreams(path);
             var file=new FileStream(handle,FileAccess.Read);
-            Check(Private(file.GetAccessControl(),program),"Non-private file preserved.");
+            Check(Private(file.GetAccessControl(),program),"Other users can access this file. AEGIS Node left it in place.");
             return file;
         } catch {handle.Dispose();throw;}
     }
@@ -375,11 +375,11 @@ sealed class LocalNode {
         return value>=1 && value<=64;
     }
     void VerifyDir(string path) {
-        Check((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory,"Unsafe folder.");
+        Check((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory,"AEGIS Node cannot safely use this folder. Check its location and permissions.");
         CheckStreams(path);
         var acl = Directory.GetAccessControl(path);
-        Check(acl.AreAccessRulesProtected && owner.Equals(acl.GetOwner(typeof(SecurityIdentifier))),"Private folder required.");
-        Check(Private(acl),"Unsafe access rule.");
+        Check(acl.AreAccessRulesProtected && owner.Equals(acl.GetOwner(typeof(SecurityIdentifier))),"Choose a folder only your Windows account can access.");
+        Check(Private(acl),"AEGIS Node cannot verify who can access these files. Check the folder permissions.");
     }
     // The host's own rule (windows_acl.rs): this user owns it, and nobody but this user and the system may use it.
     // Up to 1.0.0-rc0 the shell named the user alone; the host has always named both.
@@ -420,26 +420,26 @@ sealed class LocalNode {
         Parents();
         VerifyDir(root);
         foreach (var entry in Directory.GetFileSystemEntries(root))
-            Check(OwnFiles.Is(Path.GetFileName(entry)), "Unexpected files. Preserving installation.");
+            Check(OwnFiles.Is(Path.GetFileName(entry)), "AEGIS Node found files it did not recognize and kept the existing installation.");
         foreach (var dir in Data) {
             VerifyDir(At(dir));
-            Check(connected || Directory.GetFileSystemEntries(At(dir)).Length == 0, "Unexpected data. Preserving installation.");
+            Check(connected || Directory.GetFileSystemEntries(At(dir)).Length == 0, "AEGIS Node found data it did not recognize and kept the existing installation.");
         }
         foreach (var child in Directory.GetFileSystemEntries(At("qualification")))
             Check(OwnedQualifier(Path.GetFileName(child)) && (File.GetAttributes(child) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0,
-                "Unexpected data. Preserving installation.");
+                "AEGIS Node found data it did not recognize and kept the existing installation.");
         VerifyPrograms();
         ReadRecord();
     }
     // The files that this program names, each the one it was built with. The worker's folder holds the worker alone.
     void VerifyPrograms() {
         foreach (var dir in new[] {programs, At("worker")})
-            Check((File.GetAttributes(dir) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory, "Unsafe folder.");
+            Check((File.GetAttributes(dir) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory, "AEGIS Node cannot safely use this folder. Check its location and permissions.");
         var children = Directory.GetFileSystemEntries(At("worker"));
-        Check(children.Length == 1 && Path.GetFileName(children[0]) == Worker, "Unexpected data. Preserving installation.");
-        for (int i = 0; i < Files.Length; i++) using (var f = OpenLocal(At(Files[i]), false, true)) Check(Hash(f) == Pins[i], "Changed file. Preserving installation.");
+        Check(children.Length == 1 && Path.GetFileName(children[0]) == Worker, "AEGIS Node found data it did not recognize and kept the existing installation.");
+        for (int i = 0; i < Files.Length; i++) using (var f = OpenLocal(At(Files[i]), false, true)) Check(Hash(f) == Pins[i], "A file changed. AEGIS Node kept the existing installation.");
         using (var f = OpenLocal(At(Origin), false, true)) using (var r = new StreamReader(f, Encoding.UTF8))
-            Check(ShellOrigin.Valid(r.ReadToEnd()), "This build has no valid AEGIS Hub address. Get a current one.");
+            Check(ShellOrigin.Valid(r.ReadToEnd()), "This version cannot reach the correct Hub address. Download the latest AEGIS Node.");
     }
 
     // ---- the first Connect
@@ -467,7 +467,7 @@ sealed class LocalNode {
         string path = Path.Combine(root, Record);
         if (!File.Exists(path)) return null;
         var map = ShellRecord.Parse(Text(path));
-        Check(map != null, "Setup record unreadable. Preserving installation.");
+        Check(map != null, "Windows could not read the setup information. AEGIS Node kept the existing installation.");
         return map;
     }
     /// The person's yes still holds: the app works whenever it runs.
@@ -498,7 +498,7 @@ sealed class LocalNode {
 
     static string Quote(string value) { return "\""+value+"\""; }
     static string Number(long n) { return n.ToString(System.Globalization.CultureInfo.InvariantCulture); }
-    void HostIs() { using (var host = OpenLocal(At(Host), false, true)) Check(Hash(host) == Pins[0], "Changed host. Preserving installation."); }
+    void HostIs() { using (var host = OpenLocal(At(Host), false, true)) Check(Hash(host) == Pins[0], "The program that runs jobs changed. AEGIS Node kept the existing installation."); }
     // key receipt ledger worker slot worker-sha owner agent label
     string Installation(Dictionary<string,string> map) {
         string o, a;
@@ -697,7 +697,7 @@ sealed class LocalNode {
         try {
             Gather(at, below, dirs, files, seen);
             foreach (var pair in seen)
-                Check(new HashSet<string>(pair.Value).SetEquals(Directory.GetFileSystemEntries(pair.Key)), "Cleanup contents changed. Preserving files.");
+                Check(new HashSet<string>(pair.Value).SetEquals(Directory.GetFileSystemEntries(pair.Key)), "Some files changed during removal. AEGIS Node kept them.");
             if (!delete) return;
             foreach (var f in files) { DeleteVerified(f.SafeFileHandle); f.Dispose(); }
             for (int i = dirs.Count - 1; i >= 0; i--) { DeleteVerified(dirs[i]); dirs[i].Dispose(); }
@@ -711,7 +711,7 @@ sealed class LocalNode {
         var entries = Directory.GetFileSystemEntries(path);
         seen.Add(path, entries);
         foreach (var entry in entries) {
-            Check(OwnFiles.Is(entry.Substring(at.Length + 1)), "Unrecognized content. Folder preserved.");
+            Check(OwnFiles.Is(entry.Substring(at.Length + 1)), "AEGIS Node did not recognize everything in this folder and kept it.");
             if ((File.GetAttributes(entry) & FileAttributes.Directory) == 0) files.Add(OpenLocal(entry, true));
             else Gather(at, entry, dirs, files, seen);
         }
@@ -731,7 +731,7 @@ sealed class LocalNode {
             FileInfoNative info;
             Check(!h.IsInvalid && GetFileInformationByHandle(h,out info) &&
                   (info.attributes&0x410)==0x10,"Unsafe cleanup directory.");
-            if (top) VerifyDir(path); else { CheckStreams(path); Check(Private(Directory.GetAccessControl(path)),"Unsafe access rule."); }
+            if (top) VerifyDir(path); else { CheckStreams(path); Check(Private(Directory.GetAccessControl(path)),"AEGIS Node cannot verify who can access these files. Check the folder permissions."); }
             return h;
         } catch {h.Dispose();throw;}
     }
