@@ -13,7 +13,7 @@ rm -rf "$out"; mkdir -p "$out"
 cargo rustc --locked --release --target "$target" --manifest-path "$root/connect_adapter/Cargo.toml" --crate-type staticlib
 libdir="$root/connect_adapter/target/$target/release"
 test -s "$libdir/libaegis_node_connect_adapter.a"
-swift build --package-path "$root/platform/macos" -c release --product AEGISNodeMac --scratch-path "$out/swift" -Xlinker "-L$libdir"
+swift build --package-path "$root/platform/macos" -c release -Xswiftc -DAEGIS_NODE_STAGING --product AEGISNodeMac --scratch-path "$out/swift" -Xlinker "-L$libdir"
 bin="$out/swift/release/AEGISNodeMac"
 test -x "$bin"
 app="$out/AegisNode.app"

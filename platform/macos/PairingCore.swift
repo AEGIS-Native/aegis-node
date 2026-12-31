@@ -38,7 +38,11 @@ struct PendingPairing {
 
 enum PairingCore {
     static let clientID = "aegisnode_mac"
-    static let origin = "https://ai-agent-world-staging.tradefabric-ops.workers.dev"
+    #if DEBUG || AEGIS_NODE_STAGING
+    static let origin = "https://staging.aegishome.org"
+    #else
+    static let origin = "https://hub.aegishome.org"
+    #endif
     static let returnPath = "/device/return"
     static let pendingTTL: TimeInterval = 600
 

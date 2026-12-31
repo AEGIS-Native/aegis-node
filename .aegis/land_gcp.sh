@@ -4,6 +4,40 @@
 # landing is green only when every build of every lane ended green, and the count of them is checked.
 set -euo pipefail
 : "${AEGIS_BIN:?run through aegis land}"
+# NP-ORIGIN. The owner checks fixed public routes before renting any builders.
+# Never make a request to a URL supplied by the candidate or by a package.
+check_pairing_route() {
+  local origin=$1 status attempt
+  for attempt in 1 2 3; do
+    status=$(curl -q -s --proto '=https' --max-time 8 -o /dev/null -w '%{http_code}' "$origin/oauth/authorize") || status=000
+    case "$status" in
+      400) echo "$origin pairing route present (missing fields, not consent)"; return 0 ;;
+      000|5??) echo "Hub not reached: $origin HTTP $status ($attempt/3)" >&2 ;;
+      *) echo "Unexpected pairing route: $origin HTTP $status" >&2; return 1 ;;
+    esac
+    if (( attempt < 3 )); then sleep "$attempt"; fi
+  done
+  return 1
+}
+trial=https://staging.aegishome.org
+public=https://hub.aegishome.org
+mac=platform/macos/PairingCore.swift
+android=platform/android/app/build.gradle.kts
+# Fail closed on missing definitions, extra origins and swapped variants.
+[[ $(awk '/#if DEBUG \|\| AEGIS_NODE_STAGING/{mode="trial"} /#else/{mode="public"}
+          /static let origin = /{gsub(/"/,"",$5); print mode,$5}' "$mac") == "trial $trial"$'\n'"public $public" ]] ||
+  { echo 'Mac pairing origins changed' >&2; exit 1; }
+[[ $(awk -F'"' '/create\("/{flavor=$2} /buildConfigField.*"HUB_ORIGIN"/{sub(/\\$/,"",$7);print flavor,$7}' "$android") == "trial $trial"$'\n'"beta $public" ]] ||
+  { echo 'Android pairing origins changed' >&2; exit 1; }
+grep -Fq 'origin + "/oauth/authorize?' "$mac" &&
+  grep -Fq 'PairingCore.origin + "/oauth/token"' platform/macos/PairingModel.swift ||
+  { echo 'Mac authorization and exchange must share the build origin' >&2; exit 1; }
+grep -Eq '^swift build .* -Xswiftc -DAEGIS_NODE_STAGING ' platform/macos/package-app.sh ||
+  { echo 'Mac test package must select staging' >&2; exit 1; }
+grep -Fq "  $public|$trial) ;;" platform/windows/desktop/build.sh ||
+  { echo 'Windows pairing origins changed' >&2; exit 1; }
+check_pairing_route "$trial" || exit 1
+check_pairing_route "$public" || exit 1
 t=$(mktemp -d "${TMPDIR:-/tmp}/anode_land.XXXXXX")
 done_dir=$(mktemp -d "${TMPDIR:-/tmp}/anode_done.XXXXXX")
 a=""; b=""; c=""

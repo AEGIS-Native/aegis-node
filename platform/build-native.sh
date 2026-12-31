@@ -24,7 +24,9 @@ macos)
   test -s "$archive"
   # A library-only swift build may not resolve the Rust symbols. Build and
   # execute the linked XCTest on the same actual macOS SDK lane instead.
-  swift test --package-path "$root/platform/macos" --scratch-path "$out/swift" -c release -Xlinker "-L$(dirname "$archive")" --filter MacNativeLinkTests
+  swift test --package-path "$root/platform/macos" --scratch-path "$out/swift" -c release -Xlinker "-L$(dirname "$archive")" --filter 'MacNativeLinkTests|MacPairingTests.test(AuthorizeUrl|ReturnParsing|RustExchangeProof)'
+  # The optimized TEST-ONLY app uses the same flags as this second check.
+  swift test --package-path "$root/platform/macos" --scratch-path "$out/swift-trial" -c release -Xswiftc -DAEGIS_NODE_STAGING -Xlinker "-L$(dirname "$archive")" --filter 'MacPairingTests.test(AuthorizeUrl|ReturnParsing|RustExchangeProof)'
   cargo build --offline --locked --manifest-path "$root/platform/fixed-worker/Cargo.toml" --target "$target" --release --bin aegis-node-cpu-worker
   test -s "$CARGO_TARGET_DIR/$target/release/aegis-node-cpu-worker"
   cargo build --offline --locked --manifest-path "$root/platform/fixed-worker/Cargo.toml" --target "$target" --release --bin aegis-node-mac-status

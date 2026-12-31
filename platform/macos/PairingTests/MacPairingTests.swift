@@ -7,6 +7,14 @@ import AEGISNodeNative
 private final class KeyBox { let key: Curve25519.Signing.PrivateKey; init(_ key: Curve25519.Signing.PrivateKey) { self.key = key } }
 
 final class MacPairingTests: XCTestCase {
+    #if DEBUG || AEGIS_NODE_STAGING
+    private let expected = "https://staging.aegishome.org"
+    private let other = "https://hub.aegishome.org"
+    #else
+    private let expected = "https://hub.aegishome.org"
+    private let other = "https://staging.aegishome.org"
+    #endif
+
     private func pending(port: UInt16 = 49321, at: Date = Date()) -> PendingPairing {
         PendingPairing(state: "state-abc", verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", port: port, createdAt: at,
                        publicKeyB64: "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=")
@@ -20,7 +28,7 @@ final class MacPairingTests: XCTestCase {
 
     func testAuthorizeUrlCarriesTheLoopbackRedirectAndNoRawBase64Plus() {
         let url = PairingCore.authorizeURL(pending(), label: "  Founder  Mac <x> ").absoluteString
-        XCTAssertTrue(url.hasPrefix("https://ai-agent-world-staging.tradefabric-ops.workers.dev/oauth/authorize?response_type=code"))
+        XCTAssertTrue(url.hasPrefix(expected + "/oauth/authorize?response_type=code"))
         XCTAssertTrue(url.contains("client_id=aegisnode_mac"))
         XCTAssertTrue(url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A49321%2Fdevice%2Freturn"))
         XCTAssertTrue(url.contains("code_challenge_method=S256"))
@@ -33,13 +41,14 @@ final class MacPairingTests: XCTestCase {
 
     func testReturnParsing() throws {
         let p = pending()
-        XCTAssertEqual(try PairingCore.parseReturn(target: "/device/return?code=" + code + "&state=state-abc&iss=https%3A%2F%2Fai-agent-world-staging.tradefabric-ops.workers.dev", pending: p), code)
+        XCTAssertEqual(try PairingCore.parseReturn(target: "/device/return?code=" + code + "&state=state-abc&iss=" + PairingCore.q(expected), pending: p), code)
         func fails(_ target: String, _ expected: PairingError, at: Date = Date(), file: StaticString = #filePath, line: UInt = #line) {
             XCTAssertThrowsError(try PairingCore.parseReturn(target: target, pending: p, now: at), file: file, line: line) { XCTAssertEqual($0 as? PairingError, expected, file: file, line: line) }
         }
         fails("/other?code=" + code + "&state=state-abc", .returnInvalid)
         fails("/device/return?code=" + code + "&state=other", .stateMismatch)
         fails("/device/return?code=" + code, .stateMismatch)
+        fails("/device/return?code=" + code + "&state=state-abc&iss=" + PairingCore.q(other), .returnInvalid)
         fails("/device/return?code=" + code + "&state=state-abc&iss=https%3A%2F%2Fevil.example", .returnInvalid)
         fails("/device/return?error=access_denied&state=state-abc", .consentDenied)
         fails("/device/return?state=state-abc", .codeInvalid)

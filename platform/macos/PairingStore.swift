@@ -10,8 +10,10 @@ struct KeyStorage: Codable, Equatable {
 }
 
 enum PairingStore {
-    private static let service = "aegis-node-mac"
-    private static let pendingKey = "aegis.node.mac.pending-slot" // slot id + mode only, no secret
+    // Never open the former unscoped record, including a pending trial key.
+    private static let service = "aegis-node-mac." + PairingCore.origin
+    private static let recordKey = service + ".record-dp"
+    private static let pendingKey = service + ".pending-slot" // slot id + mode only, no secret
 
     static func newSlotId() -> String {
         "nod_" + PairingCore.randomBytes(8).map { String(format: "%02x", $0) }.joined()
@@ -57,11 +59,11 @@ enum PairingStore {
         let status = SecItemAdd(item as CFDictionary, nil)
         guard status == errSecSuccess else { throw PairingError.storage(status) }
         UserDefaults.standard.removeObject(forKey: pendingKey)
-        UserDefaults.standard.set(storage.dataProtection, forKey: "aegis.node.mac.record-dp")
+        UserDefaults.standard.set(storage.dataProtection, forKey: recordKey)
     }
 
     static func load() -> PairingCore.Paired? {
-        let mode = UserDefaults.standard.object(forKey: "aegis.node.mac.record-dp") as? Bool
+        let mode = UserDefaults.standard.object(forKey: recordKey) as? Bool
         for dp in (mode.map { [$0] } ?? []) {
             var item = recordQuery(dataProtection: dp)
             item[kSecReturnData as String] = true

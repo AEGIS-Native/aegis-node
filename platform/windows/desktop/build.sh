@@ -13,7 +13,11 @@ repo=$(cd "$here/../../.." && pwd)
 for n in 3 5 7; do f=${!n}; m=$((n+1)); [[ ${!m} =~ ^[0-9a-f]{64}$ && $(sha256sum "$f" | cut -d' ' -f1) == "${!m}" ]] || { echo "$f does not match its SHA256" >&2; exit 2; }; done
 [[ $(wc -l < "$2") == 1 ]] || { echo 'ORIGIN_TXT must be one line' >&2; exit 2; }
 origin=$(cat "$2")
-[[ $origin =~ ^https://[^[:space:]]+$ ]] || { echo 'ORIGIN_TXT must be one https line' >&2; exit 2; }
+case "$origin" in
+  https://hub.aegishome.org|https://staging.aegishome.org) ;;
+  *) echo 'ORIGIN_TXT must name the Hub or staging' >&2; exit 2 ;;
+esac
+printf '%s\n' "$origin" | cmp -s - "$2" || { echo 'ORIGIN_TXT has extra bytes' >&2; exit 2; }
 git -C "$repo" diff --quiet HEAD -- && test -z "$(git -C "$repo" ls-files --others --exclude-standard)" || exit 3
 head=$(git -C "$repo" rev-parse HEAD)
 mkdir -- "$1"
@@ -42,7 +46,7 @@ manifest=json.dumps(dict(source_head=sys.argv[2],target='x86_64-pc-windows-gnu',
 (out/'BUILD-MANIFEST.json').write_bytes(manifest)
 (out/'RuntimePins.cs').write_text('static class RuntimePins { public const string Host="'+host+'", Tool="'+tool+'", Worker="'+worker+'", Manifest="'+digest(manifest)+'"; }\n')
 PY
-cp -- "$2" "$1/aegis-node-origin.txt"
+printf '%s\n' "$origin" > "$1/aegis-node-origin.txt"
 printf 'static class ShellPins { public const string Origin="%s", Version="%s"; }\n' \
     "$(sha256sum "$1/aegis-node-origin.txt" | cut -d' ' -f1)" "$9" > "$1/ShellPins.cs"
 # What the file says about itself in its Properties: who made it and which version it is, the same as everywhere else.
