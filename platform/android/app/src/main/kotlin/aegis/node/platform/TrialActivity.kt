@@ -515,11 +515,7 @@ class TrialActivity : Activity() {
         )
         val checkedLine = if (!paired) null else PhoneJobs.checkedDay?.let { sample ->
             val locale = resources.configuration.locales[0]
-            val pattern = when (locale.language) {
-                "ko" -> "M월 d일"
-                "zh" -> "M月d日"
-                else -> "d MMMM"
-            }
+            val pattern = getString(R.string.details_sample_date)
             val day = sample.day.format(java.time.format.DateTimeFormatter.ofPattern(pattern, locale))
             if (sample.right) getString(R.string.details_sample_good, day, sample.blocks)
             else getString(R.string.details_sample_wrong, day)
