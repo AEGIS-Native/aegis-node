@@ -208,3 +208,35 @@ NP-ORIGIN. PairingCore.origin selects https://hub.aegishome.org in a people-faci
 In the existing build checks compare app origins with the two current Hub addresses. Pin Android variants and reject other Windows package inputs. Rust proof and Android turn examples under cfg(test) are not application settings. Linux takes its origin from the separate OS package. In a connected build check, request only the two fixed /oauth/authorize URLs without fields, credentials or redirects. Expect HTTP 400 for missing fields. Fail on 404 or an unknown response. Keep offline checks offline. No scheduled probes. Check positive and wrong issuers in the Mac pairing suite. A route check does not prove a Mac completed consent.
 
 Files: platform/macos/PairingCore.swift, platform/macos/PairingStore.swift, platform/macos/PairingTests/MacPairingTests.swift, platform/macos/package-app.sh, platform/build-native.sh, platform/windows/desktop/build.sh, .aegis/land_gcp.sh.
+
+## PN-WORK • first Android COMPARE receipt, 2027-01-01 (MAIL-1A355CE6)
+
+The signed claim covers one completed comparison block. A matching private Hub decision alone proves independent reproduction. No award, new key or R4 lease. Preserve the existing daily note, XP sample and allowance.
+
+**Offer and submission.** In an authenticated Android node.work.note answer, proof.receipt_v=1 with mission.number offers the current day/start/units for this enrollment and program set. No offer means ordinary work only. From an offered day use the first completed local ProvenBlock with that assignment. Carry receipt alongside its ordinary blocks array. For recovery the same verb also accepts a payload containing only receipt, never replacing totals or adding XP blocks. Only accept new receipts for a matching block actually stored for this node and challenge. A missing block before close is retryable. The signed object is immutable. Transport request IDs stay fresh.
+
+**Wire.** receipt contains exactly v=1, mission, programs, day, start, target, block, units, proof, issued_at_ms, signature_b64. Sign the following strings joined with one ASCII LF, no trailing LF or BOM, using the existing enrollment Ed25519 key. Signature is padded standard base64 of 64 bytes. id is lowercase SHA-256 hex of those same unsigned message bytes.
+
+    aegis.node.compare.receipt.v1
+    origin
+    owner_id
+    agent_id
+    node_id
+    key_generation
+    mission
+    programs
+    day
+    start
+    target
+    block
+    units
+    proof
+    issued_at_ms
+
+Origin is the exact configured HTTPS Hub origin without slash. Use active own_, agt_, nod_ IDs with 16 lowercase hex digits each, current generation, MSN- and six digits, program set hash, real UTC YYYY-MM-DD, start hash, one current COMPARE target, zero-based block 0..999, units 1..1000, NX-BLOCK digest, Unix milliseconds. Hashes are 64 lowercase hex. Numbers are JSON safe integers, unsigned canonical decimal. Hub rebuilds from authenticated enrollment, mission, assignment and stored block. Refuse mismatched fields, signature, expired or revoked identity, changed challenge, issue outside the day or in the future, or first arrival at/after NX-CHECK closesAt(day).
+
+**Recovery.** Save one original privately and durably before sending. On loss retry that exact signed object under the same active binding. A committed match under current authorization returns the stored decision even after close, before first-arrival checks. Never resample, overwrite, recredit or accept another tuple. data.receipt={id,state} with PENDING, VERIFIED, WRONG or EXPIRED. Only an independent exact check changes PENDING to VERIFIED or WRONG. Capacity shortage stays pending until expiry. Absence, refusal, unsigned fallback and daily totals cannot verify. Keep pending through missing acknowledgements. Suppress further sends on matching acknowledgement. Keep the decision under authenticated owner device detail for the existing proof retention, include in export, erase on owner/device deletion. Clear local state at disconnect. Never log the body.
+
+Test exact bytes, restart after loss before and after commit, duplicates, changed enrollment, revoked and expired credentials, two devices, a missed block, and unsigned fallback. No screen change. Hub owns ingestion, deduplication, checker, private readback, export and deletion under NW-NOTE and NX-CHECK.
+
+Files: connect_adapter/src/native_ffi.rs, platform/fixed-worker/src/lib.rs, platform/include/aegis_node_native_v1.h, platform/android/node_proof_jni.c, platform/android/AndroidProofBridge.kt, platform/android/AndroidConnectEnrollment.kt, platform/android/AndroidEnrollmentVault.kt, platform/android/app/src/main/kotlin/aegis/node/platform/CompareState.kt, platform/android/app/src/main/kotlin/aegis/node/platform/CompareWork.kt, platform/android/app/src/main/kotlin/aegis/node/platform/CompareReceipt.kt, platform/android/app/src/test/kotlin/aegis/node/platform/CompareReceiptTest.kt.
