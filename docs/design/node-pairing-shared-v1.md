@@ -215,7 +215,7 @@ Not built. NX-CHECK already recomputes a sample. No new signature, key, job, net
 
 ## PN-DAY • Android 0.1.15 (MAIL-88FF2DAB)
 
-Version code 15 reads the optional proof.checked from the existing node.work.note daily response. In Details show the date and sample outcome in English, Korean, Hindi and Chinese. GOOD includes the total blocks for that Commander that day across their Nodes. WRONG reports disagreement. Missing or invalid checked means no line. A list-only refresh carries no day. Keep only the current pairing’s answer in memory. Previous versions and the existing 200-block client limit are unchanged.
+Version code 15 reads the optional data.checked beside proof in the existing node.work.note response to a nonempty comparison or codes day (MAIL-AF2210A3). Only HQ-sampled comparison days qualify, within 35 days. In Details show the date and sample outcome in English, Korean, Hindi and Chinese. GOOD includes the total comparison blocks for that Commander that day across their Nodes. WRONG reports disagreement. Missing or invalid checked means no line. A list-only refresh or code submission carries no day and preserves the previous answer. Keep only the current pairing’s answer in memory. Previous versions and the existing 200-block client limit are unchanged.
 
 Check valid days, GOOD, WRONG, invalid or missing fields and pairing changes. Ship the Hub response first. No publication before Founder approval.
 
