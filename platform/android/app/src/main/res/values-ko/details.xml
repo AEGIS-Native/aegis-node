@@ -3,8 +3,8 @@
 <resources>
     <bool name="details_numeric_month">true</bool>
     <string name="details_sample_date">%1$s월 %2$d일</string>
-    <string name="details_sample_good">%1$s에 한 일의 일부를 AEGIS 본부가 다시 계산했고, 맞았습니다. 그날 %2$d블록.</string>
-    <string name="details_sample_wrong">%1$s에 한 일의 일부를 AEGIS 본부가 다시 계산했는데, 맞지 않았습니다.</string>
+    <string name="details_sample_good">%1$s에 내 모든 노드가 수행한 비교 작업 중 일부를 AEGIS 본부가 다시 계산했습니다. 결과가 일치했습니다. 그날 전체 비교 작업은 %2$d블록이었습니다.</string>
+    <string name="details_sample_wrong">%1$s에 내 모든 노드가 수행한 비교 작업 중 일부를 AEGIS 본부가 다시 계산했습니다. 결과가 일치하지 않았습니다.</string>
     <string name="details_blocked_code">%1$s (%2$s)</string>
     <string name="details_last_check">AEGIS Hub가 마지막으로 답한 때: %1$s</string>
     <string name="details_never">아직 없음</string>

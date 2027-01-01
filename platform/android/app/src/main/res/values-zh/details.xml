@@ -3,8 +3,8 @@
 <resources>
     <bool name="details_numeric_month">true</bool>
     <string name="details_sample_date">%1$s月%2$d日</string>
-    <string name="details_sample_good">AEGIS 总部抽取了您在%1$s完成的部分工作重新计算，结果一致。当天共 %2$d 个区块。</string>
-    <string name="details_sample_wrong">AEGIS 总部抽取了您在%1$s完成的部分工作重新计算，结果不一致。</string>
+    <string name="details_sample_good">AEGIS 总部汇总了您所有节点在%1$s完成的比对工作，抽样重新计算。结果一致。当天比对工作共 %2$d 个区块。</string>
+    <string name="details_sample_wrong">AEGIS 总部汇总了您所有节点在%1$s完成的比对工作，抽样重新计算。结果不一致。</string>
     <string name="details_blocked_code">%1$s（%2$s）</string>
     <string name="details_last_check">AEGIS Hub 上次响应：%1$s</string>
     <string name="details_never">暂无</string>

@@ -3,8 +3,8 @@
 <resources>
     <bool name="details_numeric_month">false</bool>
     <string name="details_sample_date">%2$d %1$s</string>
-    <string name="details_sample_good">AEGIS मुख्यालय ने %1$s के आपके काम के एक नमूने की फिर से गणना की। नतीजा सही था। उस दिन कुल %2$d ब्लॉक थे।</string>
-    <string name="details_sample_wrong">AEGIS मुख्यालय ने %1$s के आपके काम के एक नमूने की फिर से गणना की। नतीजा मेल नहीं खाया।</string>
+    <string name="details_sample_good">AEGIS मुख्यालय ने %1$s को आपके सभी नोड पर हुए तुलना के काम में से एक नमूना लेकर दोबारा गणना की। नतीजा मेल खाया। उस दिन कुल %2$d ब्लॉक की तुलना हुई।</string>
+    <string name="details_sample_wrong">AEGIS मुख्यालय ने %1$s को आपके सभी नोड पर हुए तुलना के काम में से एक नमूना लेकर दोबारा गणना की। नतीजा मेल नहीं खाया।</string>
     <string name="details_blocked_code">%1$s (%2$s)</string>
     <string name="details_last_check">AEGIS Hub का पिछला जवाब: %1$s</string>
     <string name="details_never">अभी कोई नहीं</string>
