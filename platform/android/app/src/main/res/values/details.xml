@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- What stands under Details, in the words of the person; only the box of the engine stays as the engine writes it. -->
 <resources>
+    <bool name="details_numeric_month">false</bool>
     <string name="details_sample_date">%2$d %1$s</string>
     <string name="details_sample_good">AEGIS HQ recomputed a sample of your work of %1$s: it was right. %2$d blocks that day.</string>
     <string name="details_sample_wrong">AEGIS HQ recomputed a sample of your work of %1$s: it did not match.</string>
