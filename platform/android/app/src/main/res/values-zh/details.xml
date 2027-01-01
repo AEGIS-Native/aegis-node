@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- What stands under Details, in the words of the person; only the box of the engine stays as the engine writes it. -->
 <resources>
-    <string name="details_sample_date">M月d日</string>
+    <string name="details_sample_date">%1$s%2$d日</string>
     <string name="details_sample_good">AEGIS 总部抽取了您在%1$s完成的部分工作重新计算，结果一致。当天共 %2$d 个区块。</string>
     <string name="details_sample_wrong">AEGIS 总部抽取了您在%1$s完成的部分工作重新计算，结果不一致。</string>
     <string name="details_blocked_code">%1$s（%2$s）</string>
