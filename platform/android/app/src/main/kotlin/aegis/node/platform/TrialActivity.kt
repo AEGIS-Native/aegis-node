@@ -513,6 +513,17 @@ class TrialActivity : Activity() {
             if (limits.chargingOnly) yes else no,
             if (limits.allowPowerSaver) yes else no
         )
+        val checkedLine = if (!paired) null else PhoneJobs.checkedDay?.let { sample ->
+            val locale = resources.configuration.locales[0]
+            val pattern = when (locale.language) {
+                "ko" -> "M월 d일"
+                "zh" -> "M月d日"
+                else -> "d MMMM"
+            }
+            val day = sample.day.format(java.time.format.DateTimeFormatter.ofPattern(pattern, locale))
+            if (sample.right) getString(R.string.details_sample_good, day, sample.blocks)
+            else getString(R.string.details_sample_wrong, day)
+        }
         val deviceStatus = (
             (if (unreadable) listOf(statusText) else (detailLines(loaded, sample, paired) + if (snap.state == NodeUiState.WAITING) waitLines(snap.blockedReason) else emptyList()).map { getString(detailRes(it.key), *it.numbers.toTypedArray()) }) +
                 getString(R.string.details_version, appVersion, ConnectCodeParser.HUB_ORIGIN.removePrefix("https://")) + versionLine() + testsLine() + "\n" + getString(R.string.own_run_note) +
@@ -524,7 +535,7 @@ class TrialActivity : Activity() {
             state = snap.state,
             stateWords = if (snap.state == NodeUiState.BLOCKED) HomeScreen.blockedLine(sentence, snap.blockedReason) else headline,
             wakeLine = wakeLine,
-            countersLine = countersLine,
+            countersLine = listOfNotNull(countersLine, checkedLine).joinToString("\n"),
             cpuProgress = cpuProgress,
             activeMissionLine = activeMissionLine,
             limitsSummary = limitsSummary,

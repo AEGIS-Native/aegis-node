@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- What stands under Details, in the words of the person; only the box of the engine stays as the engine writes it. -->
 <resources>
+    <string name="details_sample_good">AEGIS मुख्यालय ने %1$s के आपके काम के एक नमूने की फिर से गणना की। नतीजा सही था। उस दिन कुल %2$d ब्लॉक थे।</string>
+    <string name="details_sample_wrong">AEGIS मुख्यालय ने %1$s के आपके काम के एक नमूने की फिर से गणना की। नतीजा मेल नहीं खाया।</string>
     <string name="details_blocked_code">%1$s (%2$s)</string>
     <string name="details_last_check">AEGIS Hub का पिछला जवाब: %1$s</string>
     <string name="details_never">अभी कोई नहीं</string>

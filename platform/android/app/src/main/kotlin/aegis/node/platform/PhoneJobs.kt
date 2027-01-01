@@ -7,6 +7,8 @@ import org.json.JSONObject
 
 /** NC-JOBS. Only the foreground service owns this queue. UI reads immutable snapshots. */
 internal object PhoneJobs {
+    @Volatile var checkedDay: CheckedDay? = null
+        private set
     private var plan = JobPlan()
     private var jobs = emptyList<PhoneJob>()
     val requests = JobRefresh()
@@ -36,6 +38,7 @@ internal object PhoneJobs {
 
     // Never submit a previous enrollment's counts or improvement under a new key.
     fun disconnected(c: Context) {
+        checkedDay = null
         check(prefs(c).edit().remove("day").remove("pending").remove("previous").commit())
     }
 
@@ -74,7 +77,11 @@ internal object PhoneJobs {
         }
     }
 
-    fun receive(c: Context, answer: JSONObject) {
+    fun receive(c: Context, answer: JSONObject, daily: Boolean = true) {
+        // Only daily lines can replace the sampled comparison day, including on codes-only phones.
+        if (daily) checkedDay = answer.optJSONObject("checked")?.let {
+            CheckedDay.of(it.opt("day"), it.opt("state"), it.opt("blocks"))
+        }
         jobs = emptyList()
         val list = answer.optJSONArray("jobs") ?: run { taken = null; return }
         if (list.length() > 8) return
@@ -137,18 +144,20 @@ internal object PhoneJobs {
             }
             // A rejected or malformed list cannot authorize the next turn.
             jobs = emptyList()
+            var daily = lines.length() > 0
             val answer = try {
                 hub.noteCodes(c, base().put("day", report.getString("day")).put("lines", lines)).also {
                     if (report === previous && it.optBoolean("kept")) check(p.edit().remove("previous").commit())
                 }
             } catch (e: java.io.IOException) { throw e } catch (e: Exception) {
                 if (lines.length() == 0 || hub.refusedByHub || !active()) throw e
+                daily = false
                 val fresh = hub.noteCodes(c, base().put("day", d.getString("day")).put("lines", JSONArray()))
                 if (report === previous && fresh.has("jobs")) check(p.edit().remove("previous").commit())
                 fresh
             }
             if (!active()) return
-            receive(c, answer)
+            receive(c, answer, daily)
             refresh = now() + (answer.optLong("again_s",1800L).coerceIn(900L,1800L) * 1000)
         }
         val pending = JSONObject(p.getString("pending",null) ?: return)
@@ -162,7 +171,7 @@ internal object PhoneJobs {
         check(answer.get("kept") is Boolean)
         pending.remove(target)
         check(p.edit().putString("pending",pending.toString()).commit())
-        receive(c, answer)
+        receive(c, answer, daily = false)
         AndroidBackground.noteWork("codes", NodeTerminalLevel.INFO, c.getString(if (answer.getBoolean("kept")) R.string.code_kept else R.string.code_known))
     }
 

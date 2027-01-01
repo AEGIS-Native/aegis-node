@@ -1,5 +1,9 @@
 # aegis-node change history
 
+## Android 0.1.15 (candidate, Founder 4325–4327)
+
+[PN-DAY](docs/design/node-pairing-shared-v1.md) shows the Hub’s sampled day check in Details in four languages. The day covers the owner’s Nodes. Uses the existing work reply without a new request.
+
 ## Automatic phone jobs (candidate, Founder 3969–3975)
 
 Android refreshes the job list, runs new finite work first, retires COMPARE when codes arrive and reports checked code candidates through the existing Node identity. See [the phone loop](docs/design/node-compare-v1.md#11-automatic-pickup-founder-39693975-supersedes-the-order-in-section-1). The untouched-device walk is pending.

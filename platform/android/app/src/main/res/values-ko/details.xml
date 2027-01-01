@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- What stands under Details, in the words of the person; only the box of the engine stays as the engine writes it. -->
 <resources>
+    <string name="details_sample_good">%1$s에 한 일의 일부를 AEGIS 본부가 다시 계산했고, 맞았습니다. 그날 %2$d블록.</string>
+    <string name="details_sample_wrong">%1$s에 한 일의 일부를 AEGIS 본부가 다시 계산했는데, 맞지 않았습니다.</string>
     <string name="details_blocked_code">%1$s (%2$s)</string>
     <string name="details_last_check">AEGIS Hub가 마지막으로 답한 때: %1$s</string>
     <string name="details_never">아직 없음</string>
