@@ -1,5 +1,15 @@
 # aegis-node change history
 
+## Android 0.1.16 (candidate, Founder 4333–4334)
+
+[PN-LOG](docs/design/android-node-app-ux-v1.md) keeps the recent log on the running page whenever one whole row fits above the controls. Read older lines without jumping on updates and open the Start guide from Details. Version code 16. [Draft update notice](docs/releases/android-0.1.16.md).
+The trial walk supports one named 0.1.16 case per batch and offline verification of all nine batches before reporting success.
+
+
+## Android 0.1.15 (candidate, Founder 4325–4327)
+
+[PN-DAY](docs/design/node-pairing-shared-v1.md) shows the Hub’s sampled day check in Details in four languages. The day covers the owner’s Nodes. Uses the existing work reply without a new request.
+
 ## Automatic phone jobs (candidate, Founder 3969–3975)
 
 Android refreshes the job list, runs new finite work first, retires COMPARE when codes arrive and reports checked code candidates through the existing Node identity. See [the phone loop](docs/design/node-compare-v1.md#11-automatic-pickup-founder-39693975-supersedes-the-order-in-section-1). The untouched-device walk is pending.

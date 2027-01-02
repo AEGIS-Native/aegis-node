@@ -42,6 +42,24 @@ internal object Happened {
         return out
     }
 
+    // Pin the whole visible history, including a row that rolls out of the ring.
+    // No second queue: at the top we sample the ring again.
+    fun running(events: List<NodeTerminalEvent>, displayed: List<Line>?, scrollY: Int): List<Line> =
+        if (scrollY > 0 && displayed != null) displayed else latest(events, events.size)
+
+    enum class Placement { INLINE, DETAILS, COMPACT_DETAILS }
+
+    // Measure against the uncompressed page even after folding, so that
+    // reclaiming a gap cannot make the page alternate between layouts.
+    fun placement(free: Int, occupied: Int, reclaimed: Int, oneRow: Int): Placement {
+        val spare = free + occupied - reclaimed
+        return when {
+            spare >= oneRow -> Placement.INLINE
+            spare >= 0 -> Placement.DETAILS
+            else -> Placement.COMPACT_DETAILS
+        }
+    }
+
     fun res(key: String): Int = when (key) {
         "happened_started" -> R.string.happened_started
         "happened_stopped" -> R.string.happened_stopped

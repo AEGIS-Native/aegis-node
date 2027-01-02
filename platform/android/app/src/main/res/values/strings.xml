@@ -126,6 +126,7 @@
     <string name="card_start_2">It never touches your files or messages, and you can stop it at any time.</string>
     <string name="sentence_ready_charging">What it does: tests open cryptography software and runs development tests. It also runs programs that other people wrote, in a closed space.\nWhat it sends: results, app version, your limits, kind of phone, heat, battery level.\nBattery: works only while charging, and stops when hot.\nIt regularly opens a page of the Hub to check it, and it keeps itself up to date.</string>
     <string name="card_read_all">Read all</string>
+    <string name="start_guide">Start guide</string>
     <string name="card_close">Close</string>
     <string name="hud_cases">Cases today</string>
     <string name="hud_heat">Battery and heat</string>

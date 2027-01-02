@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CompareStateTest {
+    @Test fun onlyACompleteCheckedDayCanSpeakForTheSample() {
+        val date = "2026-12-26"
+        val good = CheckedDay(java.time.LocalDate.parse(date), true, 65)
+        assertEquals(good, CheckedDay.of(date, "GOOD", 65))
+        assertEquals(good.copy(right = false), CheckedDay.of(date, "WRONG", 65))
+        for (invalid in listOf(null, "PENDING", "good")) assertNull(CheckedDay.of(date, invalid, 65))
+        for (invalid in listOf(null, "65", 1.5, 0, -1)) assertNull(CheckedDay.of(date, "GOOD", invalid))
+        assertNull(CheckedDay.of("2026-02-29", "GOOD", 65))
+    }
+
     private val names = listOf("ml-kem-512", "ml-kem-768", "ml-kem-1024", "ml-dsa-44", "ml-dsa-65", "ml-dsa-87")
     private val set = CompareSet("a".repeat(64), names.mapIndexed { i, n -> CompareTarget(n, if (i < 3) 16 else 2, if (i < 3) 100_000_000 else 10_000_000) })
     private val day = CompareDay("2026-12-24", set.hash)

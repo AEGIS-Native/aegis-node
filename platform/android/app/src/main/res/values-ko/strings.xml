@@ -126,6 +126,7 @@
     <string name="card_start_2">내 파일과 메시지에는 닿지 않고, 언제든 끌 수 있습니다.</string>
     <string name="sentence_ready_charging">하는 일: 공개 암호 소프트웨어 검사, 개발 시험. 다른 사람이 만든 프로그램도 닫힌 공간에서 실행합니다.\n보내는 것: 작업 결과, 앱 버전, 정해 둔 한도, 폰 종류, 열, 배터리 잔량.\n배터리: 충전 중에만 일하고, 뜨거우면 멈춥니다.\nHub 페이지를 정기적으로 열어 살펴보고, 앱을 스스로 최신으로 유지합니다.</string>
     <string name="card_read_all">모두 읽기</string>
+    <string name="start_guide">시작 안내문</string>
     <string name="card_close">닫기</string>
     <string name="hud_cases">오늘 검사한 경우</string>
     <string name="hud_heat">배터리와 온도</string>

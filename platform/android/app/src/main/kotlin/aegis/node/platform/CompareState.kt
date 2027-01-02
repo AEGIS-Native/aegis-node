@@ -10,6 +10,20 @@ internal data class CompareTarget(val name: String, val cases: Int, val end: Lon
 internal data class CompareSet(val hash: String, val targets: List<CompareTarget>)
 internal data class CompareCount(val cases: Long = 0, val odd: Int = 0, val finds: Int = 0)
 
+/** NX-CHECK sampled the Commander's day across Nodes, not every reported block. */
+internal data class CheckedDay(val day: LocalDate, val right: Boolean, val blocks: Int) {
+    companion object {
+        fun of(day: Any?, state: Any?, blocks: Any?): CheckedDay? {
+            if (day !is String || day.length != 10 || blocks !is Int || blocks < 1) return null
+            val date = runCatching { LocalDate.parse(day) }.getOrNull() ?: return null
+            return when (state) {
+                "GOOD", "WRONG" -> CheckedDay(date, state == "GOOD", blocks)
+                else -> null
+            }
+        }
+    }
+}
+
 /** One line for the Hub: a day of UTC and a set of programs. The Hub keeps one line for the two and the later one replaces it, so an update in the middle of a day must not begin a second. */
 internal data class CompareDay(val day: String, val set: String)
 internal data class CompareFind(val target: String, val seed: String, val answers: List<String>, val set: String, val app: Long) {

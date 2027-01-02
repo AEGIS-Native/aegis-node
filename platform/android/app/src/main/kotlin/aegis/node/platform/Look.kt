@@ -164,6 +164,7 @@ internal class StageScroll(context: Context) : ScrollView(context) {
             if (field != value) { field = value; fitAnew() }
         }
     var button: View? = null
+    var events: ScrollView? = null
     /** How much of the window is left under the button before anything is scrolled; negative when it stands below the fold. */
     var onRoom: ((Int) -> Unit)? = null
     var barPx = 0
@@ -201,7 +202,26 @@ internal class StageScroll(context: Context) : ScrollView(context) {
             }
             return foot
         }
-        val over = footOf() + context.dpInt(12) + barPx - h
+        var over = footOf() + context.dpInt(12) + barPx - h
+        // Fit whole event rows in the spare height. A single line still gets
+        // the same button-first shield fitting as the rest of the page.
+        events?.let { box ->
+            val rows = box.getChildAt(0) as LinearLayout
+            val room = box.measuredHeight - over
+            var height = rows.paddingTop + rows.paddingBottom
+            for (i in 0 until minOf(4, rows.childCount)) {
+                val nextRow = height + rows.getChildAt(i).measuredHeight
+                if (nextRow > room && i > 0) break
+                height = nextRow
+            }
+            if (box.layoutParams.height != height) {
+                box.layoutParams.height = height
+                box.forceLayout()
+                page.forceLayout()
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+                over = footOf() + context.dpInt(12) + barPx - h
+            }
+        }
         val next = (shield.measuredHeight - over).coerceAtLeast(context.dpInt(floorDp))
         if (over > 0 && next < shield.measuredHeight) {
             kept = next

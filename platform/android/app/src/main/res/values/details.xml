@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- What stands under Details, in the words of the person; only the box of the engine stays as the engine writes it. -->
 <resources>
+    <bool name="details_numeric_month">false</bool>
+    <string name="details_sample_date">%2$d %1$s</string>
+    <string name="details_sample_good">AEGIS HQ recomputed a sample of the comparison work done on %1$s across all your Nodes. It matched. Daily total: %2$d comparison blocks.</string>
+    <string name="details_sample_wrong">AEGIS HQ recomputed a sample of the comparison work done on %1$s across all your Nodes. It did not match.</string>
     <string name="details_blocked_code">%1$s (%2$s)</string>
     <string name="details_last_check">AEGIS Hub last answered: %1$s</string>
     <string name="details_never">none yet</string>

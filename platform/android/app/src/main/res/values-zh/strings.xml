@@ -126,6 +126,7 @@
     <string name="card_start_2">不会访问你的文件或消息，你可以随时停止。</string>
     <string name="sentence_ready_charging">工作内容：测试开源密码软件，运行开发测试。还会在隔离环境中运行他人编写的程序。\n发送内容：结果、应用版本、你设置的限制、手机类型、温度和电量。\n电池：仅在充电时工作，过热时停止。\n手机会定期打开 Hub 页面进行检查，并自动更新应用。</string>
     <string name="card_read_all">阅读全部</string>
+    <string name="start_guide">启动指南</string>
     <string name="card_close">关闭</string>
     <string name="hud_cases">今日样例</string>
     <string name="hud_heat">电量与温度</string>

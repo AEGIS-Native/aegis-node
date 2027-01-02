@@ -318,6 +318,45 @@ class HomeScreenTest {
         assertFalse(SettingsDraft.recommended(4096L).copy(chargingOnly = true).isRecommended(4096L))
     }
 
+    private fun history(first: Long) = (first until first + 20).map {
+        NodeTerminalEvent(it, if (it % 2 == 0L) "checked" else "check", NodeTerminalLevel.INFO, "ok")
+    }
+
+    // Negative control from f6c098e4fa, StepRunningView.renderHappened with no card.
+    private fun previous(events: List<NodeTerminalEvent>) = Happened.latest(events).take(2)
+
+    @Test fun runningCanScrollPastFourAndCatchUpAtTheTop() {
+        val before = Happened.running(history(1), null, 0)
+        val after = history(2)
+        val expected = (21L downTo 2L).toList()
+        assertFalse(previous(after).map { it.timestampMs } == expected)
+        assertEquals(expected, Happened.running(after, before, 0).map { it.timestampMs })
+        assertEquals(2, Happened.running(after.take(2), null, 0).size)
+    }
+
+    @Test fun readingOlderEventsHoldsTheSameRowsEvenAcrossEviction() {
+        val before = history(1)
+        val after = history(2)
+        assertFalse(previous(before) == previous(after))
+        val shown = Happened.running(before, null, 0)
+        assertEquals(shown, Happened.running(after, shown, 1))
+        assertEquals(shown, Happened.running(history(50), shown, 500))
+    }
+
+    @Test fun oneRowNeverCostsTheLastControlRow() {
+        // API 34, 720x1480, scale 1.3. Stop bottom, then log height with margin.
+        for ((stop, log) in listOf(1384 to 66, 1386 to 69, 1430 to 70, 1316 to 69)) {
+            val free = 1432 - 24 - (stop + 10 + 96)
+            val mode = Happened.placement(free, log, 0, log)
+            assertFalse(mode == Happened.Placement.INLINE)
+            val saved = if (mode == Happened.Placement.COMPACT_DETAILS) 68 else 0
+            assertTrue(free + log + saved >= 0)
+            assertEquals(mode, Happened.placement(free + log + saved, 0, saved, log))
+        }
+        assertEquals(Happened.Placement.INLINE, Happened.placement(0, 66, 0, 66))
+        assertEquals(Happened.Placement.DETAILS, Happened.placement(-1, 66, 0, 66))
+    }
+
     @Test fun whatHappenedIsToldInAPersonsWords() {
         fun e(at: Long, tag: String, words: String = "x") = NodeTerminalEvent(at, tag, NodeTerminalLevel.INFO, words)
         val log = listOf(e(1, "started"), e(2, "resting"), e(3, "check"), e(4, "resting"), e(5, "check"), e(6, "working"), e(7, "done"), e(8, "resting"), e(9, "blocked", "heat"))

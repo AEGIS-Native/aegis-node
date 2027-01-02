@@ -436,7 +436,7 @@ class TrialActivity : Activity() {
         runningView.renderHeader(headline, sentence, schedule, spoken,
             listOf(counts, action).filter { it.isNotBlank() }.joinToString("\n"))
         runningView.renderNewWords(copy.asksStart)
-        runningView.renderCard(paired, copy.card, copy.whenBatteryPercent, limits.chargingOnly)
+        runningView.renderCard(paired, copy.card, copy.whenBatteryPercent, limits.chargingOnly, isRunning && !copy.asksStart)
         val mission = taken?.mission
         runningView.renderMission(mission?.let { getString(R.string.link_mission, it.number, it.title) }, mission?.let { ConnectCodeParser.HUB_ORIGIN.trimEnd('/') + it.path })
         if (!HomeScreen.startMessageHolds(snap.state)) {
@@ -513,6 +513,14 @@ class TrialActivity : Activity() {
             if (limits.chargingOnly) yes else no,
             if (limits.allowPowerSaver) yes else no
         )
+        val checkedLine = if (!paired) null else PhoneJobs.checkedDay?.let { sample ->
+            val locale = resources.configuration.locales[0]
+            val month = if (resources.getBoolean(R.bool.details_numeric_month)) sample.day.monthValue.toString()
+                else sample.day.month.getDisplayName(java.time.format.TextStyle.FULL, locale)
+            val day = getString(R.string.details_sample_date, month, sample.day.dayOfMonth)
+            if (sample.right) getString(R.string.details_sample_good, day, sample.blocks)
+            else getString(R.string.details_sample_wrong, day)
+        }
         val deviceStatus = (
             (if (unreadable) listOf(statusText) else (detailLines(loaded, sample, paired) + if (snap.state == NodeUiState.WAITING) waitLines(snap.blockedReason) else emptyList()).map { getString(detailRes(it.key), *it.numbers.toTypedArray()) }) +
                 getString(R.string.details_version, appVersion, ConnectCodeParser.HUB_ORIGIN.removePrefix("https://")) + versionLine() + testsLine() + "\n" + getString(R.string.own_run_note) +
@@ -524,7 +532,7 @@ class TrialActivity : Activity() {
             state = snap.state,
             stateWords = if (snap.state == NodeUiState.BLOCKED) HomeScreen.blockedLine(sentence, snap.blockedReason) else headline,
             wakeLine = wakeLine,
-            countersLine = countersLine,
+            countersLine = listOfNotNull(countersLine, checkedLine).joinToString("\n"),
             cpuProgress = cpuProgress,
             activeMissionLine = activeMissionLine,
             limitsSummary = limitsSummary,

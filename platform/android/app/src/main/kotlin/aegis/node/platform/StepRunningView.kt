@@ -49,6 +49,11 @@ internal class StepRunningView(
     private val cpuFact: TextView
     private val batteryFact: TextView
     private val happened: LinearLayout
+    val eventBox: ScrollView
+    private val links: LinearLayout
+    private var runningLog = false
+    var reclaimedPx = 0
+        private set
     private var lastHappened: List<Happened.Line>? = null
     private var arrange: (Boolean) -> Unit = {}
     private var cardStands = false
@@ -211,6 +216,31 @@ internal class StepRunningView(
 
         happened = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
+        }
+        eventBox = object : ScrollView(c) {
+            override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+                super.onLayout(changed, l, t, r, b)
+                isVerticalScrollBarEnabled = happened.height > height
+            }
+        }.apply {
+            // ScrollView passes unconsumed distance to the outer StageScroll.
+            background = roundedDrawable(Palette.TERMINAL, 4, Palette.HAIRLINE, context = c)
+            clipToOutline = true
+            isNestedScrollingEnabled = true
+            overScrollMode = View.OVER_SCROLL_NEVER
+            isVerticalScrollBarEnabled = true
+            isScrollbarFadingEnabled = false
+            verticalScrollbarPosition = View.SCROLLBAR_POSITION_RIGHT
+            verticalScrollbarThumbDrawable = roundedDrawable(Palette.TERMINAL_DIM, 2, context = c)
+                .apply { setSize(c.dpInt(4), c.dpInt(12)) }
+            setOnScrollChangeListener { _, _, y, _, old ->
+                if (runningLog && y == 0 && old > 0) {
+                    // Finish the return in the scroll callback. Only a layout-
+                    // driven clamp must defer changing children until layout ends.
+                    if (isInLayout) post { if (runningLog) renderHappened() }
+                    else renderHappened()
+                }
+            }
         }
         lastJobLink = TextView(c).apply {
             text = c.getString(R.string.link_last_job)
@@ -477,11 +507,12 @@ internal class StepRunningView(
         body.addView(dailyText, wide(0))
         body.addView(missionLink, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.CENTER_HORIZONTAL })
         body.addView(nextCheck, wide(0))
-        body.addView(hairline(c), wide(4).apply { height = c.dpInt(1) })
+        val divider = hairline(c)
+        body.addView(divider, wide(4).apply { height = c.dpInt(1) })
         body.addView(facts, wide(0))
         body.addView(hairline(c))
         body.addView(consent, wide(0))
-        val links = LinearLayout(c).apply {
+        links = LinearLayout(c).apply {
             gravity = Gravity.CENTER
             addView(readAll)
             lastJobLink.gravity = Gravity.CENTER
@@ -490,11 +521,47 @@ internal class StepRunningView(
         }
         consent.addView(links, wide(0))
         // On short screens the activity log stays available in Details.
+        fun compact(tight: Boolean) {
+            if (tight == (reclaimedPx > 0)) return
+            fun gap(dp: Int) = if (tight) 0 else c.dpInt(dp)
+            for (v in listOf(headlineGroup, divider)) {
+                (v.layoutParams as LinearLayout.LayoutParams).topMargin = gap(4)
+            }
+            sentenceText.setPadding(0, gap(6), 0, 0)
+            for (i in 0 until facts.childCount) {
+                val cell = facts.getChildAt(i)
+                cell.setPadding(cell.paddingLeft, gap(4), cell.paddingRight, gap(4))
+            }
+            body.setPadding(body.paddingLeft, 0, body.paddingRight, page.barPx + gap(12))
+            reclaimedPx = if (tight) 4 * c.dpInt(4) + c.dpInt(6) + c.dpInt(12) else 0
+        }
         var foldLog = true
         arrange = { showsCard ->
-            (happened.parent as? LinearLayout)?.removeView(happened)
-            if (foldLog || showsCard) detailsFold.content.addView(happened, 0, wide(4))
-            else body.addView(happened, body.indexOfChild(consent), wide(4))
+            if (runningLog) {
+                if (eventBox.parent == null) {
+                    (happened.parent as LinearLayout).removeView(happened)
+                    eventBox.addView(happened, FrameLayout.LayoutParams(-1, -2))
+                    body.addView(eventBox, body.indexOfChild(consent), wide(4))
+                    page.events = eventBox
+                    links.removeView(readAll)
+                    readAll.setText(R.string.start_guide)
+                    detailsFold.content.addView(readAll, 0, wide(0))
+                }
+            } else {
+                compact(false)
+                if (eventBox.parent != null) {
+                    page.events = null
+                    eventBox.scrollTo(0, 0)
+                    (eventBox.parent as LinearLayout).removeView(eventBox)
+                    eventBox.removeView(happened)
+                    detailsFold.content.removeView(readAll)
+                    readAll.setText(R.string.card_read_all)
+                    links.addView(readAll, 0, LinearLayout.LayoutParams(-2, -2))
+                }
+                (happened.parent as? LinearLayout)?.removeView(happened)
+                if (foldLog || showsCard) detailsFold.content.addView(happened, 0, wide(4))
+                else body.addView(happened, body.indexOfChild(consent), wide(4))
+            }
         }
         arrange(false)
         body.addView(newWordsButton, wide(4))
@@ -510,7 +577,37 @@ internal class StepRunningView(
         // Start with the log in Details. Move it only after the actual viewport
         // has been laid out, never in response to an intermediate measure pass.
         page.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            if (!cardStands && page.height > 0 && body.width > 0) {
+            if (runningLog && page.height > 0 && body.width > 0) {
+                // With a long title and large type even ONE row can push the
+                // controls off screen. Keep the existing Details fallback only
+                // for that case. Use the same threshold in both directions.
+                val inline = eventBox.parent === body
+                if (!inline) {
+                    val width = body.width - body.paddingLeft - body.paddingRight
+                    happened.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                }
+                val first = happened.paddingTop + happened.paddingBottom + happened.getChildAt(0).measuredHeight
+                val free = page.height - body.paddingBottom - secondaryRow.bottom + stageView.height - c.dpInt(page.floorDp)
+                val placement = Happened.placement(free, if (inline) eventBox.height + c.dpInt(4) else 0,
+                    reclaimedPx, first + c.dpInt(4))
+                val wantInline = placement == Happened.Placement.INLINE
+                val tight = placement == Happened.Placement.COMPACT_DETAILS
+                if (inline != wantInline || tight != (reclaimedPx > 0)) page.post {
+                    if (runningLog && inline == (eventBox.parent === body)) {
+                        compact(tight)
+                        (eventBox.parent as LinearLayout).removeView(eventBox)
+                        if (!wantInline) {
+                            page.events = null
+                            detailsFold.content.addView(eventBox, 1, wide(4).apply { height = first * 4 })
+                        } else {
+                            page.events = eventBox
+                            body.addView(eventBox, body.indexOfChild(consent), wide(4))
+                        }
+                        page.fitAnew()
+                    }
+                }
+            } else if (!runningLog && !cardStands && page.height > 0 && body.width > 0) {
                 val width = body.width - body.paddingLeft - body.paddingRight
                 val inFront = happened.parent === body
                 if (!inFront) happened.measure(
@@ -535,14 +632,16 @@ internal class StepRunningView(
     }
 
     /** The two sentences above Start (the Founder's words, CLO MAIL-CAD14AA3) and the way to the whole text, which stands for every connected phone. */
-    fun renderCard(connected: Boolean, show: Boolean, batteryPercent: Int, chargingOnly: Boolean) {
+    fun renderCard(connected: Boolean, show: Boolean, batteryPercent: Int, chargingOnly: Boolean, running: Boolean) {
         startText = if (chargingOnly) activity.getString(R.string.sentence_ready_charging) else activity.getString(R.string.sentence_ready, batteryPercent)
         listOf(activity.getString(R.string.card_start_1), activity.getString(R.string.card_start_2)).forEachIndexed { i, words -> cardLines[i].setTextIfChanged(words) }
         val cardNow = if (connected && show) View.VISIBLE else View.GONE
         val linkNow = if (connected) View.VISIBLE else View.GONE
         if (card.visibility != cardNow || readAll.visibility != linkNow) page.fitAnew()
         card.setVisibilityIfChanged(cardNow)
-        if (cardStands != (cardNow == View.VISIBLE)) {
+        val useBox = connected && running && !show
+        if (cardStands != (cardNow == View.VISIBLE) || runningLog != useBox) {
+            runningLog = useBox
             cardStands = cardNow == View.VISIBLE
             arrange(cardStands)
             lastHappened = null
@@ -595,7 +694,8 @@ internal class StepRunningView(
 
     fun setBottomBar(px: Int) {
         page.barPx = px
-        body.setPadding(body.paddingLeft, body.paddingTop, body.paddingRight, activity.dpInt(12) + px)
+        body.setPadding(body.paddingLeft, body.paddingTop, body.paddingRight,
+            px + if (reclaimedPx > 0) 0 else activity.dpInt(12))
         fade.layoutParams = fade.layoutParams.apply { height = activity.dpInt(40) + px }
     }
 
@@ -651,10 +751,11 @@ internal class StepRunningView(
         lastJobLink.setVisibilityIfChanged(if (lastJobUrl == null) View.GONE else View.VISIBLE)
     }
 
-    /** The last three things that happened, newest first and brightest. */
+    /** Newest first. Keep the existing shorter summaries outside a running session. */
     fun renderHappened() {
-        // Above the button only the two newest, so that the shield keeps its size.
-        val lines = Happened.latest(AndroidBackground.terminal.recent(20)).let { if (cardStands) it else it.take(2) }
+        val events = AndroidBackground.terminal.recent(20)
+        val lines = if (runningLog) Happened.running(events, lastHappened, eventBox.scrollY)
+            else Happened.latest(events, if (cardStands) 3 else 2)
         happened.minimumHeight = if (cardStands) activity.dpInt(112) else 0
         if (lines == lastHappened) return
         lastHappened = lines
@@ -665,7 +766,7 @@ internal class StepRunningView(
             words(14f, Palette.NOTE)
             setPadding(0, activity.dpInt(8), 0, activity.dpInt(8))
         })
-        happened.background = roundedDrawable(Palette.TERMINAL, 4, Palette.HAIRLINE, context = activity)
+        happened.background = if (runningLog) null else roundedDrawable(Palette.TERMINAL, 4, Palette.HAIRLINE, context = activity)
         happened.setPadding(activity.dpInt(8), activity.dpInt(3), activity.dpInt(8), activity.dpInt(3))
         lines.forEachIndexed { i, line ->
             val kind = TerminalView.kindOfKey(line.key)
